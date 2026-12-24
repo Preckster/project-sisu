@@ -99,6 +99,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_unreachable(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
+    report(check_frame_of_another_site_hears_unasked(
+        &server,
+        &options.load,
+    ));
     report(check_page_left_while_frames_load(&server, &options.load));
     report(check_scripts_of_frames_left_while_loading(
         &server,
@@ -1105,6 +1109,48 @@ fn check_frame_of_another_site_loads(server: &Server, options: &LoadOptions) -> 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A frame of another site hears that it came into view although nothing asks the browser for
+/// anything meanwhile (issue #711): being told so is reason enough for it to update its
+/// rendering. Only the server is watched, as every question to the browser over WebDriver updates
+/// the rendering of all frames.
+fn check_frame_of_another_site_hears_unasked(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "frames: a frame of another site hears that it came into view, unasked".to_owned(),
+        problems: Vec::new(),
+    };
+    let url = server.url("/unasked-frame.html");
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = open_page(&mut run.client, &url).map(|()| {
+            let deadline = Instant::now() + PAGE_PATIENCE;
+            loop {
+                let heard = server
+                    .hits()
+                    .iter()
+                    .any(|hit| hit.path == "/unasked-frame-in-view");
+                if heard || Instant::now() >= deadline {
+                    break heard;
+                }
+                sleep(Duration::from_millis(100));
+            }
+        });
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(true) => {},
+        Ok(false) => result
+            .problems
+            .push("the frame never said that its text was in view".to_owned()),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }

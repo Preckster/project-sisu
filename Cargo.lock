@@ -9883,6 +9883,7 @@ dependencies = [
  "servo-url",
  "servo-webgpu-traits",
  "strum",
+ "stylo_traits",
  "uuid",
  "webrender_api",
  "zeroize",
@@ -10613,6 +10614,7 @@ dependencies = [
  "walkdir",
  "webpki-roots",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
