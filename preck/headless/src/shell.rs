@@ -699,12 +699,18 @@ fn end_process(_pid: u32) {}
 /// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
 /// environment names nothing else (`docs/design/process-lockdown-windows.md`, section 5.15).
 ///
-/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`, as it is for
-/// an engine that writes machine code. The smoke test is no part of the engine, and says for
-/// itself what it expects to find on a content process; a piece that is turned on or off in the
-/// engine is changed here in the same pull request, or `smoke --sandbox` fails on Windows.
-pub const WINDOWS_PIECES_TURNED_ON: &str =
-    "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop";
+/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke
+/// test is no part of the engine, and says for itself what it expects to find on a content
+/// process; a piece that is turned on or off in the engine is changed here in the same pull
+/// request, or `smoke --sandbox` fails on Windows. To test a build whose engine makes no machine
+/// code (Boa), this program is built with the feature `engine-makes-no-machine-code`, and the
+/// copy then has `no-new-code`.
+pub const WINDOWS_PIECES_TURNED_ON: &str = if cfg!(feature = "engine-makes-no-machine-code") {
+    "lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,\
+     strict-handles,desktop"
+} else {
+    "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
+};
 
 /// The pieces under which a content process can do the most: what a page drawn under the
 /// lockdown is compared with.

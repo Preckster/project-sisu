@@ -1402,12 +1402,20 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
           PRECK_SHELL_TEST_MULTIPROCESS: '1'
-          # And under the Windows lockdown (issue #945): the step above has none.
-          PRECK_SHELL_TEST_SANDBOX: '1'
-        timeout-minutes: 45
+        timeout-minutes: 60
+        # Issue #945: the tests run twice, without the Windows lockdown and with the content
+        # processes under it, so that a failure says whose it is.
         run: |
-          cargo test --locked -p preck-shell --tests --no-fail-fast
-          if ($LASTEXITCODE -ne 0) { throw 'the page tests of preck-shell failed' }
+          $failed = @()
+          foreach ($lockdown in 'without', 'under') {
+            if ($lockdown -eq 'under') { $env:PRECK_SHELL_TEST_SANDBOX = '1' }
+            else { Remove-Item Env:PRECK_SHELL_TEST_SANDBOX -ErrorAction SilentlyContinue }
+            "::group::The page tests $lockdown the lockdown"
+            cargo test --locked -p preck-shell --tests --no-fail-fast
+            if ($LASTEXITCODE -ne 0) { $failed += "$lockdown the lockdown" }
+            '::endgroup::'
+          }
+          if ($failed) { throw "the page tests of preck-shell failed $($failed -join ' and ')" }
 
       # The comparison of `uia-dump` (the step "Read the window through UI Automation" above) is
       # ordinary code, and is tested as such: the file of expected controls is read, and a

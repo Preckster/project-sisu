@@ -973,10 +973,13 @@ The price is that nothing in the program's import table shows what a content pro
 - A content process can open nothing by name: no file, no key of the registry, no other process, the first process included, and no pipe or event.
 - It cannot load another library, start a program, or call into the window system, in the user's part of it or the kernel's.
 - It cannot reach the network with Windows' sockets, which do not start under the token. That is what was observed, not a rule of its own ([5.1](#51-the-tokens)).
-- It holds the handles on the written list ([5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944)), and no privilege.
+- It holds no privilege.
+
+`--sandbox` on Windows puts the shape of section 6 on every content process. The first process reads back from Windows the token, the policies and the job before the child runs, and ends it if one is missing. This section says what it holds and what it does not. It is not a security boundary until the first process checks every message (G7) and the audit of section 8 has been done.
 
 #### What it does not hold
 
+- **The handles of a content process of `servoshell` have not been compared with a list.** The written list of [5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944) was checked for the probe's child only. A handle that is already open is not stopped by the token.
 - **It has not been audited** ([section 8](#8-the-audit)), and what may be said of it until then is unchanged.
 - **The messages.** A content process can open nothing and can still ask the first process for everything that the engine's channels carry. The first process does not yet check all of it (gap G7, item 11 of [process-split.md](process-split.md#6-the-steps-as-proposed-issues)).
 - **An engine that writes machine code** (SpiderMonkey's JIT) may make new machine code, so a fault in it can be turned into code of an attacker's choice inside the process.
@@ -989,7 +992,7 @@ The price is that nothing in the program's import table shows what a content pro
 #### How it is shown
 
 - `preck-headless smoke --sandbox` in the Windows check, also as a user who is no administrator: every content process at untrusted integrity, with the policies reported as on, without `user32.dll`; every page holds; six pages of text are drawn the same, to the byte, as under `low` (this takes the place of the comparison of 5.14, between `--sandbox` and the first shape).
-- The page tests of `preck-shell` with the pages in content processes run under the lockdown in the Windows check. The same tests run without it in the step before, in one process.
+- The Windows check runs the page tests of `preck-shell` with the pages in content processes twice: without the lockdown and under it.
 - The probe requires of its child under `--sandbox` what it requires of the shape.
 
 ## 6. The design

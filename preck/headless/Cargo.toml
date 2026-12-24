@@ -23,6 +23,11 @@ path = "src/lib.rs"
 name = "preck-headless"
 path = "src/main.rs"
 
+[features]
+# For `smoke --sandbox` against a servoshell whose engine writes no machine code (Boa): the
+# content processes are then expected to have the ban on new machine code too.
+engine-makes-no-machine-code = []
+
 [dependencies]
 base64 = { workspace = true }
 image = { workspace = true }

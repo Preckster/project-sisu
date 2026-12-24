@@ -83,8 +83,8 @@
 
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Once};
 use std::{io, mem, ptr, slice};
 
 use windows_sys::Win32::Foundation::{
@@ -438,6 +438,17 @@ impl WindowsLockdown {
             .join(",")
     }
 
+    /// The names in [`TURNED_ON`](WindowsLockdown::TURNED_ON) that this lockdown does not have,
+    /// its token included.
+    fn lacking_of_turned_on(&self) -> Vec<&'static str> {
+        let description = self.description();
+        let own: Vec<&str> = description.split(',').collect();
+        WindowsLockdown::TURNED_ON
+            .split(',')
+            .filter(|name| !own.contains(name))
+            .collect()
+    }
+
     /// The lockdown that the environment variable [`VARIABLE`](WindowsLockdown::VARIABLE)
     /// names, if it is set.
     pub fn from_environment() -> Option<io::Result<WindowsLockdown>> {
@@ -635,6 +646,20 @@ impl Lockdown for WindowsLockdown {
             )));
         }
         refuse_lower_levels(level)?;
+        // This process has the variable only if a person, or a program of theirs, set it.
+        if std::env::var_os(WindowsLockdown::VARIABLE).is_some() {
+            let lacking = self.lacking_of_turned_on();
+            if !lacking.is_empty() {
+                static SAID: Once = Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "warning: {} lowers the lockdown of the content processes; it lacks {}",
+                        WindowsLockdown::VARIABLE,
+                        lacking.join(", ")
+                    );
+                });
+            }
+        }
         command.env(WindowsLockdown::VARIABLE, self.description());
         if self.has(Piece::Desktop) {
             let desktop = step(
@@ -1660,6 +1685,16 @@ mod tests {
                 "{description}"
             );
         }
+    }
+
+    #[test]
+    fn what_a_lowered_shape_lacks_is_named() {
+        let turned_on = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
+        assert!(turned_on.lacking_of_turned_on().is_empty());
+        let low = WindowsLockdown::from_description("low").unwrap();
+        let lacking = low.lacking_of_turned_on();
+        assert!(lacking.contains(&"lockdown"), "{lacking:?}");
+        assert!(lacking.contains(&"no-win32k"), "{lacking:?}");
     }
 
     #[test]
