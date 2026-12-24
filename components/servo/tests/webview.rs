@@ -3145,13 +3145,13 @@ fn web_view_with_a_pending_frame_traversal(
         ),
     );
     slow.wait_for_requests(servo_test, "/f1", 1);
-    slow.answer("/f1", "<!DOCTYPE html><title>f1</title>");
-    spin_a_while(servo_test);
-    run_script(
-        servo_test,
-        &webview,
+    // The frame is of another origin than the tab's page, so it goes on by itself. After its
+    // load, or the second page would replace the first in the history.
+    slow.answer(
+        "/f1",
         &format!(
-            "document.querySelector('iframe').contentWindow.location.href = '{}'",
+            "<!DOCTYPE html><title>f1</title>\
+             <script>onload = () => setTimeout(() => location.href = '{}', 200)</script>",
             url.join("/f2").unwrap()
         ),
     );
