@@ -126,6 +126,8 @@ pub struct PipelineNamespaceRequest(pub GenericSender<PipelineNamespaceId>);
 
 /// A per-process installer of pipeline-namespaces.
 pub struct PipelineNamespaceInstaller {
+    /// A sender of this installer's own, used in place of the process's.
+    request_sender: Option<GenericSender<PipelineNamespaceRequest>>,
     namespace_sender: GenericSender<PipelineNamespaceId>,
     namespace_receiver: GenericReceiver<PipelineNamespaceId>,
 }
@@ -135,6 +137,7 @@ impl Default for PipelineNamespaceInstaller {
         let (namespace_sender, namespace_receiver) =
             generic_channel::channel().expect("PipelineNamespaceInstaller channel failure");
         Self {
+            request_sender: None,
             namespace_sender,
             namespace_receiver,
         }
@@ -142,10 +145,20 @@ impl Default for PipelineNamespaceInstaller {
 }
 
 impl PipelineNamespaceInstaller {
+    /// Give this installer a sender of its own to send its requests to. The engine's installer
+    /// has none: see [`PipelineNamespace::set_installer_sender`].
+    pub fn set_sender(&mut self, sender: GenericSender<PipelineNamespaceRequest>) {
+        self.request_sender = Some(sender);
+    }
+
     /// Install a namespace, requesting a new Id from the constellation.
     pub fn install_namespace(&self) {
-        // Not held while waiting below: see `PIPELINE_NAMESPACE_REQUEST_SENDER`.
-        let request_sender = PIPELINE_NAMESPACE_REQUEST_SENDER.lock().clone();
+        // The process's sender is not locked while waiting below: see
+        // `PIPELINE_NAMESPACE_REQUEST_SENDER`.
+        let request_sender = self
+            .request_sender
+            .clone()
+            .or_else(|| PIPELINE_NAMESPACE_REQUEST_SENDER.lock().clone());
         match request_sender {
             Some(sender) => {
                 let _ = sender.send(PipelineNamespaceRequest(self.namespace_sender.clone()));
