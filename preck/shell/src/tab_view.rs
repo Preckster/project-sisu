@@ -316,7 +316,8 @@ fn list<'a, M: Clone + 'a>(
                 let Some(label) = label_of(group) else {
                     continue;
                 };
-                group_view::label(paint, label, tabs.label_keyboard == Some(group))
+                let keyboard = tabs.label_keyboard == Some(group);
+                group_view::label(paint, label, keyboard, tabs.hints)
             },
             Entry::Tab { index, group } => {
                 let flat = group.is_none().then_some(index);

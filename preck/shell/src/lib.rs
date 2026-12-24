@@ -64,6 +64,7 @@
 //! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
+//! * [`smooth`] is the run of `--check-smooth`: its script, its arithmetic and its report.
 //! * [`stats`] is the report of `--stats`.
 //! * [`zoom`] is the zoom of pages: the steps, what is kept for each site, and the file.
 //!
@@ -103,6 +104,7 @@ pub mod cli;
 pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
+pub mod data_folder;
 pub mod download;
 pub mod download_list;
 pub mod download_page;
@@ -114,6 +116,9 @@ pub mod find;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;
+pub mod group_menu;
+#[cfg(feature = "window")]
+pub mod group_menu_view;
 pub mod group_row;
 pub mod history;
 pub mod icons;
@@ -137,6 +142,9 @@ pub mod site;
 pub mod site_button;
 pub mod site_icon;
 pub mod site_state;
+pub mod smooth;
+#[cfg(feature = "window")]
+pub mod smooth_probe;
 pub mod start_page;
 pub mod stats;
 pub mod strings;

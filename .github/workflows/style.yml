@@ -124,6 +124,10 @@ jobs:
       - name: Tests of the runner of a job started by hand (etc/ci/job_run.py)
         run: python3 etc/ci/job_run.py --self-test
 
+      # Which branches of jobs started by hand are deleted (issue #1286), against a GitHub in memory.
+      - name: Tests of the clean-up of the branches of jobs (etc/ci/job_branches.py)
+        run: python3 etc/ci/job_branches.py --self-test
+
       # The release workflow compares a release's tag with the version of the program (issue #963).
       - name: Tests of the check of a release's tag (etc/ci/check_release_version.py)
         run: python3 etc/ci/check_release_version.py --self-test

@@ -55,7 +55,7 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
-use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
+use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk, forget_websites};
 use crate::field::{self, Caret};
 use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
@@ -110,7 +110,10 @@ mod downloads;
 mod events;
 mod find;
 mod focus_keys;
+mod group_menu;
 mod history_page;
+#[cfg(test)]
+mod kept_tests;
 mod location;
 mod menu;
 mod notices;
@@ -123,6 +126,7 @@ mod reveal;
 mod settings_page;
 mod sidebar;
 mod site_panel;
+mod smooth;
 mod startup;
 mod tab_menu;
 mod tabs;
@@ -440,6 +444,8 @@ enum Message {
     LoadStep,
     /// Time passes, while the self-check runs.
     Tick,
+    /// What happens in a run of `--check-smooth` (`app/smooth.rs`).
+    Smooth(smooth::SmoothEvent),
     AddressEdited(String),
     /// A button, a key or the self-check asks for a command.
     Command(Command),
@@ -606,6 +612,12 @@ enum Message {
     TabMenuPressed(crate::tab_menu::Stop),
     /// A click outside the menu of a tab, which closes it.
     CloseTabMenu,
+    /// A colour or an entry of the menu of a group was pressed.
+    GroupMenuPressed(crate::group_menu::Stop),
+    /// The text of the field "Group name" was changed.
+    GroupNamed(String),
+    /// Whether the field "Group name" has the keyboard, after a click.
+    GroupNameFocused(bool),
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -702,6 +714,8 @@ struct App {
     /// The colours the window is drawn in, from `system` and `--colours`.
     paint: Paint,
     script: Option<Script>,
+    /// The run of `--check-smooth`, while it lasts.
+    smooth: Option<Box<smooth::Run>>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
     bench: Option<Bench>,
@@ -804,6 +818,9 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
+    /// panel over the page until the next key.
+    kept_said: Option<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -837,6 +854,19 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     let shared = site.shared();
     let hook = Hook::new(blocker).with_exception(Arc::new(move |page| shared.is_off_for(page)));
     (Some(hook), site, Some(failed))
+}
+
+/// Has the window look when a second start has handed something over (rule DF5): a thread looks
+/// in the folder's inbox a few times a second, and wakes the window only when something is there.
+fn watch_for_second_starts(folder: PathBuf) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if crate::data_folder::has_requests(&folder) {
+                wake();
+            }
+        }
+    });
 }
 
 /// Whether the window draws its own title bar on this system.
@@ -921,7 +951,10 @@ impl App {
             self.menu.on = None;
         }
         // So is the menu of a tab, also when its tab is gone.
-        if self.tab_menu.is_some() && self.tab_menu_data().is_none() {
+        if self.tab_menu.is_some() &&
+            self.tab_menu_data().is_none() &&
+            self.group_menu_data().is_none()
+        {
             self.tab_menu = None;
         }
         // Whatever the message did, the window may now show something else. If it does, its
@@ -988,7 +1021,8 @@ impl App {
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
-                self.pump()
+                let second = self.take_second_starts();
+                Task::batch([second, self.pump()])
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
@@ -1000,6 +1034,7 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Smooth(event) => self.smooth_event(event),
             Message::Tick => {
                 self.redraws += 1;
                 self.pump()
@@ -1090,6 +1125,12 @@ impl App {
             Message::TabsContext => self.tabs_context(),
             Message::TabMenuPressed(stop) => self.tab_menu_press(stop),
             Message::CloseTabMenu => self.close_tab_menu(),
+            Message::GroupMenuPressed(stop) => self.group_menu_press(stop),
+            Message::GroupNamed(name) => self.group_named(&name),
+            Message::GroupNameFocused(focused) => {
+                self.group_name_focused(focused);
+                Task::none()
+            },
             Message::QuestionAnswer(answer) => self.answer_question(answer),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
@@ -1106,6 +1147,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.kept_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },
@@ -1135,7 +1177,7 @@ impl App {
                 }
                 let address = operation::is_focused(ADDRESS_ID).map(Message::AddressFocused);
                 // The find bar's field is Iced's own as well: a click on it gives it the keyboard.
-                let address = Task::batch([address, self.find_probe()]);
+                let address = Task::batch([address, self.find_probe(), self.group_name_probe()]);
                 // The description is Iced's own field too: a click on it gives it the keyboard.
                 if self.tabs.active().content == Content::Report {
                     Task::batch([
@@ -1400,9 +1442,24 @@ impl App {
     }
 }
 
+impl App {
+    /// Whether the setting `site_data.clear_on_close` is in force as "on": "Privacy first"
+    /// turns it on.
+    fn deletes_site_data_on_close(&self) -> bool {
+        self.loaded
+            .profile
+            .in_force(&self.context, "site_data.clear_on_close") ==
+            "on"
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         self.downloads.stop_all();
+        // The value at the close counts, so that a change during the run works.
+        if let Some(engine) = &self.engine {
+            engine.forget_websites_at_close(self.deletes_site_data_on_close());
+        }
         self.print_stats();
     }
 }
@@ -1422,6 +1479,18 @@ fn write_test_pages() -> std::io::Result<(TempDir, Url, Url)> {
     let one = write("one.html", PAGE_ONE)?;
     let two = write("two.html", PAGE_TWO)?;
     Ok((directory, one, two))
+}
+
+/// Writes the page that `--check-smooth` scrolls to a new temporary directory.
+fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
+    let directory = tempfile::Builder::new()
+        .prefix("preck-shell-smooth")
+        .tempdir()?;
+    let path = directory.path().join("smooth.html");
+    std::fs::write(&path, crate::smooth::page())?;
+    let url = Url::from_file_path(&path)
+        .map_err(|()| std::io::Error::other("no file address for the path"))?;
+    Ok((directory, url))
 }
 
 fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
