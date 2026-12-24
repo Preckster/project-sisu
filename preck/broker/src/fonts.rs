@@ -232,7 +232,9 @@ pub(crate) fn note_given_key(
             let (sender, receiver) =
                 generic_channel::channel().expect("a channel for a font instance key");
             service
-                .send(SystemFontServiceMessage::GetFontInstanceKey(painter, sender))
+                .send(SystemFontServiceMessage::GetFontInstanceKey(
+                    painter, sender,
+                ))
                 .ok()?;
             let key = receiver.recv().ok()?;
             record.hold_font_instance_key(key);

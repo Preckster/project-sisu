@@ -605,7 +605,10 @@ fn check_32_a_key_that_the_service_gives_through_the_gate_is_the_processs_to_add
     drop(world);
     let began = std::time::Instant::now();
     while record.strong_count() > 0 {
-        assert!(began.elapsed() < Duration::from_secs(10), "the record stays");
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the record stays"
+        );
         thread::sleep(Duration::from_millis(5));
     }
 }
