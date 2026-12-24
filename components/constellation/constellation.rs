@@ -1657,7 +1657,7 @@ where
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
-                        pipeline.url.origin() == origin &&
+                        pipeline.url().origin() == origin &&
                             pipeline.event_loop.is_private() == is_private &&
                             !pipeline
                                 .event_loop
@@ -3044,7 +3044,7 @@ where
             warn!("{source_pipeline_id}: ScriptMsg from closed pipeline");
             return None;
         };
-        let Some(host) = registered_domain_name(&source_pipeline.url) else {
+        let Some(host) = registered_domain_name(source_pipeline.url()) else {
             warn!("Invalid host url");
             return None;
         };
@@ -3596,7 +3596,7 @@ where
             return;
         };
 
-        if source_pipeline.url.origin() != origin {
+        if source_pipeline.url().origin() != origin {
             return warn!(
                 "Attempt to broadcast storage event from an origin not matching the source pipeline origin."
             );
@@ -3613,7 +3613,7 @@ where
         .filter_map(|interested_id| self.pipelines.get(interested_id));
 
         for pipeline in interested {
-            if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
+            if pipeline.id == pipeline_id || pipeline.url().origin() != origin {
                 continue;
             }
 
@@ -6436,7 +6436,7 @@ where
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             } else if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
                 pipeline.history_state_id = history_state_id;
-                pipeline.url = url;
+                pipeline.set_url(url);
             }
         }
         if shows_the_tab_again {
@@ -6807,13 +6807,13 @@ where
         if let Some(new_pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
             #[cfg(feature = "devtools")]
             if let Some(ref chan) = self.devtools_sender {
-                let state = NavigationState::Start(new_pipeline.url.clone());
+                let state = NavigationState::Start(new_pipeline.url().clone());
                 let _ = chan.send(DevtoolsControlMsg::FromScript(
                     ScriptToDevtoolsControlMsg::Navigate(browsing_context_id, state),
                 ));
                 let page_info = DevtoolsPageInfo {
                     title: new_pipeline.title.clone(),
-                    url: new_pipeline.url.clone(),
+                    url: new_pipeline.url().clone(),
                     is_top_level_global: webview_id == browsing_context_id,
                     is_service_worker: false,
                 };
@@ -6940,7 +6940,7 @@ where
             return;
         };
         pipeline.history_state_id = history_state_id;
-        pipeline.url = url;
+        pipeline.set_url(url);
         if let Some(webview) = self.webviews.get_mut(&pipeline.webview_id) {
             webview.not_put_back.insert(pipeline_id);
         }
@@ -6958,7 +6958,7 @@ where
                 .get_mut(&webview_id)
                 .is_some_and(|webview| webview.not_put_back.remove(&pipeline_id));
             if waits && let Some(pipeline) = self.pipelines.get(&pipeline_id) {
-                let (history_state_id, url) = (pipeline.history_state_id, pipeline.url.clone());
+                let (history_state_id, url) = (pipeline.history_state_id, pipeline.url().clone());
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             }
         }
@@ -7240,7 +7240,7 @@ where
                 .rev()
                 .find(|change| change.browsing_context_id == top_level)
                 .and_then(|change| self.pipelines.get(&change.new_pipeline_id))
-                .map(|pipeline| pipeline.url.clone());
+                .map(|pipeline| pipeline.url().clone());
             if url != webview.reported_pending_load {
                 webview.reported_pending_load.clone_from(&url);
                 self.constellation_to_embedder_proxy.send(
@@ -7600,7 +7600,7 @@ where
         };
         webdriver_cookies::run(
             resource_threads,
-            pipeline.map(|pipeline| pipeline.url.clone()),
+            pipeline.map(|pipeline| pipeline.url().clone()),
             cmd,
         );
     }
@@ -7731,7 +7731,7 @@ where
         };
 
         let current_url = match self.pipelines.get(&browsing_context.pipeline_id) {
-            Some(pipeline) => pipeline.url.clone(),
+            Some(pipeline) => pipeline.url().clone(),
             None => {
                 return warn!("{}: Refresh after closure", browsing_context.pipeline_id);
             },
@@ -7750,7 +7750,7 @@ where
                         let url = match *new_reloader {
                             NeedsToReload::No(pipeline_id) => {
                                 match self.pipelines.get(&pipeline_id) {
-                                    Some(pipeline) => pipeline.url.clone(),
+                                    Some(pipeline) => pipeline.url().clone(),
                                     None => previous_url.clone(),
                                 }
                             },
@@ -7779,7 +7779,7 @@ where
                 if browsing_context_id == webview_id {
                     let url = match *old_reloader {
                         NeedsToReload::No(pipeline_id) => match self.pipelines.get(&pipeline_id) {
-                            Some(pipeline) => pipeline.url.clone(),
+                            Some(pipeline) => pipeline.url().clone(),
                             None => previous_url.clone(),
                         },
                         NeedsToReload::Yes(_, ref load_data) => load_data.url.clone(),
@@ -8457,7 +8457,7 @@ where
     fn refresh_load_data(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.pipelines.get(&pipeline_id).map(|pipeline| {
             let mut load_data = pipeline.load_data.clone();
-            load_data.url = pipeline.url.clone();
+            load_data.url = pipeline.url().clone();
             load_data
         })
     }
