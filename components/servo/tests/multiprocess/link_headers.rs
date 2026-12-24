@@ -80,7 +80,12 @@ fn answer(
 
     let mut body = String::from("<!DOCTYPE html>");
     if path == "/from" {
-        let parts: Vec<_> = request.uri().query().unwrap_or_default().split('&').collect();
+        let parts: Vec<_> = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .collect();
         let [policy, rel, target, host, name] = parts[..] else {
             return;
         };
@@ -184,17 +189,49 @@ fn link_headers(multiprocess: bool) {
         ("control", "", "", "", "", false, WithControl),
         ("blank", "", "", "_blank", "", false, Left),
         ("noreferrer-middle", "", "noreferrer", "", "", false, Middle),
-        ("noreferrer-control", "", "noreferrer", "", "", false, WithControl),
+        (
+            "noreferrer-control",
+            "",
+            "noreferrer",
+            "",
+            "",
+            false,
+            WithControl,
+        ),
         ("policy-left", "no-referrer", "", "", "", false, Left),
         ("policy-middle", "no-referrer", "", "", "", false, Middle),
-        ("policy-control", "no-referrer", "", "", "", false, WithControl),
+        (
+            "policy-control",
+            "no-referrer",
+            "",
+            "",
+            "",
+            false,
+            WithControl,
+        ),
         ("policy-origin", "origin", "", "", "", false, Middle),
         ("elsewhere-middle", "", "", "", "127.0.0.1", false, Middle),
-        ("elsewhere-control", "", "", "", "127.0.0.1", false, WithControl),
+        (
+            "elsewhere-control",
+            "",
+            "",
+            "",
+            "127.0.0.1",
+            false,
+            WithControl,
+        ),
         ("private-middle", "", "", "", "", true, Middle),
         ("private-control", "", "", "", "", true, WithControl),
         ("private-blank", "", "", "_blank", "", true, Left),
-        ("private-unsafe", "unsafe-url", "", "", "127.0.0.1", true, Left),
+        (
+            "private-unsafe",
+            "unsafe-url",
+            "",
+            "",
+            "127.0.0.1",
+            true,
+            Left,
+        ),
     ] {
         let from = address(&format!("/from?{policy}&{rel}&{target}&{host}&{name}"));
         let webview = open(from.clone(), private);

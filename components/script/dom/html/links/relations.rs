@@ -22,8 +22,8 @@ use crate::dom::node::NodeTraits;
 use crate::dom::types::Element;
 use crate::dom::window::Window;
 use crate::dom::window::windowproxy::WindowOpenType;
+use crate::event_loop::script_thread::ScriptThread;
 use crate::navigation::navigate;
-use crate::script_thread::ScriptThread;
 
 bitflags::bitflags! {
     /// Describes the different relations that can be specified on elements using the `rel`

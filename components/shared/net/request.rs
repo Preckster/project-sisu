@@ -803,12 +803,13 @@ impl RequestBuilder {
         self
     }
 
-    /// <https://fetch.spec.whatwg.org/#request-user-activation>
+    /// See [`Request::user_navigation`].
     pub fn user_navigation(mut self, user_navigation: bool) -> RequestBuilder {
         self.user_navigation = user_navigation;
         self
     }
 
+    /// <https://fetch.spec.whatwg.org/#request-user-activation>
     pub fn user_activation(mut self, user_activation: bool) -> RequestBuilder {
         self.user_activation = user_activation;
         self

@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # A person asked for the page (#1348)
 
 A navigation that the person made with the browser itself (a typed address, a bookmark, a link from another program, a tab's first page) is sent with `Sec-Fetch-Site: none`. A server takes such a request to be no page's doing, so a content process must not be able to say it of a request of its own.
