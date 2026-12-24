@@ -205,8 +205,7 @@ fn the_question_of_a_site_is_in_the_window() {
         );
         let card = places.of(Id::new(question_view::QUESTION_ID));
         assert!(
-            card.x + card.width <= width - look::GAP + 0.5 &&
-                card.width <= look::QUESTION_WIDTH,
+            card.x + card.width <= width - look::GAP + 0.5 && card.width <= look::QUESTION_WIDTH,
             "the question at {width}: {card:?}"
         );
         for answer in Answer::ALL {
