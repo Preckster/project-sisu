@@ -311,14 +311,13 @@ breaks_off_tests! {
     test_broken_upload_streamed_gone: Streamed, Gone;
 }
 
-/// Once the answer has begun, a cancel no longer drops what waits for it: the body has to
-/// end the upload itself.
+/// A cancel after the answer has begun ends the fetch and the upload.
 #[test]
 fn test_broken_upload_streamed_cancel_after_the_answer_began() {
     let (answer_early, answer_began) = unbounded();
     let server = reading_server(Some(answer_early));
     let (request, _body, asked) = upload(&server.url, Kind::Streamed);
-    let (_answered, cancellation) = start(request);
+    let (answered, cancellation) = start(request);
 
     let sender = connected(&asked);
     chunk(&sender, FIRST);
@@ -328,7 +327,10 @@ fn test_broken_upload_streamed_cancel_after_the_answer_began() {
     thread::sleep(SETTLE);
     cancellation.cancel();
 
-    // Not the answer of the fetch: it waits for the body, whose sender the test holds.
+    assert_eq!(
+        answered.recv_timeout(WAIT),
+        Ok(Some(NetworkError::LoadCancelled))
+    );
     assert_eq!(
         server.ended.recv_timeout(WAIT),
         Ok(()),
@@ -502,6 +504,10 @@ fn test_broken_upload_cancel_resets_an_http2_stream_that_is_answered() {
     thread::sleep(SETTLE);
     upload.cancellation.cancel();
 
+    assert_eq!(
+        upload.answered.recv_timeout(WAIT),
+        Ok(Some(NetworkError::LoadCancelled))
+    );
     assert_eq!(
         upload.ended.recv_timeout(WAIT),
         Ok(false),
