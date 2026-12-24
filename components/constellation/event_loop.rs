@@ -643,6 +643,19 @@ impl EventLoop {
         let _ = (pipeline, load_data);
     }
 
+    /// The constellation is about to ask this event loop for a new page for the iframe
+    /// `browsing_context`, whose frame asked for a load from elsewhere: the answer with the number
+    /// `request` is passed on once (docs/design/process-broker.md). This must happen before the
+    /// question is sent.
+    pub(crate) fn expect_frame_load(&self, browsing_context: BrowsingContextId, request: u64) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.expect_frame_load(browsing_context, request);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (browsing_context, request);
+    }
+
     /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
     /// its pages (docs/design/process-broker/835-unreadable-messages.md).
     pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
