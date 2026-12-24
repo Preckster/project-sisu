@@ -225,7 +225,10 @@ fn the_option_multiprocess_starts_a_content_process() {
         if !content_processes(shell.id()).is_empty() {
             break true;
         }
-        let ended = shell.try_wait().expect("the state of preck-shell").is_some();
+        let ended = shell
+            .try_wait()
+            .expect("the state of preck-shell")
+            .is_some();
         if ended || started.elapsed() > Duration::from_secs(90) {
             break false;
         }
