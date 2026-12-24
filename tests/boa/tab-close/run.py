@@ -34,6 +34,8 @@ import urllib.request
 from collections.abc import Callable
 
 TIMEOUT = 60
+# The seconds that the hang monitor waits before it signals: EXIT_COMPONENT_WAIT in background_hang_monitor.rs.
+EXIT_COMPONENT_WAIT = 3
 # The seconds over which the processor time is measured, and the share of one processor that the endless script
 # takes at least, and that the program without it takes at most.
 SAMPLE = 2.0
@@ -201,6 +203,8 @@ def check_that_the_others_go_on(base: str, first: str, page: str) -> str:
     call(f"{base}/window", "POST", {"handle": second})
     call(f"{base}/window", "DELETE")
     call(f"{base}/window", "POST", {"handle": first})
+    # A thread that was told to exit is only signalled after a wait, so look after that time.
+    time.sleep(EXIT_COMPONENT_WAIT + 1)
     # The script of the first tab still runs if its count still grows.
     before = title_count(base)
     time.sleep(1)
