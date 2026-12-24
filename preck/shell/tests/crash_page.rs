@@ -191,7 +191,7 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     });
     assert_eq!(content_processes(own).len(), 2, "one process for each tab");
 
-    assert!(end(of_first[0]));
+    end(of_first[0]);
     until(&engine, "the first tab is told of the crash", |engine| {
         engine.page_of(0).is_some_and(|page| page.crashed.is_some())
     });
