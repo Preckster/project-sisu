@@ -323,21 +323,6 @@ impl ConstellationWebView {
         )
     }
 
-    /// Whether an ongoing history traversal waits for the page of the tab itself.
-    pub(crate) fn top_level_traversal_is_pending(&self) -> bool {
-        let top_level = BrowsingContextId::from(self.webview_id);
-        self.ongoing_history_traversal_request
-            .as_ref()
-            .is_some_and(|ongoing| {
-                self.pending_changes.iter().any(|change| {
-                    change.browsing_context_id == top_level &&
-                        ongoing
-                            .pipelines_awaiting_activation
-                            .contains(&change.new_pipeline_id)
-                })
-            })
-    }
-
     /// Whether the history has an entry `delta` away from the one it is on.
     pub(crate) fn history_reaches(&self, delta: isize) -> bool {
         let entries = if delta > 0 {

@@ -2151,6 +2151,63 @@ fn passed_report(world: &World, message: M) -> UnreadableReport {
     load.data.expect("a body").unreadable_report()
 }
 
+/// Issue #832: the history state that a page starts with is not the process's to choose, in no
+/// message that carries a load.
+#[test]
+fn check_49_a_process_cannot_say_which_history_state_a_page_starts_with() {
+    let world = world();
+    let (sender, _receiver) = channel().expect("a channel");
+    let forged = || {
+        let mut load = load_of(own(), Some(world.page));
+        load.history_state_id = Some(HistoryStateId::new());
+        load
+    };
+    let mut new_iframe = iframe_load(
+        world.page,
+        world.webview,
+        PipelineId::new(),
+        BrowsingContextId::new(),
+        url("about:blank"),
+    );
+    new_iframe.load_data.history_state_id = Some(HistoryStateId::new());
+    let mut loaded_iframe = iframe_load(
+        world.page,
+        world.webview,
+        PipelineId::new(),
+        context(OWN_NAMESPACE, 9),
+        own(),
+    );
+    loaded_iframe.load_data.history_state_id = Some(HistoryStateId::new());
+
+    let messages = [
+        M::LoadUrl(
+            forged(),
+            NavigationHistoryBehavior::Push,
+            Default::default(),
+        ),
+        M::ScriptLoadedURLInIFrame(loaded_iframe),
+        M::ScriptNewIFrame(new_iframe),
+        M::CreateAuxiliaryWebView(servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+            load_data: forged(),
+            opener_webview_id: world.webview,
+            opener_pipeline_id: world.page,
+            response_sender: sender,
+        }),
+    ];
+    for message in messages {
+        let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+        let load = match passed {
+            Some((_, _, M::LoadUrl(load, ..))) => load,
+            Some((_, _, M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load))) => {
+                load.load_data
+            },
+            Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
+            _ => panic!("the load was refused: {:?}", world.record.refusals()),
+        };
+        assert_eq!(load.history_state_id, None);
+    }
+}
+
 /// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
 /// carries a load.
 #[test]

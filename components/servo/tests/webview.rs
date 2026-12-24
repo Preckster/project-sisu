@@ -2496,6 +2496,141 @@ fn page_with_a_frame_after_another_page(servo_test: &ServoTest, slow: &HeldServe
     webview
 }
 
+/// `/top` with a frame that went from `/a1` to `/a2`, after `/o` and `/p`. All pages are kept.
+fn frame_that_moved_after_two_pages(
+    servo_test: &ServoTest,
+    slow: &HeldServer,
+    delegate: Rc<Traversals>,
+) -> WebView {
+    let first = slow.url("/o");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate)
+        .url(first.clone())
+        .build();
+    answer_page(servo_test, slow, "/o", 1);
+    wait_for_page(servo_test, &webview, &first);
+    webview.load(slow.url("/p"));
+    answer_page(servo_test, slow, "/p", 1);
+    wait_for_page(servo_test, &webview, &slow.url("/p"));
+    webview.load(slow.url("/top"));
+    slow.wait_for_requests(servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src=/a1></iframe>");
+    answer_page(servo_test, slow, "/a1", 1);
+    wait_for_page(servo_test, &webview, &slow.url("/top"));
+    navigate_frame(servo_test, &webview, slow, 0, "/a2");
+    webview
+}
+
+fn wait_for_traversal(servo_test: &ServoTest, delegate: &Traversals, id: &TraversalId) {
+    spin_for(servo_test, "a traversal to be reported", || {
+        delegate.0.borrow().contains(id)
+    });
+}
+
+/// Back is not held up by a frame that does not answer: the second one leaves the page.
+#[test]
+fn test_back_twice_does_not_wait_for_a_frame() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let delegate = Rc::new(Traversals::default());
+    let webview = frame_that_moved_after_two_pages(&servo_test, &slow, delegate.clone());
+
+    let first = webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    let second = webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &slow.url("/p"));
+    wait_for_traversal(&servo_test, &delegate, &first);
+    wait_for_traversal(&servo_test, &delegate, &second);
+    let third = webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &slow.url("/o"));
+    wait_for_traversal(&servo_test, &delegate, &third);
+}
+
+/// A page that is left by going back over its frame's entries is not waited for, and what was
+/// being loaded into its frame does not take the place of the document of a later entry.
+#[test]
+fn test_back_past_a_page_does_not_wait_for_its_frame() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let delegate = Rc::new(Traversals::default());
+    let webview = frame_that_moved_after_two_pages(&servo_test, &slow, delegate.clone());
+
+    let back = webview.go_back(2);
+    wait_for_page(&servo_test, &webview, &slow.url("/p"));
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    wait_for_traversal(&servo_test, &delegate, &back);
+
+    let forward = webview.go_forward(2);
+    wait_for_page(&servo_test, &webview, &slow.url("/top"));
+    wait_for_traversal(&servo_test, &delegate, &forward);
+    slow.answer("/a1", "<!DOCTYPE html><img src='/from-history'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-history"), 0);
+    wait_for_frame(&servo_test, &webview, 0, "/a2");
+}
+
+/// Forward, while going back waits for a frame: the frame stays as it is. What the page asked
+/// of the history meanwhile does not get in the way.
+#[test]
+fn test_forward_ends_a_pending_traversal_of_a_frame() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let delegate = Rc::new(Traversals::default());
+    let webview = frame_that_moved_after_two_pages(&servo_test, &slow, delegate.clone());
+
+    let back = webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    run_script(&servo_test, &webview, "history.back()");
+    let forward = webview.go_forward(1);
+    wait_for_traversal(&servo_test, &delegate, &back);
+    wait_for_traversal(&servo_test, &delegate, &forward);
+    slow.answer("/a1", "<!DOCTYPE html><img src='/from-history'>");
+    spin_a_while(&servo_test);
+    assert_eq!(slow.requests_for("/from-history"), 0);
+    wait_for_frame(&servo_test, &webview, 0, "/a2");
+    assert_eq!(
+        shown_and_history_length(&servo_test, &webview),
+        ("/top".into(), 4.0)
+    );
+    assert!(!webview.can_go_forward());
+}
+
+/// Back twice, for two frames, while the first does not answer: both traversals are reported.
+#[test]
+fn test_back_twice_over_two_frames_reports_both_traversals() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let delegate = Rc::new(Traversals::default());
+    let top = slow.url("/top");
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(top.clone())
+        .build();
+    slow.wait_for_requests(&servo_test, "/top", 1);
+    slow.answer(
+        "/top",
+        "<!DOCTYPE html><iframe src=/a1></iframe><iframe src=/b1></iframe>",
+    );
+    answer_page(&servo_test, &slow, "/a1", 1);
+    answer_page(&servo_test, &slow, "/b1", 1);
+    wait_for_page(&servo_test, &webview, &top);
+    navigate_frame(&servo_test, &webview, &slow, 1, "/b2");
+    navigate_frame(&servo_test, &webview, &slow, 0, "/a2");
+
+    let first = webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/a1", 2);
+    let second = webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/b1", 2);
+    wait_for_traversal(&servo_test, &delegate, &first);
+    // The load of `/a1` that the second one goes on with is the last that was asked for.
+    spin_a_while(&servo_test);
+    slow.answer("/a1", "<!DOCTYPE html><title>a1</title>");
+    slow.answer("/b1", "<!DOCTYPE html><title>b1</title>");
+    wait_for_traversal(&servo_test, &delegate, &second);
+    wait_for_frame(&servo_test, &webview, 0, "/a1");
+    wait_for_frame(&servo_test, &webview, 1, "/b1");
+}
+
 /// A page cannot cancel the person's way back by giving one of its frames a new address.
 #[test]
 fn test_a_new_frame_address_does_not_end_a_traversal_of_the_tab() {

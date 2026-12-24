@@ -346,6 +346,24 @@ fn is_shown(
     })
 }
 
+/// Whether every document above `browsing_context_id` is the one that its frame or tab shows.
+fn is_in_shown_page(
+    pipelines: &FxHashMap<PipelineId, Pipeline>,
+    browsing_contexts: &FxHashMap<BrowsingContextId, BrowsingContext>,
+    browsing_context_id: BrowsingContextId,
+) -> bool {
+    let mut context = browsing_contexts.get(&browsing_context_id);
+    while let Some(parent) = context.and_then(|context| context.parent_pipeline_id) {
+        if !is_shown(pipelines, browsing_contexts, parent) {
+            return false;
+        }
+        context = pipelines
+            .get(&parent)
+            .and_then(|pipeline| browsing_contexts.get(&pipeline.browsing_context_id));
+    }
+    true
+}
+
 /// The `Constellation` itself. In the servo browser, there is one
 /// constellation, which maintains all of the browser global data.
 /// In embedded applications, there may be more than one constellation,
@@ -5703,10 +5721,10 @@ where
             return warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
         };
 
-        // The person does not wait behind a traversal whose page has not come: it is ended
-        // when this one is applied. What pages asked for meanwhile is dropped.
+        // The person does not wait behind a traversal whose documents have not come, be it the
+        // page or a frame: it is ended when this one is applied. What pages asked for meanwhile is dropped.
         if traversal_request.source == HistoryTraversalSource::Embedder &&
-            webview.top_level_traversal_is_pending()
+            webview.ongoing_history_traversal_request.is_some()
         {
             webview
                 .session_history_traversal_request_queue
@@ -5758,7 +5776,26 @@ where
 
         // A traversal ends a pending load, which leaves the history on the entry of the document
         // that is shown. From there it goes to the entry that was asked for.
-        let (distance, pipelines_to_close) = self.end_pending_load(webview_id, top_level);
+        let (mut distance, mut pipelines_to_close) = self.end_pending_load(webview_id, top_level);
+        // So does a traversal that still waits for frames. Only the person's request is applied
+        // while there is one, and a server that does not answer must not hold it up.
+        let waiting_frame = self.webviews.get(&webview_id).and_then(|webview| {
+            let ongoing = webview.ongoing_history_traversal_request.as_ref()?;
+            webview
+                .pending_changes
+                .iter()
+                .find(|change| {
+                    ongoing
+                        .pipelines_awaiting_activation
+                        .contains(&change.new_pipeline_id)
+                })
+                .map(|change| change.browsing_context_id)
+        });
+        if let Some(frame) = waiting_frame {
+            let (frame_distance, frame_pipelines) = self.end_pending_load(webview_id, frame);
+            distance += frame_distance;
+            pipelines_to_close.extend(frame_pipelines);
+        }
         let distance_to_go = distance + delta;
         let pipelines_awaiting_activation = if distance_to_go == 0 {
             Default::default()
@@ -5938,6 +5975,20 @@ where
             }
         }
 
+        // What history was still loading for a context that now goes elsewhere must not take
+        // the place of what it is to show.
+        let superseded: Vec<_> = match self.webviews.get_mut(&webview_id) {
+            Some(webview) => webview
+                .pending_changes
+                .extract_if(.., |change| {
+                    change.asked_by == LoadAskedBy::History &&
+                        browsing_context_changes.contains_key(&change.browsing_context_id)
+                })
+                .map(|change| change.new_pipeline_id)
+                .collect(),
+            None => Vec::new(),
+        };
+
         // The pages that are still alive go first, and then the ones that must load again. Such a
         // page may be a frame of a live one, and it is in its tab only if that one is shown when it
         // is made (docs/design/process-broker.md, check 42). The map has no order of its own.
@@ -5971,6 +6022,9 @@ where
         for (pipeline_id, (history_state_id, url)) in pipeline_changes.drain() {
             self.update_pipeline_history_state(pipeline_id, history_state_id, url);
         }
+
+        // Closed only now, as in `apply_session_history_traversal_request`.
+        self.close_ended_pipelines(webview_id, superseded);
 
         pipelines_awaiting_activation
     }
@@ -6092,6 +6146,7 @@ where
     /// traversals on that same `WebView` until there are no remaining completed ongoing history
     /// traversal requests.
     fn finish_completed_session_history_traversal_requests(&mut self) {
+        self.stop_waiting_for_hidden_frames();
         while let Some(traversal_request) = self
             .webviews
             .values_mut()
@@ -6110,6 +6165,33 @@ where
             // Otherwise do it manually.
             if !self.webview_is_navigating(webview_id) {
                 self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+            }
+        }
+    }
+
+    /// A traversal waits only for documents of the page that the tab shows. A frame of a page
+    /// that was left, or that the traversal leaves, still takes its document when that comes,
+    /// but holds up nothing.
+    fn stop_waiting_for_hidden_frames(&mut self) {
+        for webview in self.webviews.values_mut() {
+            let Some(ongoing) = &mut webview.ongoing_history_traversal_request else {
+                continue;
+            };
+            for change in &mut webview.pending_changes {
+                if ongoing
+                    .pipelines_awaiting_activation
+                    .contains(&change.new_pipeline_id) &&
+                    !is_in_shown_page(
+                        &self.pipelines,
+                        &self.browsing_contexts,
+                        change.browsing_context_id,
+                    )
+                {
+                    ongoing
+                        .pipelines_awaiting_activation
+                        .remove(&change.new_pipeline_id);
+                    change.history_distance = 0;
+                }
             }
         }
     }
@@ -6154,9 +6236,7 @@ where
             .session_history_traversal_request_queue
             .front()
             .is_some_and(|request| request.source == HistoryTraversalSource::Embedder);
-        if webview.ongoing_history_traversal_request.is_some() &&
-            !(person_is_next && webview.top_level_traversal_is_pending())
-        {
+        if webview.ongoing_history_traversal_request.is_some() && !person_is_next {
             return None;
         }
 
@@ -6297,11 +6377,6 @@ where
                     return None;
                 },
             };
-
-        // A document that was to take this one's place did not come (a `204`, a download).
-        if old_pipeline_id == new_pipeline_id {
-            return None;
-        }
 
         self.unload_document(old_pipeline_id);
 

@@ -888,6 +888,20 @@ fn stamp_bodies(
     }
 }
 
+/// Which history state a page starts with is the constellation's to say (check 49): what a
+/// process puts into a load is cleared, or the page could be given a state that another of its
+/// site's processes saved.
+fn clear_history_states(message: &mut ScriptToConstellationMessage) {
+    use ScriptToConstellationMessage as M;
+    let load = match message {
+        M::LoadUrl(load, ..) => load,
+        M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load) => &mut load.load_data,
+        M::CreateAuxiliaryWebView(request) => &mut request.load_data,
+        _ => return,
+    };
+    load.history_state_id = None;
+}
+
 /// Check `message` and pass it on, or refuse it, record the refusal and answer it.
 pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Option<Message> {
     use ScriptToConstellationMessage as M;
@@ -904,6 +918,7 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, mut message: Message) -> Opt
             // so that the canvas is the process's and its sender is the process's gate (check 33).
             let (webview, pipeline, mut content) = message;
             stamp_bodies(record, &mut content);
+            clear_history_states(&mut content);
             let content = match content {
                 M::CreateCanvasPaintThread(size, reply) => {
                     match canvas::interpose_creation(
