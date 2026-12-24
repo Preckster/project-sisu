@@ -198,7 +198,7 @@ fn the_list_of_the_proxys_kinds_has_the_name_and_its_label_above_it() {
         .expect("the list");
     let (_, places) = cards(&items, None);
     // The same row, as any other that holds fields.
-    let mut other = items.clone();
+    let mut other = items;
     other[list].stop = None;
     let (_, without) = cards(&other, None);
     let room = place(&places, list).y - place(&without, list).y;
