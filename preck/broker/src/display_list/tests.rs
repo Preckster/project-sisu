@@ -644,6 +644,18 @@ fn check_18_a_list_names_and_defines_clips_in_turn() {
             ],
         );
     }
+    // The list defines a chain with this number, but for its own page.
+    let named = check(|builder| {
+        builder.define_clip_chain(None, []);
+        let place = SpaceAndClipInfo {
+            spatial_id: root().spatial_id,
+            clip_chain_id: ClipChainId(0, OTHER_PAGE),
+        };
+        let common = CommonItemProperties::new(bounds(), place);
+        builder.push_rect(&common, bounds(), ColorF::BLACK);
+    });
+    assert_eq!(named, Err("names a clip chain that it has not defined"));
+
     // The number of no chain, where a list says `None` for it.
     let none = Some(ClipChainId::INVALID);
     refused(
@@ -1140,6 +1152,15 @@ fn check_18_the_scroll_frames_of_the_information_are_a_tree() {
         ("a child twice", |tree| tree.nodes[3].children.push(node(4))),
         ("a child that is left out", |tree| {
             tree.nodes[3].children.clear()
+        }),
+        // As many children as there should be, but not each where it belongs.
+        ("a child of another and not of its parent", |tree| {
+            tree.nodes[3].children.clear();
+            tree.nodes[0].children.push(node(4));
+        }),
+        ("a child twice and another left out", |tree| {
+            tree.nodes[2].children.clear();
+            tree.nodes[3].children.push(node(4));
         }),
     ];
     for (what, change) in changes {
