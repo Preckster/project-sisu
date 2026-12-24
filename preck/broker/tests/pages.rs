@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{AnimationState, ViewportDetails};
+use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{ImageBundle, ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, paint};
@@ -2063,4 +2064,100 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         )
         .is_err()
     );
+}
+
+/// A body as a content process puts it into a load, saying that `report` is told of it.
+fn body_saying(report: UnreadableReport) -> Option<RequestBody> {
+    let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(report);
+    Some(body)
+}
+
+/// The report of the body that is in `message` once the gate has passed it on.
+fn passed_report(world: &World, message: M) -> UnreadableReport {
+    let passed = constellation::rule(&world.record, (world.webview, world.page, message));
+    let load = match passed {
+        Some((_, _, M::LoadUrl(load, ..))) => load,
+        Some((_, _, M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load))) => load.load_data,
+        Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
+        _ => panic!("the load was refused: {:?}", world.record.refusals()),
+    };
+    load.data.expect("a body").unreadable_report()
+}
+
+/// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
+/// carries a load.
+#[test]
+fn a_process_cannot_say_whom_is_told_of_its_body() {
+    let world = world();
+    let victim = ProcessRecord::quiet("victim");
+    let forged = victim.unreadable_report();
+    let (sender, _receiver) = channel().expect("a channel");
+
+    let mut load = load_of(own(), Some(world.page));
+    load.data = body_saying(forged);
+    let url_load = M::LoadUrl(load, NavigationHistoryBehavior::Push, Default::default());
+
+    let mut iframe = iframe_load(
+        world.page,
+        world.webview,
+        PipelineId::new(),
+        BrowsingContextId::new(),
+        url("about:blank"),
+    );
+    iframe.load_data.data = body_saying(forged);
+
+    let mut opened = load_of(own(), Some(world.page));
+    opened.data = body_saying(forged);
+    let auxiliary = M::CreateAuxiliaryWebView(
+        servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+            load_data: opened,
+            opener_webview_id: world.webview,
+            opener_pipeline_id: world.page,
+            response_sender: sender,
+        },
+    );
+
+    let messages = [url_load, M::ScriptNewIFrame(iframe), auxiliary];
+    for (counted, message) in messages.into_iter().enumerate() {
+        passed_report(&world, message).tell("not a message");
+        assert_eq!(world.record.refused(), counted + 1);
+        assert_eq!(victim.refused(), 0);
+    }
+}
+
+/// Issue #835: a form that targets an iframe. The body goes from the page that wrote it to the
+/// constellation, from there to the page that embeds the iframe, and back. It stays its writer's.
+#[test]
+fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
+    let parent = world();
+    let writer = ProcessRecord::quiet("writer");
+    let victim = ProcessRecord::quiet("victim");
+    let frame = context(OWN_NAMESPACE, 9);
+    let mut load = load_of(own(), Some(parent.page));
+    load.data = body_saying(writer.unreadable_report());
+    parent.record.carry_body(frame, &load);
+
+    let back = || {
+        let mut loaded = iframe_load(
+            parent.page,
+            parent.webview,
+            pipeline(OWN_NAMESPACE, 9),
+            frame,
+            own(),
+        );
+        // What the parent writes in the report is not used.
+        loaded.load_data.data = body_saying(victim.unreadable_report());
+        passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
+    };
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 0);
+
+    // It was carried once: the next body is the parent's own.
+    back().tell("not a message");
+    assert_eq!(writer.refused(), 1);
+    assert_eq!(parent.record.refused(), 1);
+    assert_eq!(victim.refused(), 0);
 }
