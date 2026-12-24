@@ -2376,9 +2376,9 @@ impl ScriptThread {
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
             },
-            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id, shown_again) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
-                    document.report_load_status_again();
+                    document.report_load_status_again(shown_again);
                 }
             },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
@@ -5082,7 +5082,7 @@ impl ScriptThread {
         // A page that was to take this one's place may have said that it loads just before it
         // was told to exit, after the embedder asked to stop. So this page says its own status
         // once more, or the tab would load for good (issue #1245).
-        window.Document().report_load_status_again();
+        window.Document().report_load_status_again(true);
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 

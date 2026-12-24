@@ -1252,17 +1252,18 @@ impl Document {
         }
     }
 
-    /// Says the load status of a page that has become the tab's page, which for a page that was
-    /// kept in the history is the only time it is said. A load that was ended while the page
+    /// Says the load status of the tab's page once more. `shown_again` is for a page that has
+    /// become the tab's page, which for a page that was kept in the history is the only time it
+    /// is said, and does not end a reload asked for since. A load that was ended while the page
     /// was on screen, as by a link that was followed before the page had loaded, is over.
-    pub(crate) fn report_load_status_again(&self) {
+    pub(crate) fn report_load_status_again(&self, shown_again: bool) {
         let mut status = self.load_status.get();
         if matches!(status, LoadStatus::Started | LoadStatus::HeadParsed) &&
             self.loader.borrow().aborted()
         {
             status = LoadStatus::Stopped;
         }
-        self.tell_load_status(status, true);
+        self.tell_load_status(status, shown_again);
     }
 
     pub(crate) fn set_activity(&self, cx: &mut JSContext, activity: DocumentActivity) {

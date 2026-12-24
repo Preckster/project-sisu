@@ -5994,12 +5994,20 @@ where
             return;
         };
 
+        // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
+        // Told before the pipeline is closed, which is how the frame is found (issue #1388).
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.browsing_context_id != top_level {
+            self.handle_subframe_load_finished(new_pipeline_id, true, false);
+        }
+
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
-            !self.webview_is_navigating(webview_id)
-        {
-            self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+        if change.browsing_context_id == top_level {
+            if !self.webview_is_navigating(webview_id) {
+                self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+            }
+            self.end_load_of_tab(webview_id);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6008,6 +6016,32 @@ where
                 &self.pipelines,
             );
         };
+    }
+
+    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
+    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
+    /// once), so the page that stays says how far its load is (issue #1388). Not while another
+    /// page is on its way, whose end says it.
+    fn end_load_of_tab(&mut self, webview_id: WebViewId) {
+        let top_level = BrowsingContextId::from(webview_id);
+        let waits = self.webviews.get(&webview_id).is_some_and(|webview| {
+            webview
+                .pending_changes
+                .iter()
+                .any(|change| change.browsing_context_id == top_level)
+        });
+        let Some(browsing_context) = self.browsing_contexts.get(&top_level) else {
+            return;
+        };
+        if waits {
+            return;
+        }
+        let pipeline_id = browsing_context.pipeline_id;
+        self.send_message_to_pipeline(
+            pipeline_id,
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id, false),
+            "Report load status after closure",
+        );
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -8704,7 +8738,7 @@ where
         // The page says how far its load is, now that the first process takes it from it.
         self.send_message_to_pipeline(
             new_pipeline_id,
-            ScriptThreadMessage::ReportLoadStatus(new_pipeline_id),
+            ScriptThreadMessage::ReportLoadStatus(new_pipeline_id, true),
             "Report load status after closure",
         );
         // Deactivate accessibility in the now-inactive top-level document in the WebView.
