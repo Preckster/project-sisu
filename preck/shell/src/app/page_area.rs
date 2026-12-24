@@ -224,80 +224,80 @@ mod tests {
             for (width, height) in [(1500.0_f32, 900.0_f32), (1001.0, 701.0)] {
                 for rows in [false, true] {
                     for above in [91.0, 117.0] {
-                    let case = format!("{scale} {width} {height} {rows} {above}");
-                    let size = Size::new(width / scale, height / scale);
-                    // What is above the rows: the toolbar (91), and what makes the page begin
-                    // where it does under the find bar.
-                    let mut window = web(rows, false);
-                    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
-                    let mut tree = Tree::new(&window);
-                    let room = Size::new(size.width, size.height - above);
-                    let limits = layout::Limits::new(Size::ZERO, room);
-                    let node = window
-                        .as_widget_mut()
-                        .layout(&mut tree, &renderer, &limits)
-                        .move_to(Point::new(0.0, above));
-                    let place = Layout::new(&node).child(1).child(0).child(0).bounds();
-                    let node = layout::Node::new(place.size()).move_to(place.position());
-                    let top = (place.y * scale).round();
-                    // The engine's picture has the size that the engine is told.
-                    let rows_high = (height - top) as u32;
-                    let pixels = vec![0; width as usize * rows_high as usize * 4];
-                    let frame = Handle::from_rgba(width as u32, rows_high, pixels);
+                        let case = format!("{scale} {width} {height} {rows} {above}");
+                        let size = Size::new(width / scale, height / scale);
+                        // What is above the rows: the toolbar (91), and what makes the page begin
+                        // where it does under the find bar.
+                        let mut window = web(rows, false);
+                        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+                        let mut tree = Tree::new(&window);
+                        let room = Size::new(size.width, size.height - above);
+                        let limits = layout::Limits::new(Size::ZERO, room);
+                        let node = window
+                            .as_widget_mut()
+                            .layout(&mut tree, &renderer, &limits)
+                            .move_to(Point::new(0.0, above));
+                        let place = Layout::new(&node).child(1).child(0).child(0).bounds();
+                        let node = layout::Node::new(place.size()).move_to(place.position());
+                        let top = (place.y * scale).round();
+                        // The engine's picture has the size that the engine is told.
+                        let rows_high = (height - top) as u32;
+                        let pixels = vec![0; width as usize * rows_high as usize * 4];
+                        let frame = Handle::from_rgba(width as u32, rows_high, pixels);
 
-                    let mut view = PageView::new(Some(&frame), scale, |event| event);
-                    let view: &mut dyn Widget<PageEvent, (), Drawn> = &mut view;
-                    let mut tree = Tree::new(&*view);
-                    let viewport = Rectangle::with_size(size);
-                    let mut said = Vec::new();
-                    view.update(
-                        &mut tree,
-                        &Event::Window(window::Event::RedrawRequested(Instant::now())),
-                        Layout::new(&node),
-                        mouse::Cursor::Unavailable,
-                        &Drawn::default(),
-                        &mut clipboard::Null,
-                        &mut Shell::new(&mut said),
-                        &viewport,
-                    );
-                    let mut drawn = Drawn::default();
-                    view.draw(
-                        &tree,
-                        &mut drawn,
-                        &(),
-                        &renderer::Style::default(),
-                        Layout::new(&node),
-                        mouse::Cursor::Unavailable,
-                        &viewport,
-                    );
-
-                    let whole = |value: f32| {
-                        let physical = value * scale;
-                        assert!(
-                            (physical - physical.round()).abs() < 0.1,
-                            "{case} {physical}"
+                        let mut view = PageView::new(Some(&frame), scale, |event| event);
+                        let view: &mut dyn Widget<PageEvent, (), Drawn> = &mut view;
+                        let mut tree = Tree::new(&*view);
+                        let viewport = Rectangle::with_size(size);
+                        let mut said = Vec::new();
+                        view.update(
+                            &mut tree,
+                            &Event::Window(window::Event::RedrawRequested(Instant::now())),
+                            Layout::new(&node),
+                            mouse::Cursor::Unavailable,
+                            &Drawn::default(),
+                            &mut clipboard::Null,
+                            &mut Shell::new(&mut said),
+                            &viewport,
                         );
-                        physical.round()
-                    };
+                        let mut drawn = Drawn::default();
+                        view.draw(
+                            &tree,
+                            &mut drawn,
+                            &(),
+                            &renderer::Style::default(),
+                            Layout::new(&node),
+                            mouse::Cursor::Unavailable,
+                            &viewport,
+                        );
 
-                    let [PageEvent::Resized(told)] = said[..] else {
-                        panic!("{case} {said:?}");
-                    };
-                    assert_eq!(whole(told.width), width, "{case}");
-                    assert_eq!(whole(told.height), height - top, "{case}");
-                    assert_eq!((drawn.quads.len(), drawn.pictures.len()), (1, 1), "{case}");
-                    for bounds in drawn.quads.iter().chain(&drawn.pictures) {
-                        assert_eq!(whole(bounds.x), 0.0, "{case}");
-                        assert_eq!(whole(bounds.y), top, "{case}");
-                        assert_eq!(whole(bounds.width), width, "{case}");
-                        assert_eq!(whole(bounds.height), height - top, "{case}");
+                        let whole = |value: f32| {
+                            let physical = value * scale;
+                            assert!(
+                                (physical - physical.round()).abs() < 0.1,
+                                "{case} {physical}"
+                            );
+                            physical.round()
+                        };
+
+                        let [PageEvent::Resized(told)] = said[..] else {
+                            panic!("{case} {said:?}");
+                        };
+                        assert_eq!(whole(told.width), width, "{case}");
+                        assert_eq!(whole(told.height), height - top, "{case}");
+                        assert_eq!((drawn.quads.len(), drawn.pictures.len()), (1, 1), "{case}");
+                        for bounds in drawn.quads.iter().chain(&drawn.pictures) {
+                            assert_eq!(whole(bounds.x), 0.0, "{case}");
+                            assert_eq!(whole(bounds.y), top, "{case}");
+                            assert_eq!(whole(bounds.width), width, "{case}");
+                            assert_eq!(whole(bounds.height), height - top, "{case}");
+                        }
+                        // The software renderer cuts the picture's place down to a whole pixel,
+                        // worked out like this.
+                        let picture = drawn.pictures[0];
+                        let cut = (picture.y / (picture.height / rows_high as f32)) as i32;
+                        assert_eq!(cut, top as i32, "{case}");
                     }
-                    // The software renderer cuts the picture's place down to a whole pixel,
-                    // worked out like this.
-                    let picture = drawn.pictures[0];
-                    let cut = (picture.y / (picture.height / rows_high as f32)) as i32;
-                    assert_eq!(cut, top as i32, "{case}");
-                }
                 }
             }
         }
