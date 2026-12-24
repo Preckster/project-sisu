@@ -51,9 +51,7 @@ fn ring<'a, M: 'a>(
     control: impl Into<Element<'a, M>>,
     focused: bool,
 ) -> iced::widget::Container<'a, M> {
-    container(control)
-        .padding(RING)
-        .style(paint.ring(focused))
+    container(control).padding(RING).style(paint.ring(focused))
 }
 
 /// The site button: its shape, then the number or the words "Not secure" (rules SB1 to SB6). The
@@ -229,7 +227,7 @@ fn rows<'a, M: Clone + 'a>(
                     .any(|row| matches!(row, Row::Text(line) if line == description))
                     .then_some(description.as_str());
                 drawn = under;
-                switch(paint, *label, under, *on, focus, press)
+                switch(paint, label, under, *on, focus, press)
             },
             Row::Button {
                 control: which,
@@ -259,13 +257,12 @@ fn rows<'a, M: Clone + 'a>(
                         // A permission is what it is, and under it its state.
                         let permission = matches!(which, Control::Remove(_) | Control::Ask(_));
                         let left: Element<'a, M> = match line.split_once(": ") {
-                            Some((what, state)) if permission => column![
-                                words(what.to_owned()),
-                                quiet(paint, state.to_owned())
-                            ]
-                            .spacing(look::LINE_GAP)
-                            .width(Fill)
-                            .into(),
+                            Some((what, state)) if permission => {
+                                column![words(what.to_owned()), quiet(paint, state.to_owned())]
+                                    .spacing(look::LINE_GAP)
+                                    .width(Fill)
+                                    .into()
+                            },
                             _ => words(line.clone()).into(),
                         };
                         row![left, button]

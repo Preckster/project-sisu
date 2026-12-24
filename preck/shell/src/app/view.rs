@@ -443,10 +443,16 @@ impl App {
                     .on_press(Message::ClosePanel),
             );
             page = page.push(
-                container(site_view::panel(paint, open, scale, focus, Message::PanelPressed))
-                    .padding(look::GAP)
-                    .align_left(Fill)
-                    .align_top(Fill),
+                container(site_view::panel(
+                    paint,
+                    open,
+                    scale,
+                    focus,
+                    Message::PanelPressed,
+                ))
+                .padding(look::GAP)
+                .align_left(Fill)
+                .align_top(Fill),
             );
         }
         if let Some(question) = &state.question {
