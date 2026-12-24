@@ -342,7 +342,10 @@ fn test_back_just_after_a_crash_is_not_undone_by_the_crash_page() {
 /// was asked for.
 fn answers_once() -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-    let url = format!("http://{}/once", listener.local_addr().expect("the address"));
+    let url = format!(
+        "http://{}/once",
+        listener.local_addr().expect("the address")
+    );
     let asked: Arc<AtomicUsize> = Arc::default();
     let count = asked.clone();
     thread::spawn(move || {
