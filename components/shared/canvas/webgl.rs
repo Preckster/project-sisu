@@ -1242,6 +1242,81 @@ pub fn tex_upload_data_len(
     }
 }
 
+/// Whether `target` is one that WebGL binds a buffer to. Desktop GL has more, and some of them
+/// change what the driver does with an address that it is given: with a buffer bound to
+/// `QUERY_BUFFER`, the address for the answer of a query is an offset in that buffer
+/// (`docs/design/process-broker/910-what-a-webgl-command-needs.md`).
+pub fn is_webgl_buffer_target(target: u32) -> bool {
+    matches!(
+        target,
+        gl::ARRAY_BUFFER |
+            gl::ELEMENT_ARRAY_BUFFER |
+            gl::COPY_READ_BUFFER |
+            gl::COPY_WRITE_BUFFER |
+            gl::PIXEL_PACK_BUFFER |
+            gl::PIXEL_UNPACK_BUFFER |
+            gl::TRANSFORM_FEEDBACK_BUFFER |
+            gl::UNIFORM_BUFFER
+    )
+}
+
+/// Whether a list of `held` values is as long as what GL reads for a `ClearBufferfv`,
+/// `ClearBufferiv` or `ClearBufferuiv` of `buffer`: four for a color, one for the depth or the
+/// stencil. GL is given the address of the list and not its length. No other buffer is cleared
+/// with a list.
+pub fn clear_buffer_has_its_values(buffer: u32, held: usize) -> bool {
+    match buffer {
+        gl::COLOR => held >= 4,
+        gl::DEPTH | gl::STENCIL => held >= 1,
+        _ => false,
+    }
+}
+
+/// Whether `pname` is a parameter of a sampler that WebGL can ask for. Each of these is one
+/// value, which is what the WebGL thread has room for; `TEXTURE_BORDER_COLOR`, which WebGL does
+/// not have, is four.
+pub fn is_webgl_sampler_parameter(pname: u32) -> bool {
+    matches!(
+        pname,
+        gl::TEXTURE_MIN_FILTER |
+            gl::TEXTURE_MAG_FILTER |
+            gl::TEXTURE_WRAP_R |
+            gl::TEXTURE_WRAP_S |
+            gl::TEXTURE_WRAP_T |
+            gl::TEXTURE_COMPARE_FUNC |
+            gl::TEXTURE_COMPARE_MODE |
+            gl::TEXTURE_MIN_LOD |
+            gl::TEXTURE_MAX_LOD
+    )
+}
+
+/// Whether a `TexStorage2D` (`dimensions` is 2, and `depth` is 1) or a `TexStorage3D` (3) names a
+/// texture that can be: a target of that many dimensions, sizes from 1 to what a GL size holds,
+/// and no more levels than the sizes have. How large a texture the driver takes is the WebGL
+/// thread's to ask.
+pub fn tex_storage_is_sound(
+    dimensions: u8,
+    target: u32,
+    levels: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+) -> bool {
+    if [width, height, depth]
+        .iter()
+        .any(|size| !(1..=i32::MAX as u32).contains(size))
+    {
+        return false;
+    }
+    let largest = match (dimensions, target) {
+        (2, gl::TEXTURE_2D) | (3, gl::TEXTURE_2D_ARRAY) => width.max(height),
+        (2, gl::TEXTURE_CUBE_MAP) if width == height => width,
+        (3, gl::TEXTURE_3D) => width.max(height).max(depth),
+        _ => return false,
+    };
+    (1..=largest.ilog2() + 1).contains(&levels)
+}
+
 impl TexFormat {
     /// Returns how many components does this format need. For example, RGBA
     /// needs 4 components, while RGB requires 3.

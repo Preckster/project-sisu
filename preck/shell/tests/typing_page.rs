@@ -24,6 +24,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use iced::keyboard::{self, key};
 use preck_shell::engine::{Engine, PageButton};
@@ -209,6 +212,7 @@ fn text_is_typed_into_a_field_and_a_key_of_the_table_does_not_reach_the_page() {
     thread::spawn(move || serve(listener));
     let address = format!("http://127.0.0.1:{port}/");
 
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

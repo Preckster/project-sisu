@@ -284,8 +284,26 @@ impl Paint {
         self.field_ring(focused && self.rings)
     }
 
-    /// The ring of what says that it is in use however the keyboard came there: a text field, and
-    /// the row of the suggestions that Enter goes to.
+    /// The line inside the ring round the page, in the colour of the window. The ring is drawn
+    /// over the page, which may have any colour; this line keeps the two apart, as the clear
+    /// space round a control does. It is there with the ring and only then.
+    pub fn page_ring_line(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        let lit = focused && self.rings;
+        move |_| container::Style {
+            border: Border {
+                color: if lit {
+                    self.colour(Role::Background)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: look::RING_GAP,
+                radius: (look::RING_RADIUS - look::RING_WIDTH).into(),
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// The ring of what says that it is in use however the keyboard came there: a text field.
     pub fn field_ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
         #[cfg(test)]
         if focused {

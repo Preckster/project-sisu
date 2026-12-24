@@ -233,7 +233,6 @@ pub enum ScriptThreadMessage {
         BrowsingContextId,
         LoadData,
         NavigationHistoryBehavior,
-        TargetSnapshotParams,
     ),
     /// Post a message to a given window.
     PostMessage {
@@ -596,6 +595,25 @@ pub struct DrawAPaintImageResult {
     pub missing_image_urls: Vec<ServoUrl>,
 }
 
+/// What a page that runs in another script thread has said can be seen of a frame of this one.
+/// It can only be read cut to the frame's viewport, see [`visible_part_within_viewport`].
+#[derive(Default)]
+pub struct ToldVisiblePart(Cell<Option<Rect<f32, CSSPixel>>>);
+
+impl ToldVisiblePart {
+    /// Note what the embedding page says. Returns whether it changed.
+    pub fn set(&self, told: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.0.replace(told) != told
+    }
+
+    /// The part of a viewport of size `viewport` that can be seen. It is cut here, at the
+    /// time of use, so that a resize that is still on its way does not cut off what the
+    /// embedding page said for good.
+    pub fn within(&self, viewport: Size2D<f32, CSSPixel>) -> Option<Rect<f32, CSSPixel>> {
+        visible_part_within_viewport(self.0.get()?, viewport)
+    }
+}
+
 /// The part of a frame's viewport, of size `viewport`, that the person can see, when the page
 /// that embeds the frame runs in another script thread and says it is `told`. That page's
 /// process is not trusted to stay within the frame: what is outside of the viewport is cut
@@ -618,10 +636,29 @@ mod tests {
     use euclid::{Point2D, Rect, Size2D};
     use style_traits::CSSPixel;
 
-    use super::visible_part_within_viewport;
+    use super::{ToldVisiblePart, visible_part_within_viewport};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect<f32, CSSPixel> {
         Rect::new(Point2D::new(x, y), Size2D::new(width, height))
+    }
+
+    #[test]
+    fn what_is_told_is_kept_whole_and_read_cut_to_the_viewport() {
+        let part = ToldVisiblePart::default();
+        assert_eq!(part.within(Size2D::new(300., 150.)), None);
+        assert!(part.set(Some(rect(-10., 0., 1000., 1000.))));
+        assert!(!part.set(Some(rect(-10., 0., 1000., 1000.))));
+        assert_eq!(
+            part.within(Size2D::new(300., 150.)),
+            Some(rect(0., 0., 300., 150.))
+        );
+        // The frame has grown since: nothing of what was told is lost.
+        assert_eq!(
+            part.within(Size2D::new(600., 400.)),
+            Some(rect(0., 0., 600., 400.))
+        );
+        assert!(part.set(None));
+        assert_eq!(part.within(Size2D::new(300., 150.)), None);
     }
 
     #[test]
