@@ -1408,9 +1408,19 @@ The store was 1.75 GB when made and 2.25 GB after the newer commit was built wit
 
 **Why 2 GiB on Linux** (24 December 2026). With a limit of 3 GiB the store `linux-boa` grew from 1.77 GB to 3.22 GB, which is that limit, and fetching it took 72, 152 and 178 s in three runs (51492520798, 51476352594 and 51467207665), against 22 to 46 s in most runs at 1.8 GB. In the store of run 51491333641 the build had written or read only 1.77 GB (3,162 of 3,659 files). `sccache` drops the files that were used longest ago first, so a limit of 2 GiB keeps all of those, with about 0.37 GB to spare. That the hits stay the same is worked out from the times of the files; it was not built with the smaller limit. The next build (run 51507380530) bears this out: of the 3.19 GB in its store it had written or read 1.77 GB, and 88.8% of its Rust compiles hit. It added 374 MB, so the room to spare is about what one build adds. In the trial above, the store of the Linux build part was 1.75 GB after one build and 2.25 GB after the newer commit, which is over the new limit of 2.15 GB, so there the files used longest ago are dropped. Its first store on `dev` was 1.75 GB (run 51507380530). A limit of 1.5 GiB would be too small for either.
 
+**The first runs with the 2 GiB limit** (24 December, UTC). The limit stays. Run 51535145204, the first push run with it, fetched stores made before it (92.95% of the Rust compiles hit in the build part and 94.86% in the Boa part; fetched in 83 and 145 s) and uploaded the first ones made under it (2.15 GB each). The second, run 51551403469, fetched those: 87.8% in the build part (70 s) and 90.0% in the Boa part (31 s). A third had not run when this was written, so pull request jobs stand beside them:
+
+| Part | Store it fetched | Jobs | Rust hits | Fetch time |
+| --- | --- | --- | --- | --- |
+| `build, smoke tests, window` | made under the limit (run 51535145204) | 16 | 87.5 to 88.2%, median 87.9 | 29 to 101 s, median 61 |
+| the same, the same morning | made before it (run 51529234286, 2.75 GB) | 12 | 86.6 to 88.2%, median 88.1 | 43 to 190 s, median 73 |
+| `servoshell on Boa` | made under the limit (run 51535145204) | 8 | 89.8 to 90.2% | 36 to 93 s |
+
+Before the limit the figures were 88.6% (build) and 88.8 to 89.8% (Boa). The build part is 0.7 points under its figure, but it was about as far under with the old, larger store on the same morning: `dev` had moved on.
+
 **The space.** At their limits the three stores are about 7.5 GB together, twice that for the minutes between an upload and the deleting, under the 40 GB that issue #592 allows them. The Enterprise plan that includes 50 GB of artefact storage ends about 22 January 2027. GitHub's billing page (read on 24 December 2026) gives 500 MB of artefact storage, shared with GitHub Packages, to the Free plans for persons and organisations, and a price of $0.25 per GB and month above the allowance. It describes the allowances under private repositories and says nothing definite about public ones. Look at the first runs after that date. If an upload of a store is refused, its step warns without failing the part, the store expires after 14 days and the part is as slow as before. Other uploads do not forgive this: a refused upload of `windows-programs-staged` fails the Windows build part on `dev`.
 
-The other parts still share the one cache.
+The other parts still share the one cache. It was 8.8 GB for both systems together on 24 December, so GitHub can still remove the newest one around a save ([above](#the-caches-in-real-runs-issue-592)). The second try does not help against that, and the cache was not made smaller.
 
 ### The longest part, before and after (issue #592)
 
