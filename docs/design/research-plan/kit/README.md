@@ -21,7 +21,7 @@ To take a file from this folder of the repository: click its name, and on the pa
 
 1. **Get the browser.** It has to be a build **newer than release 0.2.0**. That release has no question for the location, no history and no search in the page, as its own notes say, so tasks 4 and 6 cannot be done in it. There are two places to look:
    - [The list of releases](https://github.com/Preckster/project-sisu/releases): if a release or pre-release newer than 0.2.0 is there, take its file `shell-<version>-windows-x64.zip`. This is the better build for the test.
-   - Otherwise, the test download that is made of every change: [the page about the window](../../../shell.md#download-a-windows-build) says where it is. It needs an account with GitHub, it is much larger, it is slower, and it is deleted 30 days after it was made.
+   - Otherwise, the test download that is made of every change: [the page about the window](../../../shell.md#download-a-windows-build) says where it is. It needs an account with GitHub, it is much larger, it is slower, and it is deleted 7 days after it was made.
 
    The same page says what is in the zip, that it is not signed, and what Windows says when it is first started.
 2. **Unpack it.** Right-click the zip and choose "Extract All". Put the folder on the desktop and call it `browser-test`. Do not start the program from inside the zip.

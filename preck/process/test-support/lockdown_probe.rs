@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// The variable by which the launcher says whether the child bans new machine code: `1` or `0`.
 pub const FORBID_VARIABLE: &str = "PRECK_PROCESS_TEST_FORBID_MACHINE_CODE";
 
+/// Set to have the child start a thread before it enters the lockdown.
+pub const THREAD_VARIABLE: &str = "PRECK_PROCESS_TEST_SECOND_THREAD";
+
 /// What the child is asked to try, after it has entered the lockdown.
 #[derive(Deserialize, Serialize)]
 pub struct Tries {
@@ -27,6 +30,9 @@ pub struct Tries {
     /// What the child is to look for and to do to the first process (issue #621). With `None`
     /// the child makes the other tries.
     pub look: Option<Look>,
+    /// Make calls that an allow list would and would not let through (issue #935), instead of
+    /// the other tries.
+    pub unlisted: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
