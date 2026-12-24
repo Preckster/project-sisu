@@ -2570,7 +2570,8 @@ where
             ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
                 // Only the page that was asked answers, and only once: the embedder has no
                 // second place for an answer.
-                if self.pending_javascript_evaluations.get(&evaluation_id) == Some(&source_pipeline_id)
+                if self.pending_javascript_evaluations.get(&evaluation_id) ==
+                    Some(&source_pipeline_id)
                 {
                     self.pending_javascript_evaluations.remove(&evaluation_id);
                     self.handle_finish_javascript_evaluation(evaluation_id, result)
