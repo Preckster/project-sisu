@@ -1817,10 +1817,19 @@ async fn http_network_or_cache_fetch(
                     Some(response) => {
                         response.cache_state = CacheState::Validated;
                     },
-                    // The validated entry was no longer in the cache when we expected it to be.
+                    // The answer that the 304 confirms is no longer in the cache, or its load was
+                    // cancelled or cut short meanwhile. Ask again, for the whole answer.
                     None => {
                         *done_chan = None;
-                        return Response::network_error(NetworkError::CacheError);
+                        drop(cache_guard);
+                        return http_network_or_cache_fetch(
+                            fetch_params,
+                            authentication_fetch_flag,
+                            cors_flag,
+                            done_chan,
+                            context,
+                        )
+                        .await;
                     },
                 }
             }

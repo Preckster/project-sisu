@@ -33,7 +33,8 @@ use crate::new_fetch_context;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The answer to the first request. Its head and `first` are sent at once, `rest` when the test
-/// says so, and then the connection is closed. Each later request gets a whole answer, "again".
+/// says so, and then the connection is closed. A conditional request gets a 304 when the test
+/// says so. Each other later request gets a whole answer, "again".
 struct Answer {
     head: &'static str,
     first: &'static [u8],
@@ -49,6 +50,9 @@ const PLAIN: Answer = Answer {
 struct Server {
     url: ServoUrl,
     release: Sender<()>,
+    confirm: Sender<()>,
+    /// How many conditional requests have arrived.
+    conditional: Arc<AtomicUsize>,
     /// How often the path of the first request was asked for.
     asked: Arc<AtomicUsize>,
 }
@@ -68,6 +72,10 @@ fn server(answer: Answer) -> Server {
     let address = listener.local_addr().unwrap();
     let (release, released) = channel::<()>();
     let released = Arc::new(std::sync::Mutex::new(released));
+    let (confirm, confirmed) = channel::<()>();
+    let confirmed = Arc::new(std::sync::Mutex::new(confirmed));
+    let conditional = Arc::new(AtomicUsize::new(0));
+    let conditional_in_server = conditional.clone();
     let answer = Arc::new(answer);
     let asked = Arc::new(AtomicUsize::new(0));
     let asked_in_server = asked.clone();
@@ -76,11 +84,14 @@ fn server(answer: Answer) -> Server {
             let mut stream = stream.unwrap();
             let (released, answer, asked) =
                 (released.clone(), answer.clone(), asked_in_server.clone());
+            let (confirmed, conditional) = (confirmed.clone(), conditional_in_server.clone());
             std::thread::spawn(move || {
                 let Some(head) = read_head(&mut stream) else {
                     return;
                 };
                 if head.to_ascii_lowercase().contains("if-none-match:") {
+                    conditional.fetch_add(1, Ordering::SeqCst);
+                    let _ = confirmed.lock().unwrap().recv();
                     let _ = stream.write_all(
                         b"HTTP/1.1 304 Not Modified\r\nETag: \"one\"\r\nConnection: close\r\n\r\n",
                     );
@@ -108,6 +119,8 @@ fn server(answer: Answer) -> Server {
     Server {
         url: ServoUrl::parse(&format!("http://{address}/start")).unwrap(),
         release,
+        confirm,
+        conditional,
         asked,
     }
 }
@@ -415,10 +428,9 @@ fn test_a_request_during_a_cancel_under_backpressure_does_not_get_an_empty_body(
     });
 }
 
-/// A request that revalidated a stored answer waits for its body like any other: when that
-/// load is cancelled it asks again, and is not handed the empty body.
-#[test]
-fn test_a_cancelled_load_makes_a_revalidated_request_ask_again() {
+/// Cancel a load whose answer a second request is revalidating: before the server has confirmed
+/// the answer with a 304, or once that request waits for the body.
+fn cancel_while_revalidating(confirm_first: bool) {
     let server = server(Answer {
         head: "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"one\"\r\n",
         ..PLAIN
@@ -441,15 +453,41 @@ fn test_a_cancelled_load_makes_a_revalidated_request_ask_again() {
         request(&server.url).cache_mode(CacheMode::NoCache).build(),
         &context,
     );
-    wait_for_waiting(&context, &server.url, 1);
+    while server.conditional.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "no conditional request");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if confirm_first {
+        server.confirm.send(()).unwrap();
+        // Two places in the list: one from when the cache chose the answer, which stays there
+        // though nobody listens, and one from the 304.
+        wait_for_waiting(&context, &server.url, 2);
+    }
 
     cancellable.cancellation_listener.cancel();
     let _ = first
         .recv_timeout(WAIT)
         .expect("the first load did not end");
+    if !confirm_first {
+        server.confirm.send(()).unwrap();
+    }
     let (response, chunks) = revalidating
         .recv_timeout(WAIT)
         .expect("the request was not woken");
     assert_eq!(response.get_network_error(), None);
     assert_eq!(chunks, b"again".to_vec());
+    assert_eq!(server.asked.load(Ordering::SeqCst), 2);
+}
+
+/// A request that revalidated a stored answer waits for its body like any other: when that
+/// load is cancelled it asks again, and is not handed the empty body.
+#[test]
+fn test_a_cancelled_load_makes_a_revalidated_request_ask_again() {
+    cancel_while_revalidating(true);
+}
+
+/// The 304 confirms an answer that is no longer there to be handed out.
+#[test]
+fn test_a_load_cancelled_before_the_304_makes_the_revalidating_request_ask_again() {
+    cancel_while_revalidating(false);
 }
