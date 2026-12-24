@@ -179,6 +179,9 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
     ) else {
         panic!("no address of a blob");
     };
+    // All tabs here share one rendering context: a click can find a tab that is shown above the
+    // page, and the page then never hears of it.
+    other.hide();
 
     let webview = new_webview(url.clone());
     wait_for_picture(&servo_test, &webview);
@@ -249,6 +252,9 @@ pub(crate) fn links_that_a_new_tab_cannot_have(servo_test: ServoTest) {
                 "document.title + ' ' + location"
             )
         );
+        // Out of the way of the next click.
+        opened.hide();
+        wait_for_picture(&servo_test, &webview);
     }
     assert_eq!(delegate.crashes.get(), 0);
 
