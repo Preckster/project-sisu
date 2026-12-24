@@ -8,10 +8,13 @@
 //! the page of a tab with what it added to the history.
 
 use std::cell::Cell;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -33,6 +36,8 @@ tests![
     test_history_pages_stay_when_the_page_of_a_tab_is_lost,
     test_back_and_forward_load_the_pushed_entries_of_a_lost_page_again,
     test_stop_leaves_the_crash_page,
+    test_back_just_after_a_crash_is_not_undone_by_the_crash_page,
+    test_a_frame_whose_load_from_history_is_lost_keeps_the_crash_page_in_that_entry,
     test_a_tab_sent_to_about_srcdoc_shows_an_error,
 ];
 
@@ -49,6 +54,7 @@ if (self !== parent) {
 struct Delegate {
     crashes: Cell<u32>,
     stop_on_crash: Cell<bool>,
+    back_on_crash: Cell<bool>,
 }
 
 impl WebViewDelegate for Delegate {
@@ -56,6 +62,9 @@ impl WebViewDelegate for Delegate {
         self.crashes.set(self.crashes.get() + 1);
         if self.stop_on_crash.get() {
             webview.stop();
+        }
+        if self.back_on_crash.get() {
+            webview.go_back(1);
         }
     }
 }
@@ -313,6 +322,78 @@ fn test_stop_leaves_the_crash_page() {
     tab.lose(&started);
     tab.until("the crash", || tab.delegate.crashes.get() == 1);
     tab.shows_the_crash_page();
+}
+
+fn test_back_just_after_a_crash_is_not_undone_by_the_crash_page() {
+    let tab = Tab::open();
+    let started = tab.processes_started_by(|| {
+        tab.webview.load(tab.url("127.0.0.1", "/second"));
+    });
+    tab.shows("/second");
+    tab.delegate.back_on_crash.set(true);
+
+    tab.lose(&started);
+    tab.until("the crash", || tab.delegate.crashes.get() == 1);
+    tab.settle();
+    tab.shows("/first");
+}
+
+/// The address of a server whose page `/once` is answered only the first time, and how often it
+/// was asked for.
+fn answers_once() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("http://{}/once", listener.local_addr().expect("the address"));
+    let asked: Arc<AtomicUsize> = Arc::default();
+    let count = asked.clone();
+    thread::spawn(move || {
+        let mut unanswered = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let length = stream.read(&mut request).unwrap_or(0);
+            if !request[..length].starts_with(b"GET /once ") {
+                continue;
+            }
+            if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                unanswered.push(stream);
+                continue;
+            }
+            let body = "<!DOCTYPE html><title>/once</title><body>/once";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, asked)
+}
+
+fn test_a_frame_whose_load_from_history_is_lost_keeps_the_crash_page_in_that_entry() {
+    let tab = Tab::open();
+    let (url, asked) = answers_once();
+    let started = tab.processes_started_by(|| tab.add_frame(&url));
+    tab.comes_true("said.join() === 'frame'");
+    // The frame goes on to a page of the tab's process, and its first one is only in the history.
+    tab.run("document.querySelector('iframe').src = '/other'; null");
+    tab.comes_true("said.join() === 'frame,frame'");
+    tab.lose(&started);
+    tab.settle();
+
+    // Back loads the first page again, and its process is lost before the page has come.
+    let started = tab.processes_started_by(|| {
+        tab.webview.go_back(1);
+    });
+    tab.until("the second request", || asked.load(Ordering::SeqCst) == 2);
+    tab.lose(&started);
+    tab.comes_true("said.join() === 'frame,frame,crashed'");
+
+    // The crash page is in the entry: coming back to it does not load the page once more.
+    tab.webview.go_forward(1);
+    tab.comes_true("frames[0].location.pathname === '/other'");
+    tab.webview.go_back(1);
+    tab.settle();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
 }
 
 fn test_a_tab_sent_to_about_srcdoc_shows_an_error() {

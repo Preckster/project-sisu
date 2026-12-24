@@ -4371,10 +4371,15 @@ where
                 .pipelines_awaiting_activation
                 .insert(new_pipeline_id);
         }
+        // A load from history keeps the entry that it was for, so that the crash page gets there.
+        let replace = match change.replace {
+            Some(NeedsToReload::Yes(..)) => change.replace.clone(),
+            _ => Some(NeedsToReload::Yes(pipeline_id, old_load_data)),
+        };
         webview.add_pending_change(SessionHistoryChange {
             new_pipeline_id,
             // Told to the parent as a document that no `<iframe>` of its asked for.
-            replace: Some(NeedsToReload::Yes(pipeline_id, old_load_data)),
+            replace,
             in_place_of_lost_page: true,
             ..change
         });
@@ -6795,6 +6800,17 @@ where
         browsing_context_id: BrowsingContextId,
         new_reloader: NeedsToReload,
     ) -> Option<PipelineId> {
+        // A crash page that is still on its way would take the place of the entry gone to.
+        let crash_pages = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|context| self.webviews.get_mut(&context.webview_id))
+            .map(|webview| webview.remove_pending_crash_pages(browsing_context_id))
+            .unwrap_or_default();
+        for change in crash_pages {
+            self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
+        }
+
         let new_pipeline_id = match new_reloader {
             NeedsToReload::No(pipeline_id) => pipeline_id,
             NeedsToReload::Yes(pipeline_id, mut load_data) => {
