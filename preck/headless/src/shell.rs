@@ -482,6 +482,8 @@ impl Shell {
         let stacks = std::env::var_os("PRECK_LOCKDOWN_STACKS").is_some_and(|value| value != "0");
         for line in text.lines().filter(|line| {
             line.starts_with("preck-lockdown:") ||
+                // Developer builds, with PRECK_LOCKDOWN_LOG set (issue #935).
+                line.starts_with("preck-lockdown-log:") ||
                 line.contains("panicked at") ||
                 (stacks && line.contains(" [0x"))
         }) {
