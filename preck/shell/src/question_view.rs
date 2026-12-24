@@ -157,6 +157,7 @@ pub fn card<'a, M: Clone + 'a>(
     scale: f32,
     focus: Focus,
     press: fn(Answer) -> M,
+    stacked: bool,
 ) -> Element<'a, M> {
     // The site's name stands out in the sentence, as in the address field (rule PQ7).
     let name = Site::of(&format!("https://{}/", question.host)).map(|site| site.name);
@@ -182,37 +183,41 @@ pub fn card<'a, M: Clone + 'a>(
                 .into()
         });
     }
-    // The rings' room is the space between two answers.
-    let mut answers = row![].width(Fill);
-    for answer in Answer::ALL {
+    // Side by side, or one under the other in a narrow window, so that no words are cut. The
+    // rings' room is the space between two answers.
+    let answers = Answer::ALL.map(|answer| {
         let face = text(answer.words())
             .size(look::TEXT)
             .width(Fill)
             .height(Fill)
             .align_x(alignment::Horizontal::Center)
             .align_y(iced::Center);
-        answers = answers.push(
-            ring(
-                paint,
-                container(tooltip(
-                    button(face)
-                        .width(Fill)
-                        .height(look::ANSWER_HEIGHT)
-                        .padding(0.0)
-                        .style(paint.button())
-                        .on_press(press(answer)),
-                    container(text(question.tip(answer)).size(look::SMALL_TEXT))
-                        .padding(look::GAP)
-                        .max_width(WIDTH)
-                        .style(paint.panel()),
-                    tooltip::Position::Bottom,
-                ))
-                .id(answer_id(answer)),
-                focus == Focus::Question(QuestionStop::Answer(answer)),
-            )
-            .width(Length::FillPortion(1)),
-        );
-    }
+        ring(
+            paint,
+            container(tooltip(
+                button(face)
+                    .width(Fill)
+                    .height(look::ANSWER_HEIGHT)
+                    .padding(0.0)
+                    .style(paint.button())
+                    .on_press(press(answer)),
+                container(text(question.tip(answer)).size(look::SMALL_TEXT))
+                    .padding(look::GAP)
+                    .max_width(WIDTH)
+                    .style(paint.panel()),
+                tooltip::Position::Bottom,
+            ))
+            .id(answer_id(answer)),
+            focus == Focus::Question(QuestionStop::Answer(answer)),
+        )
+        .width(Length::FillPortion(1))
+        .into()
+    });
+    let answers: Element<'a, M> = if stacked {
+        column(answers).width(Fill).into()
+    } else {
+        row(answers).width(Fill).into()
+    };
     let body = column![
         lines,
         answers,
@@ -234,7 +239,9 @@ pub fn card<'a, M: Clone + 'a>(
                 look::PANEL_BLOCK_PADDING - RING,
                 look::PANEL_BLOCK_SIDE - RING,
             ])
-            .width(Length::Fixed(WIDTH))
+            // Narrower than usual in a window that has no room for it.
+            .width(Fill)
+            .max_width(WIDTH)
             .style(paint.panel()),
     )
     .into()

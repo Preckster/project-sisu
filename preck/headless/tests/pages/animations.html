@@ -18,6 +18,8 @@
   @keyframes dim { from { opacity: 0.5 } to { opacity: 1 } }
   #twins, #twins::before { animation: dim 100s linear; content: "x"; }
   #twins.alone::before { animation: none; }
+  @keyframes shade { from { opacity: 0 } to { opacity: 1 } }
+  .shape { animation: shade 100s linear -50s; }
 </style>
 <pre id="out"></pre>
 <div id="box"></div>
@@ -190,21 +192,46 @@
   // Of the filled animations that cover one another, one stays; persist() keeps one.
   (async () => {
     const box = made();
+    let told = 0;
     const fill = (width) => {
       const animation = box.animate({ width }, { duration: 1000, fill: "forwards" });
+      animation.addEventListener("remove", () => told++);
       animation.finish();
       return animation;
     };
     const kept = fill("10px");
     kept.persist();
     const first = fill("20px");
+    let event = "none";
+    first.onremove = (e) => {
+      event = `${e.type} ${e.currentTime} ${first.replaceState}`;
+    };
     for (let width = 21; width <= 50; width++) {
       fill(width + "px");
     }
     await frames();
     say("replaced", `${box.getAnimations().length} ${getComputedStyle(box).width} ` +
       `${kept.replaceState} ${first.replaceState}`);
+    say("remove events", `${told} ${event}`);
     box.remove();
+  })();
+
+  // The `remove` events come in the order in which the animations were made, whichever element
+  // each is on.
+  (async () => {
+    const boxes = [made(), made()];
+    const order = [];
+    [..."abcdef"].forEach((name, index) => {
+      const animation = boxes[index % 2].animate({ width: "10px" }, { duration: 1000, fill: "forwards" });
+      animation.addEventListener("remove", () => order.push(name));
+      animation.finish();
+    });
+    for (const box of boxes) {
+      box.animate({ width: "20px" }, { duration: 1000, fill: "forwards" }).finish();
+    }
+    await frames();
+    say("replaced order", order.join(""));
+    boxes.forEach((box) => box.remove());
   })();
 
   // An element that is taken out keeps its animations, and has their values when it is back.
@@ -333,5 +360,36 @@
     await frames();
     await frames();
     say("pseudo", `${all.length} ${told.join(" ")} ${own.playState}`);
+  })();
+
+  // The elements inside an inline SVG have no boxes, but their animations run; those below
+  // `display: none` do not.
+  (async () => {
+    const host = document.createElement("div");
+    host.innerHTML = '<svg width="20" height="20"><g><rect class="shape" width="20" height="20"/>' +
+      '</g><g style="display: none"><rect class="shape"/></g></svg>';
+    document.body.appendChild(host);
+    const [shown, hidden] = host.querySelectorAll("rect");
+    await frames();
+    await frames();
+    const listed = document.getAnimations().filter((a) => a.animationName === "shade");
+    const opacity = Number(getComputedStyle(shown).opacity);
+    say("drawing", `${listed.length} ${listed[0]?.effect.target === shown} ` +
+      `${listed[0]?.playState} ${opacity >= 0.5 && opacity < 0.8} ` +
+      `${hidden.getAnimations().length}`);
+    host.remove();
+  })();
+
+  // An animation made while a frame is rendered starts at the time of that frame.
+  (async () => {
+    const box = made();
+    await new Promise((done) => requestAnimationFrame(done));
+    const now = document.timeline.currentTime;
+    const animation = box.animate({ width: ["1px", "2px"] }, 100000);
+    const pending = animation.pending;
+    await animation.ready;
+    say("frame time", `${pending} ${animation.startTime === now}`);
+    animation.cancel();
+    box.remove();
   })();
 </script>

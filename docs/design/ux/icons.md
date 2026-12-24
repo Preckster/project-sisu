@@ -48,9 +48,9 @@
 | Back | Go back ("Back") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `icon_button` | Lucide, 17, in a 32 x 32 button. The word is in the tooltip and the name | `arrow-left` | |
 | Forward | Go forward ("Forward") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `icon_button` | Lucide, 17, in a 32 x 32 button. The word is in the tooltip and the name | `arrow-right` | |
 | Reload | Load the page again ("Reload") | [Commands, note 21](commands.md#3-what-the-notes-say); sketches 1 | **yes**: `app/view.rs` `icon_button` | Lucide, 16, in a 32 x 32 button. The word is in the tooltip and the name | `rotate-cw` | |
-| Find bar, previous match | "Previous match" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; no icon | | Candidate `chevron-up`. No redesign issue yet |
-| Find bar, next match | "Next match" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; no icon | | Candidate `chevron-down` |
-| Find bar, close | "Close find bar" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; no icon | `x` | |
+| Find bar, previous match | "Previous match" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; in a window narrower than 640, Lucide, 16, in a 32 x 32 button | `chevron-up` | The sign is for narrow windows only (#1106) |
+| Find bar, next match | "Next match" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; in a window narrower than 640, Lucide, 16, in a 32 x 32 button | `chevron-down` | #1106 |
+| Find bar, close | "Close find bar" | [Find and zoom](find-and-zoom.md) FP3; sketches 12 | **yes**: `app/find.rs` `find_row` | Words; in a window narrower than 640, Lucide, 16, in a 32 x 32 button | `x` | #1106 |
 | Downloads row, pause | "Pause" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Word; no icon | `pause` | Icon button in #549 |
 | Downloads row, resume | "Resume" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Word; no icon | | Candidate `play` |
 | Downloads row, cancel | "Cancel" | [Downloads](downloads.md) DL8 | **yes**: `download_view.rs` `row_buttons` | Word; no icon | `x` | |
