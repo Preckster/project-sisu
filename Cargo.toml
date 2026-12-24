@@ -514,6 +514,11 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# Our fork of cssparser, pinned by full revision: 0.38.0, its newest release, with one
+# correction of Servo's that no release has yet (PRECK.md there). A patch, so that Stylo gets
+# the same copy. It goes away with the first release that has the correction. See
+# docs/decisions/0001-servo-fork-layout.md, "Our other forks have to move along".
+cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b30f5f851e172349cb97b34fff98aaf31590" }
 # Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
