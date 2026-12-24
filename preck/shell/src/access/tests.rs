@@ -32,6 +32,7 @@ mod report;
 mod settings;
 mod sidebar;
 mod site_panel;
+mod suggestions;
 
 struct NoChanges;
 

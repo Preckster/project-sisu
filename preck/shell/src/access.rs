@@ -284,6 +284,11 @@ pub const SUGGESTION_FIRST: u64 = 60_000;
 /// suggestions under it (rule BK11).
 pub const STAR: NodeId = NodeId(16);
 pub const SUGGESTIONS: NodeId = NodeId(17);
+/// The Enter line at the head of the panel, which can be pressed, and the status that says it
+/// when typing pauses (rules A5 and G3 of the address field).
+pub const ENTER_LINE: NodeId = NodeId(19);
+pub const ENTER_STATUS: NodeId = NodeId(28);
+pub const ENTER_STATUS_TEXT: NodeId = NodeId(29);
 /// The tabs are the nodes from this one on: `TAB_FIRST + the number of the tab`.
 pub const TAB_FIRST: u64 = 100;
 /// The labels of the groups of tabs: `GROUP_FIRST + the number of the group`.
@@ -511,6 +516,8 @@ pub enum Part {
     Bookmarks(usize),
     /// The item with this number of the history page's list, as for the bookmarks page.
     History(usize),
+    /// The Enter line of the panel under the address field.
+    EnterLine,
     /// The list of suggestions under the address field, and its row with this number.
     Suggestions,
     Suggestion(usize),
@@ -764,8 +771,12 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         window_children.push(TITLE_BAR);
     }
     window_children.push(TOOLBAR);
-    if state.suggestions.is_some() {
-        window_children.push(SUGGESTIONS);
+    if let Some(panel) = &state.suggestions {
+        window_children.extend([ENTER_LINE, ENTER_STATUS]);
+        // With no rows there is no empty list (section 4.2 of the address field).
+        if !panel.rows.is_empty() {
+            window_children.push(SUGGESTIONS);
+        }
     }
     // The line stands between the toolbar and the page, and the page of ours is the page's
     // neighbour, where the engine's page is hidden (rule NA2 of the broken-site specification).

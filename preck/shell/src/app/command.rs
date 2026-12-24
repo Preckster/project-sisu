@@ -115,7 +115,8 @@ impl App {
             },
             Command::Cancel => {
                 // Escape closes the suggestions first, and keeps what was typed (rule G3).
-                if self.suggestions.take().is_some() {
+                if self.suggestions.is_some() {
+                    self.close_panel_of_field();
                     return Task::none();
                 }
                 // Escape while a tab is dragged puts it back where it was picked up (rule TB7).
