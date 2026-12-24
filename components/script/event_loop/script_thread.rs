@@ -48,6 +48,7 @@ use embedder_traits::{
     ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
+use euclid::Rect;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
 use http::header::REFRESH;
@@ -123,6 +124,7 @@ use style::media_queries::MediaList;
 use style::shared_lock::SharedRwLock;
 use style::stylesheets::{AllowImportRules, DocumentStyleSheet, Origin, Stylesheet};
 use style::thread_state::{self, ThreadState};
+use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use timers::{TimerEventRequest, TimerId, TimerScheduler};
 use url::Position;
@@ -131,20 +133,25 @@ use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
+use crate::dom::bindings::codegen::Bindings::RTCPeerConnectionBinding::RTCPeerConnectionMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{LivePromiseReferences, Trusted};
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::DOMTracker;
 use crate::dom::csp::{CspReporting, GlobalCspReporting, Violation};
 use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReactionStack,
 };
 use crate::dom::document::focus::FocusableArea;
-use crate::dom::document::{AbortReason, Document, HasBrowsingContext, IsHTMLDocument};
+use crate::dom::document::{
+    AbortReason, Document, HasBrowsingContext, IsHTMLDocument, RenderingUpdateReason,
+};
 use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
@@ -156,6 +163,7 @@ use crate::dom::servoparser::{ParserContext, ServoParser};
 use crate::dom::types::DebuggerGlobalScope;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::webrtc::rtcpeerconnection::RTCPeerConnection;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::{CreatorBrowsingContextInfo, WindowProxy};
 #[cfg(feature = "devtools")]
@@ -177,7 +185,8 @@ use crate::navigation::{InProgressLoad, NavigationListener};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
-    IntroductionType, Runtime, ScriptThreadEventCategory, ThreadSafeJSContext, get_reports,
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ScriptThreadEventCategory, ThreadSafeJSContext,
+    get_reports,
 };
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
@@ -459,7 +468,10 @@ pub struct ScriptThread {
     privileged_urls: Vec<ServoUrl>,
 
     /// Whether no proxy is set (XP12).
-    connection_is_direct: bool,
+    connection_is_direct: Cell<bool>,
+
+    /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
+    peer_connections: DOMTracker<RTCPeerConnection>,
 
     #[cfg(feature = "devtools")]
     devtools_state: DevtoolsState,
@@ -555,7 +567,7 @@ impl ScriptThreadFactory for ScriptThread {
         let script_thread_id = state.id;
         thread::Builder::new()
             .name(format!("Script#{script_thread_id}"))
-            .stack_size(8 * 1024 * 1024) // 8 MiB stack to be consistent with other browsers.
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 profile_traits::debug_event!(
                     "ScriptThread::spawned",
@@ -1079,7 +1091,8 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
-                    connection_is_direct: state.connection_is_direct,
+                    connection_is_direct: Cell::new(state.connection_is_direct),
+                    peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
                     #[cfg(feature = "devtools")]
                     devtools_state: Default::default(),
@@ -1377,6 +1390,9 @@ impl ScriptThread {
             // > doc's relevant global object as the timestamp. [INTERSECTIONOBSERVER]
             // TODO(stevennovaryo): The time attribute should be relative to the time origin of the global object
             document.update_intersection_observer_steps(cx, CrossProcessInstant::now());
+            // Unspecified: the observers of a frame that runs apart from this document cannot
+            // see past their own viewport, so this document tells them what of it is visible.
+            document.tell_remote_iframes_their_visible_part(cx);
 
             // See <https://github.com/whatwg/html/issues/12704>.
             // Unspecified, but necessary: Any of the previous callbacks may have put the
@@ -1431,6 +1447,7 @@ impl ScriptThread {
             document.is_fully_active() &&
                 !document.window().throttled() &&
                 (document.animation_manager().running_animation_count() != 0 ||
+                    document.animation_manager().script_animations_present() ||
                     document.has_active_request_animation_frame_callbacks())
         });
 
@@ -1444,7 +1461,18 @@ impl ScriptThread {
         // If animations are running and a reflow in this event loop iteration
         // produced a display list, rely on the renderer to inform us of the
         // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists {
+        //
+        // Not so for script animations: the renderer only ticks after it has repainted, and
+        // it does not repaint a display list that shows nothing new (a change too small to
+        // see, or of something invisible). The animation would stop until something else
+        // woke the page, and `finished` would not come. So the timer below is set as well;
+        // a tick from the renderer comes first and cancels it.
+        let script_animations = self.documents.borrow().iter().any(|(_, document)| {
+            document.is_fully_active() &&
+                !document.window().throttled() &&
+                document.animation_manager().script_animations_present()
+        });
+        if running_animations && built_any_display_lists && !script_animations {
             return;
         }
 
@@ -2054,6 +2082,9 @@ impl ScriptThread {
             ScriptThreadMessage::UnloadDocument(pipeline_id) => {
                 self.handle_unload_document(cx, pipeline_id)
             },
+            ScriptThreadMessage::SetVisiblePart(id, visible_part) => {
+                self.handle_set_visible_part(id, visible_part)
+            },
             ScriptThreadMessage::ResizeInactive(id, new_size) => {
                 self.handle_resize_inactive_msg(id, new_size)
             },
@@ -2072,6 +2103,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
                 self.handle_set_throttled_msg(pipeline_id, throttled)
+            },
+            ScriptThreadMessage::SetWebViewHidden(pipeline_id, hidden) => {
+                self.handle_set_webview_hidden_msg(cx, pipeline_id, hidden)
             },
             ScriptThreadMessage::PostMessage {
                 target: target_pipeline_id,
@@ -2230,6 +2264,9 @@ impl ScriptThread {
             },
             ScriptThreadMessage::RefreshCursor(pipeline_id) => {
                 self.handle_refresh_cursor(cx, pipeline_id);
+            },
+            ScriptThreadMessage::SetConnectionIsDirect(direct) => {
+                self.set_connection_is_direct(cx, direct)
             },
             ScriptThreadMessage::PreferencesUpdated(updates) => {
                 let mut current_preferences = prefs::get().clone();
@@ -3180,6 +3217,27 @@ impl ScriptThread {
         warn!("SetThrottled sent to nonexistent pipeline");
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#system-visibility-state>
+    fn handle_set_webview_hidden_msg(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        hidden: bool,
+    ) {
+        let window = self.documents.borrow().find_window(pipeline_id);
+        if let Some(window) = window {
+            window.set_webview_hidden(hidden);
+            window.Document().system_visibility_state_changed(cx);
+        } else if let Some(load) = self
+            .incomplete_loads
+            .borrow_mut()
+            .iter_mut()
+            .find(|load| load.pipeline_id == pipeline_id)
+        {
+            load.webview_hidden = hidden;
+        }
+    }
+
     /// Handles activity change message
     fn handle_set_document_activity_msg(
         &self,
@@ -3461,6 +3519,24 @@ impl ScriptThread {
         window.History(cx).remove_states(history_states);
     }
 
+    /// The page that embeds `id`, which runs in another script thread, says what part of it
+    /// can be seen.
+    fn handle_set_visible_part(&self, id: PipelineId, visible_part: Option<Rect<f32, CSSPixel>>) {
+        let documents = self.documents.borrow();
+        let Some(window) = documents.find_window(id) else {
+            return;
+        };
+        if !window.set_visible_part(visible_part) {
+            return;
+        }
+        // The frames below this one are seen through it, whether they run here or elsewhere.
+        for (_, document) in documents.iter() {
+            if document.webview_id() == window.webview_id() {
+                document.add_rendering_update_reason(RenderingUpdateReason::VisiblePartChanged);
+            }
+        }
+    }
+
     /// Window was resized, but this script was not active, so don't reflow yet
     fn handle_resize_inactive_msg(&self, id: PipelineId, new_viewport_details: ViewportDetails) {
         let Some(window) = self.documents.borrow().find_window(id) else {
@@ -3630,6 +3706,7 @@ impl ScriptThread {
             // Clear any active animations and unroot all of the associated DOM objects.
             debug!("{pipeline_id}: Clearing animations");
             document.animation_manager().clear();
+            document.script_animations().clear();
 
             if !document.window_detached() {
                 // We discard the browsing context after requesting layout shut down,
@@ -4102,6 +4179,10 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+
+        // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
+        window.set_webview_hidden(incomplete.webview_hidden);
+        document.set_initial_visibility_state();
 
         let window_proxy = window.window_proxy();
         if window_proxy.parent().is_some() {
@@ -4994,7 +5075,28 @@ impl ScriptThread {
 
     /// Whether no proxy is set (XP12). Without a script thread to ask, the answer is no.
     pub(crate) fn connection_is_direct() -> bool {
-        with_script_thread(|script_thread| script_thread.connection_is_direct)
+        with_script_thread(|script_thread| script_thread.connection_is_direct.get())
+    }
+
+    pub(crate) fn track_peer_connection(connection: &RTCPeerConnection) {
+        with_script_thread(|script_thread| script_thread.peer_connections.track(connection))
+    }
+
+    /// Rule XP12 of `docs/design/proxy.md`, for a change while pages are open.
+    fn set_connection_is_direct(&self, cx: &mut JSContext, direct: bool) {
+        self.connection_is_direct.set(direct);
+        if direct {
+            return;
+        }
+        // Collected first: closing runs script, which may look at the list.
+        let mut connections = vec![];
+        self.peer_connections
+            .for_each(|connection| connections.push(connection));
+        for connection in connections {
+            let global = connection.global();
+            let mut realm = enter_auto_realm(cx, &*global);
+            connection.Close(&mut realm.current_realm());
+        }
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {

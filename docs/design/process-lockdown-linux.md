@@ -64,7 +64,7 @@ A filter that answered `SECCOMP_RET_ERRNO` would refuse silently: the kernel giv
 
 **What a page can do to the log.** The path is a string that a page can influence, and it is written to a log that people read. Every byte that is not printable ASCII is written as `\xNN`, and `"` and `\` get a backslash, so a path cannot add a line or a terminal escape sequence (a test holds this). A path longer than 512 bytes is cut and ends in `...`. A call that is refused a second time in one process is not written again, and after 5,000 lines (5,000 different things asked for) the handler says so once and writes no more, so that a loop cannot fill the disk; the refusals go on.
 
-**Where it goes.** To standard error, which a content process inherits from servoshell: it is the same stream as servoshell's own log, and `preck-headless` keeps it in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
+**Where it goes.** To standard error, which in a child is a pipe to servoshell. servoshell passes each line on to its own standard error with the process before it, `[content 4242] preck-lockdown: ...` ([process-launch.md, section 3.1](process-launch.md#31-what-a-child-writes)), and `preck-headless` keeps that in the run's log file. It does not go through the `log` crate, which cannot be used inside a signal handler.
 
 **Where it was asked from.** With `PRECK_LOCKDOWN_STACKS=1` in the child's environment (servoshell inherits it, and its content processes do in a developer build, [process-split.md, 3.7](process-split.md#37-the-environment-of-a-child)), every refusal is written, also one that the process was refused before, and each is followed by the stack of the call, one frame to a line as `module(symbol+offset)[address]` (glibc puts a space before the bracket in newer versions), written by glibc's `backtrace_symbols_fd`. For the executable the offset is for `addr2line -e` (on a build with debug information it gives the function, the file and the line). It is how the work list of [section 5](#5-the-work-list-for-93-and-94) was traced to its source lines. It is off by default, because `backtrace` is not safe in a signal handler if the thread was in the allocator or the loader.
 
@@ -118,7 +118,7 @@ Added by [#621](https://github.com/Preckster/project-sisu/issues/621): a content
 
 - send a signal (`kill`) to every process of the user, the first process included;
 - make another user namespace, with every capability in it, and reach the parts of the kernel that only such capabilities open;
-- use the standard output and error, which are kept. A terminal can be read, and typed into on a kernel that still allows `TIOCSTI`. A pipe can be opened again for reading through `/proc/self/task/<thread>/fd/1`, and in a namespace a log file too, which holds what the first process and the other children wrote. A file there can be cut with `ftruncate`, have holes punched into it (`fallocate`) and have some of its flags set (the `ioctl`s `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR`).
+- use the standard output and error, which are kept. Since issue #936 they are pipes of the process's own ([process-launch.md, section 3.1](process-launch.md#31-what-a-child-writes)), not the terminal, a log file or another child's, so what the process can do with them is to write lines that the first process passes on with its mark.
 
 Under Landlock it can also `stat` and `readlink` every path, so that the numbers and owners of the processes under `/proc` can be read, and `/proc/self/mountinfo` is the system's whole table of mounts, with the home directory and the names of mounted disks in it.
 
@@ -142,6 +142,48 @@ Added by [#456](https://github.com/Preckster/project-sisu/issues/456), after the
 - Two different lines with the same number count as one, and the second is not written. A process that wants a refusal kept out of the log can look for such a pair; the first of the two is then in the log. The log is a tool for finding what the engine asks for, as the whole lockdown is, and not a record for an audit.
 - When the 256 places are taken, a call that has none is written each time, up to the 5,000 lines.
 - A child made with `fork` starts with a copy of the places; its lines have its own process number, so its first refusal of each thing is written.
+
+### 2.8 Logging what an allow list would refuse
+
+Issue [#935](https://github.com/preck-dev/project-sisu/issues/935). The list of system calls that a content process needs is measured, not guessed. A developer's build has a mode for it, switched on by a variable in the environment of the first process, with `--sandbox`:
+
+| `PRECK_LOCKDOWN_LOG` | What is written |
+| --- | --- |
+| `unlisted` | each call that is **not** on the list; the call then goes on |
+| `all` | every call, listed or not, to find entries of the list that nothing uses |
+| not set | nothing; the lockdown is as before |
+
+Any other value starts no child. A line names the kind of the process, its number, the call and the arguments that matter (flags, commands, families; no address and no path; for `prlimit64` also `new=none` or `new=set`, whether a limit is read or set), and goes to the standard error of the first process:
+
+```
+preck-lockdown-log: content process 4242: prctl(option=0x3) is not on the list
+```
+
+Each call is written **once for each process and each set of those arguments**, not each time it is made, and at most 10,000 lines for a process: a log of every single call would fill a disk within one page load, and which calls are made is what the list needs. `preck-headless smoke --sandbox` shows the lines with the other lines of the lockdown.
+
+**The list** that calls are measured against is that of the media process's lockdown ([process-broker.md, section 8.3](process-broker.md#83-what-the-media-process-may-open-and-call)), with `clone` for a new thread only. It is where the list of a content process starts from ([#937](https://github.com/preck-dev/project-sisu/issues/937)).
+
+**What the log cannot see.**
+
+- A call that the lockdown's own filters answer first with an error code is never written, not even with `all`: `clone3` (`ENOSYS`, after which the C library calls `clone`) and `rt_sigaction` that sets the action for `SIGSYS`. So an entry of the list that `all` never shows is not necessarily unused. `clone3` in particular stays on the list of [#937](https://github.com/preck-dev/project-sisu/issues/937): a trap goes before an error code, so a list without it would trap the call, and no thread could be made.
+- Calls made before the mode's filter is installed, among them the lockdown's own steps.
+- A process made with `fork` has no lines of its own: its calls are written under the number of the first process, each once for the whole tree, and `pid=own` means that first process.
+
+**One thread.** The mode's filter is put on one thread, the only one: a process that has a second thread does not start, because the lockdown counts the threads before any filter (`media_lockdown::hold_paths`).
+
+**How it works.** After the filters of the lockdown the child installs one more, which answers a call that is to be written with `SECCOMP_RET_USER_NOTIF`, and sends the filter's listener to the process that started it over a socket pair that the launcher made. A thread of the first process, one for each child, reads each notification, writes the line and answers "continue". The kernel takes the strictest answer of all filters, so **what the lockdown refuses stays refused** (and is logged by the handler of 2.2 as before); such a call is not in this log.
+
+**The probe.** `SECCOMP_RET_USER_NOTIF` with "continue" does what is needed: it needs no rights beyond `no_new_privs`, which the child has; the process that started the child can read it; and it sees calls that are made while signals are blocked, where a `SECCOMP_RET_TRAP` would end the process. The tests of `preck/process/tests/lockdown_log.rs` hold these on Linux 7.0 and on the runner of the checks. No other way was needed.
+
+**What it needs and what it does not do.**
+
+- Linux 5.5 for "continue". From 5.19 a signal does not interrupt a call that waits for its answer (`SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`); on an older kernel a call can be started again or end with `EINTR` because of it.
+- The first process's thread for a child ends with that child only from Linux 5.8. On 5.5 to 5.7 one thread and one listener stay behind for every child.
+- A process can have one listener. Where something around the browser already has one, the child does not start and says why.
+- It is slow with `all`: each system call waits for the first process. Time limits of a test run may need to be longer.
+- It is no boundary. "Continue" must not be used to decide whether a call is allowed: a second thread can change what an argument points to.
+- **A release build does not contain it:** the code is compiled only with debug assertions. `cargo test -p preck-process --release --test lockdown_log`, a check, looks for it in a program that has the whole lockdown. To measure with optimised code, use the profile `checked-release`, which has debug assertions.
+- Only with glibc. Not the media process, which has its allow list and logs its refusals.
 
 ## 3. The crate
 

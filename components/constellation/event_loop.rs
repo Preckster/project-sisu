@@ -21,7 +21,7 @@ use media::WindowGLContext;
 use script_traits::{InitialScriptState, ScriptThreadMessage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
-use servo_base::id::{PipelineId, ScriptEventLoopId, WebViewId};
+use servo_base::id::{BrowsingContextId, PipelineId, ScriptEventLoopId, WebViewId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
@@ -38,6 +38,8 @@ pub struct EventLoop {
     script_chan: GenericSender<ScriptThreadMessage>,
     id: ScriptEventLoopId,
     is_private: bool,
+    /// The number of the private session that this event loop was started in.
+    private_session: u64,
     /// When running in another process, this is an `IpcSender` to the BackgroundHangMonitor
     /// on the other side of the process boundary. When running in the same process, the
     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
@@ -274,6 +276,8 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let event_loop = Self::spawn_in_thread(constellation, initial_script_state, is_private);
 
+        let mut event_loop = event_loop;
+        event_loop.private_session = constellation.private_session;
         let event_loop = Rc::new(event_loop);
         constellation.add_event_loop(&event_loop);
         Ok(event_loop)
@@ -302,6 +306,7 @@ impl EventLoop {
             script_chan,
             id,
             is_private,
+            private_session: 0,
             background_hang_monitor_sender: None,
             #[cfg(feature = "multiprocess")]
             process_record: None,
@@ -356,12 +361,13 @@ impl EventLoop {
             record.set_process_id(process.pid());
         }
 
-        let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
         constellation.process_manager.add(
-            crossbeam_receiver,
+            lifeline_receiver,
             process,
             ProcessOwner::ScriptEventLoop(id),
-            process_record.clone(),
+            process_record
+                .clone()
+                .expect("a content process has a record"),
         );
 
         Ok(Self::for_process(
@@ -399,6 +405,7 @@ impl EventLoop {
             script_chan,
             id,
             is_private,
+            private_session: 0,
             background_hang_monitor_sender: Some(background_hang_monitor_sender),
             process_record,
             queued_script_sender,
@@ -567,15 +574,21 @@ impl EventLoop {
     pub(crate) fn name_page(&self, pipeline: PipelineId, load_data: &LoadData) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.name_page(pipeline, &load_data.url);
-            if let servo_constellation_traits::LoadOrigin::Script(initiator) =
-                &load_data.load_origin
-            {
-                record.name_initiator(pipeline, initiator.immutable());
-            }
+            record.name_navigation(pipeline, load_data);
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
+    /// its pages (docs/design/process-broker/835-unreadable-messages.md).
+    pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.carry_body(context, load_data);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (context, load_data);
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
@@ -630,6 +643,16 @@ impl EventLoop {
 
     pub(crate) fn is_private(&self) -> bool {
         self.is_private
+    }
+
+    /// Whether this event loop's pages are private and their session is over, `current` being
+    /// the number of the session now.
+    pub(crate) fn is_of_ended_session(&self, current: u64) -> bool {
+        self.is_private && self.private_session != current
+    }
+
+    pub(crate) fn private_session(&self) -> u64 {
+        self.private_session
     }
 
     /// Whether this event loop runs in a content process of its own, so that it can be lost

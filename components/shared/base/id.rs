@@ -126,6 +126,7 @@ pub struct PipelineNamespaceRequest(pub GenericSender<PipelineNamespaceId>);
 
 /// A per-process installer of pipeline-namespaces.
 pub struct PipelineNamespaceInstaller {
+    /// A sender of this installer's own, used in place of the process's.
     request_sender: Option<GenericSender<PipelineNamespaceRequest>>,
     namespace_sender: GenericSender<PipelineNamespaceId>,
     namespace_receiver: GenericReceiver<PipelineNamespaceId>,
@@ -144,14 +145,21 @@ impl Default for PipelineNamespaceInstaller {
 }
 
 impl PipelineNamespaceInstaller {
-    /// Provide a request sender to send requests to the constellation.
+    /// Give this installer a sender of its own to send its requests to. The engine's installer
+    /// has none: see [`PipelineNamespace::set_installer_sender`].
     pub fn set_sender(&mut self, sender: GenericSender<PipelineNamespaceRequest>) {
         self.request_sender = Some(sender);
     }
 
     /// Install a namespace, requesting a new Id from the constellation.
     pub fn install_namespace(&self) {
-        match self.request_sender.as_ref() {
+        // The process's sender is not locked while waiting below: see
+        // `PIPELINE_NAMESPACE_REQUEST_SENDER`.
+        let request_sender = self
+            .request_sender
+            .clone()
+            .or_else(|| PIPELINE_NAMESPACE_REQUEST_SENDER.lock().clone());
+        match request_sender {
             Some(sender) => {
                 let _ = sender.send(PipelineNamespaceRequest(self.namespace_sender.clone()));
                 let namespace_id = self
@@ -174,6 +182,12 @@ impl PipelineNamespaceInstaller {
 /// Use PipelineNamespace::fetch_install to install a unique pipeline-namespace from the calling thread.
 static PIPELINE_NAMESPACE_INSTALLER: LazyLock<Arc<Mutex<PipelineNamespaceInstaller>>> =
     LazyLock::new(|| Arc::new(Mutex::new(PipelineNamespaceInstaller::default())));
+
+/// Where the installer sends its requests. It has a lock of its own, because the installer's is
+/// held while a thread waits for the constellation's answer, and the constellation's own thread
+/// sets this sender when it starts a script thread or a service worker manager.
+static PIPELINE_NAMESPACE_REQUEST_SENDER: Mutex<Option<GenericSender<PipelineNamespaceRequest>>> =
+    Mutex::new(None);
 
 /// Each pipeline ID needs to be unique. However, it also needs to be possible to
 /// generate the pipeline ID from an iframe element (this simplifies a lot of other
@@ -215,7 +229,7 @@ impl PipelineNamespace {
     /// Setup the pipeline-namespace-installer, by providing it with a sender to the constellation.
     /// Idempotent in single-process mode.
     pub fn set_installer_sender(sender: GenericSender<PipelineNamespaceRequest>) {
-        PIPELINE_NAMESPACE_INSTALLER.lock().set_sender(sender);
+        *PIPELINE_NAMESPACE_REQUEST_SENDER.lock() = Some(sender);
     }
 
     /// Install a namespace in the current thread, without requiring having a namespace Id ready.
@@ -289,6 +303,29 @@ impl From<PipelineId> for u64 {
     fn from(pipeline_id: PipelineId) -> Self {
         ((pipeline_id.namespace_id.0 as u64) << 32) + pipeline_id.index.0.get() as u64
     }
+}
+
+/// The constellation starts script threads and service worker managers while other threads wait
+/// for it to answer them with a namespace.
+#[cfg(test)]
+#[test]
+fn test_installer_sender_is_set_while_a_thread_waits_for_a_namespace() {
+    use std::time::Duration;
+
+    let (request_sender, requests) = generic_channel::channel().unwrap();
+    PipelineNamespace::set_installer_sender(request_sender.clone());
+    let waiting = std::thread::spawn(PipelineNamespace::auto_install);
+    let PipelineNamespaceRequest(answer) = requests.recv().unwrap();
+
+    let (done_sender, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        PipelineNamespace::set_installer_sender(request_sender);
+        done_sender.send(()).unwrap();
+    });
+    assert_eq!(done.recv_timeout(Duration::from_secs(30)), Ok(()));
+
+    answer.send(PipelineNamespaceId(7)).unwrap();
+    waiting.join().unwrap();
 }
 
 #[cfg(test)]

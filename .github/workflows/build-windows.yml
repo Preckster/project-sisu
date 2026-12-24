@@ -66,13 +66,18 @@ jobs:
   # the engine's GStreamer back end; the programs are built without it). Every part restores the
   # same build cache. None of them saves it: after a push to dev each hands on what it added
   # (except the Boa part), and the job `windows-cache` below puts the other three together and saves
-  # the one cache (docs/checks.md, "The build cache").
+  # the one cache. The Boa part has a store of its own instead, which a push to dev uploads as an
+  # artifact (docs/checks.md, "The build cache").
   parts:
     name: Windows part ${{ matrix.title }}
     needs: [changes]
     if: ${{ needs.changes.outputs.build != 'false' }}
     runs-on: windows-2022
     timeout-minutes: 150
+    # To read the Boa part's store, an artifact of an earlier run. Nothing here can write.
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -175,12 +180,27 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_CACHE_SIZE=3500M'
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ matrix.group == 'boa' && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '3G' || '3500M' }}"
           & "$bin\sccache.exe" --version
 
-      # Every run reads the cache. Only a push to dev writes it (the job `windows-cache`), so that a
-      # pull request cannot put anything into the cache that dev and its pull requests read.
+      # The Boa part's own store (issue #592): the folder of sccache as the last push to dev left it,
+      # from an artifact that only a push run of this workflow on dev is asked for, never a pull
+      # request's (etc/ci/build_store.py). Without one the part goes on.
+      - name: Fetch the Boa part's store (etc/ci/build_store.py)
+        id: store
+        if: ${{ matrix.group == 'boa' }}
+        continue-on-error: true
+        # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python etc/ci/build_store.py fetch windows-boa
+
+      # Only a push to dev writes the cache (the job `windows-cache`), so that a pull request cannot
+      # put anything into the cache that dev and its pull requests read. The Boa part reads it only
+      # in a pull request that found no store: on dev its store holds what the part itself compiled.
       - name: Restore the build cache
+        if: ${{ matrix.group != 'boa' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\sccache
@@ -1209,6 +1229,9 @@ jobs:
           $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
           "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
 
+      # Issue #879: a test has now and then stood still until nextest ended it (here after 60
+      # seconds, .config/nextest.toml). While the tests run, the call stacks of a test that has run for 12
+      # seconds, and of its content processes, are read, and kept if it did not then end by itself.
       - name: Unit tests (.\mach test-unit)
         if: ${{ !cancelled() && matrix.group == 'unit' }}
         env:
@@ -1216,8 +1239,26 @@ jobs:
           NEXTEST_RETRIES: 3
           PRECK_TEST_ROOT_INSTALLED: 1
         run: |
+          $stacks = "$env:RUNNER_TEMP\test-stacks"
+          New-Item -ItemType Directory -Force $stacks | Out-Null
+          $watcher = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\etc\ci\hang_stacks.ps1", '-Watch', '-Tests', "$PWD\target\debug\deps", '-After', '12', '-Folder', $stacks
           .\mach test-unit --nextest-profile ci
-          if ($LASTEXITCODE -ne 0) { throw 'mach test-unit failed' }
+          $code = $LASTEXITCODE
+          New-Item -ItemType File "$stacks\stop" | Out-Null
+          $watcher | Wait-Process -Timeout 90 -ErrorAction SilentlyContinue
+          if ($code -ne 0) { throw 'mach test-unit failed' }
+
+      - name: The call stacks of a unit test that stood still (issue 879)
+        if: ${{ always() && matrix.group == 'unit' }}
+        run: |
+          $folder = "$env:RUNNER_TEMP\test-stacks"
+          if (-not (Test-Path "$folder\watching.log")) { 'The watcher was not started.'; return }
+          Get-Content "$folder\watching.log"
+          Get-ChildItem $folder -Filter 'stacks-*.txt' | ForEach-Object {
+            "::warning::A unit test seemed to stand still: call stacks are in $($_.Name), below."
+            "--- $($_.Name)"
+            Get-Content $_.FullName
+          }
 
       # A retry keeps a run green, so the tests that needed one are named (issue #879).
       - name: Name the tests that passed only on a retry (etc\ci\flaky_tests.py)
@@ -1234,8 +1275,8 @@ jobs:
       # part of its own for the same reasons (build-linux.yml): Cargo compiles the engine's crates
       # again for it. As there, the part hands nothing on to the build cache, on purpose: its
       # compiles would push SpiderMonkey's entries, which every later run needs, out of a cache
-      # that is at its size limit. It still reads the cache that was restored. Its warnings are not
-      # turned into errors.
+      # that is at its size limit. They are kept in the part's own store instead (issue #592, above).
+      # Its warnings are not turned into errors.
       - name: Build servoshell on Boa (.\mach build --media-stack dummy --features boa)
         id: build-boa
         if: ${{ !cancelled() && matrix.group == 'boa' }}
@@ -1406,7 +1447,7 @@ jobs:
           @"
           Test build of the browser's Windows programs (not for everyday use)
 
-          Built from commit $env:GITHUB_SHA of https://github.com/Preckster/project-sisu
+          Built from commit $env:GITHUB_SHA of https://github.com/preck-dev/project-sisu
           by run $env:GITHUB_RUN_ID of the Windows build and test check.
 
           These programs are unsigned. Windows may say "Windows protected your PC"
@@ -1499,6 +1540,32 @@ jobs:
           sccache --show-stats
           '{0:N1} GiB in the cache folder' -f ((Get-ChildItem -Recurse -File $env:SCCACHE_DIR | Measure-Object Length -Sum).Sum / 1GB)
           sccache --stop-server
+
+      # Only a push to dev uploads the Boa part's store (issue #592). sccache has stopped by now
+      # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
+      # The names are relative: the runner's `tar` takes `D:` in the name of an archive for a host.
+      - name: Pack the Boa part's store
+        id: pack
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group == 'boa' }}
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:RUNNER_TEMP
+          tar -C sccache -cf store.tar .
+          if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+          Get-Item store.tar | Select-Object Name, Length
+
+      - name: Upload the Boa part's store
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && steps.pack.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sccache-store-windows-boa
+          path: ${{ runner.temp }}\store.tar
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
 
       # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
       # `windows-cache`, which no pull request runs). Two lists are made of the files that are newer
@@ -1680,7 +1747,7 @@ jobs:
   # step that compiles, has the permission to delete.
   windows-cache-prune:
     name: Windows build cache, older ones deleted
-    needs: [windows-cache]
+    needs: [windows-cache, windows-publish]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.windows-cache.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1697,6 +1764,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/prune_build_caches.py windows
+
+      - name: Delete the older stores of the parts
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 etc/ci/build_store.py prune windows
+
+      # What each part added to the cache is in the cache now, and the folder of programs is in the download once
+      # that was made (docs/checks.md, "What is stored").
+      - name: Delete what the jobs handed on (etc/ci/build_store.py)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.windows-publish.result == 'success' }}
+        run: python3 etc/ci/build_store.py handed-on windows
 
   # Offers the test build for download, after a push to dev and only when every part passed. The
   # programs were built, collected and tried (preck-shell.exe with `--check` only) by the build part.
@@ -1715,18 +1797,18 @@ jobs:
           name: windows-programs-staged
           path: ${{ runner.temp }}/windows-test-build
 
-      - name: Upload the programs (kept for 30 days)
+      - name: Upload the programs (kept for 7 days)
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-test-build-${{ github.sha }}
           path: ${{ runner.temp }}/windows-test-build
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
       - name: Say where the download is
         env:
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
         run: |
-          echo "Windows test build (unsigned, kept for 30 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "Windows test build (unsigned, kept for 7 days): $ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
           echo "Download: $ARTIFACT_URL"

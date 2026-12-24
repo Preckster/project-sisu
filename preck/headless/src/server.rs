@@ -12,10 +12,15 @@
 //! made them. A request with `?delay=300` in its address is answered 300 ms late. A `POST` to
 //! `/upload` is answered with the body it sent (up to 1 MiB), so that a page can show that a form
 //! with a file arrived whole.
+//!
+//! It listens on `127.0.0.1` and, where the machine has IPv6, on `::1` at the same port, because
+//! the engine tries the addresses of `localhost` one after the other. With nothing at `::1`,
+//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried. It
+//! also listens on [`THIRD_SITE`] at that port, for the pages of a third site.
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,6 +50,14 @@ const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
 /// The page of the check of opaque response blocking (issue #395), and what it loads from another
 /// name of this server.
 const CROSS_SITE_PAGE: &str = include_str!("../tests/broker/cross-site-answers.html");
+/// A page that plays a video of another site, and the video: ten seconds of white, one of the
+/// web platform tests' files (`tests/wpt/tests/LICENSE.md`).
+const CROSS_SITE_VIDEO_PAGE: &str = include_str!("../tests/broker/cross-site-video.html");
+const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/white.webm");
+/// The address of that video.
+pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
+/// The same video, which the HTTP cache may keep.
+pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
@@ -52,6 +65,9 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The pages of the check that a frame of another site hears that it came into view (issue #711).
+const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
+const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
 /// The pages of the check of a page that is left while its frames load (issue #659).
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
@@ -67,6 +83,9 @@ const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the check of frames of other sites on several levels (issue #737).
+const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
+const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -119,14 +138,45 @@ pub struct Hit {
     /// Whether the request asked to revalidate a copy it already had (`If-None-Match` or
     /// `If-Modified-Since`). That means the client kept a copy from before.
     pub conditional: bool,
+    /// Where the part that was asked for begins, for a request with `Range: bytes=START-`.
+    pub part_from: Option<usize>,
 }
+
+/// A second address of this machine, for a page of a third site (`127.0.0.1` and `localhost` are
+/// the first two).
+pub const THIRD_SITE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
 pub struct Server {
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
     run: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    /// One thread for each address that the server listens on.
+    threads: Vec<(SocketAddr, JoinHandle<()>)>,
+}
+
+/// Listens on a free port of `127.0.0.1` and on the same port of [`THIRD_SITE`] and of `::1`. A
+/// machine without IPv6 has the first two only.
+fn listen() -> io::Result<Vec<TcpListener>> {
+    let mut taken = None;
+    // The port that is free for one address may be taken for another: try other ports.
+    for _ in 0..16 {
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = first.local_addr()?.port();
+        let third = match TcpListener::bind((THIRD_SITE, port)) {
+            Ok(third) => third,
+            Err(error) => {
+                taken = Some(error);
+                continue;
+            },
+        };
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Ok(v6) => return Ok(vec![first, third, v6]),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => taken = Some(error),
+            Err(_) => return Ok(vec![first, third]),
+        }
+    }
+    Err(taken.unwrap_or_else(|| io::ErrorKind::AddrInUse.into()))
 }
 
 impl Server {
@@ -136,15 +186,17 @@ impl Server {
             "cannot read the pages directory {}",
             root.display()
         ))?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let port = listener.local_addr()?.port();
+        let listeners = listen()?;
+        let port = listeners[0].local_addr()?.port();
         let hits = Arc::new(Mutex::new(Vec::new()));
         let run = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
 
-        let thread = {
-            let (hits, run, stop) = (hits.clone(), run.clone(), stop.clone());
-            thread::spawn(move || {
+        let mut threads = Vec::new();
+        for listener in listeners {
+            let address = listener.local_addr()?;
+            let (root, hits, run, stop) = (root.clone(), hits.clone(), run.clone(), stop.clone());
+            let thread = thread::spawn(move || {
                 for stream in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
                         break;
@@ -155,14 +207,15 @@ impl Server {
                         let _ = handle(stream, &root, &hits, &run);
                     });
                 }
-            })
-        };
+            });
+            threads.push((address, thread));
+        }
         Ok(Server {
             port,
             hits,
             run,
             stop,
-            thread: Some(thread),
+            threads,
         })
     }
 
@@ -192,9 +245,9 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so that it sees the flag.
-        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
-        if let Some(thread) = self.thread.take() {
+        // Wake each accept loop so that it sees the flag.
+        for (address, thread) in self.threads.drain(..) {
+            let _ = TcpStream::connect(address);
             let _ = thread.join();
         }
     }
@@ -229,6 +282,7 @@ fn handle(
     let mut conditional = false;
     let mut content_length = 0usize;
     let mut sec_fetch_site = None;
+    let mut part_from = None;
     let mut cookie_header = String::new();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
@@ -243,6 +297,13 @@ fn handle(
             "if-modified-since" => conditional = true,
             "content-length" => content_length = value.trim().parse().unwrap_or(0),
             "sec-fetch-site" => sec_fetch_site = Some(value.trim().to_owned()),
+            "range" => {
+                part_from = value
+                    .trim()
+                    .strip_prefix("bytes=")
+                    .and_then(|range| range.strip_suffix('-'))
+                    .and_then(|start| start.parse::<usize>().ok())
+            },
             _ => {},
         }
     }
@@ -251,6 +312,7 @@ fn handle(
             run: run.load(Ordering::SeqCst),
             path: path.clone(),
             conditional,
+            part_from,
         });
     }
 
@@ -350,6 +412,38 @@ fn handle(
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_QUIET_SCRIPT.as_bytes(),
         ),
+        "/cross-site-video.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            CROSS_SITE_VIDEO_PAGE.as_bytes(),
+        ),
+        // A video that can be asked for in parts, as a media element does: the whole file from
+        // `START` on (`Range: bytes=START-`).
+        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
+            let length = CROSS_SITE_VIDEO.len();
+            let type_ = "video/webm";
+            let caching = if path == CROSS_SITE_VIDEO_PATH {
+                ("Cache-Control", "no-store")
+            } else {
+                ("Cache-Control", "max-age=3600")
+            };
+            match part_from.filter(|&start| start < length) {
+                Some(start) => {
+                    let range = format!("bytes {start}-{}/{length}", length - 1);
+                    let headers = [caching, ("Content-Range", range.as_str())];
+                    respond(
+                        &mut stream,
+                        206,
+                        type_,
+                        &headers,
+                        &CROSS_SITE_VIDEO[start..],
+                    )
+                },
+                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
+            }
+        },
         "/cross-site-answers.html" => respond(
             &mut stream,
             200,
@@ -416,6 +510,20 @@ fn handle(
                 )
                 .as_bytes(),
         ),
+        "/unasked-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_PAGE.as_bytes(),
+        ),
+        "/unasked-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_CHILD.as_bytes(),
+        ),
         "/left-frames.html" => respond(
             &mut stream,
             200,
@@ -443,6 +551,20 @@ fn handle(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
+        ),
+        "/levels-top.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_TOP_PAGE.as_bytes(),
+        ),
+        "/levels.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_PAGE.as_bytes(),
         ),
         "/left-scripts.html" => respond(
             &mut stream,
@@ -798,6 +920,7 @@ fn respond(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        206 => "Partial Content",
         302 => "Found",
         304 => "Not Modified",
         307 => "Temporary Redirect",
@@ -842,6 +965,24 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].run, 7);
         assert_eq!(hits[0].path, "/a.txt");
+    }
+
+    #[test]
+    fn localhost_is_answered_at_both_its_addresses() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "hello").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let mut hosts = vec!["127.0.0.1"];
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            hosts.push("[::1]");
+        }
+        for host in &hosts {
+            let address = format!("{host}:{}", server.port());
+            let answer = http::request(&address, "GET", "/a.txt", None, Duration::from_secs(5))
+                .expect("request");
+            assert_eq!(answer.body, b"hello", "at {address}");
+        }
+        assert_eq!(server.hits().len(), hosts.len());
     }
 
     #[test]

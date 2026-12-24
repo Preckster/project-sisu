@@ -79,7 +79,9 @@ use script_bindings::principals::ServoJSPrincipals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
+use script_traits::{
+    ConstellationInputEvent, ScriptThreadMessage, WebViewState, visible_part_within_viewport,
+};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
@@ -153,6 +155,7 @@ use crate::dom::bindings::weakref::DOMTracker;
 #[cfg(feature = "bluetooth")]
 use crate::dom::bluetooth::BluetoothExtraPermissionData;
 use crate::dom::closewatchermanager::CloseWatcherManager;
+use crate::dom::console::Console;
 use crate::dom::cookiestore::cookiestore::CookieStore;
 use crate::dom::csp::GlobalCspReporting;
 use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
@@ -364,6 +367,12 @@ pub(crate) struct Window {
     #[no_trace]
     unhandled_resize_event: DomRefCell<Option<(ViewportDetails, WindowSizeType)>>,
 
+    /// The part of this window's viewport that can be seen, as a parent page that runs in
+    /// another script thread said. See [`Window::visible_part`].
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    visible_part: Cell<Option<Rect<f32, CSSPixel>>>,
+
     /// The viewport at the time of the last "run the resize steps".
     ///
     /// This allows us to detect ABA changes, and suppress firing the event in that case.
@@ -473,6 +482,10 @@ pub(crate) struct Window {
     /// and timers will be slowed down. [`Window`]s become throttled when their [`Document`] is
     /// no longer active or when the `WebView` that contains them is hidden.
     throttled: Cell<bool>,
+
+    /// Whether the `WebView` that contains this [`Window`] is hidden. Unlike `throttled`,
+    /// this says nothing about whether the [`Document`] is active.
+    webview_hidden: Cell<bool>,
 
     /// A shared marker for the validity of any cached layout values. A value of true
     /// indicates that any such values remain valid; any new layout that invalidates
@@ -917,6 +930,10 @@ impl Window {
         response: PendingImageResponse,
         cx: &mut JSContext,
     ) {
+        if let Some(refusal) = &response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal.clone());
+        }
+
         // We take the images here, in order to prevent maintaining a mutable borrow when
         // image callbacks are called. These, in turn, can trigger garbage collection.
         // Normally this shouldn't trigger more pending image notifications, but just in
@@ -2873,6 +2890,11 @@ impl Window {
         self.document_unrooted(cx.no_gc())
             .ensure_safe_to_run_script_or_layout();
 
+        // The values of script animations are part of what layout has to see.
+        if document.script_animations().is_stale() {
+            document.script_animations().apply(cx, &document);
+        }
+
         // Explicitly match, so that a variant addition (unlikely but possible)
         // would break here, and force considering if parents are already laid out
         // or need a flush.
@@ -3836,6 +3858,21 @@ impl Window {
         self.dom_static.windowproxy_handler
     }
 
+    /// The part of this window's viewport that the person can see, as the page that embeds it
+    /// said, when that page runs in another script thread. `None` if no part is, or if nothing
+    /// has been said yet.
+    ///
+    /// It is cut to the viewport here, at the time of use, so that a resize that is still on
+    /// its way does not cut off what the embedding page said for good.
+    pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
+        visible_part_within_viewport(self.visible_part.get()?, self.viewport_details().size)
+    }
+
+    /// Set [`Self::visible_part`]. Returns whether it changed.
+    pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.visible_part.replace(part) != part
+    }
+
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
         if self.viewport_details() == event {
             return;
@@ -4008,6 +4045,14 @@ impl Window {
 
     pub(crate) fn throttled(&self) -> bool {
         self.throttled.get()
+    }
+
+    pub(crate) fn set_webview_hidden(&self, hidden: bool) {
+        self.webview_hidden.set(hidden);
+    }
+
+    pub(crate) fn webview_hidden(&self) -> bool {
+        self.webview_hidden.get()
     }
 
     pub(crate) fn local_script_source(&self) -> &Option<String> {
@@ -4505,6 +4550,7 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
+            visible_part: Cell::new(None),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -4533,6 +4579,7 @@ impl Window {
             user_scripts,
             player_context,
             throttled: Cell::new(false),
+            webview_hidden: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),

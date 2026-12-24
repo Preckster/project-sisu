@@ -23,7 +23,7 @@ use embedder_traits::{
     JavaScriptEvaluationId, MediaSessionActionType, MouseButton, PaintHitTestResult,
     PermissionFeature, ScriptToEmbedderChan, Theme, ViewportDetails, WebDriverScriptCommand,
 };
-use euclid::{Scale, Size2D};
+use euclid::{Box2D, Point2D, Rect, Scale, Size2D};
 use fonts_traits::{SystemFontServiceProxySender, WebFontLoadEvent};
 use keyboard_types::Modifiers;
 use malloc_size_of::malloc_size_of_is_0;
@@ -97,6 +97,9 @@ pub struct NewPipelineInfo {
     pub viewport_details: ViewportDetails,
     /// The ID of the `UserContentManager` associated with this new pipeline's `WebView`.
     pub user_content_manager_id: Option<UserContentManagerId>,
+    /// Whether the `WebView` is hidden now: the document starts with its visibility state
+    /// "hidden".
+    pub webview_hidden: bool,
     /// A snapshot of the navigation parameters of the target of this navigation.
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
@@ -161,6 +164,8 @@ pub enum UpdatePipelineIdReason {
 /// now) `Layout`.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum ScriptThreadMessage {
+    /// Whether no proxy is set, said again when that changes (XP12).
+    SetConnectionIsDirect(bool),
     /// Update the state of a service worker.
     UpdateServiceWorkerState {
         /// The identity of the service worker.
@@ -184,6 +189,10 @@ pub enum ScriptThreadMessage {
     UpdateWebViewState(WebViewState),
     /// Notifies script that window has been resized but to not take immediate action.
     ResizeInactive(PipelineId, ViewportDetails),
+    /// The part of this frame's viewport that the person can see, as the page that embeds the
+    /// frame says, in the frame's own coordinates. Sent only to a frame whose parent runs in
+    /// another script thread.
+    SetVisiblePart(PipelineId, Option<Rect<f32, CSSPixel>>),
     /// Window switched from fullscreen mode.
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
@@ -214,6 +223,9 @@ pub enum ScriptThreadMessage {
     SetDocumentActivity(PipelineId, DocumentActivity),
     /// Set whether to use less resources by running timers at a heavily limited rate.
     SetThrottled(PipelineId, bool),
+    /// Says whether the `WebView` of this pipeline is hidden, which is what the page's
+    /// visibility state follows.
+    SetWebViewHidden(PipelineId, bool),
     /// Notifies script thread that a url should be loaded in this iframe.
     /// PipelineId is for the parent, BrowsingContextId is for the nested browsing context
     NavigateIframe(
@@ -582,4 +594,71 @@ pub struct DrawAPaintImageResult {
     pub image_key: Option<ImageKey>,
     /// Drawing the image might have requested loading some image URLs.
     pub missing_image_urls: Vec<ServoUrl>,
+}
+
+/// The part of a frame's viewport, of size `viewport`, that the person can see, when the page
+/// that embeds the frame runs in another script thread and says it is `told`. That page's
+/// process is not trusted to stay within the frame: what is outside of the viewport is cut
+/// off, and `None` is left of a part that is wholly outside. A part of no area, such as one
+/// on the edge of the viewport, stays: edge to edge counts as in view.
+pub fn visible_part_within_viewport(
+    told: Rect<f32, CSSPixel>,
+    viewport: Size2D<f32, CSSPixel>,
+) -> Option<Rect<f32, CSSPixel>> {
+    let viewport = Box2D::new(
+        Point2D::zero(),
+        Point2D::new(viewport.width, viewport.height),
+    );
+    let part = told.to_box2d().intersection_unchecked(&viewport);
+    (!part.is_negative()).then(|| part.to_rect())
+}
+
+#[cfg(test)]
+mod tests {
+    use euclid::{Point2D, Rect, Size2D};
+    use style_traits::CSSPixel;
+
+    use super::visible_part_within_viewport;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect<f32, CSSPixel> {
+        Rect::new(Point2D::new(x, y), Size2D::new(width, height))
+    }
+
+    #[test]
+    fn a_told_visible_part_stays_within_the_viewport() {
+        let bound = |told| visible_part_within_viewport(told, Size2D::new(300., 150.));
+        // Within the viewport.
+        assert_eq!(
+            bound(rect(10., 20., 30., 40.)),
+            Some(rect(10., 20., 30., 40.))
+        );
+        // Larger than the viewport.
+        assert_eq!(
+            bound(rect(-50., -50., 1000., 1000.)),
+            Some(rect(0., 0., 300., 150.))
+        );
+        // Partly outside, and with a negative origin.
+        assert_eq!(
+            bound(rect(200., 100., 300., 300.)),
+            Some(rect(200., 100., 100., 50.))
+        );
+        assert_eq!(
+            bound(rect(-10., -20., 30., 40.)),
+            Some(rect(0., 0., 20., 20.))
+        );
+        // Wholly outside: below, to the right, above and to the left.
+        assert_eq!(bound(rect(0., 151., 300., 10.)), None);
+        assert_eq!(bound(rect(301., 0., 10., 150.)), None);
+        assert_eq!(bound(rect(0., -20., 300., 10.)), None);
+        assert_eq!(bound(rect(-20., 0., 10., 150.)), None);
+        // No area, on the edge.
+        assert_eq!(
+            bound(rect(0., 150., 300., 0.)),
+            Some(rect(0., 150., 300., 0.))
+        );
+        assert_eq!(
+            bound(rect(300., 150., 0., 0.)),
+            Some(rect(300., 150., 0., 0.))
+        );
+    }
 }

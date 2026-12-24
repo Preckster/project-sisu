@@ -16,16 +16,23 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
-use servo::{
-    ContentProcessParameters, JSValue, LoadStatus, WebResourceLoad, WebResourceResponse, WebView,
-    WebViewBuilder, WebViewDelegate, run_content_process,
+use base64::Engine;
+use common::{
+    ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
 };
+use servo::profile_traits::mem::MemoryReportResult;
+use servo::{
+    ContentProcessParameters, JSValue, LoadStatus, ServoDelegate, ServoError, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, run_content_process,
+};
+use servo_base::generic_channel::GenericCallback;
 use servo_config::{opts, prefs};
 use url::Url;
 
@@ -37,12 +44,32 @@ const TESTS: &[(&str, fn())] = &[
     ),
     ("test_notify_crashed", test_notify_crashed),
     (
+        "test_multiprocess_webrtc_follows_the_proxy",
+        test_multiprocess_webrtc_follows_the_proxy,
+    ),
+    (
         "test_frame_with_cancelled_load_in_one_process",
         test_frame_with_cancelled_load_in_one_process,
     ),
     (
         "test_frame_with_cancelled_load_in_several_processes",
         test_frame_with_cancelled_load_in_several_processes,
+    ),
+    (
+        "test_fonts_of_pages_that_go_in_one_process",
+        test_fonts_of_pages_that_go_in_one_process,
+    ),
+    (
+        "test_fonts_of_pages_that_go_in_several_processes",
+        test_fonts_of_pages_that_go_in_several_processes,
+    ),
+    (
+        "test_bitmaprenderer_after_an_empty_bitmap_in_one_process",
+        test_bitmaprenderer_after_an_empty_bitmap_in_one_process,
+    ),
+    (
+        BITMAPRENDERER_IN_SEVERAL_PROCESSES,
+        test_bitmaprenderer_after_an_empty_bitmap_in_several_processes,
     ),
 ];
 
@@ -75,6 +102,82 @@ fn test_multiprocess_preference_observer() {
 
     let result = evaluate_javascript(&servo_test, webview.clone(), "window.ServoTestUtils");
     assert!(matches!(result, Ok(JSValue::Object(..))));
+}
+
+/// Rule XP12 of `docs/design/proxy.md`: every content process that is there learns that a proxy
+/// was set, one that starts afterwards too. A build without WebRTC cannot open a connection, and
+/// then only the refusal is looked at.
+fn test_multiprocess_webrtc_follows_the_proxy() {
+    const MAKE: &str = "try { window.made = new RTCPeerConnection(); 'made' } \
+                        catch (e) { e.name + ': ' + e.message }";
+    const STATE: &str = "window.made.signalingState";
+    const OFF: &str = "NotSupportedError: WebRTC is off while a proxy is set";
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        let mut preferences = servo::Preferences::default();
+        preferences.dom_webrtc_enabled = true;
+        builder.opts(opts).preferences(preferences)
+    });
+    let open = |title: &str| {
+        let delegate = Rc::new(WebViewDelegateImpl::default());
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(page(title))
+            .delegate(delegate)
+            .build();
+        assert!(wait_for_title(&servo_test, &webview, title));
+        webview
+    };
+    let answers = |webview: &servo::WebView, script: &str, wanted: &str| {
+        let start = Instant::now();
+        loop {
+            let answer = evaluate_javascript(&servo_test, webview.clone(), script);
+            if answer == Ok(JSValue::String(wanted.into())) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "{script}: {answer:?}, not {wanted}"
+            );
+            spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
+        }
+    };
+    let set_proxy = |mode: &str| {
+        let mut preferences = prefs::get().clone();
+        preferences.network_proxy_mode = mode.into();
+        preferences.network_proxy_url = "http://127.0.0.1:1".into();
+        prefs::set(preferences);
+    };
+
+    let tabs = [open("first"), open("second")];
+    // "made", or why this build has no WebRTC.
+    let before = evaluate_javascript(&servo_test, tabs[0].clone(), MAKE);
+    let Ok(JSValue::String(before)) = before else {
+        panic!("{before:?}");
+    };
+    assert_ne!(before, OFF);
+    let made = before == "made";
+    for tab in &tabs {
+        answers(tab, MAKE, &before);
+        if made {
+            answers(tab, STATE, "stable");
+        }
+    }
+
+    set_proxy("manual");
+    for tab in &tabs {
+        if made {
+            answers(tab, STATE, "closed");
+        }
+        answers(tab, MAKE, OFF);
+    }
+    answers(&open("third"), MAKE, OFF);
+
+    set_proxy("none");
+    for tab in &tabs {
+        answers(tab, MAKE, &before);
+    }
 }
 
 /// The process ids that the content processes started so far have written down (see
@@ -322,6 +425,285 @@ fn test_frame_with_cancelled_load_in_one_process() {
 
 fn test_frame_with_cancelled_load_in_several_processes() {
     test_frame_with_cancelled_load(true);
+}
+
+/// A web font, and so one whose bytes WebRender holds and counts.
+const AHEM: &[u8] = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
+
+/// The rule that gives the family `name` to [`AHEM`]. `kind` is part of the font's address, so
+/// that two rules with another `kind` name two fonts.
+fn font_face(name: &str, kind: &str) -> String {
+    let font = base64::engine::general_purpose::STANDARD.encode(AHEM);
+    format!("@font-face {{ font-family: {name}; src: url(data:font/{kind};base64,{font}) }}")
+}
+
+/// A page whose title is `title` and whose text is in a web font.
+fn page_with_a_web_font(title: &str) -> Url {
+    let rule = font_face("first", "ttf");
+    Url::parse(&format!(
+        "data:text/html,<!DOCTYPE html><title>{title}</title><style>{rule}</style>\
+         <body style='font: 32px first'>{title}</body>"
+    ))
+    .expect("The URL of the page should be valid")
+}
+
+/// The bytes of the fonts that WebRender holds.
+fn font_bytes(servo_test: &ServoTest) -> usize {
+    let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
+    let report_from_callback = report.clone();
+    let callback = GenericCallback::new(move |result| {
+        if let Ok(result) = result {
+            *report_from_callback.lock().unwrap() = Some(result);
+        }
+    })
+    .expect("Should be able to create a memory report callback");
+    servo_test.servo().create_memory_report(callback);
+    let waiting = report.clone();
+    servo_test.spin(move || waiting.lock().unwrap().is_none());
+
+    let result = report.lock().unwrap().take().expect("a memory report");
+    result
+        .results
+        .iter()
+        .flat_map(|process| process.reports.iter())
+        .filter(|report| report.path == ["webrender", "fonts"])
+        .map(|report| report.size)
+        .sum()
+}
+
+/// Wait until WebRender holds as many bytes of fonts as `wanted` accepts: a page tells of its
+/// fonts, and takes them back, in its own time.
+fn wait_for_font_bytes(servo_test: &ServoTest, what: &str, wanted: impl Fn(usize) -> bool) {
+    let start = Instant::now();
+    loop {
+        let bytes = font_bytes(servo_test);
+        if wanted(bytes) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{what}: WebRender holds {bytes} bytes of fonts"
+        );
+        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
+    }
+}
+
+/// Counts the times that the embedder is told that nothing is drawn any more.
+#[derive(Default)]
+struct DrawingStopped(Cell<usize>);
+
+impl ServoDelegate for DrawingStopped {
+    fn notify_error(&self, error: ServoError) {
+        if matches!(error, ServoError::DrawingStopped) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+}
+
+/// Issue #969: a web font is replaced, a tab goes to another page and tabs are closed. The
+/// drawing goes on, and WebRender does not keep the fonts of what is gone.
+fn test_fonts_of_pages_that_go(multiprocess: bool) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        builder.opts(opts)
+    });
+    let stopped = Rc::new(DrawingStopped::default());
+    servo_test.servo().set_delegate(stopped.clone());
+    let open = |url: Url, title: &str| {
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(url)
+            .delegate(Rc::new(WebViewDelegateImpl::default()))
+            .build();
+        assert!(wait_for_title(&servo_test, &webview, title));
+        webview
+    };
+
+    // A tab that stays: WebRender is not started anew for the tabs that follow.
+    let staying = open(page("staying"), "staying");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+    let before = font_bytes(&servo_test);
+    let one_more = |bytes: usize| bytes >= before + AHEM.len() && bytes < before + 2 * AHEM.len();
+
+    let tab = open(page_with_a_web_font("replaced"), "replaced");
+    wait_for_font_bytes(&servo_test, "a page with a web font", one_more);
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+
+    // The web font is replaced by another one.
+    let rule = font_face("second", "otf");
+    let replace = format!(
+        "document.querySelector('style').textContent = '{rule}'; \
+         document.body.style.fontFamily = 'second';"
+    );
+    evaluate_javascript(&servo_test, tab.clone(), replace).expect("the font is replaced");
+    evaluate_javascript(&servo_test, tab.clone(), "document.body.offsetWidth")
+        .expect("the page is laid out");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+    wait_for_font_bytes(&servo_test, "the web font was replaced", one_more);
+
+    // The tab goes to another page. The one it leaves may be kept for the way back.
+    tab.load(page("elsewhere"));
+    assert!(wait_for_title(&servo_test, &tab, "elsewhere"));
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+    drop(tab);
+    wait_for_font_bytes(&servo_test, "the tab was closed", |bytes| bytes <= before);
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+
+    for round in 0..5 {
+        let title = format!("page {round}");
+        let tab = open(page_with_a_web_font(&title), &title);
+        wait_for_font_bytes(&servo_test, &title, one_more);
+        wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
+        drop(tab);
+        wait_for_font_bytes(&servo_test, &title, |bytes| bytes <= before);
+        wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
+    }
+    assert_eq!(stopped.0.get(), 0, "the drawing stopped");
+}
+
+fn test_fonts_of_pages_that_go_in_one_process() {
+    test_fonts_of_pages_that_go(false);
+}
+
+fn test_fonts_of_pages_that_go_in_several_processes() {
+    test_fonts_of_pages_that_go(true);
+}
+
+/// Two canvases beside each other, and `show`, which gives each of them an `ImageBitmap`: one of a
+/// colour, an empty one, or none (`null`). The title is the step's name when that is done.
+const BITMAPRENDERER_PAGE: &str = "data:text/html,<!DOCTYPE html><title>loading</title>\
+    <style>canvas { position: absolute; top: 0; width: 100px; height: 100px }</style>\
+    <canvas id=first style='left: 0'></canvas><canvas id=second style='left: 100px'></canvas>\
+    <script>\
+    async function bitmap(kind) {\
+        if (kind === null) { return null; }\
+        const source = document.createElement('canvas');\
+        source.width = source.height = 10;\
+        if (kind === 'empty') {\
+            const empty = await createImageBitmap(source, 20, 0, 1000, 1, { resizeWidth: 1 });\
+            if (empty.width * empty.height !== 0) { throw 'the bitmap is not empty'; }\
+            return empty;\
+        }\
+        const context = source.getContext('2d');\
+        context.fillStyle = kind;\
+        context.fillRect(0, 0, 10, 10);\
+        return createImageBitmap(source);\
+    }\
+    async function show(step, first, second) {\
+        try {\
+            const bitmaps = [await bitmap(first), await bitmap(second)];\
+            ['first', 'second'].forEach((id, index) => {\
+                const context = document.getElementById(id).getContext('bitmaprenderer');\
+                context.transferFromImageBitmap(bitmaps[index]);\
+            });\
+            document.title = step;\
+        } catch (error) { document.title = 'error: ' + error; }\
+    }\
+    </script>";
+
+/// Issue #1086: a `bitmaprenderer` canvas shows nothing after an empty `ImageBitmap`, whether it
+/// had an image before or not, and shows the next one that is not empty.
+fn test_bitmaprenderer_after_an_empty_bitmap(multiprocess: bool) {
+    const NOTHING: [u8; 4] = [255, 255, 255, 255];
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const LIME: [u8; 4] = [0, 255, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        builder.opts(opts)
+    });
+    let start = Instant::now();
+    servo_test.set_deadline(Duration::from_secs(16));
+
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(Url::parse(BITMAPRENDERER_PAGE).expect("The URL of the page should be valid"))
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .build();
+
+    // The colours in the middle of the two canvases.
+    let picture = || {
+        let colours = Rc::new(Cell::new(None));
+        webview.take_screenshot(None, {
+            let colours = colours.clone();
+            move |result| {
+                let image = result.expect("A picture of the page should be taken");
+                colours.set(Some([50, 150].map(|x| image.get_pixel(x, 50).0)));
+            }
+        });
+        servo_test.spin_for(
+            || "a picture of the page".to_owned(),
+            || colours.get().is_none(),
+        );
+        colours.get().expect("Should have waited for the picture")
+    };
+
+    for (step, first, second, wanted) in [
+        ("one", "'red'", "'empty'", [RED, NOTHING]),
+        ("two", "'empty'", "'lime'", [NOTHING, LIME]),
+        ("three", "'blue'", "null", [BLUE, NOTHING]),
+        ("four", "'lime'", "'red'", [LIME, RED]),
+    ] {
+        let script = format!("show('{step}', {first}, {second}); 0");
+        let result = evaluate_javascript(&servo_test, webview.clone(), script);
+        assert_eq!(result, Ok(JSValue::Number(0.0)));
+        assert!(
+            wait_for_title(&servo_test, &webview, step),
+            "Step {step}: the page could not give the canvases their bitmaps: {:?}",
+            webview.page_title()
+        );
+        loop {
+            let shown = picture();
+            if shown == wanted {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "Step {step}: the canvases show {shown:?}, not {wanted:?}"
+            );
+        }
+    }
+}
+
+fn test_bitmaprenderer_after_an_empty_bitmap_in_one_process() {
+    test_bitmaprenderer_after_an_empty_bitmap(false);
+}
+
+const BITMAPRENDERER_IN_SEVERAL_PROCESSES: &str =
+    "test_bitmaprenderer_after_an_empty_bitmap_in_several_processes";
+
+/// Set in the program that [`test_bitmaprenderer_after_an_empty_bitmap_in_several_processes`]
+/// starts.
+const REFUSALS_ARE_READ_VARIABLE: &str = "SERVO_TEST_REFUSALS_ARE_READ";
+
+/// The same with the process split, and the first process refuses none of the page's images. It
+/// writes a refusal to standard error, so the test runs in a program of its own whose standard
+/// error is a file that is read afterwards.
+fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
+    if std::env::var_os(REFUSALS_ARE_READ_VARIABLE).is_some() {
+        return test_bitmaprenderer_after_an_empty_bitmap(true);
+    }
+
+    let mut errors = tempfile::NamedTempFile::new().expect("A file for the standard error");
+    let program = std::env::current_exe().expect("The test program should know its path");
+    let status = Command::new(program)
+        .arg(BITMAPRENDERER_IN_SEVERAL_PROCESSES)
+        .env(REFUSALS_ARE_READ_VARIABLE, "1")
+        .stderr(errors.reopen().expect("The file should open again"))
+        .status()
+        .expect("The test program should be able to start itself");
+    let mut written = Vec::new();
+    errors
+        .read_to_end(&mut written)
+        .expect("The standard error should be readable");
+    let written = String::from_utf8_lossy(&written);
+    eprintln!("{written}");
+    assert!(status.success(), "The test failed: {status}");
+    assert!(
+        !written.contains("refused paint::UpdateImages"),
+        "An image of an honest page was refused"
+    );
 }
 
 /// What a content process does first: write its process id into the list that the test program
