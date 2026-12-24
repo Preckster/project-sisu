@@ -1329,6 +1329,20 @@ impl ProcessRecord {
         !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
     }
 
+    /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's
+    /// two numbers, which are compared and not converted, as in
+    /// [`holds_numbered_pipeline_of`](ProcessRecord::holds_numbered_pipeline_of).
+    pub(crate) fn has_gone_numbered(&self, namespace: u32, index: u32) -> bool {
+        let number = ((namespace as u64) << 32) + index as u64;
+        let gone = self
+            .held()
+            .gone
+            .iter()
+            .copied()
+            .find(|id| u64::from(*id) == number);
+        gone.is_some_and(|pipeline| self.has_gone(pipeline))
+    }
+
     /// Since when the process has been told to end, if it has been.
     pub(crate) fn told_to_end(&self) -> Option<Instant> {
         self.held().told_to_end

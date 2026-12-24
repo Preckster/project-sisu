@@ -332,12 +332,15 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         !placeholder &&
         !record.holds_pipeline_of(pipeline, webview)
     {
+        // Not held against the process if it had the page and the constellation closed it (check
+        // 50), as at painting's gate.
         return Err(Refused::new(
             variant_name(content),
             format!(
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
-        ));
+        )
+        .asked_by_a_page_if(record.has_gone(pipeline)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that

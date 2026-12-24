@@ -19,7 +19,7 @@ One function answers whether a number is the process's own (`made_number`). The 
 * A page that the constellation put into this process is looked for among the pages that the process holds, before its number is compared with anything. It may live as long as it likes beside any number of others.
 * A new number is above the floor. A process counts its numbers up and tells of each as soon as it has made it ([#1072](1072-numbers-of-new-frames.md)), so a new number is higher than every one that was given away before.
 
-**A page that has closed** may still be named by its process for 10 seconds (`RELEASED_GRACE`). After that, a number that is not above the floor is refused.
+**A page that has closed** may still be named by its process for 10 seconds (`RELEASED_GRACE`). After that, a number that is not above the floor is refused, and so is one that the constellation made. The process had that page, so the refusal does not count towards ending the process ([check 50](844-ending-a-process.md)). A refusal for a page that was given away counts.
 
 | Piece taken out or changed | Caught by |
 | --- | --- |
@@ -28,4 +28,7 @@ One function answers whether a number is the process's own (`made_number`). The 
 | The floor itself does not count as given away | the same two |
 | The floor is the last number taken out, not the highest | the first |
 | The floor is raised to the newest number, not to the one taken out | the first |
-| The list is not looked at | the same two |
+| The list is not looked at | the first two |
+| A refusal for a closed page counts, at the constellation's gate | `check_50_a_page_that_has_closed_does_not_end_its_process` (`tests/pages.rs`) |
+| The same at painting's gate, for a page named by its pipeline or by WebRender's numbers | `check_50_a_page_that_has_closed_and_still_paints_does_not_end_its_process` (`tests/pages.rs`) |
+| A refusal for a page that was given away does not count | the same two `check_50_…`, each for its gate |
