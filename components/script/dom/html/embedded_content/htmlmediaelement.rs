@@ -237,9 +237,6 @@ pub(crate) struct HTMLMediaElement {
     current_playback_position: Cell<f64>,
     /// <https://html.spec.whatwg.org/multipage/#official-playback-position>
     official_playback_position: Cell<f64>,
-    /// Playback has reached the end of the resource, and nothing has moved the position since:
-    /// what the player says of the position meanwhile is not of this playback.
-    reached_the_end: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#default-playback-start-position>
     default_playback_start_position: Cell<f64>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-volume>
@@ -442,7 +439,6 @@ impl HTMLMediaElement {
             duration: Cell::new(f64::NAN),
             current_playback_position: Cell::new(0.),
             official_playback_position: Cell::new(0.),
-            reached_the_end: Cell::new(false),
             default_playback_start_position: Cell::new(0.),
             volume: Cell::new(1.0),
             seeking: Cell::new(false),
@@ -1920,7 +1916,6 @@ impl HTMLMediaElement {
             // Set the official playback position to 0.
             // If this changed the official playback position, then queue a media element task given
             // the media element to fire an event named timeupdate at the media element.
-            self.reached_the_end.set(false);
             self.current_playback_position.set(0.);
             if self.official_playback_position.get() != 0. {
                 self.queue_media_element_task_to_fire_event(atom!("timeupdate"));
@@ -2124,8 +2119,6 @@ impl HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-seek>
     fn seek(&self, time: f64, _approximate_for_speed: bool) {
-        self.reached_the_end.set(false);
-
         // Step 1. Set the media element's show poster flag to false.
         self.show_poster.set(false);
 
@@ -2236,6 +2229,15 @@ impl HTMLMediaElement {
         self.seeking.set(false);
 
         self.current_seek_position.set(f64::NAN);
+
+        // Only the end of playback lowers the ready state to HAVE_CURRENT_DATA, and nothing else
+        // raises it again: without this, the element stays blocked and does not play after a seek
+        // back from the end.
+        if self.ready_state.get() == ReadyState::HaveCurrentData &&
+            !self.ended_playback(LoopCondition::Ignored)
+        {
+            self.change_ready_state(cx, ReadyState::HaveEnoughData);
+        }
 
         // Step 15. Run the time marches on steps.
         self.time_marches_on(cx, PlaybackPositionWasMoved::ExplicitMove);
@@ -2515,7 +2517,6 @@ impl HTMLMediaElement {
                 .add(self.current_playback_position.get(), end);
             self.current_playback_position.set(end);
             self.official_playback_position.set(end);
-            self.reached_the_end.set(true);
         }
 
         // Step 2. As defined above, the ended IDL attribute starts returning true once the event
@@ -2961,7 +2962,16 @@ impl HTMLMediaElement {
 
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
         // Abort the following steps of the current time update if seeking is in progress.
-        if self.seeking.get() || self.reached_the_end.get() {
+        if self.seeking.get() {
+            return;
+        }
+
+        // At the end of the resource, what the player still says of the position is not of this
+        // playback: paused after the end of its stream, it goes back to the start. A seek or a new
+        // load moves the element away from the end first.
+        if self.direction_of_playback() == PlaybackDirection::Forwards &&
+            self.ended_playback(LoopCondition::Ignored)
+        {
             return;
         }
 

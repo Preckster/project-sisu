@@ -739,9 +739,16 @@ fn test_media_ends_at_its_duration(media_process: bool) {
     const AT_THE_END: &str = "window.seconds > 0 && video.ended && video.paused && \
                               video.currentTime === video.duration";
     const STATE: &str = "`error ${video.error && video.error.message}, at ${video.currentTime} \
-                         of ${video.duration}, ended ${video.ended}, paused ${video.paused}`";
+                         of ${video.duration}, ended ${video.ended}, paused ${video.paused}, \
+                         seeking ${video.seeking}, readyState ${video.readyState}`";
     let state = || evaluate_javascript(&servo_test, webview.clone(), STATE);
     let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    // The first player of a process can take seconds to set up, and the clip is 5 s long.
+    assert!(
+        comes_true(&servo_test, &webview, "video.currentTime > 0.5"),
+        "{:?}",
+        state()
+    );
     assert!(
         comes_true(&servo_test, &webview, AT_THE_END),
         "{:?}",

@@ -21,12 +21,14 @@
       if (events.indexOf(name) < 0) {
         events.push(name);
       }
+      var state = "video: " + events.join(" ");
       if (name === "ended" || name === "error") {
-        document.getElementById("state").textContent = "video: " + events.join(" ") +
-          "; size " + video.videoWidth + "x" + video.videoHeight +
+        state += "; size " + video.videoWidth + "x" + video.videoHeight +
           "; ended " + video.ended +
           "; at its duration " + (video.currentTime === video.duration);
       }
+      // Written at each event, so that a failed check says how far the clip came.
+      document.getElementById("state").textContent = state;
     });
   });
   video.src = "/video-plays.webm";

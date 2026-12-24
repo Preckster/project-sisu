@@ -909,7 +909,8 @@ fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
              true"
                 .to_owned(),
         ],
-        pixels: vec![(100, 100, [0x00, 0x80, 0x00])],
+        // The clip's green as the decoder turns it back into RGB.
+        pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
         ..Expectation::default()
     };
     let mut options = options.clone();
