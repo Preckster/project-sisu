@@ -1194,22 +1194,11 @@ jobs:
           # The stubs that script can reach throw, and the page goes on (issue 631).
           page plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
             build-check-stubs-expected.html
-          # Issue #1169: in the mode `ban` this page now and then gives another picture, and the cause is not mended
-          # yet. Until then it is taken up to three times; each difference is printed and its pictures are kept. This
-          # goes out with the mend.
           for mode in plain ban; do
-            for try in 1 2 3; do
-              out="$RUNNER_TEMP/stubs-$mode.png"
-              [[ "$try" == 1 ]] || out="$RUNNER_TEMP/stubs-$mode-$try.png"
-              page "$mode" target/debug/servoshell "$out" \
-                http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
-                --pref dom_worklet_enabled=true
-              [[ "$mode" == ban && "$try" != 3 && -f "$out" ]] &&
-                ! cmp -s "$RUNNER_TEMP/stubs-expected.png" "$out" || break
-              bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$out" ||
-                echo "build-check-stubs.html in the mode ban differed at try $try of 3 (issue #1169): taken again"
-            done
-            page same "$RUNNER_TEMP/stubs-expected.png" "$out"
+            page "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
+              http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
+              --pref dom_worklet_enabled=true
+            page same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
           done
           page plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
           page ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
