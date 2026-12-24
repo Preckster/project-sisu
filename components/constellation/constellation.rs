@@ -6277,11 +6277,9 @@ where
                 .map(|pipeline| pipeline.url.clone());
             if url != webview.reported_pending_load {
                 webview.reported_pending_load.clone_from(&url);
-                self.constellation_to_embedder_proxy
-                    .send(ConstellationToEmbedderMsg::PendingLoadChanged(
-                        *webview_id,
-                        url,
-                    ));
+                self.constellation_to_embedder_proxy.send(
+                    ConstellationToEmbedderMsg::PendingLoadChanged(*webview_id, url),
+                );
             }
         }
     }

@@ -350,10 +350,7 @@ fn no_node_of_the_new_parts_collides_with_another() {
 #[test]
 fn the_reload_button_is_named_stop_while_a_page_loads() {
     for (stop, name) in [(true, "Stop"), (false, "Reload")] {
-        let state = State {
-            stop,
-            ..state()
-        };
+        let state = State { stop, ..state() };
         let update = build(&state, &Layout::default());
         let (_, node) = update
             .nodes

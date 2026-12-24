@@ -824,7 +824,8 @@ impl Script {
             Stage::Tabs { step, .. } |
             Stage::Typing { step, .. } |
             Stage::Downloads { step, .. } |
-            Stage::Place { step, .. } | Stage::Stop { step, .. } => (waited, step + 1),
+            Stage::Place { step, .. } |
+            Stage::Stop { step, .. } => (waited, step + 1),
             _ => return Some(format!("waiting for {waited}")),
         };
         Some(format!("waiting for {waited} (number {number})"))

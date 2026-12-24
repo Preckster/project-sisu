@@ -39,9 +39,7 @@ impl Engine {
     /// left the key alone is told by [`Engine::take_unused_escape`].
     pub fn escape_key(&self, event: KeyboardEvent) {
         let view = self.view();
-        let id = view
-            .webview
-            .notify_input_event(InputEvent::Keyboard(event));
+        let id = view.webview.notify_input_event(InputEvent::Keyboard(event));
         view.shared.escape.set(Some(id));
     }
 
