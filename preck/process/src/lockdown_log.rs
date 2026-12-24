@@ -455,7 +455,24 @@ impl Channel {
 /// The filter: "ask the launcher" for every call that is not to be let through unseen.
 fn filter(calls: LogCalls, listed: Rules, channel: RawFd) -> io::Result<BpfProgram> {
     let rules = match calls {
-        LogCalls::Unlisted => listed,
+        LogCalls::Unlisted => {
+            // The list holds every `clone`, because the filter of `allow_list::threads_only`
+            // beside it answers all but a thread's. What that one answers is written here.
+            let thread = libc::CLONE_THREAD as u64;
+            let namespaces = allow_list::NAMESPACE_FLAGS
+                .iter()
+                .fold(0, |all, &flag| all | flag as u64);
+            let mut listed = listed;
+            listed.insert(
+                libc::SYS_clone,
+                vec![allow_list::rule(vec![allow_list::masked(
+                    0,
+                    thread | namespaces,
+                    thread,
+                )?])?],
+            );
+            listed
+        },
         // Only the message that brings the listener to its reader, which cannot be asked about.
         LogCalls::All => BTreeMap::from([(
             libc::SYS_sendmsg,
