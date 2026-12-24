@@ -278,6 +278,7 @@ fn settings_state() -> State {
         can_go_back: false,
         can_go_forward: false,
         can_reload: false,
+        stop: false,
         address: "about:settings".to_owned(),
         caret: None,
         site: crate::site_button::button(Connection::NotEncrypted, None, 0),
