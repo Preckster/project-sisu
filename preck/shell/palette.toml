@@ -155,6 +155,15 @@ question_width = 540.0
 find_field_width = 320.0
 find_count_width = 96.0
 downloads_line_height = 3.0
+# The panel of downloads: the room at its sides, measured from its edge, and the room over and
+# under its foot and between the foot's buttons and its note. The bar of a download's row: its
+# height, the room over it and the roundness of its ends.
+downloads_panel_side = 16.0
+downloads_foot_pad = 12.0
+downloads_foot_gap = 8.0
+downloads_bar_height = 4.0
+downloads_bar_gap = 6.0
+downloads_bar_radius = 2.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
 # opens one, on a tab, the star in the address field, and the site button's shape.
 icon_close = 12.0
@@ -236,6 +245,8 @@ list_head_bottom = 16.0
 list_group_top = 20.0
 list_group_bottom = 8.0
 list_row_pad = 8.0
+# Of a row of a download that has a bar.
+list_running_pad = 12.0
 list_row_gap = 12.0
 list_time_width = 36.0
 list_tile = 32.0

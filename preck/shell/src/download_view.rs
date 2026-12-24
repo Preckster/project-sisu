@@ -76,13 +76,17 @@ pub fn button_words(bar: &Bar) -> String {
     face
 }
 
-/// A line that fills from the left as far as `fraction`. With `track` the rest of its length is
-/// drawn too; without it the line is there, empty, when there is nothing to show, so that
-/// nothing moves when it fills.
-fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>, track: bool) -> Element<'a, M> {
-    let filled = fraction.map_or(0, |fraction| {
+/// The share in whole hundredths.
+fn hundredths(fraction: Option<f32>) -> u16 {
+    fraction.map_or(0, |fraction| {
         (fraction * 100.0).round().clamp(0.0, 100.0) as u16
-    });
+    })
+}
+
+/// The line of the button, which fills from the left as far as `fraction`. It is there, empty,
+/// when there is nothing to show, so that nothing moves when it fills.
+fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
+    let filled = hundredths(fraction);
     // A portion of nothing is drawn as a whole line by Iced, so the two ends are left out.
     let mut parts: Vec<Element<'a, M>> = Vec::new();
     if filled > 0 {
@@ -95,16 +99,42 @@ fn line<'a, M: 'a>(paint: Paint, fraction: Option<f32>, track: bool) -> Element<
         );
     }
     if filled < 100 {
-        let rest = container(Space::new())
-            .width(Length::FillPortion(100 - filled))
-            .height(LINE_HEIGHT);
-        parts.push(if track {
-            rest.style(paint.rule()).into()
-        } else {
-            rest.into()
-        });
+        parts.push(
+            container(Space::new())
+                .width(Length::FillPortion(100 - filled))
+                .height(LINE_HEIGHT)
+                .into(),
+        );
     }
     row(parts).width(Fill).into()
+}
+
+/// The bar of a row: what has arrived, over the whole length.
+fn bar_of_a_row<'a, M: 'a>(paint: Paint, fraction: Option<f32>) -> Element<'a, M> {
+    let filled = hundredths(fraction);
+    let height = look::DOWNLOADS_BAR_HEIGHT;
+    let whole = container(Space::new())
+        .width(Fill)
+        .height(height)
+        .style(paint.not_arrived());
+    let mut stack = Stack::new().push(whole);
+    if filled > 0 {
+        let arrived = container(Space::new())
+            .width(Length::FillPortion(filled))
+            .height(height)
+            .style(paint.arrived());
+        let mut parts = row![arrived].width(Fill);
+        if filled < 100 {
+            parts = parts.push(Space::new().width(Length::FillPortion(100 - filled)));
+        }
+        stack = stack.push(parts);
+    }
+    container(stack)
+        .padding(Padding {
+            top: look::DOWNLOADS_BAR_GAP - look::LINE_GAP,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// What the button shows in a narrow window, where its words go first (rule D12 of the address
@@ -164,7 +194,7 @@ pub fn button_of<'a, M: Clone + 'static>(
     let mut stack = Stack::new().push(face);
     if bar.running {
         stack = stack.push(
-            container(line(paint, bar.fraction, false))
+            container(line(paint, bar.fraction))
                 .height(Fill)
                 .align_bottom(Fill)
                 .padding(iced::Padding {
@@ -305,7 +335,7 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
         .spacing(look::LINE_GAP)
         .width(Fill);
         if view.fraction.is_some() {
-            about = about.push(line(self.paint, view.fraction, true));
+            about = about.push(bar_of_a_row(self.paint, view.fraction));
         }
         let mut buttons = row![].align_y(iced::Center);
         for stop in self.screen.row_stops(at) {
@@ -334,8 +364,14 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
         ]
         .spacing(look::LIST_ROW_GAP)
         .align_y(iced::Center);
+        // A row with a bar has more room over and under it.
+        let pad = if view.fraction.is_some() {
+            look::LIST_RUNNING_PAD
+        } else {
+            look::LIST_ROW_PAD
+        };
         container(line)
-            .padding([look::LIST_ROW_PAD, look::ROW_SIDE])
+            .padding([pad, side_of_a_row(self.screen.panel)])
             .width(Fill)
             .into()
     }
@@ -345,6 +381,16 @@ impl<'a, M: Clone + 'static> Draw<'_, M> {
         container(text(words.to_string()).size(size))
             .style(self.paint.quiet(true))
             .into()
+    }
+}
+
+/// The room at the sides of a row. In the panel it is measured from the panel's edge, inside
+/// which the panel has a room of its own.
+fn side_of_a_row(panel: bool) -> f32 {
+    if panel {
+        look::DOWNLOADS_PANEL_SIDE - look::PANEL_PADDING
+    } else {
+        look::ROW_SIDE
     }
 }
 
@@ -374,7 +420,8 @@ pub fn panel<'a, M: Clone + 'static>(
     let mut body = column![].width(Fill);
     if let Some(empty) = screen.empty_words() {
         body = body.push(
-            container(text(empty).size(look::TEXT)).padding([look::LIST_ROW_PAD, look::ROW_SIDE]),
+            container(text(empty).size(look::TEXT))
+                .padding([look::LIST_ROW_PAD, side_of_a_row(true)]),
         );
     }
     for at in 0..screen.rows.len() {
@@ -388,13 +435,25 @@ pub fn panel<'a, M: Clone + 'static>(
     if screen.total > 0 {
         foot = foot.push(draw.worded(Stop::Clear, words::CLEAR));
     }
-    body = body.push(foot);
+    // Every button has the room of its ring round it, which is a part of each distance.
+    let ring = look::RING_WIDTH + look::RING_GAP;
+    let mut foot = column![foot].spacing(look::DOWNLOADS_FOOT_GAP - ring);
+    // Under the note, or under the buttons with their ring, the panel's own room follows.
+    let mut under = look::DOWNLOADS_FOOT_PAD - look::PANEL_PADDING;
     if screen.total > 0 {
-        body = body.push(
-            container(draw.quiet(words::CLEAR_NOTE, look::SMALL_TEXT))
-                .padding([0.0, look::RING_WIDTH + look::RING_GAP]),
+        foot = foot.push(
+            container(draw.quiet(words::CLEAR_NOTE, look::SMALL_TEXT)).padding([0.0, ring]),
         );
+    } else {
+        under -= ring;
     }
+    let side = look::DOWNLOADS_PANEL_SIDE - look::PANEL_PADDING - ring;
+    body = body.push(container(foot).padding(Padding {
+        top: look::DOWNLOADS_FOOT_PAD - ring,
+        bottom: under,
+        left: side,
+        right: side,
+    }));
     container(scrollable(tap::area(body, None)).height(Length::Shrink))
         .padding(look::PANEL_PADDING)
         .width(PANEL_WIDTH)

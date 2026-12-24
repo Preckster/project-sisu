@@ -54,7 +54,10 @@ impl RowView {
 
     /// What is said of the row as a whole: the state and where it came from.
     pub fn description(&self) -> String {
-        format!("{}. {}", self.state, self.from)
+        match self.left {
+            Some(left) => format!("{}, {}. {}", self.state, left_words(left), self.from),
+            None => format!("{}. {}", self.state, self.from),
+        }
     }
 
     /// The line under the name as it is drawn: the site, the state and the time it still takes.
@@ -196,6 +199,17 @@ impl Screen {
             }
         }
         self
+    }
+
+    /// Gives each row the time it still takes, which `seconds` knows by its number. The panel
+    /// says none.
+    pub fn time_left(&mut self, seconds: impl Fn(u64) -> Option<u64>) {
+        if self.panel {
+            return;
+        }
+        for row in &mut self.rows {
+            row.left = seconds(row.id);
+        }
     }
 
     /// The heading, which is also the tab's name and the panel's.
@@ -562,5 +576,21 @@ mod tests {
         ] {
             assert_eq!(left_words(seconds), said);
         }
+    }
+
+    #[test]
+    fn the_time_left_is_on_the_page_and_said_there_and_not_in_the_panel() {
+        let mut list = List::in_memory();
+        list.add(entry("a.zip", State::Running));
+        let mut page = Screen::page(&list);
+        page.time_left(|_| Some(17));
+        assert_eq!(page.rows[0].left, Some(17));
+        assert_eq!(
+            page.rows[0].description(),
+            "10 B of 100 B, about 20 seconds left. From example.org"
+        );
+        let mut panel = Screen::panel(&list);
+        panel.time_left(|_| Some(17));
+        assert_eq!(panel.rows[0].left, None);
     }
 }

@@ -20,7 +20,6 @@ impl App {
         let mut bar = DownloadBar::of(&self.downloads.list, self.downloads_open)?;
         if let Some(panel) = bar.panel.as_mut() {
             panel.menu = self.downloads_menu;
-            self.time_left(panel);
         }
         Some(bar)
     }
@@ -36,15 +35,9 @@ impl App {
             );
             // While the panel is open the menu is the panel's.
             screen.menu = self.downloads_menu.filter(|_| !self.downloads_open);
-            self.time_left(&mut screen);
+            screen.time_left(|id| self.downloads.seconds_left(id));
             screen
         })
-    }
-
-    fn time_left(&self, screen: &mut DownloadScreen) {
-        for row in &mut screen.rows {
-            row.left = self.downloads.seconds_left(row.id);
-        }
     }
 
     /// What the keyboard going to `focus` does to the open menu of a row: it stays for its
