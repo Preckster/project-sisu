@@ -31,12 +31,13 @@ use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
-    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, Opts, PermissionFeature, PermissionRequest, PixelFormat,
-    PrefValue, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
-    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
+    EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult, InputMethodType,
+    JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
+    PermissionRequest, PixelFormat, PrefValue, RenderingContext, Servo, ServoBuilder,
+    ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use url::Url;
 
@@ -56,6 +57,7 @@ use crate::switch::WindowKind;
 mod clear;
 mod find;
 mod location;
+mod stop;
 #[cfg(windows)]
 mod windows_location;
 mod zoom;
@@ -133,6 +135,19 @@ pub enum PageWheel {
     Pixels { x: f32, y: f32 },
 }
 
+impl PageWheel {
+    /// Whether this is a step of a mouse wheel, which the page glides to. A touchpad sends
+    /// pixels or, on Windows, parts of a line, and the page follows those at once.
+    fn is_a_step(self) -> bool {
+        matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
+    }
+
+    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
+    fn glides(self, less_motion: bool) -> bool {
+        !less_motion && self.is_a_step()
+    }
+}
+
 /// One picture of the page, ready to be shown.
 pub struct Frame {
     pub width: u32,
@@ -155,6 +170,15 @@ struct Shared {
     /// What the engine's own page for a load that failed says, while that page is on screen
     /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
     failure: RefCell<Option<LoadFailure>>,
+    /// The reading that a load asked for by the window put away, until a new document starts:
+    /// a load that is stopped before then leaves that page on screen.
+    replaced_failure: RefCell<Option<LoadFailure>>,
+    /// The address of the page that is waited for (`WebView::pending_load_url`).
+    pending: RefCell<Option<String>>,
+    /// The press of Escape that the page was given while it loaded and has not answered, and
+    /// whether it has answered one without using it (`engine/stop.rs`).
+    escape: Cell<Option<InputEventId>>,
+    escape_unused: Cell<bool>,
     /// The count of finished loads (`loads`) at the time the page was last read for a failure, so
     /// that one page is read once.
     failure_read_at: Cell<Option<u64>>,
@@ -487,6 +511,7 @@ impl WebViewDelegate for Delegate {
             // The engine's page for a failure belongs to the document that it replaced.
             self.0.document.set(self.0.document.get() + 1);
             *self.0.failure.borrow_mut() = None;
+            *self.0.replaced_failure.borrow_mut() = None;
             // The field of the old document has gone with it.
             *self.0.input_method.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
@@ -494,7 +519,13 @@ impl WebViewDelegate for Delegate {
             // What the old document was told of the place goes with it (rule LQ3).
             self.0.location.new_document(&webview);
         }
-        if status == LoadStatus::Complete {
+        // A document has arrived, so a reading that was put away is of a page that has gone. The
+        // engine's own page for a failure reports no `Started`, only these two.
+        if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+            *self.0.replaced_failure.borrow_mut() = None;
+        }
+        // A page that was stopped has loaded all that it is going to.
+        if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.0.loads.set(self.0.loads.get() + 1);
         }
         self.0.status.set(Some(status));
@@ -547,6 +578,27 @@ impl WebViewDelegate for Delegate {
             tag: notification.tag,
         });
         self.0.changed();
+    }
+
+    fn notify_pending_load_changed(&self, _webview: WebView, url: Option<Url>) {
+        *self.0.pending.borrow_mut() = url.map(String::from);
+        self.0.changed();
+    }
+
+    fn notify_input_event_handled(
+        &self,
+        _webview: WebView,
+        id: InputEventId,
+        result: InputEventResult,
+    ) {
+        if self.0.escape.get() != Some(id) {
+            return;
+        }
+        self.0.escape.set(None);
+        if !result.intersects(InputEventResult::DefaultPrevented | InputEventResult::Consumed) {
+            self.0.escape_unused.set(true);
+            self.0.changed();
+        }
     }
 
     fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
@@ -825,7 +877,10 @@ impl View {
         PageState {
             url: self.shared.url.borrow().as_ref().map(Url::to_string),
             title: self.shared.title.borrow().clone(),
-            loaded: self.shared.status.get() == Some(LoadStatus::Complete),
+            loaded: matches!(
+                self.shared.status.get(),
+                Some(LoadStatus::Complete | LoadStatus::Stopped)
+            ),
             can_go_back: self.webview.can_go_back(),
             can_go_forward: self.webview.can_go_forward(),
             changes: self.shared.changes.get(),
@@ -864,10 +919,11 @@ impl View {
 
     /// Whether the page has loaded some content that is still being fetched or run.
     fn is_loading(&self) -> bool {
-        matches!(
-            self.shared.status.get(),
-            Some(LoadStatus::Started | LoadStatus::HeadParsed)
-        )
+        self.shared.pending.borrow().is_some() ||
+            matches!(
+                self.shared.status.get(),
+                Some(LoadStatus::Started | LoadStatus::HeadParsed)
+            )
     }
 }
 
@@ -1391,14 +1447,19 @@ impl Engine {
             .shared
             .document
             .set(self.view().shared.document.get() + 1);
-        *self.view().shared.failure.borrow_mut() = None;
+        let replaced = self.view().shared.failure.borrow_mut().take();
+        if replaced.is_some() {
+            *self.view().shared.replaced_failure.borrow_mut() = replaced;
+        }
         self.leave_crash();
+        self.forget_escape();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
             self.leave_crash();
+            self.forget_escape();
             let _ = self.view().webview.go_back(1);
         }
     }
@@ -1406,12 +1467,14 @@ impl Engine {
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
             self.leave_crash();
+            self.forget_escape();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
         self.leave_crash();
+        self.forget_escape();
         self.view().webview.reload();
     }
 
@@ -1455,7 +1518,8 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
+    /// With `less_motion` (what the system says) no step glides.
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1468,7 +1532,8 @@ impl Engine {
             z: 0.0,
             mode: WheelMode::DeltaPixel,
         };
-        let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        event.glide = wheel.glides(less_motion);
         let _ = self
             .view()
             .webview
@@ -1706,6 +1771,27 @@ pub struct Step {
     pub replaced: Option<bool>,
     /// What happened to each request of the round, in order.
     pub outcomes: Vec<Outcome>,
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::PageWheel;
+
+    #[test]
+    fn only_a_step_of_a_mouse_wheel_glides() {
+        let lines = |x, y| PageWheel::Lines { x, y }.is_a_step();
+        assert!(lines(0.0, 1.0));
+        assert!(lines(0.0, -3.0));
+        assert!(lines(1.0, 0.0));
+        assert!(!lines(0.0, 0.25));
+        assert!(!lines(0.5, 1.0));
+        assert!(!lines(1.0, -1.5));
+        assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
+
+        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
+        assert!(step.glides(false));
+        assert!(!step.glides(true));
+    }
 }
 
 #[cfg(test)]

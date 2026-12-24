@@ -423,6 +423,10 @@ pub struct WheelDelta {
 pub struct WheelEvent {
     pub delta: WheelDelta,
     pub point: WebViewPoint,
+    /// Whether the page glides to where this takes it, as for a step of a mouse wheel. Without
+    /// this it is there at once, as for a touchpad, which sends the way in small amounts. It
+    /// changes nothing for the page's `wheel` event.
+    pub glide: bool,
 }
 
 impl WheelEvent {
@@ -436,7 +440,11 @@ impl WheelEvent {
         if modifiers.contains(Modifiers::SHIFT) && delta.x == 0. && delta.z == 0. {
             std::mem::swap(&mut delta.x, &mut delta.y);
         }
-        WheelEvent { delta, point }
+        WheelEvent {
+            delta,
+            point,
+            glide: false,
+        }
     }
 }
 

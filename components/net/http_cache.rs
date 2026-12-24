@@ -139,6 +139,10 @@ pub struct CachedResource {
     body: Arc<ParkingLotMutex<ResponseBody>>,
     #[conditional_malloc_size_of]
     aborted: Arc<AtomicBool>,
+    /// The body may have been cut off: see [`Response::end_unknown`]. Not written to disk.
+    #[conditional_malloc_size_of]
+    #[serde(skip)]
+    end_unknown: Arc<AtomicBool>,
     metadata: CachedMetadata,
     location_url: Option<Result<ServoUrl, String>>,
     status: HttpStatus,
@@ -156,17 +160,27 @@ impl CachedResource {
         self.body.lock().is_done()
     }
 
+    /// Whether the body has arrived, all of it: a load that breaks off ends its body too.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.is_done() && !self.is_not_the_answer()
+    }
+
+    /// Whether the body broke off, or may have: nobody is answered with it.
+    fn is_not_the_answer(&self) -> bool {
+        self.aborted.load(Ordering::Acquire) || self.end_unknown.load(Ordering::Acquire)
+    }
+
     /// Whether this [`CachedResource`] can be used to answer the given `Request`. This
     /// is true if:
     ///
-    /// 1. The resource is not for an aborted load.
+    /// 1. The resource is not for a load that broke off.
     /// 2. The fields named in the `Vary` header match those of the `Request`.
     /// 3. It is not a partial (206) response or the request has a `Range` header. When the request
     ///    has a `Range` header the caller is expected to decide which part of the resource to use.
     /// 4. It is not the answer that a range could not be satisfied (416): that was about the
     ///    range of another request.
     fn can_be_used_to_answer(&self, request: &Request) -> bool {
-        if self.aborted.load(Ordering::Acquire) {
+        if self.is_not_the_answer() {
             return false;
         }
         if !self.vary_header_matches(&request.headers) {
@@ -653,29 +667,19 @@ fn body_address(body: &Arc<ParkingLotMutex<ResponseBody>>) -> usize {
 }
 
 /// A channel that gets a message when `body` ends, if it is still arriving.
-///
-/// `None` if `aborted` is set: then `body` is not the answer. The mark is read while the body
-/// is locked, and whoever cuts a body short sets it no later than that.
-fn wait_for_body(
-    body: &Arc<ParkingLotMutex<ResponseBody>>,
-    aborted: &AtomicBool,
-) -> Option<DoneChannel> {
+fn wait_for_body(body: &Arc<ParkingLotMutex<ResponseBody>>) -> DoneChannel {
     // The list is locked before the body is looked at: a body that ends meanwhile is seen as
     // ended here, or `wake_waiting` comes after and finds this request in the list.
     let mut waiting = WAITING.lock();
-    let body_now = body.lock();
-    if aborted.load(Ordering::Acquire) {
+    if !matches!(*body.lock(), ResponseBody::Receiving(_)) {
         return None;
-    }
-    if !matches!(*body_now, ResponseBody::Receiving(_)) {
-        return Some(None);
     }
     let (done_sender, done_receiver) = unbounded();
     waiting
         .entry(body_address(body))
         .or_default()
         .push(done_sender.clone());
-    Some(Some((done_sender, done_receiver)))
+    Some((done_sender, done_receiver))
 }
 
 /// Tell those who wait for `body` how it ended. The body has to be complete already.
@@ -694,7 +698,11 @@ fn create_cached_response(
     done_chan: &mut DoneChannel,
 ) -> Option<CachedResponse> {
     debug!("creating a cached response for {:?}", request.url());
-    let channel = wait_for_body(&cached_resource.body, &cached_resource.aborted)?;
+    let channel = wait_for_body(&cached_resource.body);
+    // Looked at after the body: a load that breaks off marks the answer before it ends the body.
+    if cached_resource.is_not_the_answer() {
+        return None;
+    }
     let resource_timing = ResourceFetchTiming::new(request.timing_type());
     let mut response = Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
     response.headers = cached_headers.clone();
@@ -779,6 +787,7 @@ fn create_resource_with_bytes_from_resource(
         request_headers: resource.request_headers.clone(),
         body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(bytes.to_owned()))),
         aborted: Arc::new(AtomicBool::new(false)),
+        end_unknown: Default::default(),
         metadata: CachedMetadata {
             headers: Arc::new(ParkingLotRwLock::new(headers)),
             ..resource.metadata.clone()
@@ -832,8 +841,9 @@ fn handle_range_request(
         let ResponseBody::Done(ref body) = *body else {
             return None;
         };
-        // The load may have been cut short since the candidates were chosen.
-        if complete_resource.aborted.load(Ordering::Acquire) {
+        // Looked at after the body, as in `create_cached_response`: the part that is cut here
+        // carries no mark of its own.
+        if complete_resource.is_not_the_answer() {
             return None;
         }
         let total = body.len() as u64;
@@ -867,7 +877,7 @@ fn handle_range_request(
             let ResponseBody::Done(ref body) = *body else {
                 return None;
             };
-            if partial_resource.aborted.load(Ordering::Acquire) {
+            if partial_resource.is_not_the_answer() {
                 return None;
             }
             let from = usize::try_from(first - stored_first).ok()?;
@@ -958,7 +968,12 @@ pub fn refresh(
         // Otherwise, create a new dedicated channel to update the consumer.
         // The response constructed here will replace the 304 one from the network.
         let cached_resource = &mut cached_resources[cached_resource_index];
-        *done_chan = wait_for_body(&cached_resource.body, &cached_resource.aborted)?;
+        *done_chan = wait_for_body(&cached_resource.body);
+        // The load may have broken off since the resource was chosen. Looked at after the body,
+        // as in `create_cached_response`.
+        if cached_resource.is_not_the_answer() {
+            return None;
+        }
         // Received a response with 304 status code, in response to a request that matches a cached resource.
         // 1. update the headers of the cached resource.
         // 2. return a response, constructed from the cached resource.
@@ -1203,6 +1218,7 @@ impl<'a> CachedResourcesOrGuard<'a> {
             request_headers: Serde(request.headers.clone()),
             body: response.body.clone(),
             aborted: response.aborted.clone(),
+            end_unknown: response.end_unknown.clone(),
             metadata: cacheable_metadata,
             location_url: response.location_url.clone(),
             status: response.status.clone(),
@@ -1270,6 +1286,7 @@ mod tests {
             request_headers: Serde(HeaderMap::new()),
             body: Arc::new(ParkingLotMutex::new(ResponseBody::Done(body.to_vec()))),
             aborted: Arc::new(AtomicBool::new(true)),
+            end_unknown: Default::default(),
             metadata: CachedMetadata {
                 headers: Arc::new(ParkingLotRwLock::new(Serde(headers))),
                 final_url: url.clone(),
