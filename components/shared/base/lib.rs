@@ -57,20 +57,26 @@ where
     }
 }
 
+/// Writes `data` beside the file and renames it into place, so that the file is never left half
+/// written. A file that cannot be written is logged and left as it was: the program goes on.
 pub fn write_json_to_file<T>(data: &T, config_dir: &Path, filename: &str)
 where
     T: Serialize,
 {
     let path = config_dir.join(filename);
     let display = path.display();
+    let temporary = config_dir.join(format!("{filename}.new"));
 
-    let mut file = match File::create(&path) {
-        Err(why) => panic!("couldn't create {}: {}", display, why),
-        Ok(file) => file,
-    };
-    let mut writer = BufWriter::new(&mut file);
-    serde_json::to_writer_pretty(&mut writer, data).expect("Could not serialize to file");
-    trace!("successfully wrote to {display}");
+    let written = File::create(&temporary).and_then(|file| {
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer_pretty(&mut writer, data)?;
+        writer.into_inner()?.sync_all()?;
+        std::fs::rename(&temporary, &path)
+    });
+    match written {
+        Ok(()) => trace!("successfully wrote to {display}"),
+        Err(why) => warn!("couldn't write {display}: {why}"),
+    }
 }
 
 /// A struct for denoting the age of messages; prevents race conditions.
