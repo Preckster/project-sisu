@@ -231,6 +231,27 @@ tried("two of a name on the document", () => {
   return ok;
 });
 
+// Issue #1147: the document counts the elements of each name, so that one that goes leaves the others findable.
+tried("two elements share a name and one goes", () => {
+  const forms = [made("form", { name: "shared" }), made("form", { name: "shared" })];
+  let ok = document.shared.length === 2;
+  forms[0].remove();
+  ok = ok && document.shared === forms[1];
+  forms[1].remove();
+  return ok && document.shared === undefined;
+});
+tried("an element with one value as id and name loses one of them", () => {
+  const byName_ = made("object", { id: "keptId", name: "keptId" });
+  byName_.removeAttribute("name");
+  const ok = document.keptId === byName_;
+  byName_.remove();
+  const byId_ = made("object", { id: "keptName", name: "keptName" });
+  byId_.removeAttribute("id");
+  const also = document.keptName === byId_;
+  byId_.remove();
+  return ok && also && document.keptId === undefined && document.keptName === undefined;
+});
+
 addEventListener("load", () => {
   const frames_ = document.getElementsByTagName("iframe");
   const [first, kidFrame, kid2Frame] = frames_;

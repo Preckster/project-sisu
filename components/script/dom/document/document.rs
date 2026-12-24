@@ -1515,6 +1515,7 @@ impl Document {
     /// Remove any existing association between the provided id and any elements in this document.
     pub(crate) fn unregister_element_id(&self, cx: &mut JSContext, id: &Atom) {
         self.id_map.remove(id);
+        self.name_filter.remove(id);
         self.reset_form_owner_for_listeners(cx, id);
     }
 
@@ -1530,6 +1531,7 @@ impl Document {
     /// Remove any existing association between the provided name and any elements in this document.
     pub(crate) fn unregister_element_name(&self, name: &Atom) {
         self.name_map.remove(name);
+        self.name_filter.remove(name);
     }
 
     /// Associate an element present in this document with the provided name.
