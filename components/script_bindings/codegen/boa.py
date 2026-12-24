@@ -1903,7 +1903,7 @@ class BoaProxy:
             + "            unenumerable_named_properties: "
             + f"{'true' if interface.getExtendedAttribute('LegacyUnenumerableNamedProperties') else 'false'},\n"
             + "            override_builtins: "
-            + f"{'true' if interface.getExtendedAttribute('LegacyOverrideBuiltIns') else 'false'},\n"
+            + f"{'true' if descriptor.overridesBuiltins() else 'false'},\n"
         )
         traps_text = "".join(f"            {trap}: proxy_{trap}::<D>,\n" for trap in TRAP_NAMES)
         return [
