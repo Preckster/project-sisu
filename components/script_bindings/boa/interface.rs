@@ -30,7 +30,6 @@ use std::cell::Cell;
 use std::ptr::NonNull;
 
 use js::context::JSContext;
-use js::dom::create_window_checked_handler as create_window_checked_handler_object;
 use js::dom::interface::{
     ConstantGroup, FactoryFunction, InterfaceObjects, InterfaceSpec, JsObject, JsValue, Member,
     NativeFn, PrototypeBase, create_callback_interface_object,
@@ -42,7 +41,8 @@ use js::dom::interface::{
 use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{
     ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
-    world_exposure, world_interface_object, world_prototype,
+    create_window_checked_handler as create_window_checked_handler_object, world_exposure,
+    world_interface_object, world_prototype,
 };
 use js::interop::{object_to_pointer, pointer_to_object};
 use js::rust::{HandleObject, MutableHandleObject};

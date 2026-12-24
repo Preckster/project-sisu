@@ -1306,9 +1306,7 @@ class GlobalTests(unittest.TestCase):
         ):
             with self.subTest(member=name):
                 self.assertIn(f'name: "{name}",', table)
-        self.assertIn(
-            "create_window_checked_handler(\n        cx,\n        PrototypeList::ID::Location,\n    );", text
-        )
+        self.assertIn("create_window_checked_handler(\n        cx,\n        PrototypeList::ID::Location,\n    );", text)
         self.assertLess(text.index("    create_interface("), text.index("    create_window_checked_handler("))
 
     def test_only_location_has_the_handler_that_checks_origins(self) -> None:
