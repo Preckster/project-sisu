@@ -582,7 +582,7 @@ mod tests {
         let (context, profile) = uf();
         assert!(profile.file_in_force("updates.automatic", "off"));
         assert!(!profile.file_in_force("updates.automatic", "on"));
-        let mut release = context.clone();
+        let mut release = context;
         release.release_checks = (true, true);
         let on_by_default = Profile::new(&release);
         assert!(on_by_default.file_in_force("updates.automatic", "on"));

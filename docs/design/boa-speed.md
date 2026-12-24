@@ -242,6 +242,7 @@ The gain of each step is measured on its own, before and after in turns. The dis
 
 - Steps 1 and 2, on the first recording (its baseline is `baseline-20261222.tsv`): `step1-ten-sites.tsv` (instructions in `step1-ten-sites-counted.tsv`), `steps-108-sites.tsv` and `step2-loops.tsv`.
 - Step 3, on the second recording (its baseline is `baseline.tsv`): `step3-all-sites.tsv` (instructions in `step3-counted.tsv`).
+- Step 5, the collector, on the second recording: `step5-rules.tsv` (the seven rules), `step5-all-sites.tsv` (before and after) and `step5-kernels.tsv` (hot loops).
 
 ### Step 1: the scope search and the parser, four topics of the fork
 
@@ -372,6 +373,69 @@ A profile (profile-guided optimisation) is what brings the larger part: about 1.
 - **Repeatable:** the inputs are pinned, but two training runs need not count exactly the same. So the release attaches the merged profile (6.5 MB for `preck-js-measure`) beside the zip; with the same commit, toolchain and profile the second build can be made again. Whether the program then comes out byte for byte the same is not checked, as it is not for today's build.
 - **What it costs:** two builds in place of one, so the job's time limit goes up. Measured once for `preck-shell` with SpiderMonkey on Windows, on a runner like the release build's (4 processors, 16 GB), with fat link-time optimisation and one unit: the instrumented build took 3,407 s and committed 21.5 GB of memory at its peak (more than the runner has as RAM; it finished), the build with the profile 2,240 s and 14.7 GB, against 2,301 s for one build without. Together that is about 94 minutes of building, and the zip's job has a limit of 150. The profile file was 81 MB (it came from the window's self check, so it says what a profile costs and not what it gains).
 - **When:** with the switch to Boa as the shipped engine. Before that it would train Boa code that people do not get.
+
+### Step 5, the collector: it starts later and grows further
+
+One topic of the fork, `gc-growth` (issue #750). The other parts of step 5 are not in it.
+
+**The rule.** The first limit is 16 MiB (before: 1 MiB). After every collection that the allocator starts, the limit becomes three times what is alive, at least 16 MiB and at most 64 MiB above what is alive. It can come down again; before, it only rose.
+
+**Memory outside the heap.** Much memory belongs to a value but lies outside its own allocation. It is reported where it is allocated and added to the count for the decision to collect, until the next collection: the data of array buffers (shared ones too), the text of strings of every length, the element vectors and sparse elements of objects and arrays, their named properties (the values and the property tables), private elements, the bindings of function and block environments, the entries of maps and sets, and big integers.
+
+**The bound on garbage.** The count of one page's heap, with what was reported, stays below the larger of 16 MiB and 64 MiB above what the last such collection left alive, plus what is allocated between two allocations of the heap. Not reported, and so outside this bound, among others: compiled regular expressions, what a suspended generator or async function has saved, and lists inside built-in objects such as promises. Garbage made of these is collected when the small boxes that own it reach the limit, which is later than with the 1 MiB of before.
+
+All 99 heavy sites of the second recording, three runs in turns, 23 December 2026, step 3 switched on in both. Before is `preck-0.22` at `6108cca8`. Processor time in milliseconds, median (smallest to largest).
+
+| Measure | Before | With the rule | Times less |
+| --- | ---: | ---: | ---: |
+| First visit | 116,771 (108,132 to 119,409) | **111,806** (104,734 to 112,656) | **1.04** |
+| Later visit | 116,685 (111,649 to 117,702) | **110,659** (107,728 to 112,149) | **1.05** |
+
+The hot loops, seven runs one at a time, took 4% longer (3,801 to 3,959 ms) and executed 1.3% more instructions; they were measured before named properties, environments and short strings were reported. In the three runs of the final build above, which shared the machine with other jobs and differ by half between runs, no difference shows.
+
+The sum of the sites' peaks of memory goes from 10,082 to 10,694 MiB (6% more), the median site from 93 to 95 MiB, the largest from 235 to 239 MiB, and the largest increase is 46 MiB. The long page of the next table peaks at 687 MiB instead of 1,085 and ends at 81 MiB instead of 739. Its twenty pages take 3,419 MiB instead of 3,263 (5% more).
+
+Peak memory in MiB of loops that drop what they make, each stopped after 90 or 150 seconds, on a GitHub runner:
+
+| A loop that drops | Before | With the rule |
+| --- | ---: | ---: |
+| objects with 10,000 named properties | 3,852 | 30 |
+| typed arrays of 1 MiB | 2,031 | 35 |
+| strings of 100,000 characters | 1,019 | 29 |
+| big integers of 100 KB | 989 | 34 |
+| objects with 100 properties, each a string of 190 characters | 464 | 60 |
+| regular expressions of 2,200 characters (not reported) | 433 | 240 |
+| sparse arrays of 1,000 elements | 420 | 71 |
+| typed arrays of 64 KiB | 260 | 34 |
+| arrays of 1,000 numbers | 148 | 67 |
+| objects with 1,000 named properties | 119 | 39 |
+| strings of 200 characters | 87 | 204 |
+| typed arrays of 4 KiB | 68 | 73 |
+| objects with 100 named properties | 46 | 45 |
+| small objects with a small array | 18 | 163 |
+
+The last row and the strings of 200 characters are the price of the later start: their garbage now grows towards the bound before it is collected, and stays there.
+
+**How the rule was chosen.** Seven rules, three runs in turns, first visit, step 3 on (`preck-0.22` at `07f08235`), before memory outside the heap was reported; the figures of this table are those of the rules without it. "Without parse" is the time on the clock less `Script::parse`. The memory of a site is the largest resident size of its process (median of the runs). The long page makes garbage for ten minutes; it holds 2 million objects at the start and drops all but 100,000 of them after one minute. The twenty pages are twenty heavy sites whose processes are kept alive at once.
+
+| First limit, growth, most garbage | Processor time, ms | Without parse, ms | Sum of the sites' peaks, MiB | Largest site, MiB | Long page: peak / end, MiB | Twenty pages, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 MiB, 1.4 times, no bound (before) | 124,355 | 105,246 | 10,015 | 244 | 1,398 / 1,002 | 3,212 |
+| 16 MiB, 3 times, no bound | 114,653 | 94,672 | 11,007 | 269 | 1,556 / 110 | 3,482 |
+| 64 MiB, 1.4 times, no bound | 113,972 | 95,219 | 12,667 | 270 | 787 / 161 | 3,889 |
+| 16 MiB, 3 times, 32 MiB | 115,720 | 98,765 | 10,994 | 251 | 598 / 96 | 3,496 |
+| **16 MiB, 3 times, 64 MiB** | **112,766** | **92,761** | **11,000** | **270** | **753 / 89** | **3,517** |
+| 32 MiB, 3 times, 64 MiB | 114,830 | 94,929 | 11,555 | 259 | 832 / 103 | 3,596 |
+| 32 MiB, 3 times, 128 MiB | 112,503 | 92,195 | 11,556 | 259 | 1,116 / 99 | 3,597 |
+
+- **The six new rules are close in time** (1.07 to 1.11 times less than before), so memory decides. A bound on the garbage keeps the long page small while it holds much; a rule that can come down keeps it small afterwards. Without the second, the page ends at 1,002 MiB.
+- **Less than the plan's numbers promised.** Section 6 measured 0.72 to 0.84 of the running time before step 3. Here the time without parse went to 0.88 without the reports, and reporting memory outside the heap takes part of that gain again: more collections find what was dropped.
+
+**What one collection costs**, profiled once on the site at position 175 (step 3 off): about 35% of its instructions trace the live values, 23% are jemalloc freeing the garbage, and 14.5% are in `mark_heap`. A collection that finds garbage marks the heap a second time after the finalizers, because a finalizer may bring a value back to life. Skipping that safely is not a small change, and it is not made here.
+
+**Tests.** Test262 before and after: 45,041 pass and 6,991 fail, both. The fork's tests of the collector, the strings and the engine pass. The browser's tests of the DOM objects were run against the rule without the reports, with and without a collection at every step, and passed with one change: the test that expects 10 MiB of outside memory to start a collection needs 20 MiB, which goes in with the new revision of Boa.
+
+The gain is not yet in the table below: the distance is measured again when the browser has this Boa.
 
 ### The distance to 100 times
 
