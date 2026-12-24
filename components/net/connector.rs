@@ -387,7 +387,7 @@ pub fn verifier_for(proxy: &ProxyConfig) -> VerifierChoice {
         proxy.is_direct(),
         cfg!(any(windows, target_os = "macos")),
         // Android's verifier needs a setup that we cannot count on embedders to do (see
-        // `CertificateVerificationOverrideVerifier::new`).
+        // [`tls_config_with`]).
         cfg!(target_os = "android") || pref!(network_use_webpki_roots),
     )
 }
