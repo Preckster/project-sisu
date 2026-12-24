@@ -1237,6 +1237,8 @@ impl Document {
 
         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
         self.activity.set(activity);
+        // Coming back from the history also hides and shows the document, which restarts the
+        // wait. A notice that was left before its `pageshow` was never hidden: this is for it.
         if activity == DocumentActivity::FullyActive {
             self.show_resubmission_notice_anew();
         }

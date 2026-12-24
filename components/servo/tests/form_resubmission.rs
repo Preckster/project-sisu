@@ -9,6 +9,7 @@ mod common;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,9 @@ use crate::common::{
 const NOTICE: &str = "Send the form again?";
 
 const BODY: &str = "item=book&count=1";
+
+/// Set by the test that lets `/nothing` answer.
+static ANSWER_NOTHING: AtomicBool = AtomicBool::new(false);
 
 /// The method, the path and the body of every request, in order.
 type Requests = Arc<Mutex<Vec<(String, String, String)>>>;
@@ -81,8 +85,10 @@ fn answer(stream: TcpStream, requests: &Requests) {
         std::thread::sleep(Duration::from_secs(3));
     }
     if path == "/nothing" {
-        // Long enough for the button to be pressed while this load is on the way.
-        std::thread::sleep(Duration::from_secs(6));
+        // Held until the test has pressed the button while this load is on the way.
+        while !ANSWER_NOTHING.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = write!(
             reader.get_mut(),
             "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
@@ -96,6 +102,7 @@ fn answer(stream: TcpStream, requests: &Requests) {
         ),
         "/holder" => "<!DOCTYPE html><title>holder</title>\
                       <iframe src='/form?answer' width=600 height=400 \
+                      onload='window.loaded = this.contentDocument && this.contentDocument.title' \
                       style='border:0;position:fixed;left:0;top:0'></iframe>"
             .to_owned(),
         _ if redirect.is_some() => String::new(),
@@ -143,7 +150,8 @@ fn spin_for(servo_test: &ServoTest, what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     servo_test.spin(move || {
         assert!(
-            start.elapsed() < Duration::from_secs(20),
+            // Below the 20 s after which the test runner ends a test, so that this is read.
+            start.elapsed() < Duration::from_secs(10),
             "gave up waiting for {what}"
         );
         !done()
@@ -224,6 +232,15 @@ impl Tab {
             .filter(|request| request.0 == "POST")
             .map(|request| request.2.clone())
             .collect()
+    }
+
+    /// Wait until the frame of `/holder` has the page of this title and has finished loading it:
+    /// a page that is left before that is replaced in the history. The `<iframe>` gets its
+    /// `load` event only then.
+    fn wait_for_frame(&self, title: &str) {
+        spin_for(&self.servo_test, title, || {
+            self.run("window.loaded") == Some(JSValue::String(title.into()))
+        });
     }
 
     /// The notice is shown, and the server has had the form once.
@@ -358,6 +375,30 @@ fn test_a_press_right_after_the_notice_appears_sends_nothing() {
 }
 
 #[test]
+fn test_a_press_right_after_the_tab_is_shown_again_sends_nothing() {
+    let tab = Tab::send_the_form_and_leave(0);
+    tab.webview.go_back(1);
+    tab.assert_notice("Back");
+
+    let visibility = |state: &str| {
+        spin_for(&tab.servo_test, state, || {
+            tab.run("document.visibilityState") == Some(JSValue::String(state.into()))
+        });
+    };
+    tab.webview.hide();
+    visibility("hidden");
+    tab.webview.show();
+    visibility("visible");
+    press_at_once(&tab);
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY]);
+
+    tab.press_enter();
+    tab.wait_for("answer");
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+#[test]
 fn test_the_embedder_is_asked_before_the_button_sends_the_form() {
     let tab = Tab::send_the_form_and_leave(0);
     tab.webview.go_back(1);
@@ -461,9 +502,14 @@ fn test_a_screen_reader_can_press_the_button() {
 
 #[test]
 fn test_a_press_that_loses_to_the_persons_load_does_not_use_up_the_button() {
+    // Printed if the test runner ends the test: how far it came, and when.
+    let start = Instant::now();
+    let reached = |step: &str| eprintln!("{step} after {:?}", start.elapsed());
     let tab = Tab::send_the_form_and_leave(0);
     tab.webview.go_back(1);
-    tab.assert_notice("Back");
+    tab.wait_for(NOTICE);
+    assert_eq!(tab.sent(), [BODY]);
+    reached("the notice");
 
     // The person asks for an address whose answer, in the end, shows nothing.
     tab.load("/nothing");
@@ -471,12 +517,14 @@ fn test_a_press_that_loses_to_the_persons_load_does_not_use_up_the_button() {
         !tab.methods("/nothing").is_empty()
     });
     tab.press_the_button();
-    let start = Instant::now();
-    tab.servo_test
-        .spin(move || start.elapsed() < Duration::from_secs(6));
+    spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY], "while the other load was on the way");
+    reached("the first press");
 
+    ANSWER_NOTHING.store(true, Ordering::SeqCst);
+    spin_a_while(&tab.servo_test);
     tab.press_the_button();
+    reached("the second press");
     tab.wait_for("answer");
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
@@ -536,18 +584,11 @@ fn test_a_page_after_a_redirect_is_loaded_again_without_the_form() {
 #[test]
 fn test_going_back_in_a_frame_does_not_send_the_form_again() {
     let tab = Tab::showing("/holder", 0);
-    let in_frame = "frames[0].document.title";
-    spin_for(&tab.servo_test, "the form in the frame", || {
-        tab.run(in_frame) == Some(JSValue::String("form".into()))
-    });
+    tab.wait_for_frame("form");
     tab.run("frames[0].document.forms[0].submit()");
-    spin_for(&tab.servo_test, "the answer in the frame", || {
-        tab.run(in_frame) == Some(JSValue::String("answer".into()))
-    });
+    tab.wait_for_frame("answer");
     tab.run("frames[0].location.href = '/away'");
-    spin_for(&tab.servo_test, "the page after the answer", || {
-        tab.run(in_frame) == Some(JSValue::String("away".into()))
-    });
+    tab.wait_for_frame("away");
 
     tab.webview.go_back(1);
     // The notice has an origin of its own, which the page around it cannot read.
@@ -567,14 +608,9 @@ fn test_going_back_in_a_frame_does_not_send_the_form_again() {
 #[test]
 fn test_reload_of_an_answer_in_a_frame_does_not_send_the_form_again() {
     let tab = Tab::showing("/holder", 20);
-    let in_frame = "frames[0].document.title";
-    spin_for(&tab.servo_test, "the form in the frame", || {
-        tab.run(in_frame) == Some(JSValue::String("form".into()))
-    });
+    tab.wait_for_frame("form");
     tab.run("frames[0].document.forms[0].submit()");
-    spin_for(&tab.servo_test, "the answer in the frame", || {
-        tab.run(in_frame) == Some(JSValue::String("answer".into()))
-    });
+    tab.wait_for_frame("answer");
     tab.run("frames[0].location.reload()");
     spin_for(&tab.servo_test, "the notice in the frame", || {
         tab.run("try { frames[0].document.title; false } catch (e) { true }") ==
