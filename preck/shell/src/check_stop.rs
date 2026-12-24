@@ -374,11 +374,29 @@ pub fn plan(server: &Server) -> Vec<Step> {
             "Stop ends its load",
         ),
         step(
+            typed(&server.plain),
+            Expect::Shown(PLAIN_TITLE),
+            "a plain page is loaded",
+        ),
+        step(
             typed(&server.picture),
             Expect::Loading(PICTURE_TITLE),
             "a page waits for its picture",
         ),
     ];
+    // A page that is left while it loads, and shown again, still loads (issue #1245).
+    steps.extend([
+        step(
+            Action::Back,
+            Expect::Shown(PLAIN_TITLE),
+            "Back while the page loads: the page before is there, and nothing loads",
+        ),
+        step(
+            Action::Forward,
+            Expect::Loading(PICTURE_TITLE),
+            "Forward: the page still waits for its picture, and the button is Stop",
+        ),
+    ]);
     steps.push(step(
         pointer(),
         Expect::Stopped(PICTURE_TITLE),

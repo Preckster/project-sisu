@@ -4270,6 +4270,13 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
     ) {
         let element = self.element.root();
 
+        // Nothing here asks again for the rest, and a server may give up on a paused video:
+        // what arrived is played to its end.
+        let status = match status {
+            Err(NetworkError::BrokenOff) => Ok(()),
+            status => status,
+        };
+
         // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
         if status.is_ok() && self.fetched_content_length != 0 {
             // => "Once the entire media resource has been fetched..."

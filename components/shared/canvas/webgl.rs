@@ -8,7 +8,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
 use std::time::Duration;
 
-use euclid::default::{Rect, Size2D};
+use euclid::default::{Box2D, Point2D, Rect, Size2D};
 use glow::{
     self as gl, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer, NativeSampler,
     NativeShader, NativeTexture, NativeVertexArray,
@@ -335,7 +335,21 @@ pub enum WebGLCommand {
     BindFramebuffer(u32, WebGLFramebufferBindingRequest),
     BindRenderbuffer(u32, Option<WebGLRenderbufferId>),
     BindTexture(u32, Option<WebGLTextureId>),
-    BlitFrameBuffer(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32),
+    /// The last value is the only part of the framebuffer that may be written, or `None` for no
+    /// limit ([`blit_pixels_with_a_source`]).
+    BlitFrameBuffer(
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        u32,
+        u32,
+        Option<Box2D<i32>>,
+    ),
     DisableVertexAttribArray(u32),
     EnableVertexAttribArray(u32),
     FramebufferRenderbuffer(u32, u32, u32, Option<WebGLRenderbufferId>),
@@ -588,10 +602,14 @@ pub enum WebGLCommand {
     GetActiveUniformBlockName(WebGLProgramId, u32, GenericSender<String>),
     GetActiveUniformBlockParameter(WebGLProgramId, u32, u32, GenericSender<Vec<i32>>),
     UniformBlockBinding(WebGLProgramId, u32, u32),
+    /// Clear attachments that were never written, of the framebuffer that is bound for drawing.
     InitializeFramebuffer {
-        color: bool,
+        /// The indices of the color attachments.
+        colors: Vec<u32>,
         depth: bool,
         stencil: bool,
+        /// Whether all of them have been cleared.
+        cleared: GenericSender<bool>,
     },
     BeginQuery(u32, WebGLQueryId),
     DeleteQuery(WebGLQueryId),
@@ -1327,6 +1345,81 @@ pub fn is_webgl_sampler_parameter(pname: u32) -> bool {
             gl::TEXTURE_MIN_LOD |
             gl::TEXTURE_MAX_LOD
     )
+}
+
+/// The pixels that a `blitFramebuffer` may write: those whose center comes from inside the
+/// framebuffer that is read, which is `size` wide and high. WebGL leaves the others as they are.
+/// `None` if every pixel of the destination has its source there. `source` and `destination` are
+/// x and y of one corner and then of the opposite one.
+///
+/// The rectangles themselves are not clipped: with whole numbers for the corners the image would
+/// be stretched in another way.
+pub fn blit_pixels_with_a_source(
+    source: [i32; 4],
+    destination: [i32; 4],
+    size: (i32, i32),
+) -> Option<Box2D<i32>> {
+    let (left, right) = blit_range_with_a_source(
+        (source[0], source[2]),
+        (destination[0], destination[2]),
+        size.0,
+    );
+    let (bottom, top) = blit_range_with_a_source(
+        (source[1], source[3]),
+        (destination[1], destination[3]),
+        size.1,
+    );
+    let pixels = Box2D::new(Point2D::new(left, bottom), Point2D::new(right, top));
+    let all = Box2D::from_points([
+        Point2D::new(destination[0], destination[1]),
+        Point2D::new(destination[2], destination[3]),
+    ]);
+    (pixels != all).then_some(pixels)
+}
+
+/// [`blit_pixels_with_a_source`] in one direction: the first pixel, and the one after the last.
+fn blit_range_with_a_source(source: (i32, i32), destination: (i32, i32), size: i32) -> (i32, i32) {
+    // Both can be mirrored. The destination is made to go up.
+    let (source, destination) = if destination.0 <= destination.1 {
+        (source, destination)
+    } else {
+        ((source.1, source.0), (destination.1, destination.0))
+    };
+    let (source_start, source_end) = (i128::from(source.0), i128::from(source.1));
+    let (start, end) = (i128::from(destination.0), i128::from(destination.1));
+    let (source_len, len) = (source_end - source_start, end - start);
+    if source_len == 0 || len == 0 {
+        // Such a blit writes nothing.
+        return destination;
+    }
+    // Where the center of a pixel comes from, times `2 * len` to stay with whole numbers.
+    let from = |pixel: i128| 2 * len * source_start + (2 * (pixel - start) + 1) * source_len;
+    let limit = 2 * len * i128::from(size);
+    // `from` goes one way only, so each end is where a condition begins to hold.
+    let first = |holds: &dyn Fn(i128) -> bool| {
+        let (mut low, mut high) = (start, end);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if holds(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        // It lies between the ends of the destination, so it fits.
+        low as i32
+    };
+    if source_len > 0 {
+        (
+            first(&|pixel| from(pixel) >= 0),
+            first(&|pixel| from(pixel) >= limit),
+        )
+    } else {
+        (
+            first(&|pixel| from(pixel) < limit),
+            first(&|pixel| from(pixel) < 0),
+        )
+    }
 }
 
 /// Whether a `TexStorage2D` (`dimensions` is 2, and `depth` is 1) or a `TexStorage3D` (3) names a
