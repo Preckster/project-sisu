@@ -242,7 +242,13 @@ fn a_function_sees_the_let_of_a_later_script() {
                     execute_script(cx, &script, None).expect("the script runs");
                 }
                 assert_eq!(number(cx, "kinds()"), kinds, "after script {at}");
-                assert_eq!(number(cx, "new Function('return kinds() + (typeof a === \"number\")')()"), kinds + kinds % 2);
+                assert_eq!(
+                    number(
+                        cx,
+                        "new Function('return kinds() + (typeof a === \"number\")')()"
+                    ),
+                    kinds + kinds % 2
+                );
             }
             assert_eq!(number(cx, "sum()"), 6);
             assert_eq!(number(cx, "set(); sum()"), 15);

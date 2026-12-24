@@ -547,7 +547,6 @@ The names of `DisplayNames` are made from `cldr-json` 48.2.1 by `tools/gen-displ
 **The pin `9f980488ff7d41fc071c581aa7f3ffdeb372187a` adds**, among what the fork's `PRECK.md` lists:
 
 - A write through `super`, or `Reflect.set` with another receiver, gives the right value ([#1006](https://github.com/preck-dev/project-sisu/issues/1006)).
-
 - A script or its data, however deeply nested, ends in an error that script can catch, not in the end of the process ([#517](https://github.com/preck-dev/project-sisu/issues/517); `preck/js/tests/evaluate_script.rs` shows it for data that `JSON.parse` made).
 - The parser takes more scripts that are right and refuses more that are wrong ([#694](https://github.com/preck-dev/project-sisu/issues/694), [#729](https://github.com/preck-dev/project-sisu/issues/729)).
 - An error that leaves evaluated text drops its values from the value stack ([#732](https://github.com/preck-dev/project-sisu/issues/732)).
