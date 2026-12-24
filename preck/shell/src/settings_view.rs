@@ -176,7 +176,8 @@ fn item<'a, M: Clone + 'static>(
         Kind::Text | Kind::Status if item.stop.is_some() => {
             stop(paint, line(&item.name, look::SMALL_TEXT), keyboard)
         },
-        // The mark of a changed setting is not quiet: it stands out from the sentence.
+        // The mark of a changed setting is bold, so that it stands out from the sentence. That of
+        // a command's keys in Keyboard is bold too; its stacked row keeps it quiet.
         Kind::Text if item.name == words::CHANGED_MARK => text(item.name.clone())
             .size(look::SMALL_TEXT)
             .font(fonts::BOLD)

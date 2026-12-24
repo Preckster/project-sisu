@@ -1240,6 +1240,8 @@ Eleven names are new with this document and three with the proxy (changed with t
 
 The braces mark a place for a value.
 
+A category's sentence (`privacy_says` to `about_says`) names only what the build shows ([EE10](#41-the-rules)): whoever adds a setting to what the page shows (`SHOWN` in the code) looks at the sentence again.
+
 | Name | Text | Where |
 | --- | --- | --- |
 | `title` | Settings | The tab's title and the page's heading |
@@ -1250,11 +1252,11 @@ The braces mark a place for a value.
 | `filter_leaves` | Only settings that can send something | Button beside the search field (EF11) |
 | `filter_says` | Show the settings that can send something from this computer | The description of that button, for a screen reader (EF11) |
 | `privacy_says` | What sites may store and see, and what is blocked. | Under the heading of Privacy and protection |
-| `general_says` | How the browser starts, what a new tab shows, and where downloads go. | Under the heading of General |
+| `general_says` | What the browser does when it starts. | Under the heading of General |
 | `search_says` | Which search engine is used, and what is sent to it. | Under the heading of Search |
 | `appearance_says` | How the browser's own windows look. | Under the heading of Appearance |
 | `keyboard_says` | Which keys carry out which command. | Under the heading of Keyboard |
-| `accessibility_says` | What makes the browser and web pages easier to see. | Under the heading of Accessibility |
+| `accessibility_says` | What makes web pages easier to see. | Under the heading of Accessibility |
 | `about_says` | Which version this is, how it is updated, and on what terms. | Under the heading of About |
 | `filter_heading` | Settings that can send something from this computer | Heading of the view that the button opens |
 | `cat_general` | General | The list of categories, and the heading of the category |
