@@ -1073,7 +1073,10 @@ mod tests {
             Some(80)
         );
         // Not all of it has been written yet.
-        assert_eq!(announced_port("preck-webdriver: listening on 127.0.0.1:43"), None);
+        assert_eq!(
+            announced_port("preck-webdriver: listening on 127.0.0.1:43"),
+            None
+        );
         // Said by a content process, not by the engine.
         assert_eq!(announced_port(&format!("[content 7] {line}")), None);
     }
