@@ -1716,6 +1716,7 @@ where
             // It replaces a page of the tab that is still pending (self.pending_changes).
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
+                load_data.user_navigation = true;
 
                 if !url_request.headers.is_empty() {
                     load_data.headers.extend(url_request.headers);
@@ -4480,7 +4481,9 @@ where
     ) {
         let pipeline_id = PipelineId::new();
         let browsing_context_id = BrowsingContextId::from(webview_id);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        let mut load_data = LoadData::new_for_new_unrelated_webview(url);
+        // The embedder's own new tab. One that a page opens is `handle_script_new_auxiliary`'s.
+        load_data.user_navigation = true;
 
         // Register this new top-level browsing context id as a webview and set
         // its focused browsing context to be itself.

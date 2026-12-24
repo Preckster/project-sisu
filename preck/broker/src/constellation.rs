@@ -145,6 +145,13 @@ fn load_data(
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
+    // Only the constellation says that a person made a load (check 8).
+    if load.user_navigation {
+        return Err(Refused::new(
+            message,
+            "it sent a load as if a person had made it".to_owned(),
+        ));
+    }
     if let LoadOrigin::Script(initiator) = &load.load_origin {
         origin_of_a_held_site(record, message, initiator.immutable())?;
     }

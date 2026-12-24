@@ -10,6 +10,7 @@ use malloc_size_of::malloc_size_of_is_0;
 use net_traits::ReferrerPolicy;
 use net_traits::request::Referrer;
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
+use servo_url::ServoUrl;
 use style::str::HTML_SPACE_CHARACTERS;
 
 use crate::dom::bindings::inheritance::Castable;
@@ -19,8 +20,10 @@ use crate::dom::html::htmlformelement::HTMLFormElement;
 use crate::dom::html::htmllinkelement::HTMLLinkElement;
 use crate::dom::node::NodeTraits;
 use crate::dom::types::Element;
+use crate::dom::window::Window;
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::navigation::navigate;
+use crate::script_thread::ScriptThread;
 
 bitflags::bitflags! {
     /// Describes the different relations that can be specified on elements using the `rel`
@@ -421,8 +424,6 @@ pub(crate) fn follow_hyperlink(
     // Step 7: Let targetNavigable be the first return value of applying the rules for
     //         choosing a navigable given targetAttributeValue, subject's node navigable, and
     //         noopener.
-    let window = document.window();
-
     let Some(source) = document.browsing_context() else {
         return;
     };
@@ -467,33 +468,73 @@ pub(crate) fn follow_hyperlink(
         //          with referrerPolicy set to subject's hyperlink referrer policy,
         //          userInvolvement set to userInvolvement, and sourceElement set to
         //          subject.
-        let referrer_policy = hyperlink_referrer_policy(subject, relations);
-        let referrer = if referrer_policy == ReferrerPolicy::NoReferrer {
-            Referrer::NoReferrer
-        } else {
-            target_window.as_global_scope().get_referrer()
-        };
-        let secure = target_window.as_global_scope().is_secure_context();
-        let upgrade_insecure_navigations_set = window
-            .as_global_scope()
-            .upgrade_insecure_navigations_set()
-            .clone();
-        let load_data = LoadData::new(
-            LoadOrigin::Script(document.origin().snapshot()),
+        let load_data = hyperlink_load_data(
+            subject,
+            relations,
             url,
-            document.about_base_url(),
-            Some(window.pipeline_id()),
-            referrer,
-            referrer_policy,
-            Some(secure),
-            Some(document.insecure_requests_policy()),
-            upgrade_insecure_navigations_set,
-            document.has_trustworthy_ancestor_origin(),
-            document.creation_sandboxing_flag_set_considering_parent_iframe(),
+            target_window,
+            history_handling == NavigationHistoryBehavior::Replace,
         );
         debug!("following hyperlink to {}", load_data.url);
         navigate(cx, target_window, history_handling, false, load_data);
     };
+}
+
+/// The load of `url` that the link or picture `subject` makes in `target_window`, which is a new
+/// window if `is_new_window`.
+pub(crate) fn hyperlink_load_data(
+    subject: &Element,
+    relations: LinkRelations,
+    url: ServoUrl,
+    target_window: &Window,
+    is_new_window: bool,
+) -> LoadData {
+    let document = subject.owner_document();
+    let window = document.window();
+    let is_private = ScriptThread::is_private();
+
+    let mut referrer_policy = hyperlink_referrer_policy(subject, relations);
+    // An element that says nothing leaves it to its page (`Referrer-Policy`, `<meta>`). A
+    // private window only takes what sends less than the default does.
+    if referrer_policy == ReferrerPolicy::EmptyString {
+        let of_the_page = document.get_referrer_policy();
+        if !is_private ||
+            matches!(
+                of_the_page,
+                ReferrerPolicy::NoReferrer |
+                    ReferrerPolicy::SameOrigin |
+                    ReferrerPolicy::StrictOrigin
+            )
+        {
+            referrer_policy = of_the_page;
+        }
+    }
+    let referrer = if referrer_policy == ReferrerPolicy::NoReferrer {
+        Referrer::NoReferrer
+    } else if is_private && is_new_window {
+        // The new window's own, `about:blank`: nothing is sent.
+        target_window.as_global_scope().get_referrer()
+    } else {
+        // The referrer is the page that has the link, not the one that the link loads into.
+        window.as_global_scope().get_referrer()
+    };
+
+    LoadData::new(
+        LoadOrigin::Script(document.origin().snapshot()),
+        url,
+        document.about_base_url(),
+        Some(window.pipeline_id()),
+        referrer,
+        referrer_policy,
+        Some(target_window.as_global_scope().is_secure_context()),
+        Some(document.insecure_requests_policy()),
+        window
+            .as_global_scope()
+            .upgrade_insecure_navigations_set()
+            .clone(),
+        document.has_trustworthy_ancestor_origin(),
+        document.creation_sandboxing_flag_set_considering_parent_iframe(),
+    )
 }
 
 /// <https://html.spec.whatwg.org/multipage/#hyperlink-referrer-policy>

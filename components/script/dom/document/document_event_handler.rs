@@ -79,6 +79,7 @@ use crate::dom::gamepad::gamepadevent::GamepadEventType;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::htmldialogelement::HTMLDialogElement;
 use crate::dom::html::htmlelement::HTMLElement;
+use crate::dom::html::links::relations::{LinkRelations, hyperlink_load_data};
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
@@ -94,6 +95,7 @@ use crate::dom::types::{
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement, ScrollingBoxAxis};
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
+use crate::event_loop::script_thread::ScriptThread;
 use crate::navigation::navigate;
 use crate::realms::enter_auto_realm;
 
@@ -3521,23 +3523,30 @@ impl DocumentEventHandler {
     /// of an auxiliary click.
     fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
         let no_gc = cx.no_gc();
-        let Some(url) = node
+        let Some((link, url)) = node
             .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
             .find_map(|node| {
-                node.downcast::<Element>()
-                    .and_then(|element| element.as_maybe_hyperlink())
-                    .and_then(|hyperlink| hyperlink.full_href_url_for_user_interface())
+                let element = node.downcast::<Element>()?;
+                let url = element
+                    .as_maybe_hyperlink()?
+                    .full_href_url_for_user_interface()?;
+                Some((DomRoot::from_ref(element), url))
             })
         else {
             return;
         };
-        self.open_url_in_new_webview(cx, url);
+        self.open_url_in_new_webview(cx, &link, url);
     }
 
-    /// Open the URL in a new WebView, if possible.
+    /// Open the URL of the link or picture `subject` in a new WebView, if possible.
     ///
-    /// TODO: This should be sending a referrer and not setting `noopener`.
-    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
+    /// TODO: This should not always be setting `noopener`.
+    pub(crate) fn open_url_in_new_webview(
+        &self,
+        cx: &mut JSContext,
+        subject: &Element,
+        url: ServoUrl,
+    ) {
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {
             return;
@@ -3558,7 +3567,14 @@ impl DocumentEventHandler {
 
         let target_window = target_document.window();
         let target = Trusted::new(target_window);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        // A web address is loaded as a click on the link would load it. A private window, and
+        // other schemes, say nothing of the page.
+        let load_data = if !ScriptThread::is_private() && matches!(url.scheme(), "http" | "https") {
+            let relations = LinkRelations::for_element(subject);
+            hyperlink_load_data(subject, relations, url, target_window, true)
+        } else {
+            LoadData::new_for_new_unrelated_webview(url)
+        };
         let task = task!(open_link_in_new_webview: move |cx| {
             navigate(cx, &target.root(), NavigationHistoryBehavior::Replace, false, load_data);
         });
