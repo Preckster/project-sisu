@@ -224,8 +224,10 @@ fn the_cards_and_the_lines_outside_them_are_in_by_the_room_of_the_ring() {
 /// Appearance with light or dark changed by hand.
 fn changed() -> Page {
     let context = Context::model();
-    let profile = Profile::new(&context)
-        .with_own(&[("appearance.theme", "dark"), ("appearance.palette", "birch")]);
+    let profile = Profile::new(&context).with_own(&[
+        ("appearance.theme", "dark"),
+        ("appearance.palette", "birch"),
+    ]);
     let mut page = Page::open(
         context,
         Keymap::model(),
