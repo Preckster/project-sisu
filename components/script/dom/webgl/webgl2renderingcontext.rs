@@ -247,10 +247,16 @@ impl WebGL2RenderingContext {
         Ok(())
     }
 
-    fn validate_vertex_attribs_for_draw(&self, cx: &mut JSContext) {
-        let program = match self.base.current_program() {
-            Some(program) => program,
-            None => return,
+    /// What WebGL 2 asks of every draw beyond WebGL 1.
+    fn validate_draw(&self, cx: &mut JSContext) -> WebGLResult<()> {
+        self.validate_uniform_blocks_for_draw()?;
+        self.validate_vertex_attribs_for_draw(cx)
+    }
+
+    /// <https://registry.khronos.org/webgl/specs/latest/2.0/#ATTRIBUTE_TYPE_MATCH>
+    fn validate_vertex_attribs_for_draw(&self, cx: &mut JSContext) -> WebGLResult<()> {
+        let Some(program) = self.base.current_program() else {
+            return Ok(());
         };
         let groups = [
             [
@@ -278,43 +284,40 @@ impl WebGL2RenderingContext {
             let Some(location) = prog_attrib.location else {
                 continue;
             };
-            let Some(attrib) = vao.get_vertex_attrib(location) else {
-                return self.base.webgl_error(InvalidOperation);
-            };
-
-            let current_vertex_attrib = self.base.current_vertex_attribs()[location as usize];
-            // The base type comes from the call that set the attribute:
-            //
-            // https://registry.khronos.org/webgl/specs/latest/2.0/#ATTRIBUTE_TYPE_MATCH
-            let attrib_data_base_type = if !attrib.enabled_as_array {
-                match current_vertex_attrib {
-                    VertexAttrib::Int(_, _, _, _) => constants::INT,
-                    VertexAttrib::Uint(_, _, _, _) => constants::UNSIGNED_INT,
-                    VertexAttrib::Float(_, _, _, _) => constants::FLOAT,
-                }
-            } else if attrib.kind.is_integer() {
-                match attrib.type_ {
-                    constants::BYTE | constants::SHORT | constants::INT => constants::INT,
-                    _ => constants::UNSIGNED_INT,
-                }
-            } else {
-                constants::FLOAT
-            };
-
-            // Every matrix is one of floats.
-            let program_type = if attribute_columns(prog_attrib.type_) > 1 {
+            // Every matrix is one of floats, and each of its columns is an attribute.
+            let columns = attribute_columns(prog_attrib.type_);
+            let program_type = if columns > 1 {
                 constants::FLOAT
             } else {
                 prog_attrib.type_
             };
-            let contains = groups
-                .iter()
-                .find(|g| g.contains(&attrib_data_base_type) && g.contains(&program_type));
-            if contains.is_none() {
-                self.base.webgl_error(InvalidOperation);
-                return;
+            for location in location..location.saturating_add(columns) {
+                let attrib = vao.get_vertex_attrib(location).ok_or(InvalidOperation)?;
+                let current_vertex_attrib = self.base.current_vertex_attribs()[location as usize];
+                // The base type comes from the call that set the attribute.
+                let attrib_data_base_type = if !attrib.enabled_as_array {
+                    match current_vertex_attrib {
+                        VertexAttrib::Int(_, _, _, _) => constants::INT,
+                        VertexAttrib::Uint(_, _, _, _) => constants::UNSIGNED_INT,
+                        VertexAttrib::Float(_, _, _, _) => constants::FLOAT,
+                    }
+                } else if attrib.kind.is_integer() {
+                    match attrib.type_ {
+                        constants::BYTE | constants::SHORT | constants::INT => constants::INT,
+                        _ => constants::UNSIGNED_INT,
+                    }
+                } else {
+                    constants::FLOAT
+                };
+                if !groups
+                    .iter()
+                    .any(|g| g.contains(&attrib_data_base_type) && g.contains(&program_type))
+                {
+                    return Err(InvalidOperation);
+                }
             }
         }
+        Ok(())
     }
 
     pub(crate) fn base_context(&self) -> DomRoot<WebGLRenderingContext> {
@@ -2098,19 +2101,17 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
     fn DrawArrays(&self, cx: &mut JSContext, mode: u32, first: i32, count: i32) {
-        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+        if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
-        self.validate_vertex_attribs_for_draw(cx);
         self.base.DrawArrays(cx, mode, first, count)
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
     fn DrawElements(&self, cx: &mut JSContext, mode: u32, count: i32, type_: u32, offset: i64) {
-        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+        if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
-        self.validate_vertex_attribs_for_draw(cx);
         self.base.DrawElements(cx, mode, count, type_, offset)
     }
 
@@ -4155,10 +4156,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         count: i32,
         primcount: i32,
     ) {
-        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+        if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
-        self.validate_vertex_attribs_for_draw(cx);
         if let Err(error) = self
             .base
             .draw_arrays_instanced(cx, mode, first, count, primcount)
@@ -4177,10 +4177,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         offset: i64,
         primcount: i32,
     ) {
-        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+        if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
-        self.validate_vertex_attribs_for_draw(cx);
         if let Err(error) = self
             .base
             .draw_elements_instanced(cx, mode, count, type_, offset, primcount)
@@ -4204,10 +4203,9 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             self.base.webgl_error(InvalidValue);
             return;
         }
-        if let Err(error) = self.validate_uniform_blocks_for_draw() {
+        if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
-        self.validate_vertex_attribs_for_draw(cx);
         if let Err(error) = self
             .base
             .draw_elements_instanced(cx, mode, count, type_, offset, 1)

@@ -12,200 +12,56 @@
 //! Servo can only be started once in a process, so the test program runs the one test that is
 //! named on its command line, as `nextest` does, and runs each test in a program of its own when
 //! none is named.
+//!
+//! Each test, or group of tests, has a file of its own in `multiprocess/`, with its own imports
+//! and its own `tests!` line. A new file adds one line below, in its place by name; a new test in
+//! a file that is there adds none. What several files use is in this file.
+
+/// The tests of one file, by the name `nextest` gives them.
+struct Tests(&'static [(&'static str, fn())]);
+
+inventory::collect!(Tests);
+
+/// Names the tests of a file to this program.
+macro_rules! tests {
+    ($($(#[$attribute:meta])* $test:ident),+ $(,)?) => {
+        inventory::submit! {
+            crate::Tests(&[$($(#[$attribute])* (stringify!($test), $test)),+])
+        }
+    };
+}
 
 mod common;
 
-use std::cell::{Cell, RefCell};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+/// The files of the tests. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for a
+/// file that is not named here, and for a test that its file does not name in `tests!`.
+mod multiprocess {
+    pub(crate) mod bitmaprenderer;
+    pub(crate) mod cancelled_frame_load;
+    pub(crate) mod fonts_that_go;
+    pub(crate) mod left_page_frames;
+    pub(crate) mod media_process;
+    pub(crate) mod notify_crashed;
+    pub(crate) mod preference_observer;
+    pub(crate) mod shown_in_tab;
+    pub(crate) mod webrtc_proxy;
+}
+
+use std::path::Path;
 use std::process::Command;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use common::{
-    ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
-};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use http::header::{CONTENT_TYPE, HeaderValue};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use http_body_util::combinators::BoxBody;
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use hyper::body::{Bytes, Incoming};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use hyper::{Request as HyperRequest, Response as HyperResponse};
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-use net::test_util::{Server, make_body, make_server};
 use servo::profile_traits::mem::MemoryReportResult;
-use servo::{
-    ContentProcessParameters, JSValue, LoadStatus, ServoDelegate, ServoError, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, run_content_process,
-};
+use servo::{ContentProcessParameters, JSValue, run_content_process};
 use servo_base::generic_channel::GenericCallback;
-use servo_config::{opts, prefs};
 use url::Url;
 
-/// The tests of this program, by the name `nextest` gives them.
-const TESTS: &[(&str, fn())] = &[
-    (
-        "test_multiprocess_preference_observer",
-        test_multiprocess_preference_observer,
-    ),
-    ("test_notify_crashed", test_notify_crashed),
-    (
-        "test_multiprocess_webrtc_follows_the_proxy",
-        test_multiprocess_webrtc_follows_the_proxy,
-    ),
-    (
-        "test_frame_with_cancelled_load_in_one_process",
-        test_frame_with_cancelled_load_in_one_process,
-    ),
-    (
-        "test_frame_with_cancelled_load_in_several_processes",
-        test_frame_with_cancelled_load_in_several_processes,
-    ),
-    (
-        "test_fonts_of_pages_that_go_in_one_process",
-        test_fonts_of_pages_that_go_in_one_process,
-    ),
-    (
-        "test_fonts_of_pages_that_go_in_several_processes",
-        test_fonts_of_pages_that_go_in_several_processes,
-    ),
-    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-    ("test_media_process", test_media_process),
-    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-    (
-        "test_media_process_that_does_not_answer",
-        test_media_process_that_does_not_answer,
-    ),
-    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-    (
-        "test_media_process_of_the_other_page",
-        test_media_process_of_the_other_page,
-    ),
-    #[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-    (
-        "test_media_process_that_ends_by_itself",
-        test_media_process_that_ends_by_itself,
-    ),
-    (
-        "test_bitmaprenderer_after_an_empty_bitmap_in_one_process",
-        test_bitmaprenderer_after_an_empty_bitmap_in_one_process,
-    ),
-    (
-        BITMAPRENDERER_IN_SEVERAL_PROCESSES,
-        test_bitmaprenderer_after_an_empty_bitmap_in_several_processes,
-    ),
-];
+use crate::common::{ServoTest, evaluate_javascript};
 
 /// The name of the environment variable that tells a content process where to write down its
 /// process id. The content processes of a test are this program again, and they inherit it.
 const CONTENT_PROCESS_LIST_VARIABLE: &str = "SERVO_TEST_CONTENT_PROCESS_LIST";
-
-fn test_multiprocess_preference_observer() {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        builder.opts(opts)
-    });
-
-    let delegate = Rc::new(WebViewDelegateImpl::default());
-    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .delegate(delegate.clone())
-        .build();
-
-    let result = evaluate_javascript(&servo_test, webview.clone(), "window.ServoTestUtils");
-    assert_eq!(result, Ok(JSValue::Undefined));
-
-    let mut prefs = prefs::get().clone();
-    prefs.dom_servo_helpers_enabled = true;
-    prefs::set(prefs);
-
-    delegate.load_status_changed.set(false);
-    webview.reload();
-    servo_test.spin(move || !delegate.load_status_changed.get());
-
-    let result = evaluate_javascript(&servo_test, webview.clone(), "window.ServoTestUtils");
-    assert!(matches!(result, Ok(JSValue::Object(..))));
-}
-
-/// Rule XP12 of `docs/design/proxy.md`: every content process that is there learns that a proxy
-/// was set, one that starts afterwards too. A build without WebRTC cannot open a connection, and
-/// then only the refusal is looked at.
-fn test_multiprocess_webrtc_follows_the_proxy() {
-    const MAKE: &str = "try { window.made = new RTCPeerConnection(); 'made' } \
-                        catch (e) { e.name + ': ' + e.message }";
-    const STATE: &str = "window.made.signalingState";
-    const OFF: &str = "NotSupportedError: WebRTC is off while a proxy is set";
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        let mut preferences = servo::Preferences::default();
-        preferences.dom_webrtc_enabled = true;
-        builder.opts(opts).preferences(preferences)
-    });
-    let open = |title: &str| {
-        let delegate = Rc::new(WebViewDelegateImpl::default());
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(page(title))
-            .delegate(delegate)
-            .build();
-        assert!(wait_for_title(&servo_test, &webview, title));
-        webview
-    };
-    let answers = |webview: &servo::WebView, script: &str, wanted: &str| {
-        let start = Instant::now();
-        loop {
-            let answer = evaluate_javascript(&servo_test, webview.clone(), script);
-            if answer == Ok(JSValue::String(wanted.into())) {
-                return;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "{script}: {answer:?}, not {wanted}"
-            );
-            spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
-        }
-    };
-    let set_proxy = |mode: &str| {
-        let mut preferences = prefs::get().clone();
-        preferences.network_proxy_mode = mode.into();
-        preferences.network_proxy_url = "http://127.0.0.1:1".into();
-        prefs::set(preferences);
-    };
-
-    let tabs = [open("first"), open("second")];
-    // "made", or why this build has no WebRTC.
-    let before = evaluate_javascript(&servo_test, tabs[0].clone(), MAKE);
-    let Ok(JSValue::String(before)) = before else {
-        panic!("{before:?}");
-    };
-    assert_ne!(before, OFF);
-    let made = before == "made";
-    for tab in &tabs {
-        answers(tab, MAKE, &before);
-        if made {
-            answers(tab, STATE, "stable");
-        }
-    }
-
-    set_proxy("manual");
-    for tab in &tabs {
-        if made {
-            answers(tab, STATE, "closed");
-        }
-        answers(tab, MAKE, OFF);
-    }
-    answers(&open("third"), MAKE, OFF);
-
-    set_proxy("none");
-    for tab in &tabs {
-        answers(tab, MAKE, &before);
-    }
-}
 
 /// The process ids that the content processes started so far have written down (see
 /// [`write_down_content_process`]), in the order they were started.
@@ -236,18 +92,6 @@ fn kill(pid: u32) {
     );
 }
 
-/// Send a signal to a process.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn signal(pid: u32, signal: &str) {
-    let status = Command::new("kill")
-        .args([signal, &pid.to_string()])
-        .status();
-    assert!(
-        status.is_ok_and(|status| status.success()),
-        "Could not send {signal} to process {pid}"
-    );
-}
-
 /// A page that has `title` as its title. A page from a `data:` URL has no site, so each tab
 /// that shows one gets a content process of its own.
 fn page(title: &str) -> Url {
@@ -269,85 +113,6 @@ fn spin_for_at_most(
     start.elapsed() >= limit
 }
 
-/// Issue #88: a content process that is killed is reported to the embedder, once, for the tab that
-/// had its page in it and for no other tab, and that tab can be loaded again.
-fn test_notify_crashed() {
-    let list = PathBuf::from(
-        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
-            .expect("The test program should have been started with a list of content processes"),
-    );
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        opts.hard_fail = false;
-        builder.opts(opts)
-    });
-
-    // Two tabs, each in a content process of its own. The process of the first tab is the one
-    // that is there when the first tab has loaded; the process of the second is the next one.
-    let delegate_a = Rc::new(WebViewDelegateImpl::default());
-    let tab_a = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(page("tab A"))
-        .delegate(delegate_a.clone())
-        .build();
-    let result = evaluate_javascript(&servo_test, tab_a.clone(), "document.title");
-    assert_eq!(result, Ok(JSValue::String("tab A".into())));
-    let before_b = content_processes(&list);
-
-    let delegate_b = Rc::new(WebViewDelegateImpl::default());
-    let tab_b = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(page("tab B"))
-        .delegate(delegate_b.clone())
-        .build();
-    let result = evaluate_javascript(&servo_test, tab_b.clone(), "document.title");
-    assert_eq!(result, Ok(JSValue::String("tab B".into())));
-    let after_b = content_processes(&list);
-
-    let process_a = *before_b
-        .last()
-        .expect("Tab A should have a content process");
-    assert!(
-        after_b.len() > before_b.len(),
-        "Tab B should have a content process of its own: {before_b:?} then {after_b:?}"
-    );
-    assert_eq!(delegate_a.crashes.get() + delegate_b.crashes.get(), 0);
-
-    kill(process_a);
-
-    // The embedder is told within the time that a request to the tab is given in the probe.
-    let timed_out = spin_for_at_most(&servo_test, Duration::from_secs(5), || {
-        delegate_a.crashes.get() == 0
-    });
-    assert!(
-        !timed_out,
-        "notify_crashed was not called within 5 seconds of the kill"
-    );
-
-    // Not twice, and not for the other tab: wait a while for anything that is still on its way.
-    spin_for_at_most(&servo_test, Duration::from_secs(2), || true);
-    assert_eq!(
-        delegate_a.crashes.get(),
-        1,
-        "notify_crashed should be called once for the tab whose process was killed"
-    );
-    assert_eq!(
-        delegate_b.crashes.get(),
-        0,
-        "notify_crashed should not be called for the other tab"
-    );
-
-    // The tab that crashed can be loaded again, and the other one never stopped working.
-    tab_a.load(page("tab A again"));
-    assert!(
-        wait_for_title(&servo_test, &tab_a, "tab A again"),
-        "The tab should load a page again after its content process was killed"
-    );
-    assert!(wait_for_title(&servo_test, &tab_b, "tab B"));
-    assert_eq!(delegate_a.crashes.get(), 1);
-    assert_eq!(delegate_b.crashes.get(), 0);
-}
-
 /// Whether the title of the page in `webview` is `title` within 10 seconds. A page that is still
 /// loading, or the crash page that it replaces, has another title.
 fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str) -> bool {
@@ -362,19 +127,8 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
     false
 }
 
-/// The sockets that a process holds, as the names that `/proc` gives them.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
-    std::fs::read_dir(format!("/proc/{process}/fd"))
-        .expect("The descriptors of the process should be readable")
-        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
-        .filter(|target| target.to_string_lossy().starts_with("socket:"))
-        .collect()
-}
-
 /// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
 /// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
@@ -386,481 +140,8 @@ fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) ->
     false
 }
 
-/// A page that can play a clip, in a locked-down content process whose players run in a media
-/// process.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-struct MediaPage {
-    servo_test: ServoTest,
-    webview: WebView,
-    delegate: Rc<WebViewDelegateImpl>,
-    server: Server,
-    /// The address of the page.
-    url: Url,
-    /// Where the content processes write down their process ids.
-    list: PathBuf,
-}
-
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn media_page() -> MediaPage {
-    let list = PathBuf::from(
-        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
-            .expect("The test program should have been started with a list of content processes"),
-    );
-    // Over HTTP: the picture of a clip from a `file:` URL taints the canvas, which then cannot
-    // be read.
-    static PAGE: &str = r#"<!doctype html><title>media</title><body><script>
-        function play() {
-            window.video = document.body.appendChild(document.createElement("video"));
-            window.started = performance.now();
-            video.onended = () => { window.seconds = (performance.now() - started) / 1000; };
-            video.src = "clip.webm";
-            video.play();
-        }
-        function drawn() {
-            const canvas = document.createElement("canvas");
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            const context = canvas.getContext("2d");
-            context.drawImage(video, 0, 0);
-            const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
-            return data.some((value, i) => i % 4 != 3 && value > 32);
-        }
-        </script>"#;
-    let clip = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
-    )
-    .expect("The clip should be read");
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        opts.sandbox = true;
-        opts.hard_fail = false;
-        let mut prefs = prefs::Preferences::default();
-        prefs.media_process_enabled = true;
-        builder.opts(opts).preferences(prefs)
-    });
-    // After Servo: the server takes its async runtime, which only Servo may start.
-    let (server, url) = make_server(
-        move |request: HyperRequest<Incoming>,
-              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-            let (kind, body) = match request.uri().path() {
-                "/clip.webm" => ("video/webm", clip.clone()),
-                _ => ("text/html", PAGE.as_bytes().to_vec()),
-            };
-            response
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
-            *response.body_mut() = make_body(body);
-        },
-    );
-    let url = url.url().into_url();
-    let delegate = Rc::new(WebViewDelegateImpl::default());
-    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(url.clone())
-        .delegate(delegate.clone())
-        .build();
-    assert!(wait_for_title(&servo_test, &webview, "media"));
-
-    MediaPage {
-        servo_test,
-        webview,
-        delegate,
-        server,
-        url,
-        list,
-    }
-}
-
-/// The plug-ins of the media library that this process has in its memory.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn mapped_plugins() -> Vec<String> {
-    std::fs::read_to_string("/proc/self/maps")
-        .expect("The memory maps of this process should be readable")
-        .lines()
-        .filter(|line| line.contains("/gstreamer-1.0/") && line.ends_with(".so"))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Whether a process is gone within 3 seconds.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn goes_away(servo_test: &ServoTest, process: u32) -> bool {
-    let process = PathBuf::from(format!("/proc/{process}"));
-    let start = Instant::now();
-    while process.exists() && start.elapsed() < Duration::from_secs(3) {
-        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
-    }
-    !process.exists()
-}
-
-/// Issue #460: with the preference, the players of a locked-down content process run in a media
-/// process. `canPlayType` is answered without one; a clip with sound plays to its end, with its
-/// picture in the page; the first process holds no end of the channel; and after the media
-/// process is killed the element gets an error and the next one a new process.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn test_media_process() {
-    let MediaPage {
-        servo_test,
-        webview,
-        delegate,
-        server,
-        list,
-        ..
-    } = media_page();
-
-    let can_play = evaluate_javascript(
-        &servo_test,
-        webview.clone(),
-        r#"document.createElement("video").canPlayType('video/webm; codecs="vp8, vorbis"')"#,
-    );
-    assert_eq!(can_play, Ok(JSValue::String("probably".into())));
-    // The table it is answered from was made without loading a plug-in.
-    assert_eq!(mapped_plugins(), Vec::<String>::new());
-    let before = content_processes(&list);
-    let held: Vec<_> = before.iter().map(|process| sockets(*process)).collect();
-
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
-    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0"));
-    let started: Vec<u32> = content_processes(&list)
-        .into_iter()
-        .filter(|process| !before.contains(process))
-        .collect();
-    assert_eq!(
-        started.len(),
-        1,
-        "One media process should have been started"
-    );
-    let media = started[0];
-    let mine = sockets(std::process::id());
-    let theirs = sockets(media);
-    assert!(!theirs.is_empty());
-    assert!(
-        mine.is_disjoint(&theirs),
-        "The first process holds {:?} of the media process",
-        mine.intersection(&theirs).collect::<Vec<_>>()
-    );
-    // The other ends of the channel are the page's content process's: the two ends of a pair
-    // of sockets are two sockets, so the media process has neither. Taken before the page makes
-    // a canvas, whose channel the first process rightly holds too.
-    let gained: std::collections::BTreeSet<PathBuf> = before
-        .iter()
-        .zip(&held)
-        .flat_map(|(process, held)| &sockets(*process) - held)
-        .collect();
-    assert!(!gained.is_empty());
-    assert!(
-        mine.is_disjoint(&gained),
-        "The first process holds {:?} of what the content process was given",
-        mine.intersection(&gained).collect::<Vec<_>>()
-    );
-
-    assert!(
-        // The `ended` event, not the attribute: the clip's container names a duration that is a
-        // little longer than its last sample.
-        comes_true(&servo_test, &webview, "window.seconds > 0"),
-        "The clip should play to its end: {:?}",
-        evaluate_javascript(
-            &servo_test,
-            webview.clone(),
-            "`error ${video.error && video.error.message}, readyState ${video.readyState}, \
-             at ${video.currentTime} of ${video.duration}, ended ${video.ended}`"
-        )
-    );
-    let seconds = evaluate_javascript(&servo_test, webview.clone(), "window.seconds");
-    let duration = evaluate_javascript(&servo_test, webview.clone(), "video.duration");
-    let (Ok(JSValue::Number(seconds)), Ok(JSValue::Number(duration))) = (seconds, duration) else {
-        panic!("The end and the duration should be known");
-    };
-    assert!(
-        seconds > duration * 0.9 && seconds < duration * 1.5 + 2.0,
-        "The clip of {duration} s should play at the clock's pace, not in {seconds} s"
-    );
-    assert!(
-        comes_true(&servo_test, &webview, "drawn()"),
-        "The picture should be in the page: {:?}",
-        evaluate_javascript(
-            &servo_test,
-            webview.clone(),
-            "`${video.videoWidth}x${video.videoHeight}, readyState ${video.readyState}, drawn ${\
-             (() => { try { return drawn(); } catch (error) { return error; } })()}`"
-        )
-    );
-
-    kill(media);
-    assert!(
-        comes_true(&servo_test, &webview, "video.error !== null"),
-        "The element should get an error when its media process is killed"
-    );
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "window.seconds = 0; play()");
-    assert!(
-        comes_true(&servo_test, &webview, "video.currentTime > 0.5"),
-        "The next element should play in a new media process"
-    );
-    assert_eq!(delegate.crashes.get(), 0);
-    server.close();
-}
-
-/// Issue #460: a media process that stops answering is reported by its content process and
-/// ended by the first process. It is stopped, not killed: it keeps its ends of every channel,
-/// so only the report can end it.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn test_media_process_that_does_not_answer() {
-    let MediaPage {
-        servo_test,
-        webview,
-        delegate: _delegate,
-        server,
-        list,
-        ..
-    } = media_page();
-    let before = content_processes(&list);
-
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
-    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0.5"));
-    let media = *content_processes(&list)
-        .iter()
-        .find(|process| !before.contains(process))
-        .expect("A media process should have been started");
-
-    signal(media, "-STOP");
-    assert!(
-        comes_true(&servo_test, &webview, "video.error !== null"),
-        "The element should get an error when its media process does not answer"
-    );
-    assert!(
-        goes_away(&servo_test, media),
-        "The first process should end a media process that is reported lost"
-    );
-    server.close();
-}
-
-/// Issue #460: the first process ends and collects a media process that has ended, also when no
-/// report of it can come: the page's content process is stopped.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn test_media_process_that_ends_by_itself() {
-    let MediaPage {
-        servo_test,
-        webview,
-        delegate: _delegate,
-        server,
-        list,
-        ..
-    } = media_page();
-    let before = content_processes(&list);
-
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
-    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0.5"));
-    let media = *content_processes(&list)
-        .iter()
-        .find(|process| !before.contains(process))
-        .expect("A media process should have been started");
-
-    for process in &before {
-        signal(*process, "-STOP");
-    }
-    kill(media);
-    let collected = goes_away(&servo_test, media);
-    let there = before
-        .iter()
-        .all(|process| PathBuf::from(format!("/proc/{process}")).exists());
-    for process in &before {
-        signal(*process, "-CONT");
-    }
-    assert!(
-        collected,
-        "The first process should collect a media process that ended"
-    );
-    assert!(there, "The content process should still be there");
-    server.close();
-}
-
-/// Issue #460: a report ends the media process of the content process that made it, and no
-/// other.
-#[cfg(all(target_os = "linux", feature = "media-gstreamer"))]
-fn test_media_process_of_the_other_page() {
-    let MediaPage {
-        servo_test,
-        webview,
-        delegate,
-        server,
-        url,
-        list,
-    } = media_page();
-    // A second tab has an event loop, and so a content process, of its own.
-    let other = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(url)
-        .delegate(delegate.clone())
-        .build();
-    assert!(wait_for_title(&servo_test, &other, "media"));
-
-    let start_playing = |webview: &WebView| {
-        let before = content_processes(&list);
-        let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
-        assert!(comes_true(&servo_test, webview, "video.currentTime > 0.5"));
-        let started: Vec<u32> = content_processes(&list)
-            .into_iter()
-            .filter(|process| !before.contains(process))
-            .collect();
-        assert_eq!(started.len(), 1, "Each page should get a media process");
-        started[0]
-    };
-    let media = start_playing(&webview);
-    let other_media = start_playing(&other);
-    // The clip is short: the other one waits while the first is found not to answer.
-    let _ = evaluate_javascript(
-        &servo_test,
-        other.clone(),
-        "video.pause(); window.paused = video.currentTime",
-    );
-
-    signal(media, "-STOP");
-    assert!(comes_true(&servo_test, &webview, "video.error !== null"));
-    assert!(goes_away(&servo_test, media));
-
-    let _ = evaluate_javascript(&servo_test, other.clone(), "video.play()");
-    assert!(
-        comes_true(
-            &servo_test,
-            &other,
-            "video.currentTime > window.paused + 0.5"
-        ),
-        "The other page should play on in its own media process"
-    );
-    assert_eq!(
-        evaluate_javascript(&servo_test, other, "video.error === null"),
-        Ok(JSValue::Boolean(true))
-    );
-    assert!(PathBuf::from(format!("/proc/{other_media}")).exists());
-    server.close();
-}
-
-/// The host whose loads [`CancellingDelegate`] cancels. It does not exist.
-const CANCELLED_HOST: &str = "cancelled.invalid";
-
-/// Cancels every load from [`CANCELLED_HOST`], as a content blocker does.
-#[derive(Default)]
-struct CancellingDelegate {
-    /// The paths of the loads that were cancelled.
-    cancelled: RefCell<Vec<String>>,
-}
-
-impl WebViewDelegate for CancellingDelegate {
-    fn notify_new_frame_ready(&self, webview: WebView) {
-        webview.paint();
-    }
-
-    fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
-        let url = load.request.url.clone().into_url();
-        if url.host_str() == Some(CANCELLED_HOST) {
-            self.cancelled.borrow_mut().push(url.path().to_owned());
-            load.intercept(WebResourceResponse::new(url)).cancel();
-        }
-    }
-}
-
-/// Issue #853: a page with a frame whose load the embedder cancels finishes loading and gets its
-/// `load` event, whoever sent the frame there.
-fn test_frame_with_cancelled_load(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
-
-    for (path, frame) in [
-        // The address that the frame has from the start.
-        (
-            "/from-the-start",
-            "<iframe src='http://cancelled.invalid/from-the-start'></iframe>",
-        ),
-        // The page sends its frame on before it has finished loading.
-        (
-            "/by-the-page",
-            "<iframe srcdoc='<p>a frame</p>'></iframe><script>\
-             const frame = document.querySelector('iframe');\
-             frame.removeAttribute('srcdoc');\
-             frame.src = 'http://cancelled.invalid/by-the-page';</script>",
-        ),
-        // The frame goes on by itself: by a script, and by a link.
-        (
-            "/by-its-script",
-            "<iframe srcdoc=\"<script>\
-             location.href = 'http://cancelled.invalid/by-its-script';</script>\"></iframe>",
-        ),
-        (
-            "/by-its-link",
-            "<iframe srcdoc=\"<a href='http://cancelled.invalid/by-its-link'>a link</a>\
-             <script>document.querySelector('a').click();</script>\"></iframe>",
-        ),
-    ] {
-        let delegate = Rc::new(CancellingDelegate::default());
-        let page = format!(
-            "data:text/html,<!DOCTYPE html><title>loading</title>\
-             <body onload=\"document.title = 'loaded'\">{frame}</body>"
-        );
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(Url::parse(&page).expect("The URL of the page should be valid"))
-            .delegate(delegate.clone())
-            .build();
-        let finished = !spin_for_at_most(&servo_test, Duration::from_secs(10), || {
-            webview.load_status() != LoadStatus::Complete || delegate.cancelled.borrow().is_empty()
-        });
-        assert_eq!(*delegate.cancelled.borrow(), [path]);
-        assert!(
-            finished,
-            "{path}: the page with the frame did not finish loading"
-        );
-        assert!(
-            wait_for_title(&servo_test, &webview, "loaded"),
-            "{path}: the page got no `load` event"
-        );
-
-        // Nothing of the cancelled load is left behind: a picture of the page waits until no load
-        // is on its way in the tab.
-        let taken = Rc::new(Cell::new(false));
-        webview.take_screenshot(None, {
-            let taken = taken.clone();
-            move |result| taken.set(result.is_ok())
-        });
-        let pictured = !spin_for_at_most(&servo_test, Duration::from_secs(10), || !taken.get());
-        assert!(
-            pictured,
-            "{path}: no picture of the page could be taken after its load"
-        );
-    }
-}
-
-fn test_frame_with_cancelled_load_in_one_process() {
-    test_frame_with_cancelled_load(false);
-}
-
-fn test_frame_with_cancelled_load_in_several_processes() {
-    test_frame_with_cancelled_load(true);
-}
-
-/// A web font, and so one whose bytes WebRender holds and counts.
-const AHEM: &[u8] = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
-
-/// The rule that gives the family `name` to [`AHEM`]. `kind` is part of the font's address, so
-/// that two rules with another `kind` name two fonts.
-fn font_face(name: &str, kind: &str) -> String {
-    let font = base64::engine::general_purpose::STANDARD.encode(AHEM);
-    format!("@font-face {{ font-family: {name}; src: url(data:font/{kind};base64,{font}) }}")
-}
-
-/// A page whose title is `title` and whose text is in a web font.
-fn page_with_a_web_font(title: &str) -> Url {
-    let rule = font_face("first", "ttf");
-    Url::parse(&format!(
-        "data:text/html,<!DOCTYPE html><title>{title}</title><style>{rule}</style>\
-         <body style='font: 32px first'>{title}</body>"
-    ))
-    .expect("The URL of the page should be valid")
-}
-
-/// The bytes of the fonts that WebRender holds.
-fn font_bytes(servo_test: &ServoTest) -> usize {
+/// The bytes that WebRender holds of `kind`: `fonts` or `images`.
+fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -878,244 +159,9 @@ fn font_bytes(servo_test: &ServoTest) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", "fonts"])
+        .filter(|report| report.path == ["webrender", kind])
         .map(|report| report.size)
         .sum()
-}
-
-/// Wait until WebRender holds as many bytes of fonts as `wanted` accepts: a page tells of its
-/// fonts, and takes them back, in its own time.
-fn wait_for_font_bytes(servo_test: &ServoTest, what: &str, wanted: impl Fn(usize) -> bool) {
-    let start = Instant::now();
-    loop {
-        let bytes = font_bytes(servo_test);
-        if wanted(bytes) {
-            return;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "{what}: WebRender holds {bytes} bytes of fonts"
-        );
-        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
-    }
-}
-
-/// Counts the times that the embedder is told that nothing is drawn any more.
-#[derive(Default)]
-struct DrawingStopped(Cell<usize>);
-
-impl ServoDelegate for DrawingStopped {
-    fn notify_error(&self, error: ServoError) {
-        if matches!(error, ServoError::DrawingStopped) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-}
-
-/// Issue #969: a web font is replaced, a tab goes to another page and tabs are closed. The
-/// drawing goes on, and WebRender does not keep the fonts of what is gone.
-fn test_fonts_of_pages_that_go(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
-    let stopped = Rc::new(DrawingStopped::default());
-    servo_test.servo().set_delegate(stopped.clone());
-    let open = |url: Url, title: &str| {
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(url)
-            .delegate(Rc::new(WebViewDelegateImpl::default()))
-            .build();
-        assert!(wait_for_title(&servo_test, &webview, title));
-        webview
-    };
-
-    // A tab that stays: WebRender is not started anew for the tabs that follow.
-    let staying = open(page("staying"), "staying");
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
-    let before = font_bytes(&servo_test);
-    let one_more = |bytes: usize| bytes >= before + AHEM.len() && bytes < before + 2 * AHEM.len();
-
-    let tab = open(page_with_a_web_font("replaced"), "replaced");
-    wait_for_font_bytes(&servo_test, "a page with a web font", one_more);
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-
-    // The web font is replaced by another one.
-    let rule = font_face("second", "otf");
-    let replace = format!(
-        "document.querySelector('style').textContent = '{rule}'; \
-         document.body.style.fontFamily = 'second';"
-    );
-    evaluate_javascript(&servo_test, tab.clone(), replace).expect("the font is replaced");
-    evaluate_javascript(&servo_test, tab.clone(), "document.body.offsetWidth")
-        .expect("the page is laid out");
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-    wait_for_font_bytes(&servo_test, "the web font was replaced", one_more);
-
-    // The tab goes to another page. The one it leaves may be kept for the way back.
-    tab.load(page("elsewhere"));
-    assert!(wait_for_title(&servo_test, &tab, "elsewhere"));
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-    drop(tab);
-    wait_for_font_bytes(&servo_test, "the tab was closed", |bytes| bytes <= before);
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
-
-    for round in 0..5 {
-        let title = format!("page {round}");
-        let tab = open(page_with_a_web_font(&title), &title);
-        wait_for_font_bytes(&servo_test, &title, one_more);
-        wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-        drop(tab);
-        wait_for_font_bytes(&servo_test, &title, |bytes| bytes <= before);
-        wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
-    }
-    assert_eq!(stopped.0.get(), 0, "the drawing stopped");
-}
-
-fn test_fonts_of_pages_that_go_in_one_process() {
-    test_fonts_of_pages_that_go(false);
-}
-
-fn test_fonts_of_pages_that_go_in_several_processes() {
-    test_fonts_of_pages_that_go(true);
-}
-
-/// Two canvases beside each other, and `show`, which gives each of them an `ImageBitmap`: one of a
-/// colour, an empty one, or none (`null`). The title is the step's name when that is done.
-const BITMAPRENDERER_PAGE: &str = "data:text/html,<!DOCTYPE html><title>loading</title>\
-    <style>canvas { position: absolute; top: 0; width: 100px; height: 100px }</style>\
-    <canvas id=first style='left: 0'></canvas><canvas id=second style='left: 100px'></canvas>\
-    <script>\
-    async function bitmap(kind) {\
-        if (kind === null) { return null; }\
-        const source = document.createElement('canvas');\
-        source.width = source.height = 10;\
-        if (kind === 'empty') {\
-            const empty = await createImageBitmap(source, 20, 0, 1000, 1, { resizeWidth: 1 });\
-            if (empty.width * empty.height !== 0) { throw 'the bitmap is not empty'; }\
-            return empty;\
-        }\
-        const context = source.getContext('2d');\
-        context.fillStyle = kind;\
-        context.fillRect(0, 0, 10, 10);\
-        return createImageBitmap(source);\
-    }\
-    async function show(step, first, second) {\
-        try {\
-            const bitmaps = [await bitmap(first), await bitmap(second)];\
-            ['first', 'second'].forEach((id, index) => {\
-                const context = document.getElementById(id).getContext('bitmaprenderer');\
-                context.transferFromImageBitmap(bitmaps[index]);\
-            });\
-            document.title = step;\
-        } catch (error) { document.title = 'error: ' + error; }\
-    }\
-    </script>";
-
-/// Issue #1086: a `bitmaprenderer` canvas shows nothing after an empty `ImageBitmap`, whether it
-/// had an image before or not, and shows the next one that is not empty.
-fn test_bitmaprenderer_after_an_empty_bitmap(multiprocess: bool) {
-    const NOTHING: [u8; 4] = [255, 255, 255, 255];
-    const RED: [u8; 4] = [255, 0, 0, 255];
-    const LIME: [u8; 4] = [0, 255, 0, 255];
-    const BLUE: [u8; 4] = [0, 0, 255, 255];
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
-    let start = Instant::now();
-    servo_test.set_deadline(Duration::from_secs(16));
-
-    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(Url::parse(BITMAPRENDERER_PAGE).expect("The URL of the page should be valid"))
-        .delegate(Rc::new(WebViewDelegateImpl::default()))
-        .build();
-
-    // The colours in the middle of the two canvases.
-    let picture = || {
-        let colours = Rc::new(Cell::new(None));
-        webview.take_screenshot(None, {
-            let colours = colours.clone();
-            move |result| {
-                let image = result.expect("A picture of the page should be taken");
-                colours.set(Some([50, 150].map(|x| image.get_pixel(x, 50).0)));
-            }
-        });
-        servo_test.spin_for(
-            || "a picture of the page".to_owned(),
-            || colours.get().is_none(),
-        );
-        colours.get().expect("Should have waited for the picture")
-    };
-
-    for (step, first, second, wanted) in [
-        ("one", "'red'", "'empty'", [RED, NOTHING]),
-        ("two", "'empty'", "'lime'", [NOTHING, LIME]),
-        ("three", "'blue'", "null", [BLUE, NOTHING]),
-        ("four", "'lime'", "'red'", [LIME, RED]),
-    ] {
-        let script = format!("show('{step}', {first}, {second}); 0");
-        let result = evaluate_javascript(&servo_test, webview.clone(), script);
-        assert_eq!(result, Ok(JSValue::Number(0.0)));
-        assert!(
-            wait_for_title(&servo_test, &webview, step),
-            "Step {step}: the page could not give the canvases their bitmaps: {:?}",
-            webview.page_title()
-        );
-        loop {
-            let shown = picture();
-            if shown == wanted {
-                break;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(12),
-                "Step {step}: the canvases show {shown:?}, not {wanted:?}"
-            );
-        }
-    }
-}
-
-fn test_bitmaprenderer_after_an_empty_bitmap_in_one_process() {
-    test_bitmaprenderer_after_an_empty_bitmap(false);
-}
-
-const BITMAPRENDERER_IN_SEVERAL_PROCESSES: &str =
-    "test_bitmaprenderer_after_an_empty_bitmap_in_several_processes";
-
-/// Set in the program that [`test_bitmaprenderer_after_an_empty_bitmap_in_several_processes`]
-/// starts.
-const REFUSALS_ARE_READ_VARIABLE: &str = "SERVO_TEST_REFUSALS_ARE_READ";
-
-/// The same with the process split, and the first process refuses none of the page's images. It
-/// writes a refusal to standard error, so the test runs in a program of its own whose standard
-/// error is a file that is read afterwards.
-fn test_bitmaprenderer_after_an_empty_bitmap_in_several_processes() {
-    if std::env::var_os(REFUSALS_ARE_READ_VARIABLE).is_some() {
-        return test_bitmaprenderer_after_an_empty_bitmap(true);
-    }
-
-    let mut errors = tempfile::NamedTempFile::new().expect("A file for the standard error");
-    let program = std::env::current_exe().expect("The test program should know its path");
-    let status = Command::new(program)
-        .arg(BITMAPRENDERER_IN_SEVERAL_PROCESSES)
-        .env(REFUSALS_ARE_READ_VARIABLE, "1")
-        .stderr(errors.reopen().expect("The file should open again"))
-        .status()
-        .expect("The test program should be able to start itself");
-    let mut written = Vec::new();
-    errors
-        .read_to_end(&mut written)
-        .expect("The standard error should be readable");
-    let written = String::from_utf8_lossy(&written);
-    eprintln!("{written}");
-    assert!(status.success(), "The test failed: {status}");
-    assert!(
-        !written.contains("refused paint::UpdateImages"),
-        "An image of an honest page was refused"
-    );
 }
 
 /// What a content process does first: write its process id into the list that the test program
@@ -1125,6 +171,20 @@ fn write_down_content_process() {
         std::fs::write(Path::new(&list).join(std::process::id().to_string()), "")
             .expect("A content process should be able to write down its process id");
     }
+}
+
+/// All tests of all files, in the order of their names.
+fn tests() -> Vec<(&'static str, fn())> {
+    let mut tests: Vec<_> = inventory::iter::<Tests>
+        .into_iter()
+        .flat_map(|file| file.0.iter().copied())
+        .collect();
+    tests.sort_by_key(|(name, _)| *name);
+    assert!(
+        tests.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "Two tests have the same name"
+    );
+    tests
 }
 
 fn main() {
@@ -1160,20 +220,21 @@ fn main() {
     // my-test-1: test
     // my-test-2: test
     // ```
+    let tests = tests();
     if args.contains(&String::from("--list")) {
-        for (name, _) in TESTS {
+        for (name, _) in &tests {
             println!("{name}: test");
         }
         return;
     }
 
-    let Some((_, test)) = TESTS
+    let Some((_, test)) = tests
         .iter()
         .find(|(name, _)| args.iter().skip(1).any(|arg| arg == name))
     else {
         // No test is named: run each in a program of its own.
         let program = std::env::current_exe().expect("The test program should know its path");
-        for (name, _) in TESTS {
+        for (name, _) in &tests {
             let status = Command::new(&program)
                 .arg(name)
                 .status()

@@ -89,6 +89,7 @@
 pub mod access;
 pub mod address;
 pub mod appearance;
+pub mod blocked_days;
 pub mod bookmarks;
 pub mod broken;
 pub mod check;
@@ -141,6 +142,9 @@ pub mod suggest;
 pub mod suggest_view;
 pub mod switch;
 pub mod tab;
+pub mod tab_menu;
+#[cfg(feature = "window")]
+pub mod tab_menu_view;
 pub mod tab_row;
 pub mod title_bar;
 pub mod toolbar;
