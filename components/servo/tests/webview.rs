@@ -358,23 +358,29 @@ fn test_theme_change_media_query_event() {
         )
         .build();
 
-    // Check that we increment mediaQueryChanges each time the theme changes.
-
+    // Check that we increment mediaQueryChanges each time the theme changes. The `change` event
+    // is fired by a later "update the rendering" of the page, and a new frame alone does not say
+    // that this one has run: an earlier one may still be on its way. So wait for the page to
+    // report the change (issue #1084).
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
     let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
     assert_eq!(result, Ok(JSValue::Number(0.0)));
 
-    webview.notify_theme_change(Theme::Dark);
+    servo_test.set_deadline(Duration::from_secs(15));
+    let wait_for_changes = |count: usize| {
+        servo_test.spin_for(
+            || format!("change number {count} of the media query"),
+            || delegate.console_messages.borrow().len() < count,
+        );
+        let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
+        assert_eq!(result, Ok(JSValue::Number(count as f64)));
+    };
 
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(1.0)));
+    webview.notify_theme_change(Theme::Dark);
+    wait_for_changes(1);
 
     webview.notify_theme_change(Theme::Light);
-
-    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
-    let result = evaluate_javascript(&servo_test, webview.clone(), "mediaQueryChanges");
-    assert_eq!(result, Ok(JSValue::Number(2.0)));
+    wait_for_changes(2);
 }
 
 #[test]
@@ -1085,6 +1091,46 @@ fn test_refused_svg_pictures_are_named_in_the_console() {
     for (level, message) in messages.iter() {
         assert!(matches!(level, servo::ConsoleLogLevel::Warn), "{message}");
         assert!(message.contains("is not shown"), "{message}");
+    }
+}
+
+#[test]
+fn test_svg_pictures_that_are_not_drawn_are_named_in_the_console() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+
+    // Each group is a layer as large as the picture.
+    let group = "<g opacity='0.5'><rect width='9' height='9'/><rect width='8' height='8'/></g>";
+    let picture = |name: &str| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' id='{name}' width='2000' height='2000' \
+                viewBox='0 0 9 9'>{}</svg>",
+            group.repeat(200)
+        )
+    };
+    let address = |name: &str| format!("data:image/svg%2Bxml,{}", picture(name));
+    let page = format!(
+        "data:text/html,<!doctype html><img src=\"{}\">\
+            <div style=\"width:2000px;height:2000px;background:url(&quot;{}&quot;)\"></div>{}",
+        address("first"),
+        address("second"),
+        picture("third"),
+    );
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&page).unwrap())
+        .build();
+
+    // One for the `<img>`, one for the background and one for the inline `<svg>`.
+    let captured = delegate.clone();
+    servo_test.spin(move || captured.console_messages.borrow().len() < 3);
+    let messages = delegate.console_messages.borrow();
+    for (level, message) in messages.iter() {
+        assert!(matches!(level, servo::ConsoleLogLevel::Warn), "{message}");
+        assert!(
+            message.contains("is not shown at 2000 x 2000 pixels"),
+            "{message}"
+        );
     }
 }
 

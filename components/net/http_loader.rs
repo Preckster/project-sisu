@@ -114,7 +114,7 @@ use crate::fetch::methods::{
 use crate::hsts::HstsList;
 use crate::http_cache::{
     CacheKey, CachedResourcesOrGuard, HttpCache, ValidationStatus, construct_response,
-    invalidate_cached_resources, refresh,
+    invalidate_cached_resources, refresh, wake_waiting,
 };
 use crate::resource_thread::AuthCache;
 use crate::websocket_loader::start_websocket;
@@ -1840,12 +1840,23 @@ async fn http_network_or_cache_fetch(
         }
     }; // Exit Critical Section on cache entry
 
-    if should_wait {
-        // If the cache constructed a response, and that is still receiving from the network,
-        // we must wait for it to finish in case it is still receiving from the network.
-        // Note: this means only the fetch from which the original network response originated
-        // will be able to stream it; all others receive a cached response in one chunk.
-        wait_for_inflight_requests(done_chan, &mut response).await;
+    // If the cache constructed a response, and that is still receiving from the network,
+    // we must wait for it to finish in case it is still receiving from the network.
+    // Note: this means only the fetch from which the original network response originated
+    // will be able to stream it; all others receive a cached response in one chunk.
+    if should_wait &&
+        wait_for_inflight_requests(done_chan, &mut response).await == Waited::Cancelled
+    {
+        // The load was cancelled, so what is stored is not the answer, and the cache no longer
+        // gives it out. Ask again.
+        return http_network_or_cache_fetch(
+            fetch_params,
+            authentication_fetch_flag,
+            cors_flag,
+            done_chan,
+            context,
+        )
+        .await;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2101,19 +2112,35 @@ fn spawn_stale_while_revalidate(
     });
 }
 
+/// How the body that a request waited for in the cache ended.
+#[derive(PartialEq)]
+enum Waited {
+    /// The response is the one to use, or a network error.
+    Ended,
+    /// The load that brought the body was cancelled.
+    Cancelled,
+}
+
 /// Wait for a cached response from channel.
 /// Happens when a fetch gets a cache hit, and the resource is pending completion from the network.
-async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut Option<Response>) {
+/// The sender is the task that reads the body, which sends one of these when the body ends, at
+/// once and however the request that began the load fares.
+async fn wait_for_inflight_requests(
+    done_chan: &mut DoneChannel,
+    response: &mut Option<Response>,
+) -> Waited {
+    let mut waited = Waited::Ended;
     if let Some(ref mut ch) = *done_chan {
         // The cache constructed a response with a body of ResponseBody::Receiving.
         // We wait for the response in the cache to "finish",
-        // with a body of either Done or Cancelled.
+        // with a body of either Done or Cancelled, or for an error.
         assert!(response.is_some());
 
         loop {
             match ch.1.recv().await {
                 Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) => {},
-                // Only a change of the proxy configuration sends this to a waiting consumer.
+                // The body was cut off by a change of the proxy configuration, or could not be
+                // decompressed.
                 Some(Data::Error(error)) => {
                     *response = Some(Response::network_error(error));
                     break;
@@ -2121,6 +2148,7 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
                     // The response was cancelled while the fetch was ongoing.
+                    waited = Waited::Cancelled;
                     break;
                 },
                 None => panic!("HTTP cache should always send Done or Cancelled"),
@@ -2129,6 +2157,7 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
     }
     // Set done_chan back to None, it's cache-related usefulness ends here.
     *done_chan = None;
+    waited
 }
 
 /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
@@ -2645,7 +2674,7 @@ async fn handle_response_stream(
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
-    let _ = async move {
+    let end = async move {
         // Waited for together with the next chunk: a server may never send it.
         let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
         // Nobody takes this body once a redirect, a preflight or a login has replaced the
@@ -2764,6 +2793,7 @@ async fn handle_response_stream(
         );
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
+        Data::Done
     }).map_err(|error| {
         // What a change of the proxy configuration cut off is not the whole answer: it fails,
         // and the cache does not keep it.
@@ -2771,10 +2801,9 @@ async fn handle_response_stream(
             aborted.store(true, Ordering::Release);
             *response_body.lock() = ResponseBody::Done(vec![]);
             timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-            let _ = done_sender.send(Data::Error(NetworkError::HttpError(
-                Refusal::Changed.to_string(),
-            )));
-            return;
+            let changed = Data::Error(NetworkError::HttpError(Refusal::Changed.to_string()));
+            let _ = done_sender.send(changed.clone());
+            return changed;
         }
         if let std::io::ErrorKind::InvalidData = error.kind() {
             debug!("Content decompression error for {:?}", url);
@@ -2792,7 +2821,19 @@ async fn handle_response_stream(
         *body = ResponseBody::Done(completed_body);
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
-    });
+        match error.kind() {
+            std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
+            // Cancelled, which only the loop above reports like this. The cache must not give
+            // the body out to those who are woken now.
+            std::io::ErrorKind::Interrupted => {
+                aborted.store(true, Ordering::Release);
+                Data::Cancelled
+            },
+            _ => Data::Done,
+        }
+    }).unwrap_or_else(|end| end);
+    // The body is complete by now.
+    wake_waiting(&response_body, end);
 }
 
 struct BackpressureState {

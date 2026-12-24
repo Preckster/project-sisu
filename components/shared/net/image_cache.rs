@@ -199,6 +199,9 @@ pub struct RasterizationCompleteResponse {
     pub pipeline_id: PipelineId,
     pub image_id: PendingImageId,
     pub requested_size: DeviceIntSize,
+    /// A message for the page's console, if the image is too much work to draw at this size. It is
+    /// transparent then.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Debug)]

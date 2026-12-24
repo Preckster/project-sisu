@@ -131,7 +131,7 @@ pub use crate::lockdown_log::LogCalls;
 ))]
 pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
 pub use crate::output::drain_child_output;
-pub use crate::process::ChildProcess;
+pub use crate::process::{ChildProcess, EndWatch};
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]
