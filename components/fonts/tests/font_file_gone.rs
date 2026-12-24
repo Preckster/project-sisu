@@ -20,8 +20,8 @@ mod font_file_gone {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::thread;
 
-    use app_units::Au;
     use fonts::{FontContext, FontIdentifier, FontRef, SystemFontService, SystemFontServiceProxy};
+    use icu_locale_core::subtags::Language;
     use net_traits::ResourceThreads;
     use paint_api::{CrossProcessPaintApi, PaintMessage};
     use profile_traits::mem::{ProfilerChan, ProfilerMsg};
@@ -181,7 +181,7 @@ mod font_file_gone {
             style.set_font_synthesis_style(FontSynthesisStyle::Auto);
             self.context
                 .font_group(ServoArc::new(style))
-                .find_by_codepoint(&self.context, 'a', None, Default::default())
+                .find_by_codepoint(&self.context, 'a', None, Language::UNKNOWN)
                 .expect("a font")
         }
 
