@@ -63,6 +63,30 @@ const TESTS: &[(&str, fn())] = &[
         test_frames_of_a_left_page_are_told_in_several_processes,
     ),
     (
+        "test_frames_in_a_frame_that_goes_on_are_told_in_one_process",
+        test_frames_in_a_frame_that_goes_on_are_told_in_one_process,
+    ),
+    (
+        "test_frames_in_a_frame_that_goes_on_are_told_in_several_processes",
+        test_frames_in_a_frame_that_goes_on_are_told_in_several_processes,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process",
+        test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_embedder_are_told_in_several_processes",
+        test_frames_of_a_tab_closed_by_the_embedder_are_told_in_several_processes,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_page_are_told_in_one_process",
+        test_frames_of_a_tab_closed_by_the_page_are_told_in_one_process,
+    ),
+    (
+        "test_frames_of_a_tab_closed_by_the_page_are_told_in_several_processes",
+        test_frames_of_a_tab_closed_by_the_page_are_told_in_several_processes,
+    ),
+    (
         "test_a_frame_that_does_not_answer_holds_nothing_up_in_one_process",
         test_a_frame_that_does_not_answer_holds_nothing_up_in_one_process,
     ),
@@ -505,7 +529,7 @@ fn wait_for_beacons(
         .flat_map(|who| told.iter().map(move |what| format!("{who}-{what}")))
         .collect();
     expected.sort();
-    spin_for_at_most(servo_test, Duration::from_secs(20), || {
+    spin_for_at_most(servo_test, Duration::from_secs(8), || {
         let received = beacons.lock().unwrap();
         !expected.iter().all(|beacon| received.contains(beacon))
     });
@@ -544,84 +568,127 @@ fn order(servo_test: &ServoTest, page: &Url, host: &str, among: &[&str]) -> Stri
         .join(" ")
 }
 
-/// Issue #991: the frames of a page that is left, closed or taken back out of the history are
-/// told so, on every level and of other sites too.
-fn test_frames_of_a_left_page_are_told(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        let mut preferences = servo::Preferences::default();
-        preferences.network_proxy_mode = "none".into();
-        builder.opts(opts).preferences(preferences)
-    });
-    let (_server, page, empty, beacons) = frame_tree();
-    let open = || {
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(page.clone())
-            .build();
-        wait_for_beacons(&servo_test, &beacons, &DOCUMENTS, &["pageshow-false"]);
-        order(&servo_test, &page, "localhost", &[]);
-        order(&servo_test, &page, "127.0.0.1", &[]);
+/// A browser and [`frame_tree`], for the tests of issue #991.
+struct FrameTest {
+    servo_test: ServoTest,
+    _server: Server,
+    page: Url,
+    empty: Url,
+    beacons: Beacons,
+}
+
+/// What a document is told when its page is left or closed.
+const LEFT: [&str; 2] = ["pagehide-true", "hidden"];
+
+/// The order in which the documents of the page's own site are told when the page is left or
+/// closed.
+const PAGE_SITE_INNER_FIRST: &str =
+    "b-pagehide-true b-hidden a-pagehide-true a-hidden top-pagehide-true top-hidden";
+
+impl FrameTest {
+    fn new(multiprocess: bool) -> Self {
+        let servo_test = ServoTest::new_with_builder(|builder| {
+            let mut opts = opts::Opts::default();
+            opts.multiprocess = multiprocess;
+            let mut preferences = servo::Preferences::default();
+            preferences.network_proxy_mode = "none".into();
+            builder.opts(opts).preferences(preferences)
+        });
+        let (_server, page, empty, beacons) = frame_tree();
+        Self {
+            servo_test,
+            _server,
+            page,
+            empty,
+            beacons,
+        }
+    }
+
+    /// The page in a new tab, with all its frames shown and nothing written down yet.
+    fn open(&self) -> WebView {
+        let webview = WebViewBuilder::new(
+            self.servo_test.servo(),
+            self.servo_test.rendering_context.clone(),
+        )
+        .url(self.page.clone())
+        .build();
+        self.wait_for(&DOCUMENTS, &["pageshow-false"]);
+        self.order("localhost", &[]);
+        self.order("127.0.0.1", &[]);
         webview
-    };
-    let left = ["pagehide-true", "hidden"];
-    // The innermost first, also where a document of another site is between the two.
-    let assert_inner_first = || {
+    }
+
+    fn wait_for(&self, documents: &[&str], told: &[&str]) {
+        wait_for_beacons(&self.servo_test, &self.beacons, documents, told);
+    }
+
+    fn order(&self, host: &str, among: &[&str]) -> String {
+        order(&self.servo_test, &self.page, host, among)
+    }
+
+    /// The innermost first, also where a document of another site is between the two.
+    fn assert_inner_first(&self) {
         assert_eq!(
-            order(&servo_test, &page, "localhost", &["top", "a", "b"]),
-            "b-pagehide-true b-hidden a-pagehide-true a-hidden top-pagehide-true top-hidden"
+            self.order("localhost", &["top", "a", "b"]),
+            PAGE_SITE_INNER_FIRST
         );
         assert_eq!(
-            order(&servo_test, &page, "127.0.0.1", &["c", "e"]),
+            self.order("127.0.0.1", &["c", "e"]),
             "e-pagehide-true e-hidden c-pagehide-true c-hidden"
         );
-    };
+    }
+}
 
-    // Left, and taken back.
-    let webview = open();
-    webview.load(empty.clone());
-    wait_for_beacons(&servo_test, &beacons, &DOCUMENTS, &left);
-    assert_inner_first();
+/// Issue #991: the frames of a page that is left or taken back out of the history are told so, on
+/// every level and of other sites too.
+fn test_frames_of_a_left_page_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    webview.load(test.empty.clone());
+    test.wait_for(&DOCUMENTS, &LEFT);
+    test.assert_inner_first();
     webview.go_back(1);
-    wait_for_beacons(
-        &servo_test,
-        &beacons,
-        &DOCUMENTS,
-        &["visible", "pageshow-true"],
-    );
-    let shown = order(&servo_test, &page, "localhost", &["top", "a", "b"]);
+    test.wait_for(&DOCUMENTS, &["visible", "pageshow-true"]);
+    let shown = test.order("localhost", &["top", "a", "b"]);
     for who in ["top", "a", "b"] {
         let at = |what: &str| shown.find(&format!("{who}-{what}")).unwrap();
         assert!(at("visible") < at("pageshow-true"), "{shown}");
     }
-    order(&servo_test, &page, "127.0.0.1", &[]);
+}
 
-    // A frame that goes on to another page: the frames in it are told before it.
+/// Issue #991: the frames in a frame that goes on to another page are told before it.
+fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
     string(
-        &servo_test,
+        &test.servo_test,
         &webview,
         "document.querySelector('iframe').contentWindow.location = '/empty'; 'run'",
     );
-    wait_for_beacons(&servo_test, &beacons, &["a", "b"], &left);
+    test.wait_for(&["a", "b"], &LEFT);
     assert_eq!(
-        order(&servo_test, &page, "localhost", &["top", "a", "b"]),
+        test.order("localhost", &["top", "a", "b"]),
         "b-pagehide-true b-hidden a-pagehide-true a-hidden"
     );
-    drop(webview);
-    wait_for_beacons(&servo_test, &beacons, &["top", "c", "d", "e"], &left);
+}
 
-    // Closed by the embedder.
-    drop(open());
-    wait_for_beacons(&servo_test, &beacons, &DOCUMENTS, &left);
-    assert_inner_first();
+/// Issue #991: the frames of a tab that the embedder closes are told so.
+fn test_frames_of_a_tab_closed_by_the_embedder_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    drop(test.open());
+    test.wait_for(&DOCUMENTS, &LEFT);
+    test.assert_inner_first();
+}
 
-    // Closed by the page itself.
-    let webview = open();
-    evaluate_javascript(&servo_test, webview.clone(), "window.close()").ok();
-    wait_for_beacons(&servo_test, &beacons, &DOCUMENTS, &left);
+/// Issue #991: the frames of a page that closes itself are told so.
+fn test_frames_of_a_tab_closed_by_the_page_are_told(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    evaluate_javascript(&test.servo_test, webview.clone(), "window.close()").ok();
+    test.wait_for(&DOCUMENTS, &LEFT);
     assert_eq!(
-        order(&servo_test, &page, "localhost", &["top", "a", "b"]),
-        "b-pagehide-true b-hidden a-pagehide-true a-hidden top-pagehide-true top-hidden"
+        test.order("localhost", &["top", "a", "b"]),
+        PAGE_SITE_INNER_FIRST
     );
 }
 
@@ -631,6 +698,30 @@ fn test_frames_of_a_left_page_are_told_in_one_process() {
 
 fn test_frames_of_a_left_page_are_told_in_several_processes() {
     test_frames_of_a_left_page_are_told(true);
+}
+
+fn test_frames_in_a_frame_that_goes_on_are_told_in_one_process() {
+    test_frames_in_a_frame_that_goes_on_are_told(false);
+}
+
+fn test_frames_in_a_frame_that_goes_on_are_told_in_several_processes() {
+    test_frames_in_a_frame_that_goes_on_are_told(true);
+}
+
+fn test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process() {
+    test_frames_of_a_tab_closed_by_the_embedder_are_told(false);
+}
+
+fn test_frames_of_a_tab_closed_by_the_embedder_are_told_in_several_processes() {
+    test_frames_of_a_tab_closed_by_the_embedder_are_told(true);
+}
+
+fn test_frames_of_a_tab_closed_by_the_page_are_told_in_one_process() {
+    test_frames_of_a_tab_closed_by_the_page_are_told(false);
+}
+
+fn test_frames_of_a_tab_closed_by_the_page_are_told_in_several_processes() {
+    test_frames_of_a_tab_closed_by_the_page_are_told(true);
 }
 
 /// Issue #991: a frame of another site that is still busy with its `pagehide` holds up neither
