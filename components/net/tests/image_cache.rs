@@ -1012,26 +1012,25 @@ fn test_svg_circle_of_uses_keeps_the_rest_of_the_document() {
 
 #[test]
 fn test_svg_with_very_many_ways_through_its_circles_comes_to_an_end() {
-    // Each of 40 elements uses all of them. There are more ways through these than atoms.
-    let uses: String = (0..40).map(|i| format!("<use href='#g{i}'/>")).collect();
-    let elements: String = (0..40)
-        .map(|i| format!("<g id='g{i}'>{uses}</g>"))
-        .collect();
-    let source = format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'>\
-         <defs>{elements}</defs><use href='#g0'/></svg>"
-    );
-    let (cache, _key_receiver) = create_test_image_cache();
-    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
-    request_svg(&cache, &url, source.into_bytes());
-    loop {
-        // This drawing is too large in any case. The browser goes on.
-        match cache.get_cached_image_status(url.clone(), &mock_origin(), None) {
-            ImageCacheResult::Pending(_) => std::thread::sleep(Duration::from_millis(10)),
-            ImageCacheResult::FailedToLoadOrDecode => break,
-            _ => panic!("Expected a drawing that is too large"),
-        }
-    }
+    // Each element uses all of them.
+    let svg = |count: usize| {
+        let uses: String = (0..count)
+            .map(|i| format!("<use href='#g{i}'/>"))
+            .collect();
+        let elements: String = (0..count)
+            .map(|i| format!("<g id='g{i}'>{uses}</g>"))
+            .collect();
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'>\
+             <defs>{elements}</defs><use href='#g0'/></svg>"
+        )
+        .into_bytes()
+    };
+    // The source without circles is small enough, but `usvg` gives up at a million elements.
+    assert!(!is_svg_shown(&svg(12)));
+    // There are more ways through these than atoms, so `usvg` gets the original. It leaves out
+    // each `<use>` of an element that uses itself, which are all of them here.
+    assert!(is_svg_shown(&svg(40)));
 }
 
 /// An SVG with this content and a circle that only `svg_circles.rs` can take out: without its new
