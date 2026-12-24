@@ -35,10 +35,10 @@ A list that breaks a rule is refused and counted, as [section 5.7a](../process-b
 
 ## What it costs
 
-Not measured yet.
+The test `figures` in `preck/broker/src/display_list/tests.rs` measures it (`cargo test --release -p preck-broker --lib figures -- --ignored --nocapture`). What it gave is in the description of pull request 1274.
 
 ## Tests
 
 The rules are tried in `preck/broker/src/display_list/tests.rs`, with lists made by WebRender's own builder, and with one that holds everything that layout makes. That one, the deepest list and the longest gradients are also drawn by a real WebRender, though not on Windows, where these tests have nothing to draw with. `check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted` in `tests/display_list.rs` sends lists through the real gate. That layout keeps to the number of colour stops is tested in `components/layout/display_list/gradient.rs`.
 
-The mutants have not run yet.
+`check_18_a_list_that_is_too_deep_does_not_end_the_process`, next to it, is for the limit on depth. The mutants are in the description of pull request 1274.
