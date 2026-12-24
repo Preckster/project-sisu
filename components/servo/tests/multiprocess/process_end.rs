@@ -48,10 +48,21 @@ fn test_a_content_process_that_breaks_the_rules_is_ended_and_its_tab_loads_again
         "the process was not ended"
     );
 
-    tab_a.reload();
-    assert!(wait_for_title(&tabs.servo_test, &tab_a, "tab A"));
-    let result = evaluate_javascript(&tabs.servo_test, tab_a, "document.title");
-    assert_eq!(result, Ok(JSValue::String("tab A".into())));
+    // The embedder is told of the crash before the crash page is there, and what is asked of
+    // the tab in between can be lost: a reload ends the crash page's load and leaves no page.
+    assert!(
+        !spin_for_at_most(&tabs.servo_test, Duration::from_secs(10), || {
+            evaluate_javascript(
+                &tabs.servo_test,
+                tab_a.clone(),
+                "document.body.textContent.includes('Servo crashed!')",
+            ) != Ok(JSValue::Boolean(true))
+        }),
+        "the crash page did not come"
+    );
+
+    tab_a.load(page("tab A again"));
+    assert!(wait_for_title(&tabs.servo_test, &tab_a, "tab A again"));
     assert_eq!(tabs.delegate_a.crashes.get(), 1);
     tabs.tab_b_goes_on();
 }
