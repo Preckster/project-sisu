@@ -1,0 +1,24 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The libraries of the window system, and those that bring it with them, that servoshell and
+# preck-shell import. On Windows both programs load them only at the first call into them
+# (the linker's /DELAYLOAD, in their build scripts). So the same program, run as a content
+# process, which calls none of them, does not load the window system, and can be run under the
+# policy that refuses calls into it (docs/design/process-lockdown-windows.md, section 5.15).
+user32.dll
+gdi32.dll
+shell32.dll
+ole32.dll
+dwmapi.dll
+uxtheme.dll
+imm32.dll
+comctl32.dll
+uiautomationcore.dll
+opengl32.dll
+d3d11.dll
+dxgi.dll
+setupapi.dll

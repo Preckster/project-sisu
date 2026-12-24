@@ -2380,6 +2380,11 @@ impl ScriptThread {
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
             },
+            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
+                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
+                    document.report_load_status_again();
+                }
+            },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
@@ -4326,10 +4331,7 @@ impl ScriptThread {
         // "complete" for the page before. The document is only initialized once enough of the
         // body has come, so say here already that a load is under way (issue #1112).
         if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
+            document.report_load_status(LoadStatus::Started);
         }
 
         self.senders
@@ -5081,16 +5083,10 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        let webview_id = window.webview_id();
-        // A reload that was stopped before its document arrived leaves a page that was loaded
-        // long ago, so `stop_loading` says nothing. The embedder ignores this for a page that
-        // it already takes to be complete. A frame says nothing of the page's load.
-        if window.is_top_level() {
-            window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Stopped,
-            ));
-        }
+        // A page that was to take this one's place may have said that it loads just before it
+        // was told to exit, after the embedder asked to stop. So this page says its own status
+        // once more, or the tab would load for good (issue #1245).
+        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 
