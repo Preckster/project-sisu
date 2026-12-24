@@ -8,11 +8,15 @@ use euclid::Rect;
 use html5ever::LocalName;
 use rustc_hash::FxBuildHasher;
 use script_bindings::cell::DomRefCell;
+use servo_arc::Arc as ServoArc;
+use style::properties::PropertyDeclarationBlock;
 use style::selector_parser::PseudoElement;
+use style::shared_lock::Locked;
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use uuid::Uuid;
 
+use crate::dom::animation::Animation;
 use crate::dom::bindings::root::{Dom, MutNullableDom};
 use crate::dom::bindings::trace::HashMapTracedValues;
 use crate::dom::bindings::weakref::WeakRef;
@@ -107,6 +111,14 @@ pub(crate) struct ElementRareData {
     /// Whether this element had duplicate attributes during tokenization.
     /// Used for CSP nonce validation (step 3 of "is element nonceable").
     pub(crate) had_duplicate_attributes: bool,
+
+    /// The script animations that the document let go of when the element left it.
+    pub(crate) parked_animations: Vec<Dom<Animation>>,
+
+    /// The values that script animations give the element, applied with the CSS animations.
+    #[conditional_malloc_size_of]
+    #[no_trace]
+    pub(crate) script_animation_values: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
 
     /// <https://html.spec.whatwg.org/multipage/#previously-focused-element>
     pub(crate) previously_focused_element: MutNullableDom<Element>,
