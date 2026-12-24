@@ -5234,7 +5234,7 @@ where
                         },
                     );
                     let nothing = LoadData::new_for_new_unrelated_webview(
-                        ServoUrl::parse("about:blank").unwrap(),
+                        ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
                     );
                     (nothing, Some(request))
                 } else {
