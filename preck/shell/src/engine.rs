@@ -905,6 +905,16 @@ pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
     let _ = CONTENT_PROCESSES.set(program);
 }
 
+/// Set if content processes are to run under the system's lockdown.
+static LOCKDOWN: OnceLock<()> = OnceLock::new();
+
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
+/// The window has no such option yet; its page tests ask for it. Call it before the engine is
+/// started.
+pub fn lock_down_content_processes() {
+    let _ = LOCKDOWN.set(());
+}
+
 /// The engine's options.
 fn options() -> Opts {
     let Some(program) = CONTENT_PROCESSES.get() else {
@@ -916,6 +926,7 @@ fn options() -> Opts {
         // The default ends the whole program when the process of a page is lost. Without it the
         // tab shows the page for a crashed tab, and the other tabs go on.
         hard_fail: false,
+        sandbox: LOCKDOWN.get().is_some(),
         ..Opts::default()
     }
 }

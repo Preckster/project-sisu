@@ -368,9 +368,6 @@ jobs:
       # #270 this step ran under the test token of issue #91.
       - name: Headless smoke test, pieces of the Windows lockdown (preck-headless smoke --sandbox)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        # TEMPORARY, to see what fails under the proposed shape; not to be merged.
-        env:
-          PRECK_WINDOWS_LOCKDOWN: lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop,no-win32k
         run: |
           target\debug\preck-headless.exe smoke --sandbox
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox failed' }
@@ -1432,6 +1429,8 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
           PRECK_SHELL_TEST_MULTIPROCESS: '1'
+          # And under the Windows lockdown (issue #945): the step above has none.
+          PRECK_SHELL_TEST_SANDBOX: '1'
         timeout-minutes: 45
         run: |
           cargo test --locked -p preck-shell --tests --no-fail-fast

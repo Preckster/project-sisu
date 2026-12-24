@@ -697,20 +697,18 @@ fn end_process(pid: u32) {
 fn end_process(_pid: u32) {}
 
 /// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
-/// environment names nothing else (issue #270, `docs/design/process-lockdown-windows.md`).
+/// environment names nothing else (`docs/design/process-lockdown-windows.md`, section 5.15).
 ///
-/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke test
-/// is no part of the engine, and says for itself what it expects to find on a content process; a
-/// piece that is turned on or off in the engine is changed here in the same pull request, or
-/// `smoke --sandbox` fails on Windows.
+/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`, as it is for
+/// an engine that writes machine code. The smoke test is no part of the engine, and says for
+/// itself what it expects to find on a content process; a piece that is turned on or off in the
+/// engine is changed here in the same pull request, or `smoke --sandbox` fails on Windows.
 pub const WINDOWS_PIECES_TURNED_ON: &str =
-    "low,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop";
+    "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop";
 
-/// The shape of the lockdown that is proposed for an engine that writes machine code
-/// (`docs/design/process-lockdown-windows.md`, section 5.15). It is not turned on: the smoke test
-/// names it to see that pages of text are drawn under it.
-pub const WINDOWS_PROPOSED_SHAPE: &str =
-    "lockdown,untrusted,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop,no-win32k";
+/// The pieces under which a content process can do the most: what a page drawn under the
+/// lockdown is compared with.
+pub const WINDOWS_PLAINEST_PIECES: &str = "low";
 
 /// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
 /// inherits it from this program, so what the smoke test expects follows it.
@@ -947,9 +945,10 @@ pub fn loaded_libraries(pid: u32) -> Result<Vec<String>> {
 
 /// What is wrong if `libraries`, those of content process `pid`, hold the window system.
 pub fn window_system_in(pid: u32, libraries: &[String]) -> Option<String> {
-    libraries.iter().any(|name| name == "user32.dll").then(|| {
-        format!("content process {pid} has loaded the window system (user32.dll)")
-    })
+    libraries
+        .iter()
+        .any(|name| name == "user32.dll")
+        .then(|| format!("content process {pid} has loaded the window system (user32.dll)"))
 }
 
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
@@ -1212,7 +1211,10 @@ mod tests {
     /// pieces: those that are turned on, or the ones that the environment names.
     #[test]
     fn the_level_and_the_policies_follow_the_pieces() {
-        assert_eq!(windows_level_under(WINDOWS_PIECES_TURNED_ON), LOW_INTEGRITY);
+        assert_eq!(
+            windows_level_under(WINDOWS_PIECES_TURNED_ON),
+            UNTRUSTED_INTEGRITY
+        );
         assert_eq!(
             windows_policies_under(WINDOWS_PIECES_TURNED_ON),
             [
@@ -1220,6 +1222,7 @@ mod tests {
                 "no extension points",
                 "no images from other machines",
                 "no images with a low label",
+                "no Win32k calls",
                 "system fonts only",
                 "no child processes",
                 "strict handle checks",

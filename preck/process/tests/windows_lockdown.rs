@@ -13,9 +13,9 @@
 //! document can be filled in from the log of a run; what the design relies on is also required.
 //!
 //! Since issue #270 one of the children is started as `--sandbox` starts a content process, by
-//! a launcher that was told nothing about the lockdown. Of each piece that is turned on, the
-//! test requires an answer that only that piece gives, and that the same child gives another
-//! answer without the piece.
+//! a launcher that was told nothing about the lockdown. The test requires of it what it
+//! requires of the shape of the design, and the policies, each with another answer under the
+//! plainest piece.
 //!
 //! Since issue #272 a child that the launcher started asks the first process for every channel
 //! that it makes. The test requires that such a child has a channel under the tokens under
@@ -97,13 +97,8 @@ const LIMITS_ON_THE_WINDOW_SYSTEM: &str = "about: limits of the innermost job on
 /// Not a description: the child is started as `--sandbox` starts a content process, with the
 /// lockdown that the crate chooses when nobody names one (`lockdown_for_this_system`, which a
 /// launcher takes by itself). The test does not say which pieces that is; it requires what
-/// each piece that issue #270 turned on gives.
+/// the shape of the design refuses, and the policies of the pieces.
 const AS_SANDBOX: &str = "--sandbox";
-
-/// The two answers that show `policies` and `system-fonts` in something that a child tries
-/// (issue #270); before, only Windows' report of the policies showed them.
-const A_LIBRARY_WITH_A_LOW_LABEL: &str = "load a library that has a low label";
-const A_FONT_FROM_MEMORY: &str = "give the window system a font that is not one of its own";
 
 /// The ways in which a child uses a handle that is not one (issue #270): the word that the
 /// child is told, the way in words, and whether Windows ends a child that does it under
@@ -1036,7 +1031,7 @@ fn not_as_required_of_the_pieces_and_the_shapes(all: &[(&str, Findings, Findings
     // the job's limits are required as the child reads them.
     let mut the_shapes = NotAsRequired::about("the shapes");
     for (description, by_itself, launched) in all {
-        if ![WITH_AN_ENGINE_THAT_WRITES_CODE, WITHOUT_ONE].contains(description) {
+        if ![WITH_AN_ENGINE_THAT_WRITES_CODE, WITHOUT_ONE, AS_SANDBOX].contains(description) {
             continue;
         }
         for (name, expected) in [
@@ -1071,7 +1066,9 @@ fn not_as_required_of_the_pieces_and_the_shapes(all: &[(&str, Findings, Findings
             the_shapes.require(by_itself, "alone", description, name, refused);
         }
         // The ban on new machine code is in one shape and not in the other.
-        let new_code = if *description == WITHOUT_ONE {
+        let banned = *description == WITHOUT_ONE ||
+            (*description == AS_SANDBOX && !cfg!(feature = "engine-makes-machine-code"));
+        let new_code = if banned {
             "refused (error 1655)"
         } else {
             "works"
@@ -1182,7 +1179,7 @@ fn not_as_required_of_the_desktop_and_the_privileges(
                         ));
                     }
                 },
-                "low,desktop" | AS_SANDBOX => {
+                "low,desktop" => {
                     match on.filter(|name| is_a_desktop_of_the_content_processes(name)) {
                         Some(name) => {
                             desktops.insert(name.to_owned());
@@ -1203,13 +1200,12 @@ fn not_as_required_of_the_desktop_and_the_privileges(
                 _ => {},
             }
             // The way back: a child that may move a thread to the user's desktop posts from
-            // there. Under `low` it is there already, which shows that the question is asked;
-            // under `--sandbox` it has to be refused. What `low,desktop` answers is printed
-            // and written in section 5.13 of the design.
+            // there. Under `low` it is there already, which shows that the question is asked.
+            // What `low,desktop` answers is printed and written in section 5.13 of the design.
+            // A child under `--sandbox` has no window system to ask with.
             let back = finding(findings, A_MESSAGE_FROM_THE_USERS_DESKTOP);
             let as_required = match *description {
                 "low" => back == Some("works"),
-                AS_SANDBOX => back.is_some_and(|answer| answer.starts_with("refused")),
                 _ => true,
             };
             if !as_required {
@@ -1757,117 +1753,58 @@ fn not_as_required_of_the_start(
     wrong
 }
 
-/// What is not as required of the child that was started as `--sandbox` starts it (issue #270),
-/// in words; nothing, if everything is.
+/// What is not as required of the child that was started as `--sandbox` starts it, in words;
+/// nothing, if everything is.
 ///
 /// `--sandbox` is the pieces that are turned on. The child was started by a launcher that was
-/// told nothing about the lockdown, as the engine's is. Of each piece the test requires an
-/// answer that only that piece gives: something that Windows says of the child, or refuses it,
-/// because of that piece and of no other. Such an answer is another one when only that piece is
-/// taken out of the list, whatever the other pieces, the job of issue #87 or the runner do.
-/// That it is the piece's is checked here against the same child under `low`, the plainest
-/// piece, which has to answer otherwise.
+/// told nothing about the lockdown, as the engine's is. What the token, the level and the job
+/// refuse is required of it with the two shapes of the design. Required here are the policies,
+/// as Windows reports them from outside, and that the window system cannot be loaded. Each is
+/// another answer for the same child under `low`, the plainest piece.
 fn not_as_required_as_sandbox(
     all: &[(&str, Findings, Findings)],
     handle_users: &[(&str, &str, Findings)],
 ) -> Vec<String> {
-    let on = "on";
-    let refused = "refused (error 5)";
     let (_, _, plain) = &all[0];
     let (_, _, sandboxed) = all
         .iter()
         .find(|(description, _, _)| *description == AS_SANDBOX)
         .expect("a child was started as --sandbox starts it");
-    // The name of the content processes' desktop has a random part, so it is taken from the
-    // child's answer and then looked at.
-    let desktop = finding(sandboxed, THE_DESKTOP)
-        .filter(|name| is_a_desktop_of_the_content_processes(name))
-        .unwrap_or("a desktop of the content processes");
     let mut wrong = Vec::new();
-    for (piece, name, required) in [
-        // A desktop that is not the first process's (issue #944).
-        ("desktop", THE_DESKTOP, desktop),
-        // The job of the child's own: one process at most. The job of issue #87, which is
-        // around it, has no such limit.
-        ("job", LIMITS, THE_LIMITS_OF_ITS_OWN_JOB),
-        // That job's limits on the window system, and two things that they refuse.
-        (
-            "job-ui",
-            LIMITS_ON_THE_WINDOW_SYSTEM,
-            EVERY_LIMIT_ON_THE_WINDOW_SYSTEM,
-        ),
-        ("job-ui", "open the clipboard and ask for its text", refused),
-        ("job-ui", "make a desktop", refused),
-        // The general policies: the four that are off without the piece, as Windows reports
-        // them from outside, and what one of them refuses. (The two kinds of randomisation
-        // are on without the piece too, and the policy of the heap cannot be asked about.)
-        (
-            "policies",
-            "from outside: policy: images are always moved",
-            on,
-        ),
-        ("policies", "from outside: policy: no extension points", on),
-        (
-            "policies",
-            "from outside: policy: no images from other machines",
-            on,
-        ),
-        (
-            "policies",
-            "from outside: policy: no images with a low label",
-            on,
-        ),
-        ("policies", A_LIBRARY_WITH_A_LOW_LABEL, refused),
-        // The system's fonts only.
-        (
-            "system-fonts",
-            "from outside: policy: system fonts only",
-            on,
-        ),
-        ("system-fonts", A_FONT_FROM_MEMORY, "refused (error 0)"),
-        // No child processes. The job's one process refuses a new program as well, with
-        // error 1816; error 367 is this policy's, and it is the one that comes.
-        ("no-child", "from outside: policy: no child processes", on),
-        ("no-child", "start a program", "refused (error 367)"),
-        // Strict handle checks, as Windows reports them. What they do is below.
-        (
-            "strict-handles",
-            "from outside: policy: strict handle checks",
-            on,
-        ),
-    ] {
-        let with = finding(sandboxed, name);
-        let without = finding(plain, name);
+    let mut policies = vec![
+        "images are always moved",
+        "no extension points",
+        "no images from other machines",
+        "no images with a low label",
+        "no Win32k calls",
+        "system fonts only",
+        "no child processes",
+        "strict handle checks",
+    ];
+    if !cfg!(feature = "engine-makes-machine-code") {
+        policies.push("no new machine code");
+    }
+    let mut required: Vec<(String, &str)> = policies
+        .iter()
+        .map(|policy| (format!("from outside: policy: {policy}"), "on"))
+        .collect();
+    required.push((
+        "load the library of the window system (user32.dll)".to_owned(),
+        "refused (error 5)",
+    ));
+    for (name, required) in required {
+        let with = finding(sandboxed, &name);
+        let without = finding(plain, &name);
         if with != Some(required) {
             wrong.push(format!(
-                "{piece}|{name}|as --sandbox the answer is {with:?} and not {required:?}"
+                "--sandbox|{name}|the answer is {with:?} and not {required:?}"
             ));
         }
         if without.is_none() || without == Some(required) {
             wrong.push(format!(
-                "{piece}|{name}|under `low` the answer is {without:?}, so it does not show the \
-                 piece"
+                "--sandbox|{name}|under `low` the answer is {without:?}, so it shows nothing"
             ));
         }
-    }
-
-    // `low`: Windows says from outside that the child is at low integrity, which this process
-    // is not, and the child cannot open this process. (That a child without the token can is
-    // shown by the tests of the test token, in `windows_token.rs`.)
-    let here = WindowsLockdown::about_this_process();
-    let level_here = finding(&here, "integrity level");
-    let level = finding(sandboxed, "from outside: integrity level");
-    if level != Some("0x1000") || level_here.is_none() || level_here == level {
-        wrong.push(format!(
-            "low|from outside: integrity level|as --sandbox the answer is {level:?}, and for \
-             this process {level_here:?}"
-        ));
-    }
-    let open = finding(sandboxed, "open the first process to duplicate handles");
-    if open != Some(refused) {
-        wrong.push(format!(
-            "low|open the first process to duplicate handles|as --sandbox the answer is {open:?}"
-        ));
     }
 
     // `strict-handles`: a child that asks Windows about a handle that is not one, or waits
