@@ -163,6 +163,8 @@ icon_field = 15.0
 icon_history = 17.0
 icon_reload = 16.0
 icon_download = 16.0
+# The signs of the find bar's buttons in a narrow window.
+icon_find = 16.0
 # The panel under the address field (issue #551): as wide as the field, its rows and the column
 # of their titles. Its two sides are measured from the page area, which begins 10 inside the
 # window (the gap and the page's ring). Below the narrowest width it goes across the whole window.

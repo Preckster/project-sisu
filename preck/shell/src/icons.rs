@@ -87,6 +87,9 @@ icons! {
     Site => "globe",
     OpenOutside => "external-link",
     Delete => "trash",
+    PreviousMatch => "chevron-up",
+    NextMatch => "chevron-down",
+    CloseFind => "x",
 }
 
 impl From<Shape> for Icon {
