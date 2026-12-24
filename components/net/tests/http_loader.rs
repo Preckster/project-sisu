@@ -29,6 +29,7 @@ use http::{HeaderName, Method, StatusCode};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
+use ipc_channel::ipc;
 use itertools::Itertools;
 use net::async_runtime::spawn_task;
 use net::cookie::ServoCookie;
@@ -41,12 +42,14 @@ use net::test_util::make_frame_body;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{
-    BackpressureMode, CredentialsMode, Destination, Referrer, Request, RequestBuilder, RequestMode,
+    BackpressureMode, BodyChunkRequest, BodyChunkResponse, BodySource, CredentialsMode,
+    Destination, Referrer, Request, RequestBody, RequestBuilder, RequestMode,
     create_request_body_with_content,
 };
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{CookieSource, FetchTaskTarget, NetworkError, ReferrerPolicy, get_current_locale};
 use parking_lot::{Mutex, RwLock};
+use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::watch;
@@ -730,6 +733,85 @@ fn test_load_doesnt_send_request_body_on_any_redirect() {
     let _ = post_server.close();
 
     assert!(response.to_actual().status.code().is_success());
+}
+
+/// A body whose writer answers for it once and is then gone, as the process of a closed page is.
+fn request_body_whose_writer_goes(content: Vec<u8>, declared: usize) -> RequestBody {
+    let (sender, receiver) = ipc::channel().unwrap();
+    std::thread::spawn(move || {
+        let Ok(BodyChunkRequest::Connect(chunks)) = receiver.recv() else {
+            return;
+        };
+        let Ok(BodyChunkRequest::Chunk) = receiver.recv() else {
+            return;
+        };
+        let _ = chunks.send(BodyChunkResponse::Chunk(GenericSharedMemory::from_bytes(
+            &content,
+        )));
+        let Ok(BodyChunkRequest::Chunk) = receiver.recv() else {
+            return;
+        };
+        // Gone before the server can have the whole body and answer.
+        drop(receiver);
+        let _ = chunks.send(BodyChunkResponse::Done);
+    });
+    RequestBody::new(sender, BodySource::Object, Some(declared))
+}
+
+#[test]
+fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
+    // The length that is declared, the length that is sent, `keepalive`, and whether the
+    // redirected request arrives.
+    for (declared, length, keep_alive, arrives) in [
+        (5, 5, true, true),
+        (5, 5, false, false),
+        // More than a `keepalive` body may hold, whatever its writer says: not kept.
+        (5, 64 * 1024 + 1, true, false),
+    ] {
+        let after_handler =
+            move |request: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                assert_eq!(request.method(), Method::POST);
+                assert_eq!(request.size_hint().exact(), Some(length as u64));
+                *response.body_mut() = make_body(b"Yay!".to_vec());
+            };
+        let (after_server, after_url) = make_server(after_handler);
+        let location = HeaderValue::from_str(after_url.as_str()).unwrap();
+        let before_handler =
+            move |_: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                response
+                    .headers_mut()
+                    .insert(header::LOCATION, location.clone());
+                *response.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+            };
+        let (before_server, before_url) = make_server(before_handler);
+
+        let mut request = RequestBuilder::new(None, before_url.clone(), Referrer::NoReferrer)
+            .body(Some(request_body_whose_writer_goes(
+                vec![b'x'; length],
+                declared,
+            )))
+            .method(Method::POST)
+            .destination(Destination::Document)
+            .origin(mock_origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+            .build();
+        request.keep_alive = keep_alive;
+
+        let response = fetch(request, None);
+
+        let _ = before_server.close();
+        let _ = after_server.close();
+
+        assert_eq!(
+            response.to_actual().status.code().is_success(),
+            arrives,
+            "declared {declared}, sent {length}, keepalive {keep_alive}: {:?}",
+            response.get_network_error()
+        );
+    }
 }
 
 #[test]

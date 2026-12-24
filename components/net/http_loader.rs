@@ -609,6 +609,17 @@ async fn obtain_response(
         .body
         .as_ref()
         .is_some_and(|body| body.source_is_null());
+    // A `keepalive` request outlives its page, and the process of that page (issue #1061): its
+    // body is kept when it is first read, and a redirect is sent from that copy.
+    let keeper = fetch_params
+        .request
+        .body
+        .clone()
+        .filter(|_| fetch_params.request.keep_alive);
+    let kept = keeper
+        .as_ref()
+        .and_then(|body| body.kept())
+        .map(<[u8]>::to_vec);
     let headers = &mut fetch_params.request.headers;
 
     #[cfg(feature = "devtools")]
@@ -617,7 +628,15 @@ async fn obtain_response(
     // https://url.spec.whatwg.org/#percent-encoded-bytes
     let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
 
-    let request = if let Some(chunk_requester) = body_sender {
+    let request = if let Some(bytes) = kept {
+        #[cfg(feature = "devtools")]
+        devtools_bytes.lock().extend_from_slice(&bytes);
+        let _ = fetch_terminated.send(false);
+        HyperRequest::builder()
+            .method(method)
+            .uri(encoded_url)
+            .body(Full::new(bytes.into()).map_err(|_| unreachable!()).boxed())
+    } else if let Some(chunk_requester) = body_sender {
         let (sink, stream) = if source_is_null {
             // Step 4.2 of https://fetch.spec.whatwg.org/#concept-http-network-fetch
             // TODO: this should not be set for HTTP/2(currently not supported?).
@@ -674,6 +693,9 @@ async fn obtain_response(
                             return Err(NetworkError::ConnectionFailure);
                         },
                     }
+                }
+                if let Some(keeper) = &keeper {
+                    keeper.keep(&body);
                 }
                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
             },

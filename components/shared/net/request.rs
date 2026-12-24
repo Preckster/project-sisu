@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use content_security_policy::{self as csp};
 use http::header::{AUTHORIZATION, HeaderName};
@@ -468,7 +468,17 @@ pub struct RequestBody {
     /// which in a navigation need not be the one that makes the request. The first process writes
     /// it (`preck-broker`), so that what a content process wrote in it is never used.
     unreadable_report: UnreadableReport,
+    /// The bytes of a `keepalive` request's body, kept by the process that sends it and shared
+    /// by the copies of this value there: the process that wrote the body may be gone when a
+    /// redirect asks for it again. Never read from a message.
+    #[serde(skip)]
+    #[ignore_malloc_size_of = "At most 64 KiB, held while the fetch lasts"]
+    kept: Arc<OnceLock<Vec<u8>>>,
 }
+
+/// <https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch>, step 8.10.5: the most
+/// that a `keepalive` request's body may hold.
+const KEPT_BODY_LIMIT: usize = 64 * 1024;
 
 impl RequestBody {
     pub fn new(
@@ -481,7 +491,22 @@ impl RequestBody {
             source,
             total_bytes,
             unreadable_report: UnreadableReport::default(),
+            kept: Arc::default(),
         }
+    }
+
+    /// Keep what was read of this body, to send it again without its writer. A body over the
+    /// limit is not kept: the length that its writer declared is not trusted.
+    pub fn keep(&self, bytes: &[u8]) {
+        if bytes.len() <= KEPT_BODY_LIMIT {
+            // A body that was kept is read only from the copy, so there is nothing to replace.
+            let _ = self.kept.set(bytes.to_vec());
+        }
+    }
+
+    /// The bytes that [`Self::keep`] kept.
+    pub fn kept(&self) -> Option<&[u8]> {
+        self.kept.get().map(Vec::as_slice)
     }
 
     pub fn unreadable_report(&self) -> UnreadableReport {
@@ -494,6 +519,9 @@ impl RequestBody {
 
     /// Step 12 of <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>
     pub fn extract_source(&mut self) {
+        if self.kept().is_some() {
+            return;
+        }
         match self.source {
             BodySource::Null => panic!("Null sources should never be re-directed."),
             BodySource::Object => {
