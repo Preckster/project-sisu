@@ -168,7 +168,7 @@ fn check_47_a_report_to_report_uri_goes_on() {
     );
     let other_destination = request(RequestMode::NoCors, "POST", &[("content-type", csp)]);
     assert_refused(other_destination, "content-type");
-    let other_header = request(RequestMode::NoCors, "POST", &[("x-own", csp)])
-        .destination(Destination::Report);
+    let other_header =
+        request(RequestMode::NoCors, "POST", &[("x-own", csp)]).destination(Destination::Report);
     assert_refused(other_header, "x-own");
 }
