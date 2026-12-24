@@ -145,7 +145,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "e2317e9a2db36b27e9900338685f5c9c5ab4a47e" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "5151c1764e2ddc45051d67ee819e06040468d52f" }
 ipnet = "2"
 itertools = "0.15"
 jiff = "1.0.0"
@@ -315,6 +315,7 @@ webdriver = "0.54.0"
 webpki-roots = "1.0"
 webrender = { version = "0.70.1", features = ["serde"] }
 webrender_api = "0.70"
+wr_glyph_rasterizer = "0.70"
 wgpu-core = "31"
 wgpu-core-remote = "31"
 wgpu-core-remote-types = "31"
@@ -525,10 +526,10 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "a635c67914713399e2662af2541bae688805e8ac" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
