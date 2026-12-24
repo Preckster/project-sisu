@@ -437,6 +437,8 @@ const note = (what) => {
 addEventListener('pagehide', (event) => note(`pagehide-${event.persisted}`));
 document.addEventListener('visibilitychange', () => note(document.visibilityState));
 addEventListener('pageshow', (event) => note(`pageshow-${event.persisted}`));
+// Ignored while a page is being left. If it were not, it would take the listeners with it.
+addEventListener('pagehide', () => document.open());
 if (location.search.includes('hang') && who === 'c') {
   addEventListener('pagehide', () => { const end = Date.now() + 15000; while (Date.now() < end); });
 }
