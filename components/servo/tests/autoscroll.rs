@@ -115,13 +115,13 @@ impl Page {
     fn middle_click(&self, (x, y): (f32, f32)) -> InputEventId {
         let [press, _] = [MouseButtonAction::Down, MouseButtonAction::Up].map(|action| {
             let handled = self.delegate.input_events_handled.get();
-            let id = self
-                .webview
-                .notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
-                    action,
-                    MouseButton::Auxiliary,
-                    DevicePoint::new(x, y).into(),
-                )));
+            let id =
+                self.webview
+                    .notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+                        action,
+                        MouseButton::Auxiliary,
+                        DevicePoint::new(x, y).into(),
+                    )));
             self.servo_test
                 .spin(|| self.delegate.input_events_handled.get() == handled);
             id

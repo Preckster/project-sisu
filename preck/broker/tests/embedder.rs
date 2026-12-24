@@ -21,11 +21,11 @@ use std::time::{Duration, Instant};
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
-    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId, InputEventId,
-    KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    Notification, PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect,
-    PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest,
-    TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId,
+    InputEventId, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
+    PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister,
+    SimpleDialogRequest, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
