@@ -210,10 +210,14 @@ impl ChildProcess {
         #[cfg(target_os = "linux")]
         {
             let limit = self.thread_limit?;
-            let status = std::fs::read_to_string(format!("/proc/{}/status", self.pid())).ok()?;
+            // As bytes: the `Name:` line holds what the process calls itself, which need not be
+            // UTF-8.
+            let status = std::fs::read(format!("/proc/{}/status", self.pid())).ok()?;
             let threads = status
-                .lines()
-                .find_map(|line| line.strip_prefix("Threads:"))?
+                .split(|&byte| byte == b'\n')
+                .find_map(|line| line.strip_prefix(b"Threads:"))?;
+            let threads = std::str::from_utf8(threads)
+                .ok()?
                 .trim()
                 .parse::<u64>()
                 .ok()?;
