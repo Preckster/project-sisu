@@ -19,6 +19,8 @@ pub struct Engine {
     pub(crate) image_pipeline: crate::image::Pipeline,
     pub(crate) primitive_storage: Arc<RwLock<primitive::Storage>>,
     _shell: Shell,
+    // How many lost devices this one comes after (`window::compositor`).
+    pub(crate) generation: u64,
 }
 
 impl Engine {
@@ -55,6 +57,7 @@ impl Engine {
             device,
             queue,
             _shell: shell,
+            generation: 0,
         }
     }
 

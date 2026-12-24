@@ -7,6 +7,56 @@ use crate::graphics::{self, Shell, Viewport};
 use crate::settings::{self, Settings};
 use crate::{Engine, Renderer};
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The loss of the graphics device, for the program that draws: what it can ask about it and,
+/// to try the recovery, bring about.
+pub mod loss {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    // How many frames are still to be shown before the device is destroyed, plus one. 0: never.
+    static COUNTDOWN: AtomicU64 = AtomicU64::new(0);
+    static RECOVERED: AtomicBool = AtomicBool::new(false);
+
+    /// Destroys the device after `frames` more frames have been shown, to try the recovery.
+    pub fn lose_after(frames: u64) {
+        COUNTDOWN.store(frames + 1, Ordering::Relaxed);
+    }
+
+    /// Whether a frame has been shown by a device that replaced a lost one.
+    pub fn recovered() -> bool {
+        RECOVERED.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn due() -> bool {
+        COUNTDOWN
+            .compare_exchange(1, 0, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    pub(super) fn shown(generation: u64) {
+        if generation > 0 {
+            RECOVERED.store(true, Ordering::Relaxed);
+        }
+        let _ = COUNTDOWN.fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |left| (left > 1).then(|| left - 1),
+        );
+    }
+}
+
+/// A surface, with the device that it belongs to.
+pub struct Surface {
+    raw: wgpu::Surface<'static>,
+    // Which device of the compositor it was made for, counted from 0.
+    generation: u64,
+    // Not configured yet: it was made while the one that it replaces was still there, and a
+    // window can have only one swap chain.
+    waiting: bool,
+}
+
 /// A window graphics backend for iced powered by `wgpu`.
 pub struct Compositor {
     instance: wgpu::Instance,
@@ -15,6 +65,10 @@ pub struct Compositor {
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
     settings: Settings,
+    shell: Shell,
+    // Set by wgpu when the device is lost: a driver that is updated or fails, a card that is
+    // taken away.
+    lost: Arc<AtomicBool>,
 }
 
 /// A compositor error.
@@ -177,13 +231,19 @@ impl Compositor {
 
             match result {
                 Ok((device, queue)) => {
+                    let lost = Arc::new(AtomicBool::new(false));
+                    let flag = lost.clone();
+                    device.set_device_lost_callback(move |_reason, _message| {
+                        flag.store(true, Ordering::Relaxed);
+                    });
+
                     let engine = Engine::new(
                         &adapter,
                         device,
                         queue,
                         format,
                         settings.antialiasing,
-                        shell,
+                        shell.clone(),
                     );
 
                     return Ok(Compositor {
@@ -193,6 +253,8 @@ impl Compositor {
                         alpha_mode,
                         engine,
                         settings,
+                        shell,
+                        lost,
                     });
                 }
                 Err(error) => {
@@ -202,6 +264,29 @@ impl Compositor {
         }
 
         Err(Error::RequestDeviceFailed(errors))
+    }
+
+    fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Takes a new adapter and device in place of the lost ones. Where none can be had, the
+    /// old ones stay, and the next frame tries again.
+    fn start_again<W: compositor::Window>(&mut self, window: W) {
+        match futures::executor::block_on(Self::request(
+            self.settings,
+            Some(window),
+            self.shell.clone(),
+        )) {
+            Ok(mut new) => {
+                new.engine.generation = self.engine.generation + 1;
+                *self = new;
+                eprintln!(
+                    "iced_wgpu: the graphics device was lost; a new one draws the window"
+                );
+            }
+            Err(error) => log::error!("No new graphics device: {error}"),
+        }
     }
 }
 
@@ -259,7 +344,7 @@ pub fn present(
 
 impl graphics::Compositor for Compositor {
     type Renderer = Renderer;
-    type Surface = wgpu::Surface<'static>;
+    type Surface = Surface;
 
     async fn with_backend(
         settings: graphics::Settings,
@@ -305,12 +390,28 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let mut surface = self
+        let window = Arc::new(window);
+
+        // Iced asks for a new surface when `present` says that the old one is lost.
+        if self.is_lost() {
+            self.start_again(window.clone());
+        }
+
+        let raw = self
             .instance
             .create_surface(window)
             .expect("Create surface");
 
-        if width > 0 && height > 0 {
+        // After a loss this may replace a surface that is still there: `present` configures
+        // it, when the old one has been dropped.
+        let generation = self.engine.generation;
+        let mut surface = Surface {
+            raw,
+            generation,
+            waiting: generation > 0 || self.is_lost(),
+        };
+
+        if !surface.waiting && width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
         }
 
@@ -323,7 +424,13 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
-        surface.configure(
+        // A surface of an earlier device is replaced, not configured.
+        if surface.generation != self.engine.generation {
+            return;
+        }
+
+        surface.waiting = false;
+        surface.raw.configure(
             &self.engine.device,
             &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -355,13 +462,46 @@ impl graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
-        present(
+        if loss::due() {
+            self.engine.device.destroy();
+        }
+
+        // `Lost` makes Iced ask `create_surface` for a new surface.
+        if self.is_lost() || surface.generation != self.engine.generation {
+            return Err(compositor::SurfaceError::Lost);
+        }
+
+        if surface.waiting {
+            let size = viewport.physical_size();
+            self.configure_surface(surface, size.width, size.height);
+        }
+
+        // What was drawn into the renderer of a lost device is gone: draw again.
+        if renderer.generation() != self.engine.generation {
+            *renderer = self.create_renderer();
+            return Err(compositor::SurfaceError::Outdated);
+        }
+
+        let result = present(
             renderer,
-            surface,
+            &mut surface.raw,
             viewport,
             background_color,
             on_pre_present,
-        )
+        );
+
+        if result.is_err() {
+            // wgpu may tell of a loss only when the device is polled.
+            let _ = self.engine.device.poll(wgpu::PollType::Poll);
+
+            if self.is_lost() {
+                return Err(compositor::SurfaceError::Lost);
+            }
+        } else {
+            loss::shown(self.engine.generation);
+        }
+
+        result
     }
 
     fn screenshot(
@@ -370,6 +510,12 @@ impl graphics::Compositor for Compositor {
         viewport: &Viewport,
         background_color: Color,
     ) -> Vec<u8> {
+        // Reading back from a lost device would panic.
+        if self.is_lost() || renderer.generation() != self.engine.generation {
+            let size = viewport.physical_size();
+            return vec![0; size.width as usize * size.height as usize * 4];
+        }
+
         renderer.screenshot(viewport, background_color)
     }
 }

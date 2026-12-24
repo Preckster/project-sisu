@@ -54,6 +54,7 @@ pub use iced_graphics::core;
 pub use wgpu;
 
 pub use engine::Engine;
+pub use window::compositor::loss;
 pub use layer::Layer;
 pub use primitive::Primitive;
 pub use settings::Settings;
@@ -160,6 +161,10 @@ impl Renderer {
         }
 
         encoder
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.engine.generation
     }
 
     pub fn present(
