@@ -10106,6 +10106,8 @@ dependencies = [
  "stylo",
  "uuid",
  "webrender_api",
+ "winapi",
+ "wio",
 ]
 
 [[package]]
