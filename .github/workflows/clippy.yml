@@ -178,6 +178,13 @@ jobs:
           cargo check --locked -p servoshell --no-default-features \
             --features boa,default_engine,media-gstreamer
 
+      # Every build of the browser has the feature `multiprocess`, but it can be left out: `servo`
+      # has it in its default features only. The C API (`ffi/capi`) does not name it, so it builds
+      # `servo` and `servo-constellation` without content processes (issue #1211).
+      - name: Check of the C API, built without multiprocess (cargo check)
+        if: ${{ steps.decide.outputs.build != 'false' }}
+        run: cargo check --locked -p servo-capi
+
       - name: Report disk and memory use
         if: ${{ always() && steps.decide.outputs.build != 'false' }}
         continue-on-error: true

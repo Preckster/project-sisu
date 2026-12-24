@@ -12,7 +12,8 @@
 //! **Left out, because the browser does not do what they say yet** (section 5.8 of the
 //! specification and rule EE10): the folder for downloads (nothing is downloaded yet, so a folder
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
-//! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
+//! `site_data.clear_on_close`, `connections.https_only`; of these, deleting on close is carried out
+//! when "Privacy first" turns it on, only its own row is not shown), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
 //! search engine, the bookmarks bar, motion in the browser's own windows, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
@@ -44,6 +45,7 @@ pub const SHOWN: &[&str] = &[
     "blocking.update_lists",
     "history.keep",
     "clear data",
+    "data.folder",
     "search.engine",
     "appearance.palette",
     "appearance.theme",
@@ -68,6 +70,9 @@ pub const LICENCES: &str = "licences";
 /// The button of Privacy and protection that clears what has been stored: it opens the history
 /// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
 pub const CLEAR_DATA: &str = "clear data";
+
+/// The button beside the folder where what the person does is kept, which opens it.
+pub const DATA_FOLDER: &str = "data.folder";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -279,6 +284,12 @@ impl Loaded {
         Facts {
             version: crate::version::version().to_owned(),
             folder: String::new(),
+            data_folder: self.store.as_ref().map(|store| {
+                std::path::absolute(store.directory())
+                    .unwrap_or_else(|_| store.directory().to_owned())
+                    .display()
+                    .to_string()
+            }),
             default_browser: None,
             lists_date: None,
             private: false,

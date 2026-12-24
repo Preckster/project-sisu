@@ -439,7 +439,7 @@ impl App {
         // A page of the web goes to the window's edges; the window's own pages, among them the
         // one for a load that failed, keep their room, and so does what hangs over the page.
         let find_bar = self.find_row(&state);
-        let inset = page_area::inset(state.line.is_some() || find_bar.is_some());
+        let inset = page_area::inset();
         let room = page_area::room(tab.content, state.ours.is_some(), inset);
         let ringed = focus == Focus::Page &&
             state.page_stops == 0 &&
@@ -525,21 +525,17 @@ impl App {
                     let mut was = state.clone();
                     was.find = Some(facts.clone());
                     if let Some(bar) = self.find_row(&was) {
-                        let bar = self.moving(
-                            bar,
-                            way,
-                            Origin::Behind,
-                            surfaces::FIND,
-                            motion::BAR_COME,
-                            motion::BAR_GO,
-                        );
-                        hung.push((
-                            layer,
-                            page_area::hung(
-                                container(bar).padding(look::GAP).align_top(Fill),
-                                iced::Padding::ZERO,
-                            ),
-                        ));
+                        let bar = gone_find_bar(paint, bar, |bar| {
+                            self.moving(
+                                bar,
+                                way,
+                                Origin::Behind,
+                                surfaces::FIND,
+                                motion::BAR_COME,
+                                motion::BAR_GO,
+                            )
+                        });
+                        hung.push((layer, bar));
                     }
                 },
                 Surface::Sidebar(side) => {
@@ -616,11 +612,11 @@ impl App {
         } else {
             strip.into()
         };
-        let mut rows = Vec::new();
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
         // The line has a row of its own between the toolbar and the page, so it covers nothing
         // (NM3). The keyboard is on one of its buttons only if it was put there.
         if let Some(shown) = &state.line {
-            rows.push(watch(
+            let line = watch(
                 notice_view::line(
                     paint,
                     shown,
@@ -630,9 +626,12 @@ impl App {
                     },
                     Message::LinePressed,
                     crate::toolbar::rows_are_stacked(self.window_width),
+                    self.pixel_scale(),
                 ),
                 close_menu.clone(),
-            ));
+            );
+            rows.push(line.into());
+            rows.push(bar_rule(paint));
         }
         // The find bar is the next row, under the line and over the page, and covers nothing
         // (rule FP2).
@@ -651,14 +650,11 @@ impl App {
                 come,
                 motion::BAR_GO,
             );
-            rows.push(watch(bar, close_menu));
+            rows.push(watch(bar, close_menu).into());
+            rows.push(bar_rule(paint));
         }
         let below = page_area::below(rows, page.into());
-        let rule = container(Space::new())
-            .width(Fill)
-            .height(look::EDGE_WIDTH)
-            .style(paint.rule());
-        let window: Element<'_, Message> = column![strip, toolbar, rule, below].into();
+        let window: Element<'_, Message> = column![strip, toolbar, bar_rule(paint), below].into();
         let edge = self.window_edge();
         let window = if edge > 0.0 {
             container(window)
@@ -744,6 +740,26 @@ impl App {
     }
 }
 
+/// The find bar that is going, where the open one stood. It lies over the page, so it has the
+/// window's ground under it, which moves with it (`moved`).
+pub(super) fn gone_find_bar<'a>(
+    paint: Paint,
+    bar: Element<'a, Message>,
+    moved: impl FnOnce(Element<'a, Message>) -> Element<'a, Message>,
+) -> Element<'a, Message> {
+    let bar = container(bar).style(paint.ground());
+    page_area::hung(moved(bar.into()), iced::Padding::ZERO)
+}
+
+/// The thin line under the toolbar, and under each bar that stands below it.
+fn bar_rule(paint: Paint) -> Element<'static, Message> {
+    container(Space::new())
+        .width(Fill)
+        .height(look::EDGE_WIDTH)
+        .style(paint.rule())
+        .into()
+}
+
 /// A button of the toolbar that shows an icon for a command (Back, Forward and Reload): its
 /// name in the accessibility tree and its tooltip are those of [`command_button`].
 pub(super) fn icon_button(
@@ -757,7 +773,8 @@ pub(super) fn icon_button(
         .width(look::TARGET)
         .height(look::TARGET)
         .padding(0);
-    with_hint(paint, command, command.hint(), face, enabled, focused)
+    let style = paint.tool_button(look::BUTTON_RADIUS);
+    with_hint(paint, command, command.hint(), face, style, enabled, focused)
 }
 
 /// The reload button while a page loads (NG1): the same button in the same place, with the
@@ -772,6 +789,7 @@ fn stop_button(paint: Paint, focused: bool, scale: f32) -> Element<'static, Mess
         Command::Reload,
         crate::strings::broken::LOAD_STOP.to_owned(),
         face,
+        paint.tool_button(look::BUTTON_RADIUS),
         true,
         focused,
     )
@@ -790,7 +808,8 @@ pub(super) fn command_button(
     let face = button(text(command.label()).size(look::TEXT))
         .height(look::TARGET)
         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE]);
-    with_hint(paint, command, command.hint(), face, enabled, focused)
+    let style = paint.button();
+    with_hint(paint, command, command.hint(), face, style, enabled, focused)
 }
 
 fn with_hint(
@@ -798,6 +817,7 @@ fn with_hint(
     command: Command,
     hint: String,
     face: iced::widget::Button<'static, Message>,
+    style: impl Fn(&iced::Theme, button::Status) -> button::Style + 'static,
     enabled: bool,
     focused: bool,
 ) -> Element<'static, Message> {
@@ -807,7 +827,7 @@ fn with_hint(
             crate::animate::button(
                 paint,
                 face.on_press_maybe(enabled.then_some(Message::Pressed(command))),
-                paint.tool_button(look::BUTTON_RADIUS),
+                style,
                 enabled,
             ),
             container(text(hint).size(look::SMALL_TEXT))
