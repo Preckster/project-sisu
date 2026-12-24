@@ -170,6 +170,13 @@ impl From<Vector2D<f32, CSSPixel>> for WebViewVector {
     }
 }
 
+/// Which ways the area under an autoscroll can go, as `WebView::start_autoscroll` found it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AutoscrollAxes {
+    pub sideways: bool,
+    pub up_and_down: bool,
+}
+
 /// Represents the destination of a scroll operation.
 #[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
 pub enum Scroll {
@@ -532,6 +539,12 @@ pub enum EmbedderMsg {
     RegisterCursor(WebViewId, CursorId, Image, CursorMetadata),
     /// Changes the cursor.
     SetCursor(WebViewId, Cursor),
+    /// The middle button was pressed on a part of the page that has no use of its own for it:
+    /// not a link, and the page did not prevent the press (issue #1227). It names that press.
+    UnusedMiddlePress(WebViewId, InputEventId),
+    /// A link was clicked with the middle button, and the page did not prevent it: the document
+    /// that holds the link (its pipeline, and its address last) and the address of the link.
+    MiddleClickedLink(WebViewId, PipelineId, Url, Url),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
     /// that there is no favicon, `None` is sent.
     SetFavicon(WebViewId, Option<Image>),
@@ -543,8 +556,9 @@ pub enum EmbedderMsg {
     GetScreenMetrics(WebViewId, GenericSender<ScreenMetrics>),
     /// Entered or exited fullscreen.
     NotifyFullscreenStateChanged(WebViewId, bool),
-    /// The [`LoadStatus`] of the Given `WebView` has changed.
-    NotifyLoadStatusChanged(WebViewId, LoadStatus),
+    /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where a page that
+    /// has become the page of the `WebView` again only repeats its status.
+    NotifyLoadStatusChanged(WebViewId, LoadStatus, bool),
     /// Open dialog to select bluetooth device.
     GetSelectedBluetoothDevice(
         WebViewId,
@@ -917,7 +931,7 @@ pub enum MediaSessionActionType {
 
 /// The status of the load in this `WebView`.
 #[repr(i32)]
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
 pub enum LoadStatus {
     /// The load has started, but the headers have not yet been parsed.
     Started,

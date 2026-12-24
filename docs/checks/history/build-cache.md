@@ -6,7 +6,7 @@
 
 # The build cache: figures and measurements
 
-History: figures of issues #403 and #592, as they were written then. How the cache works now is in ["The build cache"](../../checks.md#the-build-cache).
+History: figures of issues #403 and #592, as they were written then. How the cache works now is in ["The build cache"](../build-cache.md#the-build-cache).
 
 ## The figures of issue #403
 
@@ -48,7 +48,7 @@ Where the time went, in one run of each (minutes; the steps that are not listed 
 
 The test steps that remain are linking the test programs and running the tests, which no compiler cache can take away. On Windows the `./mach test-unit` step is still 7.6 minutes.
 
-**The cache size, measured.** After the first run of each job the folder was 4.5 GB (Linux, 4,330 compiles stored) and 3.0 GB (Windows, 2,520). Left to grow, the Linux folder was 5.7 GB and the Windows folder 4.6 GB after four runs, with entries in them that nothing asks for any more; hence the two limits of that time, 5 GiB on Linux and 3500 MiB on Windows. With the limits, the caches that the runs wrote were 5.3 GB (Linux) and 3.5 GB (Windows). GitHub removes caches over the 10 GB lazily, the least recently used first, so the total can stand above 10 GB for a while after a push. Which cache it keeps is its choice, hence the deleting of older caches (see ["The build cache"](../../checks.md#the-build-cache)).
+**The cache size, measured.** After the first run of each job the folder was 4.5 GB (Linux, 4,330 compiles stored) and 3.0 GB (Windows, 2,520). Left to grow, the Linux folder was 5.7 GB and the Windows folder 4.6 GB after four runs, with entries in them that nothing asks for any more; hence the two limits of that time, 5 GiB on Linux and 3500 MiB on Windows. With the limits, the caches that the runs wrote were 5.3 GB (Linux) and 3.5 GB (Windows). GitHub removes caches over the 10 GB lazily, the least recently used first, so the total can stand above 10 GB for a while after a push. Which cache it keeps is its choice, hence the deleting of older caches (see ["The build cache"](../build-cache.md#the-build-cache)).
 
 **Left for later.** `./mach bootstrap` (the system packages, 2 to 10 minutes) could be cached; it was left out because `apt` packages need root to restore and the gain varies with the runner. The `Clippy` job (8 minutes) compiles the same crates with other flags, which `sccache` cannot share; it was left out of this issue's scope, which names the two build jobs.
 
@@ -60,7 +60,7 @@ Read from the runs of `dev` and of pull requests from 22 December 2026, 05:35, t
 
 **Waiting runs of `dev`.** Each of the three workflows had 49 pushes, several times three within ten minutes (for example at 10:38, 10:43 and 10:46 on 23 December). No two runs of one workflow had jobs at the same time. Three runs of one workflow were unfinished at once only for up to 3 seconds, while GitHub cancelled the waiting run that a new push had replaced.
 
-**The caches after three pushes.** For each system, the last three pushes before 11:30 that saved a cache each ended with the older cache deleted. At 11:30 `dev` had one Linux cache (5,255,155,838 bytes) and one Windows cache (3,563,048,484 bytes), each the newest saved. With the small caches of [code scanning](../../checks.md#code-scanning) the repository held 9.15 billion bytes in caches; GitHub's limit is 10 GB.
+**The caches after three pushes.** For each system, the last three pushes before 11:30 that saved a cache each ended with the older cache deleted. At 11:30 `dev` had one Linux cache (5,255,155,838 bytes) and one Windows cache (3,563,048,484 bytes), each the newest saved. With the small caches of [code scanning](../code-scanning.md#code-scanning) the repository held 9.15 billion bytes in caches; GitHub's limit is 10 GB.
 
 **We can be left without a cache, and were.** A run does not say when GitHub removes a cache, so the causes below are read from the order of events.
 
