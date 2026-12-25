@@ -689,6 +689,19 @@ impl ScriptThread {
         })
     }
 
+    /// Whether `webview_id` is a closed tab and the last handlers that run now have had their
+    /// time. False for the other tabs of the thread, which go on.
+    pub(crate) fn closed_tab_is_out_of_time(webview_id: Option<WebViewId>) -> bool {
+        Self::last_handlers_are_over() &&
+            webview_id.is_some_and(|webview_id| {
+                with_optional_script_thread(|script_thread| {
+                    script_thread.is_some_and(|script_thread| {
+                        script_thread.closed_tabs.borrow().contains_key(&webview_id)
+                    })
+                })
+            })
+    }
+
     /// If the embedder has closed the tab `webview_id`: ends the script that runs while the
     /// result lives, once the tab has had its time.
     fn limit_last_handlers(

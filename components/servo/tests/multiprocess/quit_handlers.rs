@@ -43,6 +43,9 @@ tests![
     test_endless_promise_jobs_of_a_closed_tab_end_in_one_process,
     test_endless_microtasks_of_a_closed_tab_end_in_one_process,
     test_an_endless_observer_of_a_closed_tab_ends_in_one_process,
+    test_endless_mutations_of_a_closed_tab_end_in_one_process,
+    test_an_endless_native_observer_of_a_closed_tab_ends_in_one_process,
+    test_endless_elements_of_a_closed_tab_end_in_one_process,
     test_a_closed_tab_sends_its_last_data_in_one_process,
     test_a_closed_tab_sends_its_last_data_in_several_processes,
 ];
@@ -101,7 +104,25 @@ if (asked.has('endless')) {
       }).observe(document.body, { childList: true });
       document.body.append('gone');
     }
-    if (how === 'loop' || how === 'observer') {
+    if (how === 'mutations' || how === 'native') {
+      // Each call changes the page, so the next one is due at once. The native one runs no
+      // script, which could be interrupted.
+      const again = how === 'native'
+        ? document.body.replaceChildren.bind(document.body)
+        : () => document.body.replaceChildren('again');
+      new MutationObserver(again).observe(document.body, { childList: true });
+      document.body.append('gone');
+    }
+    if (how === 'elements') {
+      // Script that starts after an interrupt: the second element, then the loop below.
+      customElements.define('x-stuck', class extends HTMLElement {
+        connectedCallback() {
+          for (;;) {}
+        }
+      });
+      document.body.append(document.createElement('x-stuck'), document.createElement('x-stuck'));
+    }
+    if (how === 'loop' || how === 'observer' || how === 'elements') {
       for (;;) {}
     }
     if (how === 'requests') {
@@ -437,6 +458,18 @@ fn test_endless_microtasks_of_a_closed_tab_end_in_one_process() {
 
 fn test_an_endless_observer_of_a_closed_tab_ends_in_one_process() {
     close_a_tab_with_an_endless_handler(false, "observer");
+}
+
+fn test_endless_mutations_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "mutations");
+}
+
+fn test_an_endless_native_observer_of_a_closed_tab_ends_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "native");
+}
+
+fn test_endless_elements_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "elements");
 }
 
 fn test_a_closed_tab_sends_its_last_data_in_one_process() {
