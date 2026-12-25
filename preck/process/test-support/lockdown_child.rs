@@ -16,12 +16,20 @@ mod lockdown_probe;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod linux {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
     use std::os::unix::process::CommandExt;
     use std::process::exit;
 
-    use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
+    use preck_process::{
+        CONTENT_PROCESS_ARGUMENT, ChildKind, LinuxLockdown, Lockdown, PathRule, enter_with,
+        hold_content_paths_only,
+    };
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, THREAD_VARIABLE, Tries};
+    use crate::lockdown_probe::{
+        FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, THREAD_VARIABLE, Tries,
+        WITHOUT_FILTER,
+    };
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -365,6 +373,66 @@ mod linux {
         report
     }
 
+    /// Reach for the first process, which is outside this process's lockdown (issue #939). The
+    /// signal is one that does nothing to a process that has no handler for it.
+    fn reach_for(reach: &Reach) -> Vec<String> {
+        fn signal(what: &str, value: libc::c_long) -> String {
+            let value = if value == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            };
+            result(what, value)
+        }
+        let first = reach.first as libc::pid_t;
+        // SAFETY: `kill`, `tgkill` and `getpid` take numbers only.
+        let mut report = unsafe {
+            vec![
+                signal("kill", libc::kill(first, libc::SIGWINCH).into()),
+                signal(
+                    "tgkill",
+                    libc::syscall(libc::SYS_tgkill, first, first, libc::SIGWINCH),
+                ),
+                signal(
+                    "kill itself",
+                    libc::kill(libc::getpid(), libc::SIGWINCH).into(),
+                ),
+            ]
+        };
+        let connected = SocketAddr::from_abstract_name(&reach.socket)
+            .and_then(|address| UnixStream::connect_addr(&address));
+        report.push(result("connect", connected.map(|_| ())));
+        report
+    }
+
+    /// Make the call by which Landlock is asked for answer `EPERM` from here on.
+    fn refuse_landlock() {
+        #[cfg(target_arch = "x86_64")]
+        let architecture = seccompiler::TargetArch::x86_64;
+        #[cfg(target_arch = "aarch64")]
+        let architecture = seccompiler::TargetArch::aarch64;
+        let filter = seccompiler::SeccompFilter::new(
+            [(libc::SYS_landlock_create_ruleset, Vec::new())]
+                .into_iter()
+                .collect(),
+            seccompiler::SeccompAction::Allow,
+            seccompiler::SeccompAction::Errno(libc::EPERM as u32),
+            architecture,
+        )
+        .expect("a filter");
+        let program: seccompiler::BpfProgram = filter.try_into().expect("a program");
+        seccompiler::apply_filter(&program).expect("the filter is applied");
+    }
+
+    /// The kernel rules of the lockdown, without the system call filter.
+    struct WithoutFilter(PathRule);
+
+    impl Lockdown for WithoutFilter {
+        fn enter(&self, _: ChildKind) -> std::io::Result<()> {
+            hold_content_paths_only(self.0)
+        }
+    }
+
     /// Calls that are not on the allow list of issue #935 and that the test lockdown does not
     /// refuse, one of them with every signal blocked; one that it refuses; and a thread with a
     /// name, whose calls are on the list.
@@ -698,17 +766,33 @@ mod linux {
         }
 
         let rule = std::env::var(RULE_VARIABLE).unwrap_or_default();
+        let rule = match rule.strip_prefix(NO_LANDLOCK) {
+            Some(rule) => {
+                // This thread is the one that locks itself down.
+                refuse_landlock();
+                rule.to_owned()
+            },
+            None => rule,
+        };
+        let (without_filter, rule) = match rule.strip_prefix(WITHOUT_FILTER) {
+            Some(rule) => (true, rule),
+            None => (false, rule.as_str()),
+        };
+        let path_rule = if rule == "landlock" {
+            PathRule::Landlock
+        } else {
+            PathRule::default()
+        };
         let lockdown = LinuxLockdown::new()
             .forbid_new_machine_code(std::env::var(FORBID_VARIABLE).is_ok_and(|v| v == "1"))
-            .path_rule(if rule == "landlock" {
-                PathRule::Landlock
-            } else {
-                PathRule::default()
-            });
+            .path_rule(path_rule);
+        let kernel_rules = WithoutFilter(path_rule);
         // `none` is a lockdown that does nothing: a child that was told to lock itself down
         // does not start without one.
         let lockdown: &dyn Lockdown = if rule == "none" {
             &NoLockdown
+        } else if without_filter {
+            &kernel_rules
         } else {
             &lockdown
         };
@@ -736,6 +820,11 @@ mod linux {
         }
         if tries.allow_list {
             let report = try_the_allow_list();
+            tries.reply.send(report).expect("the test is still there");
+            return;
+        }
+        if let Some(reach) = &tries.reach {
+            let report = reach_for(reach);
             tries.reply.send(report).expect("the test is still there");
             return;
         }
