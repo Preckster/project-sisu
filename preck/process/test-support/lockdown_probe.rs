@@ -39,6 +39,17 @@ pub struct Tries {
     /// Make the calls that the allow list of issue #937 refuses, and some that it gives,
     /// instead of the other tries.
     pub allow_list: bool,
+    /// Signal the first process and connect to its abstract socket (issue #939), instead of the
+    /// other tries.
+    pub reach: Option<Reach>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Reach {
+    /// The first process.
+    pub first: u32,
+    /// The name of an abstract socket that it listens on.
+    pub socket: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -74,5 +85,9 @@ pub fn processor_limit_of_this_group() -> Option<std::path::PathBuf> {
         .find(|limit| limit.exists())
 }
 
-/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown.
+/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown. With
+/// [`WITHOUT_FILTER`] before it the child enters the lockdown's kernel rules only.
 pub const RULE_VARIABLE: &str = "PRECK_LOCKDOWN_TEST_RULE";
+
+/// See [`RULE_VARIABLE`].
+pub const WITHOUT_FILTER: &str = "without-filter:";

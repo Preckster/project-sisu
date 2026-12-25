@@ -437,6 +437,16 @@ fn a_refused_namespace_leaves_landlock_and_without_both_nothing_starts() {
         run.logged("can be read (Landlock)");
         run.says("read unlisted", "EACCES");
     }
+    // With a namespace, a kernel without Landlock starts the child as before (issue #939).
+    if rules()
+        .iter()
+        .any(|(rule, _)| *rule == PathRule::MountNamespaceElseLandlock)
+    {
+        let run = start(&place, lockdown(), "no-landlock")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.logged("can be read (a mount namespace)");
+        run.says("read unlisted", "ENOENT");
+    }
     let Err((error, log)) = start(&place, lockdown(), "no-namespace,no-landlock") else {
         panic!("the child started");
     };

@@ -371,6 +371,10 @@ pub fn hold_media_paths_only() -> io::Result<()> {
 /// Hold this process to `list`, to read only, with a mount namespace or with Landlock. It must
 /// have one thread. The lockdown of a content process uses it too ([`crate::linux`]).
 ///
+/// Where the kernel's Landlock can, the process also gets no signal to, and no connection to an
+/// abstract socket of, a process outside its own lockdown (issue #939), whichever of the two
+/// holds the paths.
+///
 /// With `own_threads` the list may also hold `/proc/self/task`, the one directory of `/proc` that
 /// is the process's own threads.
 pub(crate) fn hold_paths(
@@ -400,6 +404,13 @@ pub(crate) fn hold_paths(
     let Some(refused) = refused else {
         enter_namespace(list, own_threads.as_deref())
             .map_err(|error| context(error, "the mount namespace could not be made"))?;
+        // After the namespace: a process that Landlock holds can mount nothing.
+        scope_with_landlock().map_err(|error| {
+            context(
+                error,
+                "Landlock could not hold signals and abstract sockets",
+            )
+        })?;
         return Ok(Held::MountNamespace);
     };
     restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
@@ -791,6 +802,8 @@ const LANDLOCK_EXECUTE: u64 = 1 << 0;
 const LANDLOCK_WRITE_FILE: u64 = 1 << 1;
 const LANDLOCK_READ_FILE: u64 = 1 << 2;
 const LANDLOCK_READ_DIRECTORY: u64 = 1 << 3;
+const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+const LANDLOCK_SCOPE_SIGNAL: u64 = 1 << 1;
 
 /// Every right over files that a kernel of this version of Landlock knows. What is in no rule is
 /// refused.
@@ -806,9 +819,21 @@ fn landlock_rights(version: c_long) -> u64 {
     (1 << bits) - 1
 }
 
+/// What a kernel of this version of Landlock can keep a process from reaching outside its own
+/// lockdown. Version 6 is Linux 6.12; an older kernel holds none of it.
+fn landlock_scopes(version: c_long) -> u64 {
+    match version {
+        ..=5 => 0,
+        _ => LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL,
+    }
+}
+
+/// An older kernel takes the longer structure too, as long as what it does not know is 0.
 #[repr(C)]
 struct LandlockRuleset {
     handled_access_fs: u64,
+    handled_access_net: u64,
+    scoped: u64,
 }
 
 #[repr(C, packed)]
@@ -817,7 +842,8 @@ struct LandlockPathBeneath {
     parent: c_int,
 }
 
-fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<()> {
+/// The version of Landlock that the kernel has, or an error where it has none to give.
+fn landlock_version() -> io::Result<c_long> {
     // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
     let version = unsafe {
         libc::syscall(
@@ -828,9 +854,14 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
         )
     };
     check(version as c_int)?;
-    let handled = landlock_rights(version);
+    Ok(version)
+}
+
+fn new_landlock_ruleset(handled_access_fs: u64, scoped: u64) -> io::Result<OwnedFd> {
     let ruleset = LandlockRuleset {
-        handled_access_fs: handled,
+        handled_access_fs,
+        handled_access_net: 0,
+        scoped,
     };
     // SAFETY: the structure, of the size given, outlives the call.
     let descriptor = check(unsafe {
@@ -842,7 +873,32 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
         )
     } as c_int)?;
     // SAFETY: the descriptor is new and has no other owner.
-    let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+    Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
+fn restrict_to(ruleset: &OwnedFd) -> io::Result<()> {
+    // SAFETY: a descriptor of a rule set, and no flags.
+    check(
+        unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) }
+            as c_int,
+    )?;
+    Ok(())
+}
+
+/// Only the scopes, with no rule over files: for a process whose paths a mount namespace holds.
+/// Where the kernel has no Landlock, or one that is too old, nothing is done.
+fn scope_with_landlock() -> io::Result<()> {
+    let scoped = landlock_version().map_or(0, landlock_scopes);
+    if scoped == 0 {
+        return Ok(());
+    }
+    restrict_to(&new_landlock_ruleset(0, scoped)?)
+}
+
+fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<()> {
+    let version = landlock_version()?;
+    let handled = landlock_rights(version);
+    let descriptor = new_landlock_ruleset(handled, landlock_scopes(version))?;
 
     for path in list {
         let mut layout = Layout::default();
@@ -872,15 +928,7 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
             )
         } as c_int)?;
     }
-    // SAFETY: a descriptor of a rule set, and no flags.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_landlock_restrict_self,
-            descriptor.as_raw_fd(),
-            0u32,
-        )
-    } as c_int)?;
-    Ok(())
+    restrict_to(&descriptor)
 }
 
 fn build_filters() -> io::Result<Vec<BpfProgram>> {
@@ -905,7 +953,9 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
-    use super::{Layout, MediaLockdown, check_listed_path, landlock_rights, lay_out};
+    use super::{
+        Layout, MediaLockdown, check_listed_path, landlock_rights, landlock_scopes, lay_out,
+    };
     use crate::{ChildKind, Lockdown};
 
     #[test]
@@ -954,6 +1004,15 @@ mod tests {
         assert!(layout.binds.is_empty());
         symlink("/", base.join("all")).unwrap();
         assert!(lay_out(&base.join("all"), None, &mut Layout::default()).is_err());
+    }
+
+    #[test]
+    fn signals_and_abstract_sockets_are_held_from_version_6_of_landlock() {
+        for version in 1..=5 {
+            assert_eq!(landlock_scopes(version), 0, "{version}");
+        }
+        assert_eq!(landlock_scopes(6), 3);
+        assert_eq!(landlock_scopes(9), 3);
     }
 
     #[test]
