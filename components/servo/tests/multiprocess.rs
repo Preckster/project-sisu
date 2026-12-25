@@ -133,6 +133,11 @@ fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) ->
 
 /// The bytes that WebRender holds of `kind`: `fonts` or `images`.
 fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
+    reported_bytes(servo_test, ["webrender", kind])
+}
+
+/// The bytes that the memory reports name under `path`.
+fn reported_bytes(servo_test: &ServoTest, path: [&str; 2]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -150,7 +155,7 @@ fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", kind])
+        .filter(|report| report.path == path)
         .map(|report| report.size)
         .sum()
 }

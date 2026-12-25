@@ -23,6 +23,9 @@ pub struct PageState {
     pub loads: u64,
     /// Why the page crashed, if it did.
     pub crashed: Option<String>,
+    /// Whether that is because no content process was started: this system cannot lock one down.
+    /// Never to be read from the words of `crashed`, which a content process can write.
+    pub no_lockdown: bool,
     /// What the engine's own page for a load that failed says, while that page is on screen. The
     /// window shows a page of its own in its place (`broken/failure.rs`, section 5 of
     /// `docs/design/ux/broken-site.md`). `None` for a page that loaded.
