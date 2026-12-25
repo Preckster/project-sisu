@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READONLY, PAGE
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-use crate::windows_handle_list::{ANY, not_on_the_list, wrongly_shared};
+use crate::windows_handle_list::{not_on_the_list, wrongly_shared};
 use crate::windows_handles::{Held, PipeEnd, held_by};
 
 const CHANNEL: &str = r"\Device\NamedPipe\rust-ipc-1234";
@@ -94,7 +94,7 @@ fn a_handle_has_no_right_that_its_entry_does_not_give() {
 fn a_handle_that_no_entry_covers_is_refused_whatever_its_access() {
     let held = [handle("Thing", "", 0)];
     assert_eq!(not_on_the_list("test", &held, &[], &[]).len(), 1);
-    let more = &[("Thing", "", ANY)];
+    let more = &[("Thing", "", u32::MAX)];
     assert_eq!(not_on_the_list("test", &held, more, &[]).len(), 0);
 }
 

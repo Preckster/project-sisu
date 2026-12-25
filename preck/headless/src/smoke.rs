@@ -11,7 +11,7 @@
 //! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
 //!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot. A
 //!   page may finish after its load event, so it is read again, for up to 10 seconds, until its
-//!   rules hold. The pages in [`BY_NAME_ONLY`] are left out unless they are asked for by name.
+//!   rules hold.
 //! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
@@ -46,7 +46,7 @@ use crate::shell::{
 };
 use crate::webdriver::Client;
 #[cfg(windows)]
-use crate::windows_handle_list::{ANY, not_on_the_list, wrongly_shared};
+use crate::windows_handle_list::{not_on_the_list, wrongly_shared};
 #[cfg(windows)]
 use crate::windows_handles::{Held, PipeEnd};
 
@@ -59,10 +59,6 @@ const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 /// rounds of answers, and the work of a debug build.
 #[cfg(target_os = "linux")]
 const HEAVY_PATIENCE: Duration = Duration::from_secs(600);
-
-/// The pages that the ordinary run leaves out, each with the number of the issue that says why.
-/// They fail now and then on a loaded machine. Run one with `--page NAME`.
-const BY_NAME_ONLY: [(&str, u32); 2] = [("media-reclaim", 1451), ("media-reclaim-waits", 1451)];
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -135,14 +131,6 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         return Ok(results);
     }
     for (index, page) in pages.iter().enumerate() {
-        if let Some(issue) = by_name_only(page) {
-            // Said in the log like a page that is skipped on this system.
-            report(CheckResult {
-                name: format!("{page}.html (skipped: by name only, issue #{issue})"),
-                problems: Vec::new(),
-            });
-            continue;
-        }
         server.set_run(index + 1);
         report(check_page(&server, page, options));
     }
@@ -1858,14 +1846,6 @@ fn list_pages(dir: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The issue of a page that only runs when it is asked for by name.
-fn by_name_only(page: &str) -> Option<u32> {
-    BY_NAME_ONLY
-        .iter()
-        .find(|(name, _)| *name == page)
-        .map(|(_, issue)| *issue)
-}
-
 /// The pages that were asked for, each with or without `.html`.
 fn named_pages(pages: &[String], wanted: &[String]) -> Result<Vec<String>> {
     wanted
@@ -2577,13 +2557,15 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
 #[cfg(windows)]
 const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
     // The engine's own threads. A thread of another process is not covered.
-    ("Thread", "of its own", ANY),
-    ("Mutant", "", ANY),
+    ("Thread", "of its own", 0x1f_ffff),
+    ("Mutant", "", 0x1f_0001),
     // Memory with no name, which the engine shares to pass large data.
-    ("Section", "", ANY),
-    ("WaitCompletionPacket", "(cannot be copied)", ANY),
+    ("Section", "", 0xf_0007),
+    ("WaitCompletionPacket", "(cannot be copied)", 0xf_0001),
+    // Besides the right of the list's entry, which a packet of the engine's has more than.
+    ("WaitCompletionPacket", "", 0xf_0001),
     // What is left of a channel of the engine whose receiving end is gone.
-    ("File", "(a pipe whose other end is closed)", ANY),
+    ("File", "(a pipe whose other end is closed)", 0x12_019f),
 ];
 
 /// What such a process may hold that is an object of servoshell too, besides the directories
@@ -2996,16 +2978,9 @@ mod tests {
     }
 
     #[test]
-    fn pages_that_run_by_name_only() {
+    fn pages_that_are_asked_for_by_name() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
         let pages = list_pages(&dir).expect("the pages of the smoke test");
-        // A page that is renamed must not stay in the list under its old name.
-        for (name, issue) in BY_NAME_ONLY {
-            assert!(pages.iter().any(|page| page == name), "no page {name}");
-            assert_eq!(by_name_only(name), Some(issue));
-        }
-        assert_eq!(by_name_only("media-reclaim-errors"), None);
-
         let wanted = [
             "media-reclaim.html".to_owned(),
             "media-reclaim-waits".to_owned(),

@@ -51,10 +51,9 @@ use net_traits::policy_container::{EmbedderPolicyValue, RequestPolicyContainer};
 use net_traits::pub_domains::{is_same_site, reg_suffix};
 use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
-    Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
-    RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
-    UnreadableReport, get_cors_unsafe_header_names, is_cors_non_wildcard_request_header_name,
-    is_cors_safelisted_method, is_cors_safelisted_request_header,
+    Initiator, Origin, RedirectMode, Referrer, Request, RequestBody, RequestBuilder, RequestClient,
+    RequestMode, RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
+    UnreadableReport, is_cors_non_wildcard_request_header_name, is_cors_safelisted_method,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
 use net_traits::{
@@ -762,6 +761,15 @@ async fn obtain_response(
                     match receiver.recv().await {
                         Some(BodyChunk::Chunk(bytes)) => {
                             body.extend_from_slice(&bytes);
+                            // The limit of 64 KiB is on the length that the writer declared.
+                            if keeper
+                                .as_ref()
+                                .and_then(RequestBody::len)
+                                .is_some_and(|declared| body.len() > declared)
+                            {
+                                warn!("A keepalive body is longer than it was declared.");
+                                return Err(NetworkError::ConnectionFailure);
+                            }
                         },
                         Some(BodyChunk::Done) => break,
                         // The route is gone, or gave the body up: there is no more to come.
@@ -1284,10 +1292,10 @@ pub(crate) async fn http_fetch(
 
                 // > There is at least one item in the CORS-unsafe request-header names with request's
                 // > header list for which there is no header-name cache entry match using request.
-                let header_mismatch = request.headers.iter().any(|(name, value)| {
-                    !cors_cache.match_header(request, name) &&
-                        !is_cors_safelisted_request_header(&name, &value)
-                });
+                let header_mismatch = request
+                    .cors_unsafe_header_names()
+                    .iter()
+                    .any(|name| !cors_cache.match_header(request, name));
                 (method_mismatch, header_mismatch)
             };
 
@@ -1822,18 +1830,17 @@ async fn http_network_or_cache_fetch(
         let in_flight_keep_alive_bytes: u64 = context
             .in_flight_keep_alive_records
             .lock()
-            .of_page(
+            // Don't double count this request. We have already added it in
+            // `fetch::methods::fetch`
+            .bytes_of_the_others(
                 http_request
                     .pipeline_id
                     .expect("Must always set a pipeline ID for keep-alive requests"),
-            )
-            // Don't double count this request. We have already added it in
-            // `fetch::methods::fetch`
-            .filter(|record| record.request_id != http_request.id)
-            .map(|record| record.keep_alive_body_length)
-            .sum();
+                http_request.id,
+                content_length,
+            );
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
-        if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
+        if content_length.saturating_add(in_flight_keep_alive_bytes) > 64 * 1024 {
             return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
         }
     }
@@ -3223,7 +3230,7 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
         ));
 
     // Step 4. Let headers be the CORS-unsafe request-header names with request’s header list.
-    let headers = get_cors_unsafe_header_names(&request.headers);
+    let headers = request.cors_unsafe_header_names();
 
     // Step 5 If headers is not empty, then:
     if !headers.is_empty() {
@@ -3332,7 +3339,7 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
         // Step 7.7 For each unsafeName of the CORS-unsafe request-header names with request’s header list,
         // if unsafeName is not a byte-case-insensitive match for an item in headerNames and request’s credentials
         // mode is "include" or headerNames does not contain `*`, return a network error.
-        let unsafe_names = get_cors_unsafe_header_names(&request.headers);
+        let unsafe_names = request.cors_unsafe_header_names();
         for unsafe_name in unsafe_names.iter() {
             if !header_names_set.contains(unsafe_name) &&
                 (request.credentials_mode == CredentialsMode::Include ||
@@ -3654,8 +3661,11 @@ fn set_the_sec_fetch_site_header(r: &mut Request) {
     // Step 3. Set header’s value to same-origin.
     let mut header = SecFetchSite::SameOrigin;
 
-    // TODO: Step 3. If r is a navigation request that was explicitly caused by a
+    // Step 4. If r is a navigation request that was explicitly caused by a
     // user’s interaction with the user agent, then set header’s value to none.
+    if r.is_navigation_request() && r.user_navigation {
+        header = SecFetchSite::None;
+    }
 
     // Step 5. If header’s value is not none, then for each url in r’s url list:
     if header != SecFetchSite::None {

@@ -40,6 +40,13 @@ pub fn main() {
         },
     };
 
+    // A headless window draws in software, which on Linux has to be said before a thread is
+    // started and a display initialised.
+    if servoshell_preferences.headless {
+        // SAFETY: the program has started no thread yet.
+        unsafe { servo::SoftwareRenderingContext::ask_for_software_rendering() };
+    }
+
     crate::init_tracing(servoshell_preferences.tracing_filter.as_deref());
 
     let clean_shutdown = servoshell_preferences.clean_shutdown;

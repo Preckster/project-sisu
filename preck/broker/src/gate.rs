@@ -141,7 +141,7 @@ where
         None,
         None,
     )
-    .expect("the content process's own gate")
+    .unwrap_or_else(|why| failed(record, why))
 }
 
 /// Whether a message that was read after the record was closed, and was turned away because a
@@ -174,7 +174,7 @@ where
         Some(Box::new(late)),
         None,
     )
-    .expect("the content process's own gate")
+    .unwrap_or_else(|why| failed(record, why))
 }
 
 /// The claim on a `blob` URL that a message carries, if it carries one.
@@ -204,7 +204,7 @@ where
         Some(Box::new(late)),
         Some(claim_of),
     )
-    .expect("the content process's own gate")
+    .unwrap_or_else(|why| failed(record, why))
 }
 
 /// [`gate_answering`] and [`gate_late`] together, and `passed` runs as in
@@ -234,7 +234,7 @@ where
         Some(Box::new(late)),
         None,
     )
-    .expect("the content process's own gate")
+    .unwrap_or_else(|why| failed(record, why))
 }
 
 /// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
@@ -260,7 +260,7 @@ where
     gate_direct_inner(
         record, channel, target, rule, finish, passed, None, None, None,
     )
-    .expect("the content process's own gate")
+    .unwrap_or_else(|why| failed(record, why))
 }
 
 /// [`gate_direct_then`] for a gate that is made **because of a message of the process** (its
@@ -290,6 +290,13 @@ where
         late,
         None,
     )
+}
+
+/// A gate that could not be made: the process is not to be started
+/// ([`ProcessRecord::start_failure`]), and what is returned in its place leads nowhere.
+pub(crate) fn failed<T: Serialize>(record: &ProcessRecord, why: String) -> GenericSender<T> {
+    record.fail_start(why);
+    GenericSender::dead()
 }
 
 // Each is a part of the gate that only some gates have.

@@ -11,9 +11,6 @@
 
 use super::windows_handles::{Held, PipeEnd};
 
-/// The access of an entry whose highest access is not known yet.
-pub const ANY: u32 = u32::MAX;
-
 /// What the name of every channel of `ipc-channel` begins with.
 const A_CHANNEL: &str = r"\Device\NamedPipe\rust-ipc-";
 
@@ -24,70 +21,76 @@ const A_CHANNEL: &str = r"\Device\NamedPipe\rust-ipc-";
 /// or with a right that its entry does not give, fails the test, and so a new one is looked at
 /// before it is written here.
 ///
+/// The values are the access that each handle had on Windows 11, Server 2022 and Server 2025
+/// (issue #1566). Five entries were in none of those logs: the directory of the session's names,
+/// the mutant and the semaphore with `WilStaging` in their names, and the two keys under
+/// `_Classes`. Theirs is chosen and not measured: to look and to read for the directory and the
+/// keys, every right of its type for the mutant and the semaphore.
+///
 /// There is no process, no thread and no token among them.
 const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
     // What the program's start-up and Windows' own libraries make, with no name.
-    ("Event", "", ANY),
-    ("IoCompletion", "", ANY),
-    ("IRTimer", "", ANY),
-    ("TpWorkerFactory", "", ANY),
-    ("WaitCompletionPacket", "", ANY),
-    ("SchedulerSharedData", "", ANY),
+    ("Event", "", 0x1f_0003),
+    ("IoCompletion", "", 0x1f_0003),
+    ("IRTimer", "", 0x1f_0003),
+    ("TpWorkerFactory", "", 0xf_00ff),
+    ("WaitCompletionPacket", "", 0x1),
+    ("SchedulerSharedData", "", 0x1),
     // The connection to Windows' own server process, and what reports events to Windows'
     // tracing. Neither can be asked for a name from outside.
-    ("ALPC Port", "", ANY),
-    ("EtwRegistration", "(cannot be copied)", ANY),
+    ("ALPC Port", "", 0x1f_0001),
+    ("EtwRegistration", "(cannot be copied)", 0x804),
     // Where Windows keeps the libraries that are loaded already, and the names of the session.
-    ("Directory", r"\KnownDlls", ANY),
-    ("Directory", r"\Sessions\N\BaseNamedObjects", ANY),
+    ("Directory", r"\KnownDlls", 0x3),
+    ("Directory", r"\Sessions\N\BaseNamedObjects", 0x3),
     (
         "Mutant",
         r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N",
-        ANY,
+        0x1f_0001,
     ),
     (
         "Semaphore",
         r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N_p*",
-        ANY,
+        0x1f_0003,
     ),
     // Keys of the registry that were opened before the token could refuse it.
-    ("Key", r"\REGISTRY\MACHINE", ANY),
+    ("Key", r"\REGISTRY\MACHINE", 0x2_0039),
     (
         "Key",
         r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
-        ANY,
+        0x9,
     ),
-    ("Key", r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Ole", ANY),
+    ("Key", r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Ole", 0x2_0019),
     (
         "Key",
         r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Nls\Sorting\Versions",
-        ANY,
+        0x2_0019,
     ),
     (
         "Key",
         r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Session Manager",
-        ANY,
+        0x1,
     ),
     (
         "Key",
         r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings",
-        ANY,
+        0x2_0019,
     ),
     (
         "Key",
         r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings\Software\Microsoft",
-        ANY,
+        0x2_0019,
     ),
     // The random numbers of the system.
-    ("File", r"\Device\CNG", ANY),
+    ("File", r"\Device\CNG", 0x10_0001),
     // Windows Server 2022 alone: semaphores with no name, and the device of the part of
     // Windows' kernel that does its cryptography for programs.
-    ("Semaphore", "", ANY),
-    ("File", r"\Device\KsecDD", ANY),
+    ("Semaphore", "", 0x10_0003),
+    ("File", r"\Device\KsecDD", 0x10_0003),
     // The control pipe and the channels of the launcher.
-    ("File", r"\Device\NamedPipe\rust-ipc-*", ANY),
+    ("File", r"\Device\NamedPipe\rust-ipc-*", 0x12_019f),
     // The folder that the process was started in, which every process holds.
-    ("File", "(the working directory)", ANY),
+    ("File", "(the working directory)", 0x10_0020),
 ];
 
 /// What a child may hold that the first process holds too: the object itself, and not one like
@@ -108,7 +111,7 @@ const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
 const FILES_THAT_CANNOT_BE_NAMED: usize = 2;
 
 /// The highest access of such a file.
-const THE_ACCESS_OF_A_FILE_THAT_CANNOT_BE_NAMED: u32 = ANY;
+const THE_ACCESS_OF_A_FILE_THAT_CANNOT_BE_NAMED: u32 = 0x12_0196;
 
 /// The two directories of Windows that are on the list. A child holds no more than one handle
 /// of each: a second one would be of the same object, and pass as the first does.

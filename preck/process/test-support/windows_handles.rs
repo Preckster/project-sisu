@@ -308,6 +308,36 @@ fn copy_of(process: RawHandle, value: usize) -> Option<OwnedHandle> {
     })
 }
 
+/// What became of an entry of the list of handles when it was to be copied.
+enum Listed<T> {
+    Copied(T),
+    /// It is still listed, and cannot be copied.
+    NotToBeCopied,
+    /// It was closed after the list was made.
+    Closed,
+}
+
+/// Copy the handle of `entry` with `copy`. The process runs while it is looked at, and can close
+/// a handle between the listing and the copy. So where the copy fails, the handles are listed
+/// again with `list_again`: a handle whose number is gone, or is now of another type or access,
+/// was closed. One that is still listed as it was is tried once more.
+fn copy_if_still_listed<T>(
+    entry: Entry,
+    mut copy: impl FnMut() -> Option<T>,
+    list_again: impl FnOnce() -> io::Result<Vec<Entry>>,
+) -> io::Result<Listed<T>> {
+    if let Some(copied) = copy() {
+        return Ok(Listed::Copied(copied));
+    }
+    let still_listed = list_again()?.iter().any(|now| {
+        now.value == entry.value && now.type_index == entry.type_index && now.access == entry.access
+    });
+    if !still_listed {
+        return Ok(Listed::Closed);
+    }
+    Ok(copy().map_or(Listed::NotToBeCopied, Listed::Copied))
+}
+
 /// Every handle that `process`, whose number is `pid`, holds, where the process that asks is the
 /// one that started it. The handle `process` needs the rights to ask about it and to duplicate
 /// its handles.
@@ -385,6 +415,15 @@ fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Ve
 
     let mut held = Vec::new();
     for entry in entries(process, query_process)? {
+        let copy = match copy_if_still_listed(
+            entry,
+            || copy_of(process, entry.value),
+            || entries(process, query_process),
+        )? {
+            Listed::Copied(copy) => Some(copy),
+            Listed::NotToBeCopied => None,
+            Listed::Closed => continue,
+        };
         let kind = types
             .iter()
             .find(|(index, _)| *index == entry.type_index)
@@ -395,7 +434,7 @@ fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Ve
         let mut shared_with = Vec::new();
         let mut pipe_end = None;
         let mut memory_only = None;
-        let name = if let Some(copy) = copy_of(process, entry.value) {
+        let name = if let Some(copy) = copy {
             // A number of the list that the copy has now was closed since the list was made.
             for &mine in &own {
                 // SAFETY: the call compares two handles; a number that is no handle any more
@@ -437,4 +476,62 @@ fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Ve
         });
     }
     Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, Listed, copy_if_still_listed};
+
+    fn entry(value: usize, type_index: u32, access: u32) -> Entry {
+        Entry {
+            value,
+            handle_count: 1,
+            pointer_count: 1,
+            access,
+            type_index,
+            attributes: 0,
+            reserved: 0,
+        }
+    }
+
+    /// What is made of a handle whose copies succeed or fail as `copies` says, one after the
+    /// other, where the second list of handles is `now`.
+    fn outcome(copies: &[bool], now: &[Entry]) -> Listed<()> {
+        let mut copies = copies.iter();
+        copy_if_still_listed(
+            entry(8, 37, 0x12019f),
+            || {
+                copies
+                    .next()
+                    .expect("no further copy is tried")
+                    .then_some(())
+            },
+            || Ok(now.to_vec()),
+        )
+        .expect("the handles are listed")
+    }
+
+    #[test]
+    fn a_handle_that_was_closed_after_the_listing_is_left_out() {
+        // Its number is gone, or is that of a handle of another type or with another access.
+        for now in [
+            vec![],
+            vec![entry(12, 37, 0x12019f)],
+            vec![entry(8, 16, 0x12019f)],
+            vec![entry(8, 37, 0x100020)],
+        ] {
+            assert!(matches!(outcome(&[false], &now), Listed::Closed));
+        }
+    }
+
+    #[test]
+    fn a_handle_that_is_still_listed_is_tried_once_more_and_counts() {
+        let now = [entry(8, 37, 0x12019f)];
+        assert!(matches!(
+            outcome(&[false, false], &now),
+            Listed::NotToBeCopied
+        ));
+        assert!(matches!(outcome(&[false, true], &now), Listed::Copied(())));
+        assert!(matches!(outcome(&[true], &[]), Listed::Copied(())));
+    }
 }
