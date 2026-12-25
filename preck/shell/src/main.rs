@@ -59,8 +59,7 @@ fn show_first_run() -> std::io::Result<std::process::ExitStatus> {
 fn take_folder(options: &mut Options) -> Option<Option<Held>> {
     let opened = match folder_of(options) {
         Ok(folder) => {
-            // A run that ends by itself, and a page that belongs to this start, stay here.
-            let own = options.has_time_limit() || options.licences || options.welcome;
+            let own = options.stays_here();
             // A path is read from this program's working directory, so the first window is
             // given the whole address. What is no address is given as typed, to be refused.
             let typed = options.address.clone().unwrap_or_default();

@@ -30,7 +30,7 @@ use crate::broken::report::REPORT_PAGE_EXISTS;
 use crate::broken::warning::{
     self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
 };
-use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::page::{LoadFailure, LoadFailureKind, PageState, ProxyAsk, Secret};
 use crate::strings::{broken as words, settings as settings_words};
 use crate::window_kind::WindowKind;
 
@@ -62,6 +62,11 @@ pub enum Action {
     Report,
     /// "Open settings", on the page of a load that the proxy made fail: Settings at the proxy.
     OpenSettings,
+    /// The field for the proxy's password, on the page that asks for it (XP9). It is a stop of
+    /// the page as the buttons are; a press does nothing, and Enter in it is [`Self::UsePassword`].
+    PasswordField,
+    /// "Use this password": the load is asked for again, with what was typed.
+    UsePassword,
 }
 
 impl Action {
@@ -78,6 +83,8 @@ impl Action {
             Action::OpenAnyway(host) => warning::Button::GoOn(host.clone()).words(),
             Action::Report => words::FAIL_REPORT.to_owned(),
             Action::OpenSettings => settings_words::OPEN_SETTINGS.to_owned(),
+            Action::PasswordField => settings_words::PASSWORD_FIELD.to_owned(),
+            Action::UsePassword => settings_words::PASSWORD_YES.to_owned(),
         }
     }
 
@@ -87,7 +94,7 @@ impl Action {
     }
 }
 
-/// Which of the three pages of ours it is.
+/// Which of the pages of ours it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Which {
     /// A page for a load that failed (section 5).
@@ -96,6 +103,8 @@ pub enum Which {
     Certificate,
     /// The page that asks before a page is opened without encryption (section 7).
     Ask,
+    /// The page for a system that cannot lock a content process down (`--sandbox`).
+    NoLockdown,
     /// A load that the proxy made fail (`docs/design/proxy.md`, section 6).
     Proxy,
 }
@@ -275,6 +284,22 @@ fn crash_screen(address: &str) -> Screen {
     }
 }
 
+/// The page of ours for a system that cannot lock a content process down. It has no button:
+/// nothing that can be pressed here changes what the system offers.
+fn no_lockdown_screen() -> Screen {
+    Screen {
+        which: Which::NoLockdown,
+        heading: words::NO_LOCKDOWN_H.to_owned(),
+        sentences: vec![
+            words::NO_LOCKDOWN_B.to_owned(),
+            words::NO_LOCKDOWN_T.to_owned(),
+        ],
+        buttons: Vec::new(),
+        under: Vec::new(),
+        open: false,
+    }
+}
+
 /// What the settings say of the proxy, as far as the words of a failed load differ by it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ProxyChoice {
@@ -316,22 +341,38 @@ pub fn proxy_sentence(reason: &str, choice: ProxyChoice) -> Option<&'static str>
 }
 
 /// The page of ours for a load that the proxy made fail, if this failure is one.
-fn proxy_screen(failure: &LoadFailure, choice: ProxyChoice, open: bool) -> Option<Screen> {
+fn proxy_screen(
+    failure: &LoadFailure,
+    choice: ProxyChoice,
+    asks: Option<&ProxyAsk>,
+    open: bool,
+) -> Option<Screen> {
     if failure.kind != LoadFailureKind::Error {
         return None;
     }
     let sentence = proxy_sentence(&failure.reason, choice)?;
+    let mut sentences = vec![sentence.to_owned()];
+    let mut buttons = vec![Action::TryAgain, Action::OpenSettings, Action::Details];
+    // The question, where the proxy refused for want of a password. The sentence of a refusal
+    // stays above it only when a password was tried.
+    if let Some(asks) = asks.filter(|_| sentence == settings_words::PROXY_REFUSED) {
+        if !asks.refused {
+            sentences.clear();
+        }
+        sentences.push(settings_words::PASSWORD_QUESTION.replace("{user}", &asks.user));
+        buttons.splice(..1, [Action::PasswordField, Action::UsePassword]);
+    }
     Some(Screen {
         which: Which::Proxy,
         heading: settings_words::PROXY_PAGE_HEADING.to_owned(),
-        sentences: vec![sentence.to_owned()],
+        sentences,
         under: if open {
             vec![failure.reason.clone()]
         } else {
             Vec::new()
         },
         open,
-        buttons: vec![Action::TryAgain, Action::OpenSettings, Action::Details],
+        buttons,
     })
 }
 
@@ -437,6 +478,8 @@ pub enum Pressed {
     Report,
     /// Open Settings at the choice of the proxy.
     OpenSettings,
+    /// Ask the engine for the same address again, and give the proxy this password.
+    UsePassword(Secret),
 }
 
 /// What a press of a button of the line asks the window to do.
@@ -463,6 +506,8 @@ pub struct PageNotice {
     copied: bool,
     /// The address, as the window made it, of a name that was typed with no scheme.
     bare: Option<String>,
+    /// What stands in the field for the proxy's password. In memory only (XP9).
+    password: Secret,
     /// The address and [`PageState::failure_read`] of a failure whose page asked when the name
     /// was given up: that page goes on asking for as long as that failure is the one there is.
     asked: Option<(String, u64)>,
@@ -480,6 +525,7 @@ impl PageNotice {
     pub fn document_started(&mut self, on_start_page: bool) {
         self.open = false;
         self.copied = false;
+        self.password = Secret::default();
         if !on_start_page {
             self.events.clear();
         }
@@ -569,12 +615,20 @@ impl State {
     /// something to show, which can be after that page's address is known.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
         // The engine's reason is what the crash left behind, which is for no page (NR12).
+        if page.no_lockdown {
+            return Some(no_lockdown_screen());
+        }
         if page.crashed.is_some() {
             return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
         }
         let failure = page.failure.as_ref()?;
         // Before everything else: a load that the proxy made fail never offers another way.
-        if let Some(screen) = proxy_screen(failure, self.proxy, self.page.open) {
+        if let Some(screen) = proxy_screen(
+            failure,
+            self.proxy,
+            page.proxy_asks.as_ref(),
+            self.page.open,
+        ) {
             return Some(screen);
         }
         // What was agreed to since is about the next load, not about this page. A later
@@ -625,8 +679,19 @@ impl State {
             },
             Action::Report => Pressed::Report,
             Action::OpenSettings => Pressed::OpenSettings,
-            Action::OpenAnyway(_) => Pressed::Nothing,
+            Action::UsePassword => Pressed::UsePassword(std::mem::take(&mut self.page.password)),
+            Action::PasswordField | Action::OpenAnyway(_) => Pressed::Nothing,
         }
+    }
+
+    /// What stands in the field for the proxy's password.
+    pub fn password(&self) -> &str {
+        &self.page.password.0
+    }
+
+    /// The field for the proxy's password was written in.
+    pub fn type_password(&mut self, password: Secret) {
+        self.page.password = password;
     }
 
     /// The line that is shown for a page of the site `host`, if there is one (NM4).
@@ -734,7 +799,7 @@ mod tests {
                 address: "https://example.org/".to_owned(),
                 reason: format!("{REFUSED}{words_of_door}."),
             };
-            let screen = proxy_screen(&failure, choice, false);
+            let screen = proxy_screen(&failure, choice, None, false);
             assert_eq!(
                 screen.as_ref().map(|screen| screen.sentences[0].as_str()),
                 sentence,
@@ -778,6 +843,54 @@ mod tests {
         screen.buttons.iter().map(Action::words).collect()
     }
 
+    #[test]
+    fn the_proxys_refusal_asks_for_the_password_and_keeps_it_from_the_screen() {
+        let address = "https://example.org/";
+        let reason =
+            "Nothing was sent, because the proxy did not accept the user name and password.";
+        let mut page = page_at(address, Some(error(address, reason)));
+        let mut state = State::default();
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(words_of(&screen), ["Try again", "Open settings", "Details"]);
+
+        page.proxy_asks = Some(ProxyAsk {
+            proxy: url::Url::parse("http://ana@proxy.invalid/").unwrap(),
+            user: "ana".to_owned(),
+            refused: false,
+        });
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.sentences, ["The proxy asks for a password for ana."]);
+        assert_eq!(
+            words_of(&screen),
+            ["Password", "Use this password", "Open settings", "Details"]
+        );
+
+        state.type_password(Secret("hunter2".to_owned()));
+        assert!(!format!("{state:?}").contains("hunter2"));
+        assert!(!format!("{:?}", state.screen(&page)).contains("hunter2"));
+        assert_eq!(state.press(&screen, 0, &page), Pressed::Nothing);
+        assert_eq!(state.password(), "hunter2");
+        assert_eq!(
+            state.press(&screen, 1, &page),
+            Pressed::UsePassword(Secret("hunter2".to_owned()))
+        );
+        assert_eq!(state.password(), "");
+
+        page.proxy_asks = Some(ProxyAsk {
+            proxy: url::Url::parse("http://ana@proxy.invalid/").unwrap(),
+            user: "ana".to_owned(),
+            refused: true,
+        });
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.sentences.len(), 2, "{screen:?}");
+
+        // Another failure of the proxy's asks for nothing.
+        let reason = "Nothing was sent, because the proxy could not be reached.";
+        page.failure = Some(error(address, reason));
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(words_of(&screen), ["Try again", "Open settings", "Details"]);
+    }
+
     fn page_at(address: &str, failure: Option<LoadFailure>) -> PageState {
         PageState {
             url: Some(address.to_owned()),
@@ -813,6 +926,28 @@ mod tests {
         let failed = state.screen(&page).expect("a page of ours");
         assert!(!failed.is_crash());
         assert_eq!(failed.title(), Some(failed.heading.as_str()));
+    }
+
+    #[test]
+    fn a_system_that_cannot_lock_a_page_down_has_a_page_that_says_why_and_what_to_do() {
+        let state = State::default();
+        let mut page = page_at("https://example.org/", None);
+        page.crashed = Some("why no process was started".to_owned());
+        page.no_lockdown = true;
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.which, Which::NoLockdown);
+        assert_eq!(
+            screen.title(),
+            Some("Pages cannot be locked down on this system")
+        );
+        assert!(
+            screen
+                .description()
+                .contains("neither a user namespace nor Landlock")
+        );
+        assert!(screen.description().contains("start it without --sandbox"));
+        assert!(screen.buttons.is_empty());
+        assert_eq!(screen.first_stop(), None);
     }
 
     #[test]

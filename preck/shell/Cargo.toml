@@ -194,6 +194,13 @@ tempfile = { workspace = true }
 # software renderer, which takes this version's types; the lock file gains no new package.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
+# The page test of a system that cannot lock a content process down (`tests/no_lockdown_page.rs`)
+# takes the two kernel rules away from itself with a system call filter. The lockdown already
+# holds both packages, so the lock file gains none.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
+seccompiler = { workspace = true }
+
 [lints]
 workspace = true
 
@@ -226,6 +233,12 @@ required-features = ["window"]
 name = "crash_page"
 required-features = ["window"]
 
+# The page test of `--sandbox` where the system has neither a user namespace nor Landlock: no
+# content process starts, nothing is asked of the site, and the window's page says why. Linux.
+[[test]]
+name = "no_lockdown_page"
+required-features = ["window"]
+
 # The page test of the site button (issue #278): the count of what was stopped, the switch that
 # turns blocking off for the site and reloads the page, the list of such sites, and the switch
 # again.
@@ -238,6 +251,12 @@ required-features = ["window"]
 # own page for the failure, and a `mailto:` address that a page's link leads to is refused.
 [[test]]
 name = "failure_pages"
+required-features = ["window"]
+
+# The page test of the proxy's password (issue #589): the engine asks for it on a load that the
+# proxy refuses, and gives what was typed to that proxy alone.
+[[test]]
+name = "proxy_password_page"
 required-features = ["window"]
 
 # The page test of notifications (issue #333): a page makes a notification after it was refused
