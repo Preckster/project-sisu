@@ -90,7 +90,6 @@ if TYPE_CHECKING:
         IDLInterfaceMember,
         IDLMaplikeOrSetlikeOrIterableBase,
         IDLMethod,
-        IDLType,
     )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
