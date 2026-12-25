@@ -14,7 +14,9 @@ use log::error;
 use net_traits::fetch::headers::{get_decode_and_split_header_name, get_value_from_header_list};
 use net_traits::request::RequestBuilder;
 use net_traits::response::{OpaqueResponseBody, Response};
-use servo_base::generic_channel::{self, GenericReceiver, GenericSender, RoutedReceiver};
+use servo_base::generic_channel::{
+    self, GenericReceiver, GenericSender, RoutedReceiver, RouterGroup,
+};
 use servo_url::ImmutableOrigin;
 use storage_traits::cache_storage::{
     CacheHandle, CacheOperation, CacheOperationResponse, CacheQueryOptions, CacheStorageError,
@@ -45,6 +47,7 @@ trait CacheStorageEngine {
         origin: ImmutableOrigin,
         cache_name: String,
         proxy_map: &StorageProxyMap,
+        group: RouterGroup,
     ) -> Result<CacheHandle, CacheStorageError<Self::Error>>;
 
     /// <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
@@ -264,10 +267,11 @@ struct CacheReference {
 }
 
 impl CacheReference {
-    /// Forwards operations to the storage thread with this cache's ID.
-    fn handle(self: &Arc<Self>) -> Result<CacheHandle, CacheStorageError<()>> {
+    /// Forwards operations to the storage thread with this cache's ID. `group` is the group of
+    /// the router of the process that is given the handle (issue #1450).
+    fn handle(self: &Arc<Self>, group: RouterGroup) -> Result<CacheHandle, CacheStorageError<()>> {
         let cache = Arc::clone(self);
-        CacheHandle::new(move |message| {
+        CacheHandle::new_in_group(group, move |message| {
             if let Ok(operation) = message {
                 let _ = cache
                     .events
@@ -341,6 +345,7 @@ impl CacheStorageEngine for MemCacheStorageEngine {
         origin: ImmutableOrigin,
         cache_name: String,
         proxy_map: &StorageProxyMap,
+        group: RouterGroup,
     ) -> Result<CacheHandle, CacheStorageError<Self::Error>> {
         // Step 2.1: For each key → value of the relevant name to cache map:
         // Step 2.1.1: If cacheName matches key, then:
@@ -352,7 +357,7 @@ impl CacheStorageEngine for MemCacheStorageEngine {
             // Step 2.1.1.1: Resolve promise with a new Cache object that represents value.
             // Note: promise resolved in script.
             // Step 2.1.1.2: Abort these steps.
-            return cache.handle();
+            return cache.handle(group);
         }
 
         // Step 2.2: Let cache be a new request response list.
@@ -362,7 +367,7 @@ impl CacheStorageEngine for MemCacheStorageEngine {
             id,
             events: self.events.clone(),
         });
-        let handle = cache.handle()?;
+        let handle = cache.handle(group)?;
         let list = RequestResponseList { list: Vec::new() };
 
         // Step 2.3: Set the relevant name to cache map[cacheName] to cache.
@@ -549,10 +554,13 @@ where
                     callback,
                     proxy,
                     origin,
+                    writer,
                 } => {
                     // <https://w3c.github.io/ServiceWorker/#cache-storage-open>
                     // Step 2: Run the following substeps in parallel:
-                    let result = self.engine.open_cache(origin, cache_name, &proxy);
+                    let result = self
+                        .engine
+                        .open_cache(origin, cache_name, &proxy, writer.group());
                     if callback
                         .send(CacheStorageThreadResponse::OpenCacheResult(
                             result.map_err(|e| format!("{:?}", e)),

@@ -351,6 +351,9 @@ struct SharedWorkerChannels {
     storage: StorageThreads,
     /// Its channel to the constellation, which each worker that connects to it is given.
     script_to_constellation: ScriptToConstellationSender,
+    /// Its channel to the developer tools, made when the first worker that has one connects.
+    #[cfg(feature = "devtools")]
+    to_devtools: OnceCell<Option<GenericCallback<ScriptToDevtoolsControlMsg>>>,
 }
 
 /// Whether a browsing context shows the document of this pipeline.
@@ -2813,6 +2816,17 @@ where
         }
         request.creation.init.resource_threads = resource_threads.clone();
         request.creation.init.storage_threads = storage_threads;
+        // The page's channel to the developer tools is in the group of the page's process
+        // (#1450): a manager that is a process is given one of its own.
+        #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+        if let Some(channels) = self.shared_worker_channels.get(&key) &&
+            request.creation.init.to_devtools_sender.is_some()
+        {
+            request.creation.init.to_devtools_sender = channels
+                .to_devtools
+                .get_or_init(|| self.process_to_devtools_callback(&channels.admitted.record))
+                .clone();
+        }
         request.creation.init.script_to_constellation_chan =
             self.shared_worker_script_sender(&key, pipeline_id, webview_id);
         request.creation.init.pipeline_id = pipeline_id;
@@ -2906,6 +2920,8 @@ where
                         admitted,
                         storage,
                         script_to_constellation,
+                        #[cfg(feature = "devtools")]
+                        to_devtools: Default::default(),
                     }
                 });
             return (

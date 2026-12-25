@@ -22,17 +22,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use ipc_channel::ipc::{self, IpcSender};
-use preck_broker::{ProcessRecord, admit_callback, admit_relay, storage};
+use preck_broker::storage::cache_storage_rule;
+use preck_broker::{ProcessRecord, admit_callback, admit_relay};
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{self, GenericCallback};
+use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+use storage::CacheStorageThreadFactory;
 use storage_traits::cache_storage::{
-    CacheOperation, CacheStorageThreadMessage, CacheStorageThreadResponse,
+    CacheOperation, CacheOperationResponse, CacheStorageThreadHandle, CacheStorageThreadMessage,
+    CacheStorageThreadResponse,
 };
 use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
@@ -87,9 +90,8 @@ extern "C" fn stay(_: libc::c_int) {
     }
 }
 
-/// Begin a large message in each of `senders`, and never finish one.
-fn stall(senders: Vec<IpcSender<Vec<u8>>>) {
-    // The router is held in a callback of its own meanwhile, so that no send can finish.
+/// Hold the router in a callback of its own until something is sent into what this returns.
+fn hold_the_router() -> Sender<()> {
     let (held, is_held) = unbounded();
     let (release, released) = unbounded::<()>();
     let holder = GenericCallback::new(move |_: Result<u32, _>| {
@@ -99,6 +101,23 @@ fn stall(senders: Vec<IpcSender<Vec<u8>>>) {
     .expect("a callback");
     holder.send(0).expect("sent");
     is_held.recv_timeout(WAIT).expect("the router is held");
+    release
+}
+
+/// Wait until the router has passed on what was sent before.
+fn after_the_router() {
+    // Twice: what was ready when the first was sent is read before the second.
+    let (other, received) = route();
+    for number in [1, 2] {
+        other.send(number).expect("sent");
+        assert_eq!(received.recv_timeout(WAIT), Ok(number));
+    }
+}
+
+/// Begin a large message in each of `senders`, and never finish one.
+fn stall(senders: Vec<IpcSender<Vec<u8>>>) {
+    // The router is held meanwhile, so that no send can finish.
+    let release = hold_the_router();
 
     let threads: Vec<_> = senders
         .into_iter()
@@ -123,47 +142,83 @@ fn stall(senders: Vec<IpcSender<Vec<u8>>>) {
         }
     }
     release.send(()).expect("the router");
-    // Twice: what was ready when the router was let go is read before the second.
-    let (other, received) = route();
-    for number in [1, 2] {
-        other.send(number).expect("sent");
-        assert_eq!(received.recv_timeout(WAIT), Ok(number));
+    after_the_router();
+}
+
+/// The cache thread of the first process, and what plays the thread of client storage for it.
+struct Caches {
+    thread: CacheStorageThreadHandle,
+    client_storage: ClientStorageThreadHandle,
+    databases: GenericReceiver<ClientStorageThreadMessage>,
+}
+
+impl Caches {
+    fn new() -> Caches {
+        let (sender, databases) =
+            generic_channel::channel::<ClientStorageThreadMessage>().expect("a channel");
+        Caches {
+            thread: <CacheStorageThreadHandle as CacheStorageThreadFactory>::new(),
+            client_storage: ClientStorageThreadHandle::new(sender),
+            databases,
+        }
+    }
+
+    /// The cache thread waits for this when it makes a cache.
+    fn make_the_database(&self) {
+        match self.databases.recv().expect("a question") {
+            ClientStorageThreadMessage::CreateDatabase { sender, .. } => {
+                sender.send(Ok((Default::default(), true))).expect("sent");
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Ask for the cache `c` as the process of `record` does, through its gate's rule; with
+    /// `then_has`, ask right after whether it is there, for the same callback.
+    fn open(
+        &self,
+        record: &Arc<ProcessRecord>,
+        then_has: bool,
+    ) -> GenericReceiver<CacheStorageThreadResponse> {
+        let page = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+        record.hold_url(&page);
+        record.grant_bottle(41);
+        let (callback, answers) = GenericCallback::new_blocking().expect("a callback");
+        let proxy = StorageProxyMap {
+            bottle_id: 41,
+            handle: self.client_storage.clone(),
+        };
+        let mut messages = vec![CacheStorageThreadMessage::OpenCache {
+            cache_name: "c".to_owned(),
+            callback: callback.clone(),
+            proxy: proxy.clone(),
+            origin: page.origin(),
+            // What a process says here does not count.
+            writer: Default::default(),
+        }];
+        if then_has {
+            messages.push(CacheStorageThreadMessage::HasCache {
+                cache_name: "c".to_owned(),
+                callback,
+                proxy,
+                origin: page.origin(),
+            });
+        }
+        for message in messages {
+            let passed = cache_storage_rule(record, message)
+                .unwrap_or_else(|| panic!("the rule passes it: {:?}", record.refusals()));
+            self.thread.send(passed).expect("sent");
+        }
+        answers
     }
 }
 
-/// The handle of a cache that the process of `record` is given for the cache behind `shared`:
-/// its `OpenCache` passes the process's rule, and the test answers it as the cache thread does.
-fn cache_handle(
-    record: &Arc<ProcessRecord>,
-    shared: &GenericCallback<CacheOperation>,
+/// The handle in the answer to an `OpenCache`.
+fn handle_in(
+    answers: &GenericReceiver<CacheStorageThreadResponse>,
 ) -> GenericCallback<CacheOperation> {
-    let page = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    record.hold_url(&page);
-    record.grant_bottle(41);
-    let (bottles, _port) =
-        generic_channel::channel::<ClientStorageThreadMessage>().expect("a channel");
-    let (callback, answer) = GenericCallback::new_blocking().expect("a callback");
-    let open = CacheStorageThreadMessage::OpenCache {
-        cache_name: "c".to_owned(),
-        callback,
-        proxy: StorageProxyMap {
-            bottle_id: 41,
-            handle: ClientStorageThreadHandle::new(bottles),
-        },
-        origin: page.origin(),
-    };
-    let Some(CacheStorageThreadMessage::OpenCache { callback, .. }) =
-        storage::cache_storage_rule(record, open)
-    else {
-        panic!("the rule passes it: {:?}", record.refusals());
-    };
-    callback
-        .send(CacheStorageThreadResponse::OpenCacheResult(Ok(
-            shared.clone()
-        )))
-        .expect("sent");
-    match answer.try_recv_timeout(WAIT) {
-        Ok(CacheStorageThreadResponse::OpenCacheResult(Ok(own))) => own,
+    match answers.try_recv_timeout(WAIT) {
+        Ok(CacheStorageThreadResponse::OpenCacheResult(Ok(handle))) => handle,
         _ => panic!("no handle"),
     }
 }
@@ -178,6 +233,25 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     let honest = ProcessRecord::quiet("honest");
     let hostile = ProcessRecord::quiet("leaves messages unfinished");
 
+    let caches = Caches::new();
+
+    // The answers to `open` and to the `has` after it come in that order: the script takes them
+    // for its promises in the order in which it asked. The router is held while they are given,
+    // so an answer that took a way over it would come last.
+    let answers = caches.open(&honest, true);
+    after_the_router();
+    let release = hold_the_router();
+    caches.make_the_database();
+    handle_in(&answers);
+    assert!(
+        matches!(
+            answers.try_recv_timeout(WAIT),
+            Ok(CacheStorageThreadResponse::HasCacheResult(Ok(true)))
+        ),
+        "no answer to `has` after the one to `open`"
+    );
+    release.send(()).expect("the router");
+
     // The honest process's channels: a callback, a relayed sender and the handle of a cache.
     let (heard, callback_received) = unbounded();
     let callback = admit_callback(&honest, move |message: Result<u32, _>| {
@@ -186,20 +260,13 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     .expect("a callback");
     let (target, port) = generic_channel::channel::<u32>().expect("a channel");
     let relay = admit_relay(&honest, target);
-    let (opened, operations) = unbounded();
-    let shared = GenericCallback::new(move |operation: Result<CacheOperation, _>| {
-        if operation.is_ok() {
-            let _ = opened.send(());
-        }
-    })
-    .expect("a cache");
-    let honest_cache = cache_handle(&honest, &shared);
+    let honest_cache = handle_in(&caches.open(&honest, false));
 
     // The other process: more handles of the same cache, callbacks and relayed senders than a
     // group may have unfinished messages.
     let mut unfinished = Vec::new();
     for _ in 0..=MOST_OF_A_PROCESS {
-        unfinished.push(raw(cache_handle(&hostile, &shared)));
+        unfinished.push(raw(handle_in(&caches.open(&hostile, false))));
         let callback = admit_callback(&hostile, |_: Result<u32, _>| {}).expect("a callback");
         unfinished.push(raw(callback));
         let (target, _port) = generic_channel::channel::<u32>().expect("a channel");
@@ -219,7 +286,7 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
         Some(4),
         "the relayed sender of the other process is not read"
     );
-    let (answer, _answered) = GenericCallback::new_blocking().expect("a callback");
+    let (answer, answered) = GenericCallback::new_blocking().expect("a callback");
     honest_cache
         .send(CacheOperation::Keys {
             request: None,
@@ -227,9 +294,11 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
             callback: answer,
         })
         .expect("sent");
-    assert_eq!(
-        operations.recv_timeout(WAIT),
-        Ok(()),
+    assert!(
+        matches!(
+            answered.try_recv_timeout(WAIT),
+            Ok(CacheOperationResponse::KeysResult(Ok(_)))
+        ),
         "the cache handle of the other process is not read"
     );
 }

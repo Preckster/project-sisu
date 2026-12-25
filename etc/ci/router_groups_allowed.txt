@@ -23,6 +23,7 @@ components/shared/base/generic_channel/answers.rs | add_typed_route | 1 | the ro
 components/shared/base/generic_channel/callback.rs | GenericCallback::new | 3 | tests of one process
 components/shared/base/generic_channel/callback.rs | Group::default | 1 | what `new` means: each use of `new` is judged where it is
 components/shared/base/generic_channel/generic_channelset.rs | ReceiverSet::new | 2 | the wrapper itself: each use of it is judged where it is
+components/shared/base/generic_channel/mod.rs | create_ipc_receiver_set | 4 | tests of one process
 components/shared/base/generic_channel/lazy_callback.rs | GenericCallback::new | 1 | a callback within one process
 components/shared/base/generic_channel/lazy_callback.rs | Group::default | 1 | what `set_callback` means: each use of it is judged where it is
 components/shared/base/generic_channel/lazy_callback.rs | set_callback | 1 | a test of one process
@@ -43,6 +44,5 @@ components/storage/indexeddb/engines/sqlite.rs | GenericCallback::new | 1 | a te
 components/webdriver_server/lib.rs | route_preserving_errors | 1 | the load status of WebDriver, which the constellation writes
 preck/broker/src/embedder.rs | GenericCallback::new | 1 | the window's answer to a question, written by this process
 preck/broker/src/resource.rs | GenericCallback::new | 1 | the network's answers on their way to a process, written by the network
-preck/broker/src/storage.rs | GenericCallback::new | 1 | the cache thread's answer to OpenCache; the handle that the process gets is in its group
-preck/broker/src/webxr.rs | GenericCallback::new | 1 | the registry's answer to the first process
+preck/broker/src/webxr.rs | GenericCallback::new | 2 | the registry's answers to the first process
 preck/media/src/server.rs | GenericCallback::new | 1 | the events of the media process's own players, in the media process

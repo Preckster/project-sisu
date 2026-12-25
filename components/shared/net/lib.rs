@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
     self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
-    GenericSender, SendResult,
+    GenericSender, RouterGroup, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -405,6 +405,8 @@ pub struct ChannelFetchTaskTarget {
     pub expect_backpressure: bool,
     retain_response_for_cache: bool,
     opaque_body: Option<OpaqueResponseBodySender>,
+    /// The group of the router of the process that asked (issue #1450).
+    group: RouterGroup,
 }
 
 impl ChannelFetchTaskTarget {
@@ -413,12 +415,14 @@ impl ChannelFetchTaskTarget {
         sender: GenericCallback<FetchResponseMsg>,
         expect_backpressure: bool,
         retain_response_for_cache: bool,
+        group: RouterGroup,
     ) -> Self {
         Self {
             sender,
             expect_backpressure,
             retain_response_for_cache,
             opaque_body: None,
+            group,
         }
     }
 }
@@ -454,11 +458,12 @@ impl FetchTaskTarget for ChannelFetchTaskTarget {
                         filtered,
                         FilteredMetadata::Opaque | FilteredMetadata::OpaqueRedirect(_)
                     ) {
-                        let (body, completion) = opaque_response_body().map_err(|error| {
-                            NetworkError::ResourceLoadError(format!(
-                                "Could not create opaque response body channel: {error:?}"
-                            ))
-                        })?;
+                        let (body, completion) =
+                            opaque_response_body(self.group).map_err(|error| {
+                                NetworkError::ResourceLoadError(format!(
+                                    "Could not create opaque response body channel: {error:?}"
+                                ))
+                            })?;
                         cached.opaque_body = Some(body);
                         self.opaque_body = Some(completion);
                     }

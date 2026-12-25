@@ -40,6 +40,18 @@ ALLOWED = os.path.join("etc", "ci", "router_groups_allowed.txt")
 DIRECTORIES = ("components", "ports", "preck")
 LEFT_OUT = (os.path.join("components", "script") + os.sep,)
 
+# A turbofish or the arguments of a type, at most three deep.
+GENERICS = r"<(?:[^<>;{}]|<(?:[^<>;{}]|<[^<>;{}]*>)*>)*>"
+# What may stand between a type and `::new`: `::<T>`, or `<T>>` in `<Type<T>>::new`.
+BETWEEN = r"(?:\s*(?:::)?\s*" + GENERICS + r")?(?:\s*>)?\s*::\s*"
+# Another name for one of the two types, by `type` or by `use .. as`. Not an associated type, which
+# is indented.
+ALIAS = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?type\s+(\w+)[^=;{}]*=\s*(?:\w+\s*::\s*)*(GenericCallback|GenericReceiverSet)\b"
+    r"|\b(GenericCallback|GenericReceiverSet)\s+as\s+(\w+)",
+    re.MULTILINE,
+)
+
 # The word that the list names, and what counts as it. A definition (`fn set_callback`) does not.
 PATTERNS = {
     "add_typed_route": r"\badd_typed_route\b",
@@ -47,17 +59,27 @@ PATTERNS = {
     "add_route": r"\badd_route\b",
     "route_ipc_receiver_to": r"\broute_ipc_receiver_to\w*",
     "route_preserving_errors": r"\broute_preserving_errors\b",
-    "GenericCallback::new": r"GenericCallback\s*::\s*new\b",
+    "GenericCallback::new": r"\bGenericCallback" + BETWEEN + r"new\b",
     "set_callback": r"\.\s*set_callback\b",
-    "ReceiverSet::new": r"ReceiverSet\s*::\s*new\b",
+    "ReceiverSet::new": r"ReceiverSet" + BETWEEN + r"(?:new|default)\b",
+    "create_ipc_receiver_set": r"\bcreate_ipc_receiver_set\s*(?:::\s*" + GENERICS + r"\s*)?\(",
     "Group::default": r"\b(?:Router)?Group\s*::\s*default\b",
 }
 MATCHERS = {word: re.compile(r"(?<!fn )(?:" + pattern + ")") for word, pattern in PATTERNS.items()}
 
 
-def uses_in(text: str) -> dict[str, list[int]]:
+def aliases_in(text: str) -> dict[str, str]:
+    """The other names that a Rust source text gives to the two types, as name and type."""
+    return {
+        match[1] or match[4]: match[2] or match[3] for match in ALIAS.finditer(code_of(text))
+    }
+
+
+def uses_in(text: str, aliases: dict[str, str] | None = None) -> dict[str, list[int]]:
     """The line numbers of every word that a Rust source text uses."""
     code = code_of(text)
+    for name, kind in (aliases or {}).items():
+        code = re.sub(rf"\b{name}\b(?=\s*(?:::|<))", kind, code)
     found = {}
     for word, matcher in MATCHERS.items():
         lines = [code.count("\n", 0, match.start()) + 1 for match in matcher.finditer(code)]
@@ -96,7 +118,7 @@ def problems_of(found: dict[tuple[str, str], list[int]], allowed: dict[tuple[str
 
 
 def scan(root: str) -> dict[tuple[str, str], list[int]]:
-    found = {}
+    sources = {}
     for directory in DIRECTORIES:
         for path, directories, files in os.walk(os.path.join(root, directory)):
             directories[:] = [name for name in directories if name not in ("tests", "target")]
@@ -105,8 +127,15 @@ def scan(root: str) -> dict[tuple[str, str], list[int]]:
                 if not name.endswith(".rs") or relative.startswith(LEFT_OUT):
                     continue
                 with open(os.path.join(path, name), encoding="utf-8") as source:
-                    for word, lines in uses_in(source.read()).items():
-                        found[(relative.replace(os.sep, "/"), word)] = lines
+                    sources[relative.replace(os.sep, "/")] = source.read()
+    aliases = {}
+    for text in sources.values():
+        if "GenericCallback" in text or "GenericReceiverSet" in text:
+            aliases.update(aliases_in(text))
+    found = {}
+    for relative, text in sources.items():
+        for word, lines in uses_in(text, aliases).items():
+            found[(relative, word)] = lines
     return found
 
 
@@ -130,6 +159,32 @@ def self_test() -> None:
         "route_preserving_errors": [8],
         "set_callback": [10],
     }, found
+    others = """
+    GenericCallback::<u32>::new(handler);
+    GenericCallback::<Result<u32, ()>>::new(handler);
+    <GenericCallback<u32>>::new(handler);
+    GenericReceiverSet::<u32>::new();
+    GenericReceiverSet::default();
+    create_ipc_receiver_set();
+    create_ipc_receiver_set::<u32>();
+    Handle::new(handler);
+    GenericCallback::<u32>::new_in_group(group, handler);
+    pub fn create_ipc_receiver_set<T>() {}
+    use crate::create_ipc_receiver_set;
+    fn takes(callback: GenericCallback<u32>) -> Vec<u8> { Vec::<u8>::new() }
+    """
+    aliases = aliases_in(
+        "pub type Handle = GenericCallback<Operation>;\nuse a::GenericReceiverSet as Set;\n"
+        "    type Value = GenericCallback<T>;"
+    )
+    assert aliases == {"Handle": "GenericCallback", "Set": "GenericReceiverSet"}, aliases
+    found = uses_in(others, aliases)
+    assert found == {
+        "GenericCallback::new": [2, 3, 4, 9],
+        "ReceiverSet::new": [5, 6],
+        "create_ipc_receiver_set": [7, 8],
+    }, found
+    assert uses_in("Set::<u32>::new();", aliases) == {"ReceiverSet::new": [1]}
     key = ("a.rs", "add_typed_route")
     assert problems_of({key: [4]}, {}), "a route that no line covers is reported"
     assert problems_of({key: [4, 9]}, {key: 1}), "one more than the line says is reported"

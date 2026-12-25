@@ -417,6 +417,7 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
                 callback: blocking(),
                 proxy: proxy(bottle),
                 origin: o(),
+                writer: Default::default(),
             }),
         ),
         named(
