@@ -24,8 +24,8 @@ use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, content_processes, first_page_seen, kill, page_limit,
-    spin_for_at_most,
+    CONTENT_PROCESS_LIST_VARIABLE, FIRST_PAGE_LIMIT, content_processes, first_page_seen, kill,
+    page_limit, spin_for_at_most,
 };
 
 tests![test_records_are_told_what_a_tab_shows];
@@ -146,10 +146,10 @@ fn test_records_are_told_what_a_tab_shows() {
         url.set_path(path);
         url
     };
-    // The test runner ends a test after 20 seconds and shows only what it wrote until then. So the
-    // waits end before that, and each step is written down.
+    // The test runner ends a test after 20 seconds (on Windows 60) and shows only what it wrote
+    // until then. So the waits end before that, and each step is written down.
     let limit = Duration::from_secs(12);
-    servo_test.set_deadline(Duration::from_secs(19));
+    servo_test.set_deadline(FIRST_PAGE_LIMIT + Duration::from_secs(4));
     let begun = Instant::now();
     let step = |what: &str| eprintln!("after {:?}: {what}", begun.elapsed());
     let trail = Trail::default();

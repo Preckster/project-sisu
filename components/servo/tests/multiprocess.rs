@@ -139,19 +139,20 @@ fn spin_for_at_most(
 }
 
 /// How long a test waits for the first page it opens. The first content process is started for that
-/// page, which on a slow machine takes longer than any later wait is given (issue #1494).
-const FIRST_PAGE_LIMIT: Duration = Duration::from_secs(15);
+/// page, which on a slow machine takes longer than any later wait is given (issue #1494). The test
+/// runner ends a test after 20 seconds, on Windows after 60 (`.config/nextest.toml`).
+const FIRST_PAGE_LIMIT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
 
 /// Whether the first page of the test has been there. Each test runs in a program of its own.
 static FIRST_PAGE_SEEN: AtomicBool = AtomicBool::new(false);
 
-/// The limit of a wait for a page: [`FIRST_PAGE_LIMIT`] until the first page has been there, and
-/// `later` from then on.
+/// The limit of a wait for a page: at least [`FIRST_PAGE_LIMIT`] until the first page has been
+/// there, and `later` from then on.
 fn page_limit(later: Duration) -> Duration {
     if FIRST_PAGE_SEEN.load(Ordering::Relaxed) {
         later
     } else {
-        FIRST_PAGE_LIMIT
+        FIRST_PAGE_LIMIT.max(later)
     }
 }
 
