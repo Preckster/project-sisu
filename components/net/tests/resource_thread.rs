@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use content_security_policy::Destination;
-use http::Method;
+use http::{HeaderMap, Method, header};
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request as HyperRequest, Response as HyperResponse};
@@ -739,9 +739,12 @@ fn send_keepalive(
             .destination(Destination::Document)
             .mode(RequestMode::Navigate)
             .redirect_mode(RedirectMode::Manual);
+        // The redirect is followed by the `Location` header, not by `location_url`.
+        let mut headers = HeaderMap::new();
+        headers.insert(header::LOCATION, target.as_str().parse().unwrap());
         let answer = ResponseInit {
             url: first,
-            headers: Default::default(),
+            headers,
             status_code: 307,
             referrer: None,
             location_url: Some(Ok(target)),
@@ -777,7 +780,7 @@ fn keepalive_requests_with_the_same_number_are_each_added_up() {
     let send = |path: &str, id: RequestId, length: usize| {
         send_keepalive(&thread, &url, path, id, length, false)
     };
-    let wait = Duration::from_secs(30);
+    let wait = Duration::from_secs(10);
     let too_many = |ended: Receiver<Result<(), NetworkError>>, what: &str| {
         let result = ended.recv_timeout(wait).expect(what);
         assert!(
@@ -839,7 +842,7 @@ fn a_followed_redirect_of_a_keepalive_request_is_added_up() {
             redirected,
         )
     };
-    let wait = Duration::from_secs(30);
+    let wait = Duration::from_secs(10);
 
     // One that ends leaves nothing behind.
     let ended = send("/answer", LIMIT, true);
