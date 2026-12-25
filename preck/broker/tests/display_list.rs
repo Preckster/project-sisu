@@ -22,14 +22,17 @@ use crossbeam_channel::{Receiver, unbounded};
 use embedder_traits::{EventLoopWaker, ViewportDetails};
 #[cfg(target_os = "linux")]
 use fonts_traits::{
-    FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
+    FontIdentifier, LocalFontIdentifier, ProcessFontRequest, SystemFontServiceMessage,
+    SystemFontServiceProxySender,
 };
 use ipc_channel::ipc;
 use paint_api::display_list::{
     AxesScrollSensitivity, DisplayListDepth, MOST_NESTED, Nesting, PaintDisplayListInfo, ScrollType,
 };
 use paint_api::viewport_description::ViewportDescription;
-use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
+use paint_api::{
+    CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload, SerializableImageData,
+};
 use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
 use preck_broker::{MOST_PENDING_REPLIES, MOST_REFUSALS_IN_WINDOW, ProcessRecord};
 use serde::Serialize;
@@ -45,11 +48,12 @@ use servo_config::opts::{self, Opts};
 use servo_url::ServoUrl;
 #[cfg(target_os = "linux")]
 use stylo_atoms::Atom;
-use webrender_api::units::{LayoutPoint, LayoutRect};
+use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize};
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties, DisplayItem,
-    DisplayListBuilder, FilterOp, FontInstanceKey, FontInstanceOptions,
+    AlphaType, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties,
+    DisplayItem, DisplayListBuilder, FilterOp, FontInstanceKey, FontInstanceOptions,
     FontInstancePlatformOptions, FontKey, GlyphInstance, GlyphOptions, IdNamespace,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey, ImageRendering,
     MAX_TEXT_RUN_LENGTH, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo, SpaceAndClipInfo,
     StackingContextFlags, TransformStyle,
 };
@@ -1343,6 +1347,85 @@ fn check_18_a_display_list_keeps_only_the_text_of_the_instances_of_its_process()
     assert_eq!(other.record.refused(), 0);
 }
 
+/// A list with one picture of `key`.
+fn image_list(page: PipelineId, key: ImageKey) -> BuiltDisplayList {
+    let place = SpaceAndClipInfo::root_scroll(page.into());
+    let bounds = LayoutRect::from_size(LayoutSize::new(1.0, 1.0));
+    let common = CommonItemProperties::new(bounds, place);
+    let mut builder = DisplayListBuilder::new(page.into());
+    builder.begin();
+    builder.push_image(
+        &common,
+        bounds,
+        ImageRendering::Auto,
+        AlphaType::PremultipliedAlpha,
+        key,
+        ColorF::WHITE,
+    );
+    builder.end().1
+}
+
+/// Issue #1421: a list may name each key that its process was given, also one whose image it has
+/// not added yet or has just deleted, and no other.
+#[test]
+fn check_18_a_display_list_names_only_the_images_of_its_process() {
+    let (painting, painted) = window();
+    let own_process = process(1, &painting);
+    let other = process(2, &painting);
+    let key = |number| ImageKey::new(IdNamespace(1), number);
+    let (added, deleted, unused, theirs, unknown) = (key(1), key(2), key(3), key(4), key(5));
+    own_process.record.hold_image_keys([added, deleted, unused]);
+    other.record.hold_image_keys([theirs]);
+    for image in [added, deleted] {
+        own_process.api.add_image(
+            image,
+            ImageDescriptor::new(1, 1, ImageFormat::BGRA8, ImageDescriptorFlags::empty()),
+            SerializableImageData::Raw(GenericSharedMemory::from_bytes(&[0; 4])),
+            false,
+        );
+    }
+    own_process.api.delete_image(deleted);
+    for _ in 0..3 {
+        assert_eq!(next(&painted, LONG), Painted::Other);
+    }
+
+    let page = own_process.page;
+    for image in [added, deleted, unused] {
+        let list = image_list(page, image);
+        let items = list.items_data().to_vec();
+        assert_eq!(painted_items(&own_process, &painted, list), items);
+    }
+    assert_eq!(own_process.record.refused(), 0);
+
+    for (count, image) in [theirs, unknown].into_iter().enumerate() {
+        let (payload, descriptor) = image_list(page, image).into_data();
+        let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
+        let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+        raw(&own_process.api)
+            .send(PaintMessage::SendDisplayList {
+                webview_id: own_process.webview,
+                display_list_descriptor: descriptor,
+                display_list_info_receiver: info_receiver,
+                display_list_data_receiver: data_receiver,
+            })
+            .expect("sending");
+        info_sender.send(info(&own_process, 1)).expect("sending");
+        data_sender
+            .send(SerializableDisplayListPayload {
+                items_data: payload.items_data,
+                spatial_tree: payload.spatial_tree,
+            })
+            .expect("sending");
+        refused_within(&own_process.record, count + 1, LONG);
+    }
+    // Neither of the two reached the window: the next list that does is this one.
+    let list = image_list(page, added);
+    let items = list.items_data().to_vec();
+    assert_eq!(painted_items(&own_process, &painted, list), items);
+    assert_eq!(own_process.record.refused(), 2);
+    assert_eq!(other.record.refused(), 0);
+}
+
 /// The gate reads the list again as painting will read it.
 #[test]
 fn check_18_the_gate_reads_a_display_list_again_after_text_was_taken_out() {
@@ -1430,7 +1513,11 @@ fn check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_aske
         generic_channel::channel::<SystemFontServiceMessage>().expect("a channel");
     thread::spawn(move || {
         while let Ok(message) = port.recv() {
-            if let SystemFontServiceMessage::GetFontInstance(.., reply) = message {
+            if let SystemFontServiceMessage::ForProcess(
+                _,
+                ProcessFontRequest::GetFontInstance(.., reply),
+            ) = message
+            {
                 let _ = reply.send(system);
             }
         }

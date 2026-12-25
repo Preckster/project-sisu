@@ -364,7 +364,7 @@ pub enum ScriptThreadMessage {
     /// by canvas to perform uploads while the display list is being built.
     NoLongerWaitingOnAsychronousImageUpdates(PipelineId),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Request readiness for a screenshot from the given pipeline. The pipeline will
     /// respond when it is ready to take the screenshot or will not be able to take it
     /// in the future.
@@ -564,6 +564,8 @@ pub struct InitialScriptState {
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.
     pub online: bool,
+    /// Whether the event loop's pages are those of private web views.
+    pub is_private: bool,
 }
 
 /// Errors from executing a paint worklet

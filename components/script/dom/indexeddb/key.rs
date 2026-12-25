@@ -650,8 +650,14 @@ pub(crate) fn evaluate_key_path_on_value(
                     let Ok(file) = root_from_handlevalue::<File>(cx, current_value.handle())
                 {
                     // Let value be a new Date object with [[DateValue]] internal slot equal to value’s lastModified.
+                    // A number that no Date can hold gives an invalid Date (TimeClip).
+                    let milliseconds = file.LastModified() as f64;
                     let time = ClippedTime {
-                        t: file.LastModified() as f64,
+                        t: if milliseconds.abs() <= 8.64e15 {
+                            milliseconds
+                        } else {
+                            f64::NAN
+                        },
                     };
                     unsafe {
                         NewDateObject(cx, time).to_jsval(cx, current_value.handle_mut());

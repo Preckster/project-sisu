@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use fonts_traits::{ProcessFontRequest, SystemFontServiceMessage, SystemFontServiceProxySender};
 use preck_broker::{AnswerBounds, ProcessRecord, admit_font_service};
 use servo_base::generic_channel::{GenericSender, channel, use_ipc};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
@@ -418,7 +418,11 @@ fn stalled_service() {
     let mut passed = 0;
     loop {
         match port.try_recv_timeout(Duration::from_secs(20)) {
-            Ok(SystemFontServiceMessage::GetFontTemplates(..)) => passed += 1,
+            // The gate sends it on with the number of its process.
+            Ok(SystemFontServiceMessage::ForProcess(
+                _,
+                ProcessFontRequest::GetFontTemplates(..),
+            )) => passed += 1,
             Ok(SystemFontServiceMessage::Ping) => break,
             Ok(_) => panic!("a message that nothing sent"),
             Err(_) => panic!("the service was passed {passed} requests and then none"),

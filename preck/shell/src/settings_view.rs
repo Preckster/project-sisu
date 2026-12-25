@@ -28,8 +28,8 @@ use crate::paint::Paint;
 use crate::repaint::repainted;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
-use crate::settings::page::{Page, Stop};
-use crate::settings::place;
+use crate::settings::page::{Page, ServerField, Stop};
+use crate::settings::{place, proxy};
 use crate::sidebar::{Entry, Sidebar};
 use crate::strings::{location as location_words, settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view, tap};
@@ -131,7 +131,11 @@ pub fn switch<'a, M: Clone + 'static>(
 /// is and the arrows are not on a town.
 fn open_field(page: &Page) -> Option<&'static str> {
     match page.focus {
-        Stop::Thing("site_data.keep_for_sites") if page.adding.is_some() => Some(words::ADD_FIELD),
+        Stop::Thing(id) if page.adding.as_ref().is_some_and(|field| field.list == id) => {
+            Some(words::ADD_FIELD)
+        },
+        Stop::Field(ServerField::Host) => Some(words::SERVER_HOST),
+        Stop::Field(ServerField::Port) => Some(words::SERVER_PORT),
         Stop::Thing(place::ID) => page
             .placing
             .as_ref()
@@ -384,14 +388,22 @@ fn item<'a, M: Clone + 'static>(
             keyboard,
         ),
         Kind::Field => {
-            let body = container(caret_line(format!("{}|", item.value)))
+            // A field that is always on the page has a caret only while it has the keyboard.
+            let at_rest = matches!(item.stop, Some(Stop::Field(_))) && !field_keyboard;
+            let caret = if at_rest { "" } else { "|" };
+            let body = container(caret_line(format!("{}{caret}", item.value)))
                 .padding([0.0, look::PANEL_PADDING])
                 .width(Fill)
                 .style(paint.panel());
-            container(body)
+            let field = container(body)
                 .padding(look::RING_WIDTH + look::RING_GAP)
-                .style(paint.field_ring(field_keyboard))
-                .into()
+                .style(paint.field_ring(field_keyboard));
+            if item.act == Act::None {
+                field.into()
+            } else {
+                // A click gives a field of the proxy server the keyboard.
+                tap::area(field, Some(press(item.act.clone()))).into()
+            }
         },
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
@@ -523,7 +535,7 @@ fn row_of<'a, M: Clone + 'static>(
         at
     });
     if cards::stacked(&items[range.clone()]) {
-        let under: Vec<Element<'a, M>> = range
+        let mut under: Vec<Element<'a, M>> = range
             .filter_map(|at| {
                 let widget = widgets[at].take()?;
                 Some(
@@ -538,6 +550,20 @@ fn row_of<'a, M: Clone + 'static>(
                 )
             })
             .collect();
+        // The list of the proxy's kinds says only its value, and no name stands at its left
+        // here: the setting's name and the list's label stand above it (rule EG6).
+        if items[head].stop == Some(Stop::Thing(proxy::SERVER)) {
+            let name = text(items[head].name.clone())
+                .size(look::TEXT)
+                .font(fonts::BOLD);
+            under.splice(
+                0..0,
+                [
+                    Element::from(name),
+                    said(paint, words::SERVER_KIND.to_owned()),
+                ],
+            );
+        }
         return column(under).spacing(look::GAP).width(Fill).into();
     }
     let mut left = column![].spacing(look::LINE_GAP).width(Fill);

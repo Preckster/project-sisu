@@ -1,0 +1,25 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Linker version script of the Linux programs (issue #1251).
+#
+# zlib-rs is compiled into the program under zlib's C names. The system's libraries (FreeType,
+# libpng, the graphics drivers) use the system's C zlib, and the linker would export the names that
+# they ask for, so that some of their calls would reach zlib-rs and the others the C zlib. The two
+# do not share the layout of a stream. These names therefore stay local to the program.
+{
+    local:
+        adler32*;
+        compress*;
+        crc32*;
+        deflate*;
+        get_crc_table;
+        inflate*;
+        uncompress*;
+        zError;
+        zlibCompileFlags;
+        zlibVersion;
+};
