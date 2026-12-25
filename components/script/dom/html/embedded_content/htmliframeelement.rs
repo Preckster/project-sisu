@@ -59,7 +59,8 @@ use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::fetch::network_listener::ResourceTimingListener;
 use crate::navigation::{
     CreatorSandboxProvider, determine_creation_sandboxing_flags,
-    determine_iframe_element_referrer_policy, stated_sandboxing_flags,
+    determine_iframe_element_referrer_policy, may_load_a_file, refuse_the_file,
+    stated_sandboxing_flags,
 };
 
 #[derive(Clone, Copy, MallocSizeOf, PartialEq)]
@@ -238,6 +239,15 @@ impl HTMLIFrameElement {
                 );
             *self.lazy_load_resumption_steps.safe_borrow_mut(cx.no_gc()) =
                 LazyLoadResumptionSteps::None;
+        }
+
+        // A web page's frame does not show a local file: it keeps the page that it has.
+        if !may_load_a_file(&load_data, &self.owner_document()) {
+            refuse_the_file(cx, &self.owner_window(), &load_data.url);
+            if mode == ProcessingMode::FirstTime {
+                self.run_iframe_load_event_steps(cx);
+            }
+            return;
         }
 
         self.start_new_pipeline(

@@ -66,6 +66,7 @@ mod multiprocess {
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
     pub(crate) mod opened_documents;
+    pub(crate) mod opened_local_files;
     pub(crate) mod page_zoom;
     pub(crate) mod port_messages;
     pub(crate) mod port_messages_kept;
