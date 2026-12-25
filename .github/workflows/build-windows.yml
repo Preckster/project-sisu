@@ -487,6 +487,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
           if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
           if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
+          # The engine on the system's adapter: the runner's software adapter stands in.
+          target\debug\preck-shell.exe --check --card-for-pages 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --card-for-pages failed' }
+          if (-not ($said -match "pages are drawn on the system's graphics adapter")) { throw 'the pages were not drawn on the adapter' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
@@ -606,6 +610,8 @@ jobs:
           Test-Shell --check-tabs --profile $profile
           Test-Shell --check-tabs-again --profile $profile
           Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
+          # Issue #945: the window's own option for the lockdown.
+          Test-Shell --sandbox --check
 
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}

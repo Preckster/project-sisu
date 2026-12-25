@@ -39,6 +39,7 @@ use dpi::PhysicalSize;
 use iced::keyboard::{self, key};
 use preck_shell::engine::{Engine, Held, PageButton};
 use preck_shell::keys::{Decision, Owner, PageKeys};
+use preck_shell::permission::world::GUARD_MS;
 use preck_shell::permission::{Answer, Kind, Outcome, Permissions, Pressed, Remembered, RowState};
 use preck_shell::settings::profile::Context;
 use preck_shell::settings::window::{self, Loaded};
@@ -493,6 +494,9 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     // 2. After a click the question appears (rule PQ13), and the page goes on (rule PQ5).
     window.load(&click);
     window.wait(1_000);
+    // The clock of the rules stands still from before the question appears until after the
+    // press of step 3, so that the press is in the half second on a machine of any speed.
+    window.permissions.hold_clock();
     window.click();
     window.until("the question", |w| w.asked());
     let question = window.permissions.question().expect("the question");
@@ -508,7 +512,8 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     let (pressed, closed) = window.permissions.press(Answer::Once);
     assert_eq!((pressed, closed), (Pressed::Dropped, None));
     assert!(window.asked());
-    thread::sleep(Duration::from_millis(700));
+    // The half second, which started again with that press, is over.
+    window.permissions.release_clock(GUARD_MS);
 
     // "Allow this time": the page is given what it asked for; nothing is written (rule PA4).
     assert_eq!(window.press(Answer::Once), Pressed::Answered(Answer::Once));

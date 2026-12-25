@@ -22,7 +22,7 @@
 aws-lc-sys | compiled | window servoshell boa | AWS-LC, the cryptography of HTTPS: C and assembly.
 fontsan | compiled | window servoshell boa | The OpenType Sanitiser (C++), which checks the fonts of pages, and LZ4 (C).
 libsqlite3-sys | compiled | window servoshell boa | SQLite (C).
-libz-sys | compiled | window servoshell boa | zlib (C). On Linux the system's library is linked instead.
+libz-sys | compiled | window/windows servoshell/windows boa/windows | zlib (C), for ANGLE's DLL. What else needs zlib takes zlib-rs, which is Rust.
 mozangle | compiled | window servoshell boa | ANGLE (C++): the translator of WebGL shaders and, on Windows, the two DLLs.
 mozjs_sys | compiled | window servoshell | SpiderMonkey (C++), with ICU and what else is in its source tree.
 tikv-jemalloc-sys | compiled | servoshell/linux boa/linux | jemalloc (C), the allocator of servoshell on Linux.

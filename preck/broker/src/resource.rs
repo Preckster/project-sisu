@@ -965,7 +965,67 @@ fn request_rules(
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
-    tab_of_the_process(record, message, builder)
+    tab_of_the_process(record, message, builder)?;
+    a_page_of_the_process_asks(record, message, builder)
+}
+
+/// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the
+/// `keepalive` requests of each page (`pipeline_id`), and ends such a request some time after its
+/// page is gone. So a content process names a page that it was given, or a number that it made
+/// itself (see [`count_for_a_page_that_is_known`]), and no other process's. A navigation has a
+/// narrower rule ([`tab_of_the_process`]).
+///
+/// **A request without a page** passes, unless it is a `keepalive` one: there is nothing to add
+/// its bytes to (the network panics at it). The engine's requests all name a page.
+///
+/// A worker's manager has no namespace of its own, and a service worker's manager is given no
+/// page: it names the page that registered the worker. No number of such a process is refused.
+fn a_page_of_the_process_asks(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.mode == RequestMode::Navigate {
+        return Ok(());
+    }
+    match builder.pipeline_id {
+        None if builder.keep_alive => Err(Refused::new(
+            message,
+            format!(
+                "it made a `keepalive` request for {} and named no page",
+                fetched_address(builder)
+            ),
+        )),
+        Some(page) if !record.may_ask_for(page) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} for the page {page:?}, which is not a page of its own",
+                fetched_address(builder)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// **Check 19, what a `keepalive` request counts for** (issue #1325). A number that no page was
+/// given under, one that the process made for a frame that the constellation has not heard of
+/// yet, say, is not taken as a page of its own: the process can make up any number of them. Nor
+/// is a page that went longer ago than [`RELEASED_GRACE`](crate::RELEASED_GRACE): the network
+/// may have forgotten that it went, and would give the request no time limit. All such requests
+/// of one process count for one page, which is no page of the engine.
+fn count_for_a_page_that_is_known(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    if builder.keep_alive &&
+        builder
+            .pipeline_id
+            .is_some_and(|page| !record.was_given_pipeline(page) || record.has_gone(page))
+    {
+        builder.pipeline_id = Some(record.page_of_unknown_numbers());
+    }
 }
 
 /// **Check 42, the tab that a request is for.** The network tells the window of a request, and
@@ -1950,6 +2010,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
             say_what_the_first_process_knows(record, &mut message);
+            count_for_a_page_that_is_known(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");
