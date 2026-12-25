@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::data_folder::Nothing;
 use crate::look::{Choice, Scheme};
+use crate::settings::tree::Mode;
 
 pub const USAGE: &str = concat!(
     "\
@@ -21,10 +22,14 @@ Usage:
 ADDRESS is a web address, or the path of a file. With none, the window opens on the new tab page.
 
 Options:
-  --welcome            Open the welcome page in the first tab, as the first-run screen will when
-                       it is finished. That screen is not built yet, so this option stands in for
-                       its hand-over. It cannot be combined with an address or with --check: the
-                       window has one tab, and the welcome page is the first of two.
+  --welcome            Open the welcome page in the first tab, as the first-run screen does when
+                       it is finished. It cannot be combined with an address or with --check.
+  --first-run          Show the first-run screen before the window, if the profile has no record
+                       of it. The screen is not yet shown without this option.
+  --check-first-run    Show the first-run screen, go through it with the keys, choose \"Privacy
+                       first\" and go on to the window. Needs --screenshot FILE: a picture of
+                       each view of the screen is saved beside FILE. Nothing of the screen is
+                       written.
   --check              Run the self-check: load two test pages, type the address of the second,
                        go back, go forward and reload, then press Tab through every control
                        and F6 between the interface and the page, and compare what the engine
@@ -166,6 +171,18 @@ pub struct Options {
     pub check: bool,
     /// Open the welcome page in the first tab.
     pub welcome: bool,
+    /// Show the first-run screen if the profile has no record of it.
+    pub first_run: bool,
+    /// Show the first-run screen and go through it with the keys (`first_run_window.rs`).
+    pub check_first_run: bool,
+    /// This program is the first-run screen. The program adds the option when it starts itself.
+    pub first_run_screen: bool,
+    /// The address that waits for the first-run screen (rule FR8), to be opened in a tab in
+    /// front of the welcome page. Set at the start.
+    pub then_open: Option<String>,
+    /// The mode that the first-run screen ended with, for a run that keeps nothing. Set at the
+    /// start.
+    pub mode: Option<Mode>,
     /// Run the check that opening the window's own pages causes no network request.
     pub check_start_pages: bool,
     /// Run the page test of the tabs, or its second half, which is the start after it
@@ -240,6 +257,11 @@ impl Default for Options {
             address: None,
             check: false,
             welcome: false,
+            first_run: false,
+            check_first_run: false,
+            first_run_screen: false,
+            then_open: None,
+            mode: None,
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
@@ -297,7 +319,8 @@ impl Options {
             self.check_downloads ||
             self.check_place ||
             self.check_smooth ||
-            self.check_stop
+            self.check_stop ||
+            self.check_first_run
     }
 }
 
@@ -350,6 +373,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
+            "--first-run" => options.first_run = true,
+            "--check-first-run" => options.check_first_run = true,
+            crate::first_run::SCREEN_OPTION => options.first_run_screen = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
                 let path = args
@@ -416,6 +442,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Err(
             "--no-profile keeps nothing and --profile names a folder: give one of them".to_string(),
         );
+    }
+    if options.check_first_run && options.screenshot.is_none() {
+        return Err("--check-first-run ends by itself: give --screenshot".to_string());
     }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());

@@ -232,6 +232,8 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "the first tab is told of the crash", |engine| {
         engine.page_of(0).is_some_and(|page| page.crashed.is_some())
     });
+    // A read that is sent before the crash page is there can find a page whose process has
+    // ended. It is answered with an error, and `until` asks again.
     let shown = |engine: &Engine| {
         let text = text(engine);
         text.contains("content process of this page")

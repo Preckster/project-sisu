@@ -4,9 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! #532: the messages for painting wait in a queue with no end, so they hold no descriptor of
-//! the first process. The test counts the descriptors of the whole program, so it has a program of
-//! its own.
+//! #744: the messages for painting wait in a queue with no end, so what they carry is counted in
+//! their process's share of the first process's descriptors until painting has taken it, and no
+//! more waits than the share. The test counts the descriptors of the whole program, so it has a
+//! program of its own.
 
 #![cfg(target_os = "linux")]
 
@@ -28,7 +29,7 @@ fn descriptors() -> usize {
 }
 
 #[test]
-fn check_532_a_message_for_painting_holds_no_descriptor() {
+fn check_744_a_region_that_waits_for_painting_is_counted_until_it_is_taken() {
     opts::initialize_options(Opts {
         multiprocess: true,
         ..Opts::default()
@@ -59,9 +60,12 @@ fn check_532_a_message_for_painting_holds_no_descriptor() {
         })
         .collect();
     assert_eq!(descriptors(), before + 32);
+    let counted = record.answers().descriptors();
     let message = PaintMessage::UpdateImages(painter, updates);
     let passed = preck_broker::paint::rule(&record, message).expect("the rule passes it on");
-    assert_eq!(descriptors(), before);
+    // No copy is made: the regions wait as they came.
+    assert_eq!(descriptors(), before + 32);
+    assert_eq!(record.answers().descriptors(), counted + 32);
     let PaintMessage::UpdateImages(_, updates) = passed else {
         panic!("another message");
     };
@@ -71,5 +75,9 @@ fn check_532_a_message_for_painting_holds_no_descriptor() {
             panic!("another update");
         };
         assert_eq!(&*data, &[index as u8; 4]);
+        // What painting does with it: the bytes are its own, and the region is dropped.
+        drop(data.into_arc_vec());
     }
+    assert_eq!(descriptors(), before);
+    assert_eq!(record.answers().descriptors(), counted);
 }

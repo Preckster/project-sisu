@@ -90,7 +90,10 @@ impl EventLoop {
         is_private: bool,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
-            servo_base::generic_channel::channel().expect("Pipeline script chan");
+            servo_base::generic_channel::channel().ok_or_else(|| {
+                error!("No channel for the pipeline's script could be made");
+                SendError::Disconnected
+            })?;
 
         let embedder_chan = constellation.embedder_proxy.sender.clone();
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
@@ -243,6 +246,7 @@ impl EventLoop {
 
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
+            is_private,
             script_to_constellation_sender,
             script_to_embedder_sender,
             namespace_request_sender,
@@ -271,12 +275,20 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
+            let record = process_record.clone();
             Self::spawn_in_process(
                 constellation,
                 initial_script_state,
                 is_private,
                 process_record,
-            )?
+            )
+            // Whatever failed: the record holds its own gates, and only closing it ends them
+            // and gives their descriptors back (#744).
+            .inspect_err(|_| {
+                if let Some(record) = &record {
+                    record.close();
+                }
+            })?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -335,46 +347,56 @@ impl EventLoop {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
+        let no_channel = || {
+            error!("No channel for the content process could be made");
+            SendError::Disconnected
+        };
         let (background_hand_monitor_sender, backgrond_hand_monitor_receiver) =
-            servo_base::generic_channel::channel().expect("Sampler chan");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
         let (lifeline_sender, lifeline_receiver) =
-            servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
 
         // In a statement of its own: the lock of the preferences must not be held while the
         // process is started.
         let prefs = Box::new(prefs::get().for_content_process());
 
-        let process = crate::sandboxing::spawn_multiprocess(
-            crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
-                initial_script_state,
-                constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: match &process_record {
-                    Some(record) => preck_broker::admit_hang_monitor(
+        let content = crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
+            initial_script_state,
+            constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
+            bhm_to_constellation_sender: match &process_record {
+                Some(record) => preck_broker::admit_hang_monitor(
+                    record,
+                    constellation.background_hang_monitor_sender.clone(),
+                ),
+                None => constellation.background_hang_monitor_sender.clone(),
+            },
+            lifeline_sender,
+            opts: opts::get().for_content_process(),
+            prefs,
+            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+            // Only a process that a gate watches can be given a media process (check 19).
+            media: constellation
+                .media_process
+                .as_ref()
+                .zip(process_record.as_ref())
+                .map(|(setup, record)| MediaProcessInfo {
+                    requests: preck_broker::admit_media_process(
                         record,
-                        constellation.background_hang_monitor_sender.clone(),
+                        constellation.media_ipc_sender.clone(),
                     ),
-                    None => constellation.background_hang_monitor_sender.clone(),
-                },
-                lifeline_sender,
-                opts: opts::get().for_content_process(),
-                prefs,
-                broken_image_icon_data: constellation.broken_image_icon_data.clone(),
-                // Only a process that a gate watches can be given a media process (check 19).
-                media: constellation
-                    .media_process
-                    .as_ref()
-                    .zip(process_record.as_ref())
-                    .map(|(setup, record)| MediaProcessInfo {
-                        requests: preck_broker::admit_media_process(
-                            record,
-                            constellation.media_ipc_sender.clone(),
-                        ),
-                        types: setup.types.clone(),
-                    }),
-            }),
-        )
-        // With the reason: the embedder is told why its page has no process.
-        .map_err(|error| SendError::NotStarted(error.to_string()))?;
+                    types: setup.types.clone(),
+                }),
+        });
+        // The last of its gates is made: with one of them missing it is not started (#744).
+        if let Some(record) = &process_record &&
+            let Some(why) = record.start_failure()
+        {
+            error!("No content process is started: {why}");
+            return Err(SendError::Disconnected);
+        }
+        let process = crate::sandboxing::spawn_multiprocess(content)
+            // With the reason: the embedder is told why its page has no process.
+            .map_err(|error| SendError::NotStarted(error.to_string()))?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
