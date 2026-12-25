@@ -202,6 +202,17 @@ jobs:
           .\mach build --release --media-stack dummy --locked -p preck-shell
           if ($LASTEXITCODE -ne 0) { throw 'mach build --release -p preck-shell failed' }
 
+      # Issue #1251: the program's zlib is zlib-rs only because a release build is linked with
+      # LTO. Without it the C zlib that ANGLE's crate puts on the link line would be taken,
+      # and the build would pass all the same. The C zlib's copyright text gives it away.
+      - name: Check that preck-shell.exe holds no C zlib
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bytes = [System.IO.File]::ReadAllText((Resolve-Path 'target\release\preck-shell.exe'), [System.Text.Encoding]::Latin1)
+          $found = [regex]::Match($bytes, 'inflate 1\.[0-9.]+ Copyright')
+          if ($found.Success) { throw "preck-shell.exe holds the C zlib ('$($found.Value)'), not zlib-rs (issue #1251)" }
+          "preck-shell.exe holds no copyright text of the C zlib"
+
       - name: Collect the program and what it needs to run
         run: |
           $ErrorActionPreference = 'Stop'
@@ -439,6 +450,7 @@ jobs:
           Invoke-WithRetry 'mach fetch' { .\mach fetch }
 
       - name: Build servoshell and the headless test program, release mode
+        id: build
         run: |
           .\mach build --release --media-stack dummy --locked
           if ($LASTEXITCODE -ne 0) { throw 'mach build --release failed' }
@@ -455,3 +467,13 @@ jobs:
         run: |
           target\release\preck-headless.exe smoke --sandbox
           if ($LASTEXITCODE -ne 0) { throw 'preck-headless smoke --sandbox of the release build failed' }
+
+      # As in the first job (issue #1251).
+      - name: Check that servoshell.exe holds no C zlib
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bytes = [System.IO.File]::ReadAllText((Resolve-Path 'target\release\servoshell.exe'), [System.Text.Encoding]::Latin1)
+          $found = [regex]::Match($bytes, 'inflate 1\.[0-9.]+ Copyright')
+          if ($found.Success) { throw "servoshell.exe holds the C zlib ('$($found.Value)'), not zlib-rs (issue #1251)" }
+          "servoshell.exe holds no copyright text of the C zlib"
