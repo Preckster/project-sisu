@@ -50,6 +50,8 @@ pub struct Named {
     pub unusable: bool,
     /// The exceptions hold `*`, which is ignored.
     pub star: bool,
+    /// The kind of address, `http:` or `https:`, for which alone a proxy can be used.
+    pub only: Option<&'static str>,
 }
 
 /// The three preferences of the engine (section 2 of the design).
@@ -247,6 +249,15 @@ pub fn decode_user(encoded: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// The server and the port, where both were typed into the field "Server" as `server:port`. An
+/// IPv6 address has its port only after brackets: without them its colons are its own.
+pub fn host_and_port(text: &str) -> Option<(&str, &str)> {
+    let (host, port) = text.rsplit_once(':')?;
+    let whole = !host.contains(':') || (host.starts_with('[') && host.ends_with(']'));
+    let digits = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    (whole && !host.is_empty() && digits).then_some((host, port))
+}
+
 /// What is kept of the text of the field "Port": its digits, at most five.
 pub fn typed_port(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).take(5).collect()
@@ -297,6 +308,7 @@ mod tests {
             servers: vec!["proxy.example:3128".to_owned()],
             unusable: false,
             star: false,
+            only: None,
         });
     }
 
@@ -388,6 +400,30 @@ mod tests {
             assert_eq!(url.host_str(), Some("proxy.example"), "{name}");
             assert_eq!(url.password(), None, "{name}");
             assert_eq!(decode_user(url.username()), name);
+        }
+    }
+
+    #[test]
+    fn a_port_typed_with_the_server_is_told_apart_from_it() {
+        for (typed, host, port) in [
+            ("proxy.example:3128", "proxy.example", "3128"),
+            ("127.0.0.1:1080", "127.0.0.1", "1080"),
+            ("[::1]:1080", "[::1]", "1080"),
+        ] {
+            assert_eq!(host_and_port(typed), Some((host, port)), "{typed}");
+        }
+        for whole in [
+            "proxy.example",
+            "proxy.example:",
+            ":3128",
+            "proxy.example:http",
+            "proxy.example:123456",
+            "::1",
+            "fd00::1:80",
+            "[::1]",
+            "http:proxy.example:3128",
+        ] {
+            assert_eq!(host_and_port(whole), None, "{whole}");
         }
     }
 

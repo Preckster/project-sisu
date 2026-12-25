@@ -654,7 +654,7 @@ impl App {
                 tab.content == Content::Web,
                 pending,
                 address.as_deref(),
-                tab.page.failure.is_some() || tab.page.crashed.is_some(),
+                (tab.page.failure.is_some() && !loading) || tab.page.crashed.is_some(),
             );
             let loads = tab.page.loads;
             // A page that a page of the window's own stands in front of is the same document

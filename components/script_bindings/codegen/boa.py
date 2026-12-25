@@ -90,7 +90,6 @@ if TYPE_CHECKING:
         IDLInterfaceMember,
         IDLMaplikeOrSetlikeOrIterableBase,
         IDLMethod,
-        IDLType,
     )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -122,15 +121,6 @@ SINGLE_USE = re.compile(
 
 # The issues of the milestone, as numbers, so that the latest of several can be found. `6e` is later than all of them.
 LATER_THAN_ALL = 99
-
-# What a conversion of a union waits for when it names something that is not on Boa: the issue that brings the
-# name. A `WindowProxy` is read from a proxy's slot (6e: `WindowProxy` is the browsing context's proxy, decision
-# D11); the buffer sources are `js::typedarray`'s since issue 19, and a callback is taken if `IsCallable` says so,
-# which the stand-in has since issue 17. A name that is not here leaves the stub with the label of the kind
-# (`CONVERSION_ISSUES`), and `test_boa.py` fails on the real set.
-UNION_NAME_ISSUES = {
-    "windowproxy_from_handlevalue": LATER_THAN_ALL,
-}
 
 # The conversions that are stubbed whatever they name. None since issue 17: a callback converts to a JavaScript
 # value through its object's pointer (`self.callback().to_jsval(..)`), which the stand-in has a conversion for.
@@ -182,9 +172,8 @@ def stub_conversions(
     `forced` names functions that are stubbed whatever they name, with the issue that writes them (the
     conversions of a dictionary that has a member of a type that a later issue writes).
 
-    A stub of a union names the issue that brings what the function waits for (`UNION_NAME_ISSUES`): since issue
-    15 the conversions of a union are the shared text, and only a member that a later issue converts is left.
-    The buffer sources are not one of them since issue 19: `js::typedarray` is the stand-in's."""
+    Since issue 15 the conversions of a union are the shared text. Its buffer sources are `js::typedarray`'s since
+    issue 19, and its `WindowProxy` is read by `windowproxy_from_handlevalue` of the crate."""
     issue = CONVERSION_ISSUES[kind]
     forced = forced or {}
     names = re.compile(CONVERSION_FUNCTIONS[kind])
@@ -193,9 +182,6 @@ def stub_conversions(
         names_missing = identifiers(text[start : end + 1]) & missing
         if function in forced:
             stub_issue = forced[function]
-        elif kind == "union" and names_missing:
-            waits = [UNION_NAME_ISSUES[name] for name in names_missing if name in UNION_NAME_ISSUES]
-            stub_issue = issue_name(max(waits)) if names_missing <= UNION_NAME_ISSUES.keys() else issue
         elif names_missing or function in ALWAYS_STUBBED.get(kind, ()):
             stub_issue = issue
         else:
@@ -586,8 +572,6 @@ def type_issue(type: Any, provider: DescriptorProvider | None, allow_undefined: 
         if inner.isCallback():
             # A callback interface (since issue 17), like a callback function.
             return None
-        if inner.identifier.name == "WindowProxy":
-            return LATER_THAN_ALL
         # Since issue 21: an iterator interface is the result of `entries()` and the like, which is
         # `IterableIterator`'s own wrapper (`to_jsval` of the root), and cannot be named in WebIDL, so no argument
         # or member of a dictionary has it.
@@ -644,11 +628,6 @@ def member_trivial_condition(descriptor: Descriptor, member: IDLInterfaceMember)
     return exposed is None or exposed == descriptor.interface.exposureSet
 
 
-def is_window_proxy(type: IDLType) -> bool:
-    """Whether a type is `WindowProxy` or `WindowProxy?`."""
-    return type.isGeckoInterface() and type.unroll().inner.identifier.name == "WindowProxy"
-
-
 def same_origin_member_is_written(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
     """Whether a member that another origin may reach is written, for script of the same origin only: those of
     `Window` and `Location` (milestone 5, decision D3). The window proxy and the handler of a `Location` refuse
@@ -663,10 +642,7 @@ def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
     for SpiderMonkey's JIT to read, and the getter that the generator writes does not read it (only an observable
     array's getter does), so on Boa the attribute is an ordinary one."""
     provider = descriptor.config.getDescriptorProvider()
-    # A `WindowProxy` that is read is the DOM object's wrapper, the window proxy. One that script passes in (a
-    # setter) would have to be read from the proxy, which is 6e's.
-    returns_window_proxy = attr.readonly and is_window_proxy(attr.type)
-    issues: list[int | None] = [None if returns_window_proxy else type_issue(attr.type, provider)]
+    issues: list[int | None] = [type_issue(attr.type, provider)]
     if MemberIsLegacyUnforgeable(attr, descriptor):
         issues.append(unforgeable_issue(descriptor))
     cross_origin = attr.getExtendedAttribute("CrossOriginReadable") or attr.getExtendedAttribute("CrossOriginWritable")

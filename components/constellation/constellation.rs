@@ -123,7 +123,7 @@ use embedder_traits::{
     MediaSessionActionType, MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction,
     MouseButtonEvent, NewWebViewDetails, PaintHitTestResult, PermissionFeature, Theme,
     ViewportDetails, WakeLockDelegate, WakeLockType, WebDriverCommandMsg, WebDriverCookieCommand,
-    WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    WebDriverLoadStatusMessage, WebDriverScriptCommand, files_of_send_keys,
 };
 use euclid::default::Size2D as UntypedSize2D;
 use fonts::SystemFontServiceProxy;
@@ -205,7 +205,7 @@ use crate::browsingcontext::{
 };
 use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversalRequest};
 use crate::event_loop::{EventLoop, place_page};
-use crate::frame_request::{FrameLoad, route_frame_load};
+use crate::frame_request::{FrameLoad, load_for_parent, route_frame_load};
 use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
@@ -406,6 +406,9 @@ struct SharedWorkerChannels {
     storage: StorageThreads,
     /// Its channel to the constellation, which each worker that connects to it is given.
     script_to_constellation: ScriptToConstellationSender,
+    /// Its channel to the developer tools, made when the first worker that has one connects.
+    #[cfg(feature = "devtools")]
+    to_devtools: OnceCell<Option<GenericCallback<ScriptToDevtoolsControlMsg>>>,
 }
 
 /// Whether a browsing context shows the document of this pipeline.
@@ -1798,6 +1801,8 @@ where
                             .event_loop
                             .send(ScriptThreadMessage::UpdateServiceWorkerState {
                                 pipeline_id: pipeline.id,
+                                webview_id: pipeline.webview_id,
+                                origin: origin.clone(),
                                 worker_id,
                                 state: state.clone(),
                             })
@@ -3025,6 +3030,17 @@ where
         }
         request.creation.init.resource_threads = resource_threads.clone();
         request.creation.init.storage_threads = storage_threads;
+        // The page's channel to the developer tools is in the group of the page's process
+        // (#1450): a manager that is a process is given one of its own.
+        #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+        if let Some(channels) = self.shared_worker_channels.get(&key) &&
+            request.creation.init.to_devtools_sender.is_some()
+        {
+            request.creation.init.to_devtools_sender = channels
+                .to_devtools
+                .get_or_init(|| self.process_to_devtools_callback(&channels.admitted.record))
+                .clone();
+        }
         request.creation.init.script_to_constellation_chan =
             self.shared_worker_script_sender(&key, pipeline_id, webview_id);
         request.creation.init.pipeline_id = pipeline_id;
@@ -3131,6 +3147,8 @@ where
                         admitted,
                         storage,
                         script_to_constellation,
+                        #[cfg(feature = "devtools")]
+                        to_devtools: Default::default(),
                     }
                 });
             return (
@@ -4015,6 +4033,33 @@ where
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
                     system_font_service_sender: self.system_font_service.to_sender(),
                     namespace_request_sender: self.namespace_ipc_sender.clone(),
+                };
+                // What a manager that is a process writes for painting and for namespaces is read
+                // in its own group of the router (#1450). No rules are applied to it (F21). Its
+                // channel to the constellation is the gate above.
+                #[cfg(feature = "multiprocess")]
+                let sw_senders = match &manager_record {
+                    Some(record) if opts::get().multiprocess => SWManagerSenders {
+                        paint_api: paint_api::CrossProcessPaintApi::new_checked(
+                            self.paint_proxy.sender.clone(),
+                            self.paint_proxy.event_loop_waker.clone(),
+                            record.router_group(),
+                            |message| match message {
+                                Ok(message) => Some(message),
+                                Err(error) => {
+                                    warn!("A message of a content process cannot be read: {error}");
+                                    None
+                                },
+                            },
+                        )
+                        .expect("a channel for the content process"),
+                        namespace_request_sender: preck_broker::admit_relay(
+                            record,
+                            sw_senders.namespace_request_sender,
+                        ),
+                        ..sw_senders
+                    },
+                    _ => sw_senders,
                 };
 
                 #[cfg(feature = "multiprocess")]
@@ -6623,7 +6668,11 @@ where
                 };
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
-                parent_loop.carry_body(browsing_context_id, &load_data);
+                let load_data = load_for_parent(load_data);
+                if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
+                    warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
+                    return None;
+                }
                 let msg = ScriptThreadMessage::NavigateIframe(
                     parent_pipeline_id,
                     browsing_context_id,
@@ -6993,8 +7042,11 @@ where
         history_handling: NavigationHistoryBehavior,
         url_before: ServoUrl,
     ) {
-        let ended = history_handling != NavigationHistoryBehavior::Replace &&
-            self.end_traversal_of_frames(pipeline_id);
+        if history_handling == NavigationHistoryBehavior::Replace {
+            // The new entry has no state, as the document knows.
+            return self.replace_current_entry(pipeline_id, None, new_url);
+        }
+        let ended = self.end_traversal_of_frames(pipeline_id);
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_url =
@@ -7012,31 +7064,21 @@ where
             return warn!("Ignoring navigation in non-existent WebView ({webview_id:?}).");
         };
 
-        match history_handling {
-            NavigationHistoryBehavior::Replace => {
-                webview
-                    .session_history
-                    .replace_history_state(pipeline_id, None, new_url, 0);
-                self.notify_history_changed(webview_id);
-            },
-            _ => {
-                let diff = SessionHistoryDiff::Hash {
-                    pipeline_reloader: NeedsToReload::No(pipeline_id),
-                    old_history_state_id: old_state_id,
-                    old_url: old_url.clone(),
-                    new_history_state_id: None,
-                    new_url,
-                };
+        let diff = SessionHistoryDiff::Hash {
+            pipeline_reloader: NeedsToReload::No(pipeline_id),
+            old_history_state_id: old_state_id,
+            old_url: old_url.clone(),
+            new_history_state_id: None,
+            new_url,
+        };
 
-                let (_, ahead) = webview.add_history_entry(diff);
-                if ahead {
-                    self.put_back_when_shown_again(pipeline_id, old_state_id, old_url);
-                }
-                self.notify_history_changed(webview_id);
-                if ended {
-                    self.continue_after_an_ended_traversal(webview_id);
-                }
-            },
+        let (_, ahead) = webview.add_history_entry(diff);
+        if ahead {
+            self.put_back_when_shown_again(pipeline_id, old_state_id, old_url);
+        }
+        self.notify_history_changed(webview_id);
+        if ended {
+            self.continue_after_an_ended_traversal(webview_id);
         }
     }
 
@@ -7967,6 +8009,17 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
+        self.replace_current_entry(pipeline_id, Some(history_state_id), url);
+    }
+
+    /// The document of `pipeline_id` replaced the entry it is on, by `replaceState` or by a
+    /// navigation to a fragment.
+    fn replace_current_entry(
+        &mut self,
+        pipeline_id: PipelineId,
+        history_state_id: Option<HistoryStateId>,
+        url: ServoUrl,
+    ) {
         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 // A document that added an entry while the history waited before it is held
@@ -7977,15 +8030,12 @@ where
                     .is_some_and(|webview| webview.not_put_back.contains(&pipeline_id));
                 if !held {
                     pipeline.set_url(url.clone());
-                    pipeline.history_state_id = Some(history_state_id);
+                    pipeline.history_state_id = history_state_id;
                 }
                 pipeline.webview_id
             },
             None => {
-                return warn!(
-                    "{}: Replace history state {} for closed pipeline",
-                    history_state_id, pipeline_id
-                );
+                return warn!("{}: Replaced an entry after closure", pipeline_id);
             },
         };
 
@@ -8579,6 +8629,16 @@ where
             }
             return warn!("{}: Browsing context is not ready", browsing_context_id);
         };
+        // The files that the session names, by the first process's own record, before the page's
+        // process hears of them (docs/design/process-broker.md, check 25).
+        if let WebDriverScriptCommand::WillSendKeys(_, ref text, ..) = cmd &&
+            let Some(pipeline) = self.pipelines.get(&pipeline_id)
+        {
+            pipeline.event_loop.name_files(
+                pipeline_id,
+                files_of_send_keys(text).map(Into::into).collect(),
+            );
+        }
         let control_msg = ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, cmd);
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }
@@ -10316,30 +10376,45 @@ where
     ) -> Option<GenericCallback<ScriptToDevtoolsControlMsg>> {
         self.script_to_devtools_callback
             .get_or_init(|| {
-                self.devtools_sender.as_ref().and_then(|devtools_sender| {
-                    let devtools_sender = devtools_sender.clone();
-                    let callback = GenericCallback::new(move |message| match message {
-                        Err(error) => {
-                            error!("Cast to ScriptToDevtoolsControlMsg failed ({error}).")
-                        },
-                        Ok(message) => {
-                            if let Err(error) =
-                                devtools_sender.send(DevtoolsControlMsg::FromScript(message))
-                            {
-                                warn!("Sending to devtools failed ({error:?})")
-                            }
-                        },
-                    });
-                    match callback {
-                        Ok(callback) => Some(callback),
-                        Err(error) => {
-                            error!("Could not create Devtools communication channel: {error}");
-                            None
-                        },
-                    }
-                })
+                let forward = self.forward_to_devtools()?;
+                GenericCallback::new(forward)
+                    .inspect_err(|error| {
+                        error!("Could not create Devtools communication channel: {error}")
+                    })
+                    .ok()
             })
             .clone()
+    }
+
+    /// As [`script_to_devtools_callback`](Self::script_to_devtools_callback), for a content
+    /// process: a channel of its own, in the group of the router that is its own (#1450).
+    #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+    pub(crate) fn process_to_devtools_callback(
+        &self,
+        record: &Arc<preck_broker::ProcessRecord>,
+    ) -> Option<GenericCallback<ScriptToDevtoolsControlMsg>> {
+        let forward = self.forward_to_devtools()?;
+        preck_broker::admit_callback(record, forward)
+            .inspect_err(|error| error!("Could not create Devtools communication channel: {error}"))
+            .ok()
+    }
+
+    /// What the router does with a message to the developer tools, if there are any.
+    #[cfg(feature = "devtools")]
+    fn forward_to_devtools(
+        &self,
+    ) -> Option<
+        impl FnMut(Result<ScriptToDevtoolsControlMsg, SendError>) + Send + 'static + use<STF, SWF>,
+    > {
+        let devtools_sender = self.devtools_sender.clone()?;
+        Some(move |message| match message {
+            Err(error) => error!("Cast to ScriptToDevtoolsControlMsg failed ({error})."),
+            Ok(message) => {
+                if let Err(error) = devtools_sender.send(DevtoolsControlMsg::FromScript(message)) {
+                    warn!("Sending to devtools failed ({error:?})")
+                }
+            },
+        })
     }
 
     fn handle_set_network_online_state(&mut self, online: bool) {

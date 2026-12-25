@@ -8282,6 +8282,7 @@ dependencies = [
  "servo-pixels",
  "servo-profile",
  "servo-profile-traits",
+ "servo-storage",
  "servo-storage-traits",
  "servo-url",
  "servo-webxr-api",
@@ -8412,7 +8413,7 @@ dependencies = [
 
 [[package]]
 name = "preck-shell"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -9748,6 +9749,7 @@ dependencies = [
  "preck-broker",
  "preck-media",
  "preck-process",
+ "rusqlite",
  "rustc-hash 2.1.4",
  "rustls",
  "serde",
@@ -9861,6 +9863,7 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
+ "serde_bytes",
  "serde_json",
  "servo-config",
  "servo-malloc-size-of",
@@ -10948,8 +10951,10 @@ dependencies = [
  "image",
  "log",
  "malloc_size_of_derive",
+ "postcard",
  "rand 0.10.4",
  "serde",
+ "serde_bytes",
  "servo-base",
  "servo-malloc-size-of",
  "webrender_api",

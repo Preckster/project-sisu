@@ -805,8 +805,21 @@ fn test_proxy_of_the_system_for_the_page_of_settings() {
             servers: vec!["proxy.example:3128".to_owned()],
             unusable: false,
             star: false,
+            only: None,
         })
     );
+    // One variable names a proxy for its own kind of address, and nothing is sent to the other.
+    for (variable, only) in [("http_proxy", "http:"), ("https_proxy", "https:")] {
+        assert_eq!(
+            read(&[(variable, "proxy.example:1")]),
+            Some(SystemProxy {
+                servers: vec!["proxy.example:1".to_owned()],
+                unusable: true,
+                star: false,
+                only: Some(only),
+            })
+        );
+    }
     assert_eq!(
         read(&[
             ("http_proxy", "socks4://proxy.example"),
@@ -817,6 +830,7 @@ fn test_proxy_of_the_system_for_the_page_of_settings() {
             servers: vec!["proxy.example:1".to_owned()],
             unusable: true,
             star: true,
+            only: Some("https:"),
         })
     );
 }
