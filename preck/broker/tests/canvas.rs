@@ -455,7 +455,7 @@ fn check_33_every_command_is_for_a_canvas_that_the_first_process_made_for_the_pr
                 &gate,
                 &thread,
                 marker,
-                vec![(named, every_command(own_id, key).swap_remove(index))],
+                vec![(named, vec![every_command(own_id, key).swap_remove(index)])],
             );
             assert_eq!(
                 thread.count(named.0, name),
@@ -469,7 +469,7 @@ fn check_33_every_command_is_for_a_canvas_that_the_first_process_made_for_the_pr
             &gate,
             &thread,
             marker,
-            vec![(own_id, every_command(own_id, key).swap_remove(index))],
+            vec![(own_id, vec![every_command(own_id, key).swap_remove(index)])],
         );
         assert_eq!(
             thread.count(own_id.0, name),

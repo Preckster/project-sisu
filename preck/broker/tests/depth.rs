@@ -15,8 +15,13 @@ use devtools_traits::{DebuggerValue, ObjectPreview, PropertyDescriptor};
 use embedder_traits::JSValue;
 use ipc_channel::MOST_NESTED_LEVELS;
 use ipc_channel::ipc::IpcMessage;
+use net_traits::response::Response;
+use net_traits::{ResourceFetchTiming, ResourceTimingType};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use servo_base::id::{MessagePortId, PipelineNamespace, PipelineNamespaceId};
+use servo_constellation_traits::{MessagePortImpl, PortMessageTask, StructuredSerializedData};
+use servo_url::{ImmutableOrigin, ServoUrl};
 use storage_traits::indexeddb::IndexedDBKeyType;
 
 /// Whether `bytes` are read as a `T`, on a thread with the stack that Rust gives a new thread,
@@ -108,4 +113,48 @@ fn check_60_a_value_of_the_console() {
     );
     // The script previews at most 16 (`MOST_OBJECTS_IN_A_PREVIEW`).
     assert!(most >= 24, "{most} objects inside one another");
+}
+
+/// A response with nothing inside it.
+fn response() -> Response {
+    Response::new(
+        ServoUrl::parse("https://example.org/").expect("a URL"),
+        ResourceFetchTiming::new(ResourceTimingType::None),
+    )
+}
+
+// The two types with the largest values: the thread of 2 MiB has to take the most that is read
+// of each, and to refuse what is above the limit.
+
+#[test]
+fn check_60_a_response_of_fetch() {
+    let most = most_links(response, |inside| {
+        let mut outside = response();
+        outside.internal_response = Some(Box::new(inside));
+        outside
+    });
+    // A filtered response holds one inside it.
+    assert!(most >= 100, "{most} responses inside one another");
+}
+
+#[test]
+fn check_60_a_port_with_a_waiting_message() {
+    let most = most_links(StructuredSerializedData::default, |inside| {
+        thread_local! {
+            static NAMESPACE: () = PipelineNamespace::install(PipelineNamespaceId(1482));
+        }
+        NAMESPACE.with(|_| ());
+        let id = MessagePortId::new();
+        let mut port = MessagePortImpl::new(id);
+        // A port that is not started keeps what arrives.
+        port.handle_incoming(PortMessageTask {
+            origin: ImmutableOrigin::new_opaque(),
+            data: inside,
+        });
+        StructuredSerializedData {
+            ports: Some([(id, port)].into_iter().collect()),
+            ..Default::default()
+        }
+    });
+    assert!(most >= 24, "{most} ports inside one another");
 }
