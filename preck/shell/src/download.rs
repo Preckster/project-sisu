@@ -68,7 +68,7 @@ pub struct Entry {
     pub name: String,
     /// The folder it goes to, as text.
     pub folder: String,
-    /// The address, without a user name, a query or a fragment (rule DL12).
+    /// The address, without a user name, a query or a fragment (rule DL13).
     pub url: String,
     /// The address that the file is asked for again: as it was, with its query. It is in
     /// memory only, and is not written to `downloads.json`.
@@ -259,8 +259,8 @@ pub fn host_of(url: &str) -> String {
     }
 }
 
-/// The address as it is kept and written into the mark (rules DL12, DL13): with no user name, no
-/// password, no query and no fragment.
+/// The address as it is kept in the list (rule DL13): with no user name, no password, no query
+/// and no fragment.
 pub fn shown_address(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(mut parsed) => {

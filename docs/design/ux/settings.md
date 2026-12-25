@@ -1527,6 +1527,8 @@ The words of the Network group (changed with the proxy, #539); the model does no
 | `system_unreadable` | Your system's proxy settings cannot be used. Pages will not load until you choose another setting here. | The same |
 | `proxy_unreadable` | Your settings cannot be read, so the browser does not know whether you use a proxy. Pages will not load until you choose here. | Under the choice, and on the error page |
 | `system_star` | Your system's exception “*” is not used: everything goes through the proxy. | Under the choice |
+| `proxy_opened_downloads` | Programs that open a download do not use the browser's proxy. | Under the choice, while a proxy is set |
+| `proxy_certificates` | While a proxy is set, a certificate that was revoked is not noticed, and a site whose server leaves out its intermediate certificate does not load. A root certificate that a workplace installed still works. | Under the choice, on Windows, while a proxy is set |
 | `proxy_off_question` | Stop using the proxy? | Heading of the question of EG6 |
 | `proxy_off_says` | Sites will see your internet address, and your system will look up their names. | Under that heading |
 | `proxy_off_yes` | Stop using the proxy | Its second button, beside "Cancel" |
