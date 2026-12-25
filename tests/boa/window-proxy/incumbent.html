@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>postMessage from script that a promise resolved by the engine runs (issue #1449)</title>
+<!-- `document.fonts.ready` is resolved from the event loop, with no script below it. Resolving it asks the
+     FontFaceSet for `then`, so a getter of that name is script that runs while the settings stack is empty. -->
+<script>
+const seen = [];
+function report(ok, what) {
+    console.log("W1449 " + (ok ? "PASS " : "FAIL ") + what);
+}
+addEventListener("message", (event) => {
+    const source = event.data === "page" ? window : document.querySelector("iframe").contentWindow;
+    report(event.source === source, "the source of the message of the " + event.data);
+    report(event.origin === location.origin, "the origin of the message of the " + event.data);
+    seen.push(event.data);
+    if (seen.includes("page") && seen.includes("frame")) {
+        console.log("W1449 DONE");
+    }
+});
+let sent = false;
+Object.defineProperty(FontFaceSet.prototype, "then", {
+    configurable: true,
+    get() {
+        if (!sent) {
+            sent = true;
+            postMessage("page", "*");
+        }
+        return undefined;
+    },
+});
+document.fonts.ready;
+</script>
+<iframe src="incumbent-frame.html"></iframe>

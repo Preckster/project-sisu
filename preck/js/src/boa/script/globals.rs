@@ -22,8 +22,12 @@
 
 /// Re-exported by `js::jsapi`.
 pub mod jsapi {
-    use crate::boa::context::RawJSContext;
+    use boa_engine::vm::ActiveRunnable;
+
+    use crate::boa::context::{RawJSContext, with_thread_context};
+    use crate::boa::dom::wrapper_world;
     use crate::boa::jsapi::JSObject;
+    use crate::boa::object::object_to_raw;
 
     /// The global of the script that is running, or null if no script is: SpiderMonkey's answer when the stack of
     /// scripts is empty or hidden (`HideScriptedCaller`, which does nothing on Boa for the same reason). Boa gives
@@ -35,6 +39,35 @@ pub mod jsapi {
     /// As on SpiderMonkey: `cx` is the thread's context.
     pub unsafe fn GetScriptedCallerGlobal(_cx: *mut RawJSContext) -> *mut JSObject {
         std::ptr::null_mut()
+    }
+
+    /// The global of the script that is running, or null if no script is. Not a name of `mozjs`: it stands in for
+    /// [`GetScriptedCallerGlobal`] where the settings stack of `script` is empty. Script runs then too, as the
+    /// getter of `then` does when the host resolves a promise from its event loop (issue #1449). It is not the
+    /// answer of [`GetScriptedCallerGlobal`] itself, which would come before the incumbent global of a callback:
+    /// `HideScriptedCaller` does nothing on Boa.
+    ///
+    /// # Safety
+    /// As [`GetScriptedCallerGlobal`], and nothing else may be using the thread's context.
+    pub unsafe fn running_script_global(_cx: *mut RawJSContext) -> *mut JSObject {
+        // SAFETY: as for the caller; nothing runs script here.
+        let found = unsafe {
+            with_thread_context(|ctx| {
+                // No call of script: the host is running.
+                ctx.stack_trace().next()?;
+                let realm = match ctx.get_active_script_or_module() {
+                    Some(ActiveRunnable::Script(script)) => script.realm().clone(),
+                    Some(ActiveRunnable::Module(module)) => module.realm().clone(),
+                    None => ctx.realm().clone(),
+                };
+                // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+                let left = ctx.enter_realm(realm);
+                let global = ctx.global_object();
+                ctx.enter_realm(left);
+                wrapper_world(&global).map(|_| object_to_raw(&global))
+            })
+        };
+        found.flatten().unwrap_or(std::ptr::null_mut())
     }
 
     /// Runs a full collection, for the raw context (`js::jsapi::JS_GC` of `mozjs`; `js::rust::wrappers2::JS_GC`

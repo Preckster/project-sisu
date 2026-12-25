@@ -79,10 +79,26 @@ pub(crate) fn incumbent_global() -> Option<DomRoot<GlobalScope>> {
     }
 
     // Step 2: nothing from the JS engine. Let's use whatever's on the explicit stack.
-    STACK.with(|stack| {
+    let on_the_stack = STACK.with(|stack| {
         stack
             .borrow()
             .last()
             .map(|entry| DomRoot::from_ref(&*entry.global))
-    })
+    });
+
+    // Boa does not answer in step 1. Script that runs with an empty stack (issue #1449) is asked for here.
+    #[cfg(not(feature = "spidermonkey"))]
+    let on_the_stack = on_the_stack.or_else(running_script);
+
+    on_the_stack
+}
+
+#[cfg(not(feature = "spidermonkey"))]
+fn running_script() -> Option<DomRoot<GlobalScope>> {
+    let cx = Runtime::get()?;
+    // SAFETY: the context of this thread; a member of a DOM object or `script` holds no other borrow of it.
+    unsafe {
+        let global = js::jsapi::running_script_global(cx.as_ptr());
+        (!global.is_null()).then(|| GlobalScope::from_object(global))
+    }
 }

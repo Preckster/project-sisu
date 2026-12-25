@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<!-- The frame of incumbent.html: the message that its getter posts to the page comes from the frame. -->
+<script>
+let sent = false;
+Object.defineProperty(FontFaceSet.prototype, "then", {
+    configurable: true,
+    get() {
+        if (!sent) {
+            sent = true;
+            parent.postMessage("frame", "*");
+        }
+        return undefined;
+    },
+});
+document.fonts.ready;
+</script>
