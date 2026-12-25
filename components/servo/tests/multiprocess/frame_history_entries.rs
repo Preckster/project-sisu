@@ -9,7 +9,7 @@
 //! Only the initial `about:blank` is replaced (issue #1719).
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
