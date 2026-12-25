@@ -1103,7 +1103,7 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1120,7 +1120,7 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -1193,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "boa_gc"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "arrayvec",
  "boa_macros",
@@ -1207,7 +1207,7 @@ dependencies = [
 [[package]]
 name = "boa_icu_provider"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "icu_calendar",
  "icu_casemap",
@@ -1232,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "boa_interner"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "boa_gc",
  "boa_macros",
@@ -1248,7 +1248,7 @@ dependencies = [
 [[package]]
 name = "boa_macros"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "cfg-if",
  "cow-utils",
@@ -1261,7 +1261,7 @@ dependencies = [
 [[package]]
 name = "boa_parser"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
@@ -1279,7 +1279,7 @@ dependencies = [
 [[package]]
 name = "boa_string"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "fast-float2",
  "itoa",
@@ -1288,6 +1288,12 @@ dependencies = [
  "ryu-js",
  "static_assertions",
 ]
+
+[[package]]
+name = "borrowed-buf"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f17ad7280ae7c89e7f53e05a9cd48d66b77b51c4ad7fb7a5195cec0e2548b50"
 
 [[package]]
 name = "bpaf"
@@ -1308,6 +1314,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "branches"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51c82644050cf88ebc2708889f6e609a908226d0d4d4684ca94c3cd60e62a57d"
 
 [[package]]
 name = "brotli"
@@ -1809,8 +1821,6 @@ dependencies = [
  "compression-core",
  "flate2",
  "memchr",
- "zstd",
- "zstd-safe",
 ]
 
 [[package]]
@@ -5658,7 +5668,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=e89b718d32505491e5531b3f2e2ed75c035c9489#e89b718d32505491e5531b3f2e2ed75c035c9489"
+source = "git+https://github.com/Preckster/ipc-channel?rev=c8487b87b98ce163895d2880b6f4bb9113e3413a#c8487b87b98ce163895d2880b6f4bb9113e3413a"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -6702,6 +6712,19 @@ name = "mutate_once"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
+
+[[package]]
+name = "mzstd"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a88fab7257e801e1983a6409915cd57e24bfe8838a5baf0717852f03bb9d38b7"
+dependencies = [
+ "borrowed-buf",
+ "branches",
+ "fearless_simd 1.3.0",
+ "fearless_simd_macros",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "naga"
@@ -8263,6 +8286,7 @@ dependencies = [
  "libc",
  "log",
  "mime",
+ "postcard",
  "preck-media",
  "preck-process",
  "serde",
@@ -8272,6 +8296,7 @@ dependencies = [
  "servo-config",
  "servo-constellation-traits",
  "servo-default-resources",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts-traits",
  "servo-hyper-serde",
@@ -8419,8 +8444,10 @@ dependencies = [
  "accesskit_windows",
  "dpi",
  "euclid",
+ "gleam",
  "iced",
  "iced_renderer",
+ "iced_runtime",
  "iced_tiny_skia",
  "iced_wgpu",
  "image",
@@ -8440,6 +8467,7 @@ dependencies = [
  "tiny-skia 0.11.4",
  "unicode-segmentation",
  "url",
+ "windows 0.58.0",
  "windows 0.62.2",
  "x11rb",
  "zbus",
@@ -9033,7 +9061,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "regress"
 version = "0.12.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "memchr",
 ]
@@ -10063,6 +10091,7 @@ dependencies = [
  "encoding_rs",
  "euclid",
  "http",
+ "ipc-channel",
  "log",
  "malloc_size_of_derive",
  "rustc-hash 2.1.4",
@@ -10767,6 +10796,7 @@ dependencies = [
  "malloc_size_of_derive",
  "mime",
  "mime_guess",
+ "mzstd",
  "nom 8.0.0",
  "parking_lot",
  "percent-encoding",
@@ -11835,7 +11865,7 @@ dependencies = [
 [[package]]
 name = "small_btree"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 dependencies = [
  "arrayvec",
 ]
@@ -12403,7 +12433,7 @@ dependencies = [
 [[package]]
 name = "tag_ptr"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=cbdb754b7ac119f13199bd6596f6181c46892430#cbdb754b7ac119f13199bd6596f6181c46892430"
+source = "git+https://github.com/Preckster/boa?rev=59afa662138b6d00a79b45aed318e8fcad983518#59afa662138b6d00a79b45aed318e8fcad983518"
 
 [[package]]
 name = "tap"
@@ -15455,34 +15485,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zstd"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
-dependencies = [
- "zstd-safe",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "8.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
-dependencies = [
- "zstd-sys",
-]
-
-[[package]]
-name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
-dependencies = [
- "cc",
- "pkg-config",
-]
 
 [[package]]
 name = "zune-core"

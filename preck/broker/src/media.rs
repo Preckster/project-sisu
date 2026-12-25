@@ -7,10 +7,12 @@
 //! **Check 19, the media process of a content process** (issue #460,
 //! `docs/design/process-broker/454-media-process.md`, section 8.5).
 //!
-//! A content process has at most one media process at a time. It is given a new one only after
-//! the last has ended, and not more than [`MOST_MEDIA_STARTS`] in [`MEDIA_START_WINDOW`], so
-//! that it cannot have the first process start children without end. A report that its media
-//! process is lost counts only for a process that has one.
+//! A content process has at most one media process at a time for each of its pages, and at most
+//! [`MOST_MEDIA_PROCESSES`] in all. It is given a new one for a page only after the last one of
+//! that page has ended, and not more than [`MOST_MEDIA_STARTS`] in [`MEDIA_START_WINDOW`], so
+//! that it cannot have the first process start children without end. A report that a media
+//! process is lost counts only for a page that has one. Whether the process holds the page that
+//! it names is the constellation's to see.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +25,8 @@ use crate::record::ProcessRecord;
 
 pub const CHANNEL: &str = "media-process";
 
+/// How many media processes a content process may have at once.
+pub const MOST_MEDIA_PROCESSES: usize = 4;
 /// How many media processes a content process may have started in [`MEDIA_START_WINDOW`].
 pub const MOST_MEDIA_STARTS: usize = 6;
 pub const MEDIA_START_WINDOW: Duration = Duration::from_secs(60);
@@ -44,9 +48,10 @@ pub fn rule(
 ) -> Option<MediaProcessRequest> {
     let event_loop = record.event_loop();
     match message {
-        MediaProcessRequest::Start { reply, .. } => match record.start_media() {
+        MediaProcessRequest::Start { page, reply, .. } => match record.start_media(page) {
             Ok(number) => Some(MediaProcessRequest::Start {
                 event_loop,
+                page,
                 number,
                 reply,
             }),
@@ -56,8 +61,12 @@ pub fn rule(
                 None
             },
         },
-        MediaProcessRequest::Lost { .. } => match record.report_media_lost() {
-            Ok(Some(number)) => Some(MediaProcessRequest::Lost { event_loop, number }),
+        MediaProcessRequest::Lost { page, .. } => match record.report_media_lost(page) {
+            Ok(Some(number)) => Some(MediaProcessRequest::Lost {
+                event_loop,
+                page,
+                number,
+            }),
             // It ended by itself and the first process has collected it already.
             Ok(None) => None,
             Err(reason) => {

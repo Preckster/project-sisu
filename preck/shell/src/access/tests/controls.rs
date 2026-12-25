@@ -102,7 +102,9 @@ fn every_command_has_a_button_or_says_it_has_none() {
             Command::Find,
             Command::ZoomIn,
             Command::ZoomOut,
-            Command::OpenDownloads
+            Command::OpenDownloads,
+            Command::NewWindow,
+            Command::CloseWindow
         ]
     );
     for command in Command::ALL {

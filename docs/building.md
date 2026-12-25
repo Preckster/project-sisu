@@ -255,6 +255,8 @@ With the option the engine starts `preck-shell` again with `--content-process` f
 
 **A published build has no GStreamer.** The download and the release zip are built with `--media-stack dummy`, as decided on issue #191 ([licences-native.md](licences-native.md#4-gstreamer-the-decision) says why). The engine then has its dummy media back end: `<audio>` and `<video>` elements play nothing, and `canPlayType` answers `""` for every type. Build with GStreamer only to test media on your own machine, and do not hand such a build to anyone: GStreamer is under the LGPL, and a copy that carries it asks for what that page lists.
 
+`./mach package` refuses to make a package for Windows or macOS with a GStreamer older than 1.24.9, in which a race in `playbin3` now and then ends the process ([issue #1487](https://github.com/preck-dev/project-sisu/issues/1487)). It asks the GStreamer library itself for its version. The versions that `mach` downloads today (1.22.8 for Windows, 1.22.3 for macOS) are older, so for now it makes no such package with GStreamer in it, and none for macOS at all, whose package always takes the installed GStreamer along. A release that is to have media needs newer downloads first.
+
 | Program | Without GStreamer | With GStreamer, for local media testing |
 | --- | --- | --- |
 | `servoshell` | `./mach build --media-stack dummy` | `./mach build` (GStreamer is Servo's default) |

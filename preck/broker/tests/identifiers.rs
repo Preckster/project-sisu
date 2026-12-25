@@ -28,6 +28,7 @@ use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWi
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
+use net_traits::policy_container::BlobUrlPolicy;
 use net_traits::request::{
     InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources, RedirectMode,
     Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
@@ -1159,6 +1160,20 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
             answered_with_an_origin_error(dec_ref_answer),
         ),
         (
+            "SetBlobURLPolicy",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::SetBlobURLPolicy(
+                id,
+                Box::new(BlobUrlPolicy {
+                    policy_container: Default::default(),
+                    insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+                    upgrade_insecure_navigations_set: Default::default(),
+                }),
+                o(),
+            )),
+            // Nothing waits for it.
+            Box::new(|| true),
+        ),
+        (
             "ActivateBlobURL",
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ActivateBlobURL(
                 id,
@@ -2145,10 +2160,13 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
 
     never_ends::never_ends(&record, || refused(page_view, closed));
     never_ends::never_ends(&record, || refused(frame_view, own_frame));
-    // Half of what ends the process for each of the two that count, so that both have to.
-    for _ in 0..MOST_REFUSALS_IN_WINDOW / 2 {
+    // A third of what ends the process for each of the three that count, so that all have to.
+    // The last is a window that the process never held a page of (#1489).
+    let never_held = webview();
+    for _ in 0..MOST_REFUSALS_IN_WINDOW.div_ceil(3) {
         refused(page_view, given_away);
         refused(frame_view, never_a_page);
+        refused(never_held, closed);
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }

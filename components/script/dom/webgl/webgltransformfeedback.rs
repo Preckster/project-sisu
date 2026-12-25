@@ -3,43 +3,36 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::reflect_dom_object;
-use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::{WebGLBufferId, WebGLCommand, webgl_channel};
 
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::webgl::webglobject::WebGLObject;
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 use crate::dom::webgl::webglprogram::WebGLProgram;
 use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
-use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
 
 #[derive(JSTraceable, MallocSizeOf)]
 struct DroppableWebGLTransformFeedback {
-    context: WeakRef<WebGLRenderingContext>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared by the objects of the context"]
+    sender: Rc<WebGLObjectSender>,
     id: u32,
     marked_for_deletion: Cell<bool>,
 }
 
 impl DroppableWebGLTransformFeedback {
-    fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
-        if let Some(root) = self.context.root() {
-            let result = root.sender().send(command, capture_webgl_backtrace());
-            if matches!(fallibility, Operation::Infallible) {
-                result.expect("Operation failed");
-            }
-        }
-    }
-
     fn delete(&self, operation_fallibility: Operation) {
         if self.is_valid() && self.id() != 0 {
             self.marked_for_deletion.set(true);
-            self.send_with_fallibility(
+            self.sender.send(
                 WebGLCommand::DeleteTransformFeedback(self.id()),
                 operation_fallibility,
             );
@@ -85,7 +78,7 @@ impl WebGLTransformFeedback {
             program: Default::default(),
             buffers: Default::default(),
             droppable: DroppableWebGLTransformFeedback {
-                context: WeakRef::new(context),
+                sender: context.object_sender(),
                 id,
                 marked_for_deletion: Cell::new(false),
             },

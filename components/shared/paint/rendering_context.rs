@@ -211,6 +211,9 @@ impl SurfmanRenderingContext {
             .map(|address| unsafe {
                 std::mem::transmute::<*const std::ffi::c_void, ResetStatus>(address)
             });
+        if reports_resets && reset_status.is_none() {
+            warn!("No glGetGraphicsResetStatusEXT: a lost graphics device may go unnoticed");
+        }
 
         Ok(SurfmanRenderingContext {
             gleam_gl,
@@ -752,6 +755,37 @@ impl SoftwareRenderingContext {
             choose_adapter,
             software,
         })
+    }
+
+    /// For handing the picture to other Direct3D code without copying it through memory
+    /// (issue #1225). Calls `take` with the Direct3D 11 device of the context, an
+    /// `ID3D11Device` with a reference that `take` releases, and the DXGI share handle of the
+    /// surface that is being drawn into. The surface is not bound meanwhile, so what was drawn
+    /// is in it and nothing more is drawn until `take` has returned.
+    #[cfg(all(windows, feature = "no-wgl"))]
+    pub fn with_unbound_surface(
+        &self,
+        take: &mut dyn FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void),
+    ) -> Result<(), Error> {
+        let drawn = self.drawn.borrow();
+        let rendering = &drawn.surfman_rendering_info;
+        rendering.make_current()?;
+        rendering.gleam_gl.flush();
+        let device = rendering.device.borrow();
+        let mut context = rendering.context.borrow_mut();
+        let Some(mut surface) = device.unbind_surface_from_context(&mut context)? else {
+            return Err(Error::Failed);
+        };
+        let share = surface.share_handle();
+        if let Some(share) = share {
+            take(device.native_device().d3d11_device.cast(), share.cast());
+        }
+        if let Err((error, returned)) = device.bind_surface_to_context(&mut context, surface) {
+            surface = returned;
+            let _ = device.destroy_surface(&mut context, &mut surface);
+            return Err(error);
+        }
+        share.map(drop).ok_or(Error::Failed)
     }
 
     /// Makes the context answer as one whose device is lost, until it is renewed. The device
