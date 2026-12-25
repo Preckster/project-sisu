@@ -856,6 +856,7 @@ pub fn system_proxy() -> Option<proxy::Named> {
         servers: named.servers,
         unusable: named.unusable,
         star: named.star,
+        only: named.only,
     })
 }
 
