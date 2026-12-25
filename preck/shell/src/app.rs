@@ -103,6 +103,7 @@ use crate::{
 };
 
 mod address;
+mod autoscroll;
 mod bookmarks_page;
 mod chrome;
 mod command;
@@ -754,6 +755,8 @@ struct App {
     page_keys: PageKeys,
     /// Whether the engine was last told that the page has the keyboard.
     page_told: bool,
+    /// Scrolling with the middle button (`app/autoscroll.rs`).
+    middle: autoscroll::MiddleScroll,
     /// The bookmarks, and the page that shows them (`bookmarks/`). Held from the start whether
     /// or not a tab shows the page: the star, the commands and the suggestions ask it.
     bookmarks: BookmarkPage,
@@ -941,6 +944,7 @@ impl App {
         // `app/zoom.rs`).
         self.find_follow();
         self.zoom_follow();
+        self.autoscroll_follow();
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -968,6 +972,9 @@ impl App {
     /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
     /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.autoscroll_takes_key(&message) {
+            return Task::none();
+        }
         let travels = match &message {
             Message::Key(shortcut) => {
                 Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
@@ -1022,7 +1029,8 @@ impl App {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
                 let second = self.take_second_starts();
-                Task::batch([second, self.pump()])
+                let pumped = self.pump();
+                Task::batch([second, pumped, self.pump_middle()])
             },
             Message::LoadStep => {
                 self.load_phase = loading::advance(self.load_phase);
@@ -1037,7 +1045,8 @@ impl App {
             Message::Smooth(event) => self.smooth_event(event),
             Message::Tick => {
                 self.redraws += 1;
-                self.pump()
+                let pumped = self.pump();
+                Task::batch([pumped, self.pump_middle()])
             },
             Message::AddressEdited(typed) => self.type_address(typed),
             Message::TypingPaused(count) => {
@@ -1318,12 +1327,15 @@ impl App {
             // X11 reports the loss again when a window is mapped, so one that comes back
             // without the keyboard is asked too, and both answers count. Wayland does not
             // tell a window, and the answer there is nothing.
-            Message::WindowUnfocused => self.window_task(|id| {
-                window::is_minimized(id).then(|minimised| match minimised {
-                    Some(minimised) => Task::done(Message::Minimised(minimised)),
-                    None => Task::none(),
+            Message::WindowUnfocused => {
+                self.end_autoscroll();
+                self.window_task(|id| {
+                    window::is_minimized(id).then(|minimised| match minimised {
+                        Some(minimised) => Task::done(Message::Minimised(minimised)),
+                        None => Task::none(),
+                    })
                 })
-            }),
+            },
             Message::Width(width, height) => {
                 let _ = self.set_minimised(false);
                 // The menu is never wider than the window, and Iced draws it again.

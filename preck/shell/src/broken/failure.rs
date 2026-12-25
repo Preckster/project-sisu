@@ -312,6 +312,7 @@ pub enum EngineError {
     HttpError,
     DecompressionError,
     HandshakeCutOff,
+    BrokenOff,
 }
 
 /// What an engine error becomes (section 5.4).
@@ -328,7 +329,7 @@ pub enum Becomes {
 
 impl EngineError {
     /// Every error, in the order of the engine's file.
-    pub const ALL: [EngineError; 33] = [
+    pub const ALL: [EngineError; 34] = [
         EngineError::LoadCancelled,
         EngineError::SslValidation,
         EngineError::Crash,
@@ -362,6 +363,7 @@ impl EngineError {
         EngineError::HttpError,
         EngineError::DecompressionError,
         EngineError::HandshakeCutOff,
+        EngineError::BrokenOff,
     ];
 
     /// The name of the member in the engine's file.
@@ -402,6 +404,7 @@ impl EngineError {
             EngineError::HttpError => "HttpError",
             EngineError::DecompressionError => "DecompressionError",
             EngineError::HandshakeCutOff => "HandshakeCutOff",
+            EngineError::BrokenOff => "BrokenOff",
         }
     }
 }
@@ -425,6 +428,8 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
         EngineError::InvalidPort => Becomes::Page(Kind::Port),
         EngineError::HandshakeCutOff => Becomes::Page(Kind::Handshake),
         EngineError::ResourceLoadError if scheme == "file" => Becomes::Page(Kind::File),
+        // `BrokenOff` comes after the answer has begun, so the tab keeps what arrived of its
+        // document and shows no page of ours.
         // Twelve of these belong to a part of a page and not to the tab's own document, and
         // `RedirectError` and `LocalDirectoryError` look as if they had a page and have none.
         // `HttpError` is the engine's one error for a name that was not found, a refusal, a wait
@@ -440,7 +445,7 @@ pub fn kind_from_engine(error: EngineError, scheme: &str) -> Becomes {
 /// `BlobURLStoreError`, `WebsocketConnectionFailure`, `SslValidation`, `Crash`) are not here:
 /// their page shows the text they carry, and for the first three it is the page's reason with
 /// nothing before it. A test reads the engine's file and fails if this list and the file differ.
-pub const ENGINE_TEXTS: [&str; 26] = [
+pub const ENGINE_TEXTS: [&str; 27] = [
     "Unsupported scheme",
     "CORS check failed",
     "Cross-origin response",
@@ -467,14 +472,15 @@ pub const ENGINE_TEXTS: [&str; 26] = [
     "Failed to parse substituted protocol handler url",
     "Decompression error",
     "Connection cut off while encryption was being set up",
+    "The answer broke off",
 ];
 
 /// What the engine gives as the reason of a `MimeType` error: the one place that makes one
 /// (`components/net/fetch/methods.rs`), with a text of its own.
 const MIME_TYPE_TEXT: &str = "Blocked by MIME type";
 
-/// The engine's text for `HandshakeCutOff`, the last of [`ENGINE_TEXTS`].
-const CUT_OFF_TEXT: &str = ENGINE_TEXTS[ENGINE_TEXTS.len() - 1];
+/// The engine's text for `HandshakeCutOff`, the last but one of [`ENGINE_TEXTS`].
+const CUT_OFF_TEXT: &str = ENGINE_TEXTS[ENGINE_TEXTS.len() - 2];
 
 /// NP7, section 5.4, from what the engine's page says and no more: the page kind for the reason
 /// that the engine's page for a load that failed gives, for an address with `scheme`.
@@ -811,6 +817,7 @@ mod tests {
             (HttpError, Becomes::Page(Kind::Unknown)),
             (DecompressionError, Becomes::Page(Kind::Unreadable)),
             (HandshakeCutOff, Becomes::Page(Kind::Handshake)),
+            (BrokenOff, Becomes::Page(Kind::Unknown)),
         ];
         assert_eq!(table.map(|row| row.0), EngineError::ALL);
         for (error, becomes) in table {
