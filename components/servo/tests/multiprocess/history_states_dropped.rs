@@ -161,7 +161,8 @@ fn remove_entries(tab: &Tab, wait: &dyn Fn(usize)) {
     wait(1);
 
     // A navigation to a fragment that replaces the entry leaves it without a state.
-    tab.run("w.location.replace('#none')");
+    // With the path: a lone fragment would resolve against the top page, also in the frame.
+    tab.run("w.location.replace('/replaced#none')");
     tab.wait_for("/replaced#none");
     wait(0);
 }
