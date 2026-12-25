@@ -7,6 +7,7 @@
 //! message is sent to the script thread, asking it to shut down.
 
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(feature = "multiprocess")]
 use std::sync::Arc;
@@ -90,7 +91,10 @@ impl EventLoop {
         is_private: bool,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
-            servo_base::generic_channel::channel().expect("Pipeline script chan");
+            servo_base::generic_channel::channel().ok_or_else(|| {
+                error!("No channel for the pipeline's script could be made");
+                SendError::Disconnected
+            })?;
 
         let embedder_chan = constellation.embedder_proxy.sender.clone();
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
@@ -241,6 +245,16 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let webxr_registry = constellation.webxr_registry.clone();
 
+        // The developer tools' channel is one for all threads of this process; a content process
+        // gets one of its own (#1450).
+        #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+        let devtools_server_sender = match &process_record {
+            Some(record) => constellation.process_to_devtools_callback(record),
+            None => constellation.script_to_devtools_callback(),
+        };
+        #[cfg(all(feature = "devtools", not(feature = "multiprocess")))]
+        let devtools_server_sender = constellation.script_to_devtools_callback();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             is_private,
@@ -248,7 +262,7 @@ impl EventLoop {
             script_to_embedder_sender,
             namespace_request_sender,
             #[cfg(feature = "devtools")]
-            devtools_server_sender: constellation.script_to_devtools_callback(),
+            devtools_server_sender,
             // Only while the preference is on: what a process does not hold needs no guarding.
             #[cfg(feature = "bluetooth")]
             bluetooth_sender: servo_config::pref!(dom_bluetooth_enabled)
@@ -274,12 +288,20 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
+            let record = process_record.clone();
             Self::spawn_in_process(
                 constellation,
                 initial_script_state,
                 is_private,
                 process_record,
-            )?
+            )
+            // Whatever failed: the record holds its own gates, and only closing it ends them
+            // and gives their descriptors back (#744).
+            .inspect_err(|_| {
+                if let Some(record) = &record {
+                    record.close();
+                }
+            })?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -338,44 +360,54 @@ impl EventLoop {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
+        let no_channel = || {
+            error!("No channel for the content process could be made");
+            SendError::Disconnected
+        };
         let (background_hand_monitor_sender, backgrond_hand_monitor_receiver) =
-            servo_base::generic_channel::channel().expect("Sampler chan");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
         let (lifeline_sender, lifeline_receiver) =
-            servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
 
         // In a statement of its own: the lock of the preferences must not be held while the
         // process is started.
         let prefs = Box::new(prefs::get().for_content_process());
 
-        let process = crate::sandboxing::spawn_multiprocess(
-            crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
-                initial_script_state,
-                constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: match &process_record {
-                    Some(record) => preck_broker::admit_hang_monitor(
+        let content = crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
+            initial_script_state,
+            constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
+            bhm_to_constellation_sender: match &process_record {
+                Some(record) => preck_broker::admit_hang_monitor(
+                    record,
+                    constellation.background_hang_monitor_sender.clone(),
+                ),
+                None => constellation.background_hang_monitor_sender.clone(),
+            },
+            lifeline_sender,
+            opts: opts::get().for_content_process(),
+            prefs,
+            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+            // Only a process that a gate watches can be given a media process (check 19).
+            media: constellation
+                .media_process
+                .as_ref()
+                .zip(process_record.as_ref())
+                .map(|(setup, record)| MediaProcessInfo {
+                    requests: preck_broker::admit_media_process(
                         record,
-                        constellation.background_hang_monitor_sender.clone(),
+                        constellation.media_ipc_sender.clone(),
                     ),
-                    None => constellation.background_hang_monitor_sender.clone(),
-                },
-                lifeline_sender,
-                opts: opts::get().for_content_process(),
-                prefs,
-                broken_image_icon_data: constellation.broken_image_icon_data.clone(),
-                // Only a process that a gate watches can be given a media process (check 19).
-                media: constellation
-                    .media_process
-                    .as_ref()
-                    .zip(process_record.as_ref())
-                    .map(|(setup, record)| MediaProcessInfo {
-                        requests: preck_broker::admit_media_process(
-                            record,
-                            constellation.media_ipc_sender.clone(),
-                        ),
-                        types: setup.types.clone(),
-                    }),
-            }),
-        )?;
+                    types: setup.types.clone(),
+                }),
+        });
+        // The last of its gates is made: with one of them missing it is not started (#744).
+        if let Some(record) = &process_record &&
+            let Some(why) = record.start_failure()
+        {
+            error!("No content process is started: {why}");
+            return Err(SendError::Disconnected);
+        }
+        let process = crate::sandboxing::spawn_multiprocess(content)?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
@@ -468,6 +500,18 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
+    }
+
+    /// A WebDriver session sent keys to an element of `pipeline`: if that element is a file
+    /// input, these are the files that its process may be given (check 25). Before the command is
+    /// sent to the process.
+    pub(crate) fn name_files(&self, pipeline: PipelineId, paths: Vec<PathBuf>) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_files(pipeline, paths);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, paths);
     }
 
     /// The address of the tab that `pipeline` is in, by which its requests are judged
@@ -704,15 +748,24 @@ impl EventLoop {
         let _ = (browsing_context, request);
     }
 
-    /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
-    /// its pages (docs/design/process-broker/835-unreadable-messages.md).
-    pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
+    /// The constellation is about to send `load_data` to this event loop, for the iframe
+    /// `context` of the page of `parent`
+    /// (docs/design/process-broker/835-unreadable-messages.md). Returns `false` if the load must
+    /// not be sent.
+    #[must_use]
+    pub(crate) fn carry_body(
+        &self,
+        parent: PipelineId,
+        context: BrowsingContextId,
+        load_data: &LoadData,
+    ) -> bool {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.carry_body(context, load_data);
+            return record.carry_body(parent, context, load_data);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (context, load_data);
+        let _ = (parent, context, load_data);
+        true
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the

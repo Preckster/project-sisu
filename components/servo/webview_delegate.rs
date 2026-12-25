@@ -1033,7 +1033,9 @@ pub trait WebViewDelegate {
         _link: LinkLoad,
     ) {
     }
-    /// A pipeline in the webview panicked. First string is the reason, second one is the backtrace.
+    /// The page of the webview, or the one that it was loading, panicked or lost its process.
+    /// First string is the reason, second one is the backtrace. A frame or a page in the history
+    /// that is lost is not reported: the frame shows that in its own place.
     fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {}
     /// Notifies the embedder about media session events
     /// (i.e. when there is metadata for the active media session, playback state changes...).

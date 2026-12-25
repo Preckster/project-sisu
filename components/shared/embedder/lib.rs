@@ -34,7 +34,7 @@ use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
-    GenericCallback, GenericSender, GenericSharedMemory, SendResult,
+    GenericCallback, GenericSender, GenericSharedMemory, SendError, SendResult,
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
@@ -1263,7 +1263,7 @@ impl Display for FocusSequenceNumber {
 
 /// An identifier for a particular JavaScript evaluation that is used to track the
 /// evaluation from the embedding layer to the script layer and then back.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct JavaScriptEvaluationId(pub usize);
 
 /// A JavaScript value produced by evaluation of a script.
@@ -1387,7 +1387,7 @@ impl ScriptToEmbedderChan {
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
-    ) -> ScriptToEmbedderChan {
+    ) -> Result<ScriptToEmbedderChan, SendError> {
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1405,9 +1405,13 @@ impl ScriptToEmbedderChan {
                 let _ = embedder_chan.send(msg);
                 waker.wake();
             },
-        )
-        .expect("Failed to create channel");
-        ScriptToEmbedderChan(embedder_callback)
+        )?;
+        Ok(ScriptToEmbedderChan(embedder_callback))
+    }
+
+    /// A channel that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> ScriptToEmbedderChan {
+        ScriptToEmbedderChan(GenericCallback::dead())
     }
 
     /// Send a message to and wake the Embedder

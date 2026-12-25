@@ -271,6 +271,7 @@ let expected_longhands = [
   "x",
   "y",
   "z-index",
+  "-moz-box-orient",
   "-webkit-text-security",
 ];
 
@@ -352,6 +353,7 @@ let expected_shorthands = {
     "display",
     "float",
     "isolation",
+    "-moz-box-orient",
     "position",
     "touch-action",
     "transform-style",
@@ -934,6 +936,9 @@ let expected_shorthands = {
     "flex-direction",
     "flex-wrap",
   ],
+  "-webkit-line-clamp": [
+    "line-clamp",
+  ],
   "-webkit-mask": [
     "mask-mode",
     "mask-repeat",
@@ -1010,6 +1015,7 @@ let expected_aliases = {
   "-webkit-border-bottom-right-radius": "border-bottom-right-radius",
   "-webkit-border-top-left-radius": "border-top-left-radius",
   "-webkit-border-top-right-radius": "border-top-right-radius",
+  "-webkit-box-orient": "-moz-box-orient",
   "-webkit-box-shadow": "box-shadow",
   "-webkit-box-sizing": "box-sizing",
   "-webkit-clip-path": "clip-path",
