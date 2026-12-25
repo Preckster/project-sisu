@@ -33,7 +33,19 @@ tests![
     test_no_history_state_after_a_redirect_to_another_origin_in_several_processes,
     test_history_states_beside_a_replaced_entry_in_one_process,
     test_history_states_beside_a_replaced_entry_in_several_processes,
+    test_history_state_after_a_stopped_back_in_one_process,
+    test_history_state_after_a_stopped_back_in_several_processes,
 ];
+
+/// How long the server keeps back an answer that a test stops.
+const HELD: Duration = Duration::from_secs(3);
+
+/// The one answer of `/second` that the server is told to hold.
+#[derive(Default)]
+struct Holds {
+    next: AtomicBool,
+    held: AtomicBool,
+}
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
 window.atLoad = history.state === null ? 'null' : 'state';
@@ -140,6 +152,7 @@ struct Case<'a> {
     webview: WebView,
     window: &'static str,
     waits: AtomicUsize,
+    holds: Arc<Holds>,
 }
 
 const BRIDGED: &str = "bridged";
@@ -297,6 +310,29 @@ fn let_go(case: &Case) {
     case.wait("w.atLoad + ' ' + w.history.state", "state again");
 }
 
+/// The person stops a Back before the page that it loads again arrives. The next Back finds
+/// the state of that entry as before.
+fn stopped(case: &Case) {
+    case.push("/pushed");
+    case.run("w.history.pushState('second', '', '/second')");
+    case.leave();
+    case.run("w.fetch('/hold-second-once').then(() => w.said = 'set')");
+    case.wait("String(w.said)", "set");
+    case.run("w.history.back()");
+    let late = spin_for_at_most(case.servo_test, Duration::from_secs(15), || {
+        !case.holds.held.load(Ordering::SeqCst)
+    });
+    assert!(!late, "Back did not ask for /second");
+    case.webview.stop();
+    // The server answers the load that was stopped.
+    spin_for_at_most(case.servo_test, HELD + Duration::from_secs(1), || true);
+    case.wait("w.location.pathname", "/other");
+
+    case.run("w.history.back()");
+    case.wait_for_path("/second");
+    case.wait("w.atLoad + ' ' + w.history.state", "state second");
+}
+
 /// The server redirects the page that history loads again to another origin, which is given no
 /// state of the page before it, neither at its load nor at a traversal.
 fn redirected(case: &Case) {
@@ -363,6 +399,8 @@ fn test_structured_history_state(
     });
     let redirects = Arc::new(AtomicBool::new(false));
     let server_redirects = redirects.clone();
+    let holds = Arc::new(Holds::default());
+    let server_holds = holds.clone();
     let (_server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -373,6 +411,15 @@ fn test_structured_history_state(
                 "/redirect-from-now-on" => {
                     server_redirects.store(true, Ordering::SeqCst);
                     ""
+                },
+                "/hold-second-once" => {
+                    server_holds.next.store(true, Ordering::SeqCst);
+                    ""
+                },
+                "/second" if server_holds.next.swap(false, Ordering::SeqCst) => {
+                    server_holds.held.store(true, Ordering::SeqCst);
+                    std::thread::sleep(HELD);
+                    PAGE
                 },
                 "/second"
                     if host.starts_with("localhost") && server_redirects.load(Ordering::SeqCst) =>
@@ -412,6 +459,7 @@ fn test_structured_history_state(
 
     for (address, window) in [(url.join("page").unwrap(), "window"), with_frame] {
         redirects.store(false, Ordering::SeqCst);
+        holds.held.store(false, Ordering::SeqCst);
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
             .url(address)
             .build();
@@ -423,6 +471,7 @@ fn test_structured_history_state(
             webview,
             window,
             waits: Default::default(),
+            holds: holds.clone(),
         };
         if window == BRIDGED {
             wait_for(&servo_test, &case.webview, "String(window.ready)", "yes");
@@ -467,4 +516,12 @@ fn test_history_states_beside_a_replaced_entry_in_one_process() {
 
 fn test_history_states_beside_a_replaced_entry_in_several_processes() {
     test_structured_history_state(true, 0, true, replaced);
+}
+
+fn test_history_state_after_a_stopped_back_in_one_process() {
+    test_structured_history_state(false, 0, true, stopped);
+}
+
+fn test_history_state_after_a_stopped_back_in_several_processes() {
+    test_structured_history_state(true, 0, true, stopped);
 }

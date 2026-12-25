@@ -7777,7 +7777,8 @@ where
                     .webviews
                     .get_mut(&webview_id)
                     .expect("WebView for history traversal should always exist at this point");
-                webview.states_of_closed.remove(&pipeline_id);
+                // `states_of_closed` keeps the state: a load that is ended before the page
+                // arrives leaves the history naming the pipeline that was let go.
                 if let Some(pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
                     pipeline.history_state_id = history_state_id;
                     pipeline.inherited_history_states =
