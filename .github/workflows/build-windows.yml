@@ -610,6 +610,8 @@ jobs:
           Test-Shell --check-tabs --profile $profile
           Test-Shell --check-tabs-again --profile $profile
           Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
+          # Issue #945: the window's own option for the lockdown.
+          Test-Shell --sandbox --check
 
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}

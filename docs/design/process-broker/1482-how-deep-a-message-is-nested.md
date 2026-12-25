@@ -27,6 +27,10 @@ A message between processes is read whole before a gate looks at it. Some types 
 
 The three caps of the script are under the limit, so that an honest page gets an answer of its own and not a message that is lost.
 
+## Measured
+
+The reader printed the depth of every message that it read, in a run of the engine's tests with pages in content processes: 3,904 reads, none refused. The deepest had **13 levels** (a batch of canvas commands, when the batch was still a variant of its own); the next had 10 (a message of a script to the constellation). The smoke tests over the sample pages pass on Linux and on Windows with the limit in place.
+
 ## Tests
 
 The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response`, and a port with a waiting message (`StructuredSerializedData`), the two with the largest values.

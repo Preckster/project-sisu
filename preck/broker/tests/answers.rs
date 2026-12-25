@@ -484,6 +484,7 @@ fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
             Referrer::NoReferrer,
         )
         .origin(own.origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
         .body(Some(body));
         builder.keep_alive = keep_alive;
         let ruled = resource::rule(
