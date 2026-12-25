@@ -142,7 +142,7 @@ use crate::flow::line_clamp::LineFate;
 use crate::flow::{
     BlockLevelBox, CollapsibleWithParentStartMargin, FloatSide, PlacementState,
     compute_inline_content_sizes_for_block_level_boxes, layout_block_level_child,
-    skippable_for_block_percentage_quirk,
+    placeholders_fragment, skippable_for_block_percentage_quirk,
 };
 use crate::formatting_contexts::{Baselines, IndependentFormattingContext};
 use crate::fragment_tree::{
@@ -1265,28 +1265,6 @@ impl InlineFormattingContextLayout<'_> {
         for_block_level: bool,
     ) {
         let line_fate = self.count_line_for_line_clamp();
-        if line_fate == LineFate::Hidden {
-            // Absolutely positioned boxes are still shown, as in Firefox. A line with only
-            // them on it is a phantom line, which takes no space.
-            let mut absolutes = std::mem::take(&mut self.current_line.line_items);
-            absolutes.retain_mut(|item| match item {
-                LineItem::AbsolutelyPositioned(inline_box, _) => {
-                    *inline_box = None;
-                    true
-                },
-                _ => false,
-            });
-            self.current_line = LineUnderConstruction::new(LogicalVec2 {
-                inline: Au::zero(),
-                block: self.current_line.start_position.block,
-            });
-            if absolutes.is_empty() {
-                self.current_line.for_block_level = for_block_level;
-                return;
-            }
-            self.current_line.line_items = absolutes;
-        }
-
         let hanging_white_space = self
             .current_line
             .trim_trailing_white_space_and_calculate_hanging(
@@ -1420,6 +1398,13 @@ impl InlineFormattingContextLayout<'_> {
                 .next_in_flow_margin_collapses_with_parent_start_margin = false;
         }
 
+        // The ellipsized line is the last one before the clamp point.
+        if line_fate == LineFate::Ellipsized &&
+            let Some(state) = self.sequential_layout_state.as_deref()
+        {
+            self.placement_state.note_clamp_point(state);
+        }
+
         // If the line doesn't have any fragments, we don't need to add a containing fragment for it.
         if fragments.is_empty() &&
             self.positioning_context.len() == start_positioning_context_length
@@ -1457,8 +1442,27 @@ impl InlineFormattingContextLayout<'_> {
             FragmentChildren(fragments),
             true, /* is_line_box */
         ));
+        if line_fate == LineFate::Hidden {
+            if let Some(base) = fragment.base() {
+                base.set_hidden_by_line_clamp(true);
+            }
+        }
         self.fragments
             .push(WithLogicalRect::new(fragment, logical_line_rect));
+
+        // Absolutely positioned boxes of a hidden line whose containing block is further out
+        // are still shown, as in Firefox.
+        if line_fate == LineFate::Hidden {
+            let placeholders = self
+                .positioning_context
+                .placeholders_since(&start_positioning_context_length);
+            if !placeholders.is_empty() {
+                self.fragments.push(WithLogicalRect::new(
+                    placeholders_fragment(self.containing_block(), placeholders),
+                    LogicalRect::zero(),
+                ));
+            }
+        }
     }
 
     /// Count the line under construction for `-webkit-line-clamp`. The line that only holds
@@ -1705,18 +1709,6 @@ impl InlineFormattingContextLayout<'_> {
             CollapsedMargin::zero(),
             block_offset_from_containining_block_top,
         );
-        let containing_block_offset = state.current_containing_block_offset();
-        if let Some(line_clamp) = state.line_clamp.as_mut() {
-            let margin_box = LogicalSides::from_physical(
-                &float.fragment.fragment.padding_border_margin(),
-                self.placement_state.containing_block.style.writing_mode,
-            );
-            line_clamp.add_inline_float(
-                containing_block_offset +
-                    float.fragment.logical_rect.max_block_position() +
-                    margin_box.block_end,
-            );
-        }
         self.positioning_context
             .adjust_static_position_of_hoisted_fragments_in_range(
                 &float.fragment.logical_rect,
@@ -2570,6 +2562,9 @@ impl InlineFormattingContext {
         }
 
         layout.finish_last_line();
+        layout
+            .placement_state
+            .end_at_clamp_point(layout.sequential_layout_state.as_deref_mut());
         let (content_block_size, collapsible_margins_in_children, baselines) =
             layout.placement_state.finish();
 

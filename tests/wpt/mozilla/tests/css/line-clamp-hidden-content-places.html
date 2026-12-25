@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Where the content that -webkit-line-clamp hides is, as in Chrome</title>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  body { margin: 0; font: 20px/20px Ahem; }
+  .box { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 200px; }
+  .float { float: left; width: 10px; }
+  .hidden-float { overflow: hidden; }
+</style>
+<div class="box" id="blocks"><div>X</div><div>X</div><div id="third">X</div><div style="margin-top: 10px" id="fourth"><span id="span">XXXX</span><br><span id="second-span">X</span><div id="atomic" style="display: inline-block; width: 30px; height: 30px"></div></div></div>
+<div class="box" id="lines">X<br>X<br><span id="on-line" style="position: relative">XXX</span><br><b id="last" style="position: relative; z-index: 1; opacity: 0.5">X</b></div>
+<div class="box" id="float-in-hidden-box">X<br>X<br>X<br>X<br>X<br>X<br>X<div class="hidden-float" id="after"><div class="float" style="height: 20px"></div></div></div>
+<div class="box" id="float-after-blocks"><div>X</div><div>X</div><div>X</div><div>X</div><div class="hidden-float"><div class="float" style="height: 100px"></div></div></div>
+<script>
+const $ = id => document.getElementById(id);
+function place(id, box) {
+  const rect = $(id).getBoundingClientRect();
+  const origin = $(box).getBoundingClientRect();
+  return [rect.left - origin.left, rect.top - origin.top, rect.width, rect.height];
+}
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals($("blocks").offsetHeight, 40);
+  assert_array_equals(place("third", "blocks"), [0, 40, 200, 20]);
+  assert_array_equals(place("fourth", "blocks"), [0, 70, 200, $("fourth").offsetHeight]);
+  assert_array_equals(place("span", "blocks"), [0, 70, 80, 20]);
+  assert_array_equals(place("second-span", "blocks"), [0, 104, 20, 20]);
+  assert_array_equals(place("atomic", "blocks"), [20, 90, 30, 30]);
+  assert_equals($("atomic").getClientRects().length, 1);
+}, "Hidden blocks and what is in them have their rectangles");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals($("lines").offsetHeight, 40);
+  assert_array_equals(place("on-line", "lines"), [0, 40, 60, 20]);
+  assert_array_equals(place("last", "lines"), [0, 60, 20, 20]);
+  assert_equals($("lines").scrollHeight, 80);
+}, "Inline boxes on hidden lines have their rectangles");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  for (const [id, box] of [["third", "blocks"], ["on-line", "lines"], ["last", "lines"]]) {
+    $(box).scrollIntoView();
+    const rect = $(id).getBoundingClientRect();
+    assert_not_equals(document.elementFromPoint(rect.left + 1, rect.top + 1), $(id), id);
+  }
+  scrollTo(0, 0);
+}, "Hidden content cannot be hit, not even a positioned box with a stacking context");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals($("float-in-hidden-box").clientHeight, 40);
+  assert_equals($("float-in-hidden-box").scrollHeight, 140);
+  assert_equals(place("after", "float-in-hidden-box")[1], 40);
+}, "A box after the block with the clamp point starts where that block ends");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals($("float-after-blocks").clientHeight, 40);
+  assert_equals($("float-after-blocks").scrollHeight, 180);
+}, "A box after hidden blocks starts after them");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  $("blocks").style.webkitLineClamp = "none";
+  assert_equals(document.elementFromPoint(1, $("third").getBoundingClientRect().top + 1), $("third"));
+  $("blocks").style.webkitLineClamp = "2";
+}, "Content that shows again can be hit");
+</script>
