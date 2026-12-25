@@ -35,9 +35,10 @@ that the form has to be sent again and has one button. Nothing is fetched for it
   page before it could otherwise time it under a press that was meant for that page.
 - In a frame there is no button and the form is not sent again: the page around a frame decides
   what of it is seen. The notice says to open the page in a tab of its own.
-- The page is sandboxed with every flag, so its origin is its own and no script of the site reaches
-  it. The button acts only on what the person did: a click, Enter or Space on the focused button,
-  or the press of a screen reader. A click or a key that a script makes up sends nothing.
+- The page is sandboxed, so its origin is its own and no script of the site reaches it. It has no
+  script; the embedder's may run in it.
+- The button acts only on what the person did: a click, Enter or Space on the focused button, or
+  the press of a screen reader. A click or a key that a script makes up sends nothing.
 - One press sends the form once, to the address that it was first sent to. The answer takes the
   notice's place in the history.
 - A `POST` that was answered with a redirect to a `GET` (301, 302, 303) is a `GET` from then on:

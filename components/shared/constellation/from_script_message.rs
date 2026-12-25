@@ -320,6 +320,23 @@ impl LoadData {
         load_data
     }
 
+    /// The load that the history makes once the page that this load made is gone: the address,
+    /// with a plain `GET` as for Reload of a living page, and none of this load's headers. The
+    /// answer to a form keeps its method, the form and the form's type, by which the person is
+    /// asked before any of it is sent (issue #926).
+    pub fn for_loading_again(mut self) -> Self {
+        let content_type = self.headers.remove(http::header::CONTENT_TYPE);
+        self.headers.clear();
+        self.data = None;
+        if !self.is_unsafe_to_repeat() {
+            self.method = Method::GET;
+        } else if let Some(content_type) = content_type {
+            self.headers
+                .insert(http::header::CONTENT_TYPE, content_type);
+        }
+        self
+    }
+
     /// Create a new [`LoadData`] for a completely new top-level `WebView` that isn't created
     /// via APIs like `window.open`. This is for `WebView`s completely unrelated to others.
     pub fn new_for_new_unrelated_webview(url: ServoUrl) -> Self {

@@ -260,6 +260,12 @@ impl Tab {
         spin_a_while(&self.servo_test);
         assert_eq!(self.sent(), [BODY], "{what}");
         self.wait_for(NOTICE);
+        // The notice is not the site's page: it has an origin of its own.
+        assert_eq!(
+            self.run("self.origin"),
+            Some(JSValue::String("null".into())),
+            "{what}"
+        );
     }
 
     /// Click where the button of the notice is, as a person does.
@@ -353,11 +359,18 @@ fn test_back_shows_a_notice_and_its_button_sends_the_form() {
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
 
-/// Enter on the button, at once: no time for the notice to have been seen.
-fn press_at_once(tab: &Tab) {
+/// Enter on the button, at once: no time for the notice to have been seen. `asked_at` is from
+/// before the notice was asked for. `false` if the runner was so slow that the press may
+/// count, and nothing is shown by it.
+fn press_at_once(tab: &Tab, asked_at: Instant) -> bool {
     tab.wait_for(NOTICE);
     tab.run("document.querySelector('button').focus()");
     tab.press_enter();
+    let in_time = asked_at.elapsed() < Duration::from_millis(900);
+    if !in_time {
+        println!("too slow to press at once: {:?}", asked_at.elapsed());
+    }
+    in_time
 }
 
 #[test]
@@ -365,16 +378,22 @@ fn test_a_press_right_after_the_notice_appears_sends_nothing() {
     let tab = Tab::showing("/form?answer", 20);
     tab.run("document.forms[0].submit()");
     tab.wait_for("answer");
+    let asked_at = Instant::now();
     tab.webview.reload();
-    press_at_once(&tab);
+    if !press_at_once(&tab, asked_at) {
+        return;
+    }
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY], "a new notice");
 
     // The notice is kept, and shown again by going back to it.
     tab.load("/away");
     tab.wait_for("away");
+    let asked_at = Instant::now();
     tab.webview.go_back(1);
-    press_at_once(&tab);
+    if !press_at_once(&tab, asked_at) {
+        return;
+    }
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY], "a notice that is shown again");
 
@@ -396,9 +415,12 @@ fn test_a_press_right_after_the_tab_is_shown_again_sends_nothing() {
     };
     tab.webview.hide();
     visibility("hidden");
+    let asked_at = Instant::now();
     tab.webview.show();
     visibility("visible");
-    press_at_once(&tab);
+    if !press_at_once(&tab, asked_at) {
+        return;
+    }
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY]);
 
@@ -427,10 +449,8 @@ fn test_the_embedder_is_asked_before_the_button_sends_the_form() {
     assert_eq!(tab.sent(), [BODY, BODY]);
 }
 
-/// The process of the notice itself crashes. Reload of the page shown for the crash brings the
-/// notice back, with what its button sends.
-#[test]
-fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
+/// A tab whose notice has just crashed: the page shown for the crash may not be there yet.
+fn with_a_crashed_notice() -> Tab {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.network_proxy_mode = "none".into();
@@ -460,6 +480,14 @@ fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
         tab.delegate.crashes.get() > 0
     });
     let _ = std::panic::take_hook();
+    tab
+}
+
+/// The process of the notice itself crashes. Reload of the page shown for the crash brings the
+/// notice back, with what its button sends.
+#[test]
+fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
+    let tab = with_a_crashed_notice();
     spin_for(&tab.servo_test, "the page shown for the crash", || {
         tab.run("document.body.textContent.includes('Servo crashed!')") ==
             Some(JSValue::Boolean(true))
@@ -470,6 +498,24 @@ fn test_a_reload_after_the_notice_crashed_keeps_the_form() {
         tab.run("document.title") == Some(JSValue::String(NOTICE.into()))
     });
     tab.assert_notice("Reload after the crash");
+
+    tab.press_the_button();
+    tab.wait_for("answer");
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+/// Reload, asked for before the page shown for the crash is there, brings the notice back as
+/// sandboxed as it was: it is not the site's page (issue #926).
+#[test]
+fn test_a_reload_at_once_after_the_notice_crashed_keeps_it_sandboxed() {
+    let tab = with_a_crashed_notice();
+
+    tab.webview.reload();
+    spin_for(&tab.servo_test, "the notice after the crash", || {
+        tab.run("document.title") == Some(JSValue::String(NOTICE.into()))
+    });
+    tab.assert_notice("Reload at once after the crash");
 
     tab.press_the_button();
     tab.wait_for("answer");

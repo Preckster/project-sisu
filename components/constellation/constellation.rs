@@ -4256,7 +4256,7 @@ where
         let lost_pages: Vec<_> = browsing_context
             .pipelines
             .iter()
-            .filter_map(|id| Some((*id, self.load_data_of_lost_page(*id)?)))
+            .filter_map(|id| Some((*id, self.load_data_to_load_again(*id)?)))
             .collect();
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -4265,7 +4265,7 @@ where
         let opener = pipeline.opener;
 
         let old_pipeline_id = pipeline_id;
-        let Some(old_load_data) = self.load_data_of_lost_page(pipeline_id) else {
+        let Some(old_load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("failed pipeline is missing");
         };
 
@@ -4308,6 +4308,8 @@ where
             before_crash: Some(Box::new(old_load_data.for_reload_after_crash())),
             // An initial `about:blank` is not parsed, and the crash page has to be.
             is_initial_about_blank: false,
+            // The page shown for a crash is the answer to no form.
+            method: Default::default(),
             // What the crashed page's load carried is not sent to the crash page's process.
             js_eval_result: None,
             data: None,
@@ -7185,14 +7187,11 @@ where
         }
     }
 
-    /// What loads the page of `pipeline_id` again after a crash: its address, with a plain `GET`
-    /// as for Reload of a living page. A form is not sent again.
-    fn load_data_of_lost_page(&self, pipeline_id: PipelineId) -> Option<LoadData> {
-        let mut load_data = self.refresh_load_data(pipeline_id)?;
-        load_data.method = Default::default();
-        load_data.data = None;
-        load_data.headers.clear();
-        Some(load_data)
+    /// What loads the page of `pipeline_id` again after a crash.
+    /// See [`LoadData::for_loading_again`].
+    fn load_data_to_load_again(&self, pipeline_id: PipelineId) -> Option<LoadData> {
+        self.refresh_load_data(pipeline_id)
+            .map(LoadData::for_loading_again)
     }
 
     /// What loads `pipeline_id` again, if it is the page of the web view that a crash took.
@@ -7227,6 +7226,10 @@ where
         // sandboxed frame opened stays sandboxed.
         let target_snapshot_params = browsing_context.target_snapshot_params;
         load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        // The notice about a form is not the site's page: it keeps its own limits (issue #926).
+        if load_data.shows_resubmission_notice() {
+            load_data.turn_into_resubmission_notice();
+        }
 
         let new_pipeline_id = PipelineId::new();
         self.set_webview_load_status(webview_id, LoadStatus::Started);

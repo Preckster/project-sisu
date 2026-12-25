@@ -34,6 +34,7 @@ use background_hang_monitor_api::{
     HangAnnotation, MonitoredComponentId, MonitoredComponentType,
 };
 use bytes::Bytes;
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::unbounded;
 use data_url::mime::Mime;
 #[cfg(feature = "devtools")]
@@ -5026,6 +5027,13 @@ impl ScriptThread {
         source_origin: Option<MutableOrigin>,
         inherited_cookie_url: Option<ServoUrl>,
     ) {
+        // A document's limits are those of the frame or window that holds it, not the ones
+        // that its load states, so the notice sets its own here. Without the flag for scripts:
+        // the page has none, and the embedder's may run.
+        if incomplete.load_data.shows_resubmission_notice() {
+            incomplete.target_snapshot_params.sandboxing_flags = SandboxingFlagSet::all() -
+                SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG;
+        }
         let mut context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
