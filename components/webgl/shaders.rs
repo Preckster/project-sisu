@@ -379,6 +379,12 @@ mod tests {
         let twice = "#define T(x) x x\n";
         let nested = format!("{}+ 1{}", "T(".repeat(20), ")".repeat(20));
         let nested = format!("{twice}#if {nested}\n#endif\n{main}");
+        // One call that repeats a long argument, with no other call around it.
+        let repeated = format!(
+            "#define T(x) {}\n#if 1 T({})\n#endif\n{main}",
+            "x ".repeat(200),
+            "+ 1 ".repeat(100)
+        );
         // `Q` alone makes more than `Q` in the expansion of `P`.
         let each_other = format!(
             "{}#define P Q A10\n#define Q P\n#if 1 P\n#endif\n{}{main}",
@@ -417,6 +423,7 @@ mod tests {
             empty,
             with_argument,
             nested,
+            repeated,
             each_other,
             not_defined,
             long_names,
