@@ -47,7 +47,7 @@ use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
-use crate::page::{LoadFailure, LoadFailureKind, NO_LOCKDOWN, PageState, load_error_line};
+use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::settings::proxy;
@@ -178,7 +178,7 @@ struct Shared {
     changes: Cell<u64>,
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
-    crashed: RefCell<Option<String>>,
+    crashed: RefCell<Option<Crash>>,
     /// Whether the window has asked for a page since the crash. The crash is shown until a
     /// document of what was asked for is there.
     asked_after_crash: Cell<bool>,
@@ -725,7 +725,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, backtrace: Option<String>) {
-        *self.0.crashed.borrow_mut() = Some(crash_reason(reason, backtrace.as_deref()));
+        *self.0.crashed.borrow_mut() = Some(Crash::new(reason, backtrace.as_deref()));
         self.0.asked_after_crash.set(false);
         self.0.changed();
     }
@@ -749,16 +749,25 @@ impl WebViewDelegate for Delegate {
     }
 }
 
-/// What [`PageState::crashed`] says for a crash that the engine reported. A system that cannot
-/// lock a content process down has a page of its own, which advises starting without
-/// `--sandbox`, so a content process must not be able to call it up. It writes the reason of its
-/// own panic itself, and such a report always comes with a backtrace; a process that could not be
-/// started is reported by the first process, without one.
-fn crash_reason(reason: String, backtrace: Option<&str>) -> String {
-    if backtrace.is_none() && reason.contains(preck_process::NO_PATH_RULE) {
-        NO_LOCKDOWN.to_owned()
-    } else {
-        reason
+/// A crash that the engine reported.
+struct Crash {
+    reason: String,
+    /// [`PageState::no_lockdown`].
+    no_lockdown: bool,
+}
+
+impl Crash {
+    /// A system that cannot lock a content process down has a page of its own, which advises
+    /// starting without `--sandbox`, so a content process must not be able to call it up. It
+    /// writes the reason of its own panic itself, and such a report always comes with a
+    /// backtrace; a process that could not be started is reported by the first process, without
+    /// one.
+    fn new(reason: String, backtrace: Option<&str>) -> Self {
+        let no_lockdown = backtrace.is_none() && reason.contains(preck_process::NO_PATH_RULE);
+        Self {
+            reason,
+            no_lockdown,
+        }
     }
 }
 
@@ -984,7 +993,18 @@ impl View {
             can_go_forward: self.webview.can_go_forward(),
             changes: self.shared.changes.get(),
             loads: self.shared.loads.get(),
-            crashed: self.shared.crashed.borrow().clone(),
+            crashed: self
+                .shared
+                .crashed
+                .borrow()
+                .as_ref()
+                .map(|crash| crash.reason.clone()),
+            no_lockdown: self
+                .shared
+                .crashed
+                .borrow()
+                .as_ref()
+                .is_some_and(|crash| crash.no_lockdown),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
             icon: self.icon(),
@@ -2243,17 +2263,39 @@ mod wheel_tests {
 }
 
 #[cfg(test)]
-mod crash_reason_tests {
-    use super::{NO_LOCKDOWN, crash_reason};
+mod crash_tests {
+    use super::{Crash, PageState};
+    use crate::broken::failure::Kind;
+    use crate::notice::{self, Which};
+
+    /// The page of ours that the window has for this report.
+    fn shown(reason: &str, backtrace: Option<&str>) -> Which {
+        let crash = Crash::new(reason.to_owned(), backtrace);
+        let page = PageState {
+            crashed: Some(crash.reason),
+            no_lockdown: crash.no_lockdown,
+            ..PageState::default()
+        };
+        let screen = notice::State::default().screen(&page);
+        screen.expect("a page of ours").which
+    }
 
     #[test]
     fn only_a_report_without_a_backtrace_can_call_up_the_page_for_no_lockdown() {
-        let words = format!("No process: {}: why", preck_process::NO_PATH_RULE);
-        assert_eq!(crash_reason(words.clone(), None), NO_LOCKDOWN);
+        let ours = preck_process::NO_PATH_RULE;
+        let words = format!("No process: {ours}: why");
+        assert_eq!(shown(&words, None), Which::NoLockdown);
+        assert_eq!(shown("another", None), Which::Failure(Kind::Crash));
         // A content process's own panic, whatever it says, has the ordinary crash page.
-        assert_eq!(crash_reason(words.clone(), Some("")), words);
-        assert_eq!(crash_reason(words.clone(), Some("at a frame")), words);
-        assert_eq!(crash_reason("another".to_owned(), None), "another");
+        for reason in [ours, words.as_str()] {
+            for backtrace in ["", "at a frame"] {
+                assert_eq!(
+                    shown(reason, Some(backtrace)),
+                    Which::Failure(Kind::Crash),
+                    "{reason:?} {backtrace:?}"
+                );
+            }
+        }
     }
 }
 

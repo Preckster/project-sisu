@@ -30,7 +30,7 @@ use crate::broken::report::REPORT_PAGE_EXISTS;
 use crate::broken::warning::{
     self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
 };
-use crate::page::{LoadFailure, LoadFailureKind, NO_LOCKDOWN, PageState};
+use crate::page::{LoadFailure, LoadFailureKind, PageState};
 use crate::strings::{broken as words, settings as settings_words};
 
 /// The kind of window this one is. There are no private windows yet.
@@ -556,7 +556,7 @@ impl State {
     /// engine's page is one for a failed load of the address that is on screen, the one for that.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
         // The engine's reason is what the crash left behind, which is for no page (NR12).
-        if page.crashed.as_deref() == Some(NO_LOCKDOWN) {
+        if page.no_lockdown {
             return Some(no_lockdown_screen());
         }
         if page.crashed.is_some() {
@@ -799,7 +799,8 @@ mod tests {
     fn a_system_that_cannot_lock_a_page_down_has_a_page_that_says_why_and_what_to_do() {
         let state = State::default();
         let mut page = page_at("https://example.org/", None);
-        page.crashed = Some(NO_LOCKDOWN.to_owned());
+        page.crashed = Some("why no process was started".to_owned());
+        page.no_lockdown = true;
         let screen = state.screen(&page).expect("a page of ours");
         assert_eq!(screen.which, Which::NoLockdown);
         assert_eq!(
