@@ -118,6 +118,9 @@ jobs:
       # each start unless the seed is fixed.
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
+      # A step that reaches its limit is ended: what a Python check has printed must be in the log by
+      # then, not in a buffer of its process (docs/checks.md).
+      PYTHONUNBUFFERED: "1"
       # The runners have no graphics card. Asked for by name, wgpu draws with the system's
       # stand-in for one, so that the window checks go on trying it (issue #1221).
       ICED_BACKEND: wgpu
@@ -306,6 +309,7 @@ jobs:
 
       - name: Smoke test (.\mach smoketest)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
         run: |
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
@@ -444,6 +448,7 @@ jobs:
       # on the collected copy of the download, below.
       - name: Media probe (etc\ci\check-media-probe.ps1)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
         run: |
           .\etc\ci\check-media-probe.ps1 -Headless target\debug\preck-headless.exe
           if (-not $?) { throw 'The media probe failed' }
@@ -1298,6 +1303,7 @@ jobs:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 3
           PRECK_TEST_ROOT_INSTALLED: 1
+        timeout-minutes: 90
         run: |
           $stacks = "$env:RUNNER_TEMP\test-stacks"
           New-Item -ItemType Directory -Force $stacks | Out-Null
@@ -1395,6 +1401,7 @@ jobs:
       # Cargo takes a crate inside a workspace's directory for a member of the workspace.
       - name: Tests of the ipc-channel fork (cargo test, in a checkout of the pinned commit)
         if: ${{ !cancelled() && github.job == 'unit' }}
+        timeout-minutes: 10
         run: |
           $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
           if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
@@ -1413,6 +1420,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-blocker
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-blocker failed' }
@@ -1424,6 +1432,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 25
         run: |
           cargo test --locked -p preck-broker -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-broker failed' }
@@ -1438,6 +1447,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-process -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
@@ -1448,6 +1458,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-shaping-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shaping-check failed' }
@@ -1458,6 +1469,7 @@ jobs:
         if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-shell --lib
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell --lib failed' }
@@ -1466,6 +1478,7 @@ jobs:
         if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
@@ -1499,6 +1512,7 @@ jobs:
         if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-uia-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-uia-check failed' }
@@ -1598,6 +1612,7 @@ jobs:
       # Issue #269: the same probe, with the engine of the collected copy and the same bare PATH.
       - name: Media probe on the collected copy (etc\ci\check-media-probe.ps1)
         if: ${{ success() && env.PUBLISH == 'true' && github.job == 'build' }}
+        timeout-minutes: 10
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"

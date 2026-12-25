@@ -68,6 +68,7 @@ use crate::keys::{self, Decision, Owner, PageKeys};
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, PageNotice, Pressed as NoticePressed};
 use crate::notification::Notifications;
+use crate::page::Secret;
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{InputField, PageEvent, PageView};
 use crate::paint::Paint;
@@ -499,6 +500,10 @@ enum Message {
     OpenSite(usize),
     /// A button of a page of ours (a failed load, a warning) was pressed, by its number.
     NoticePressed(usize),
+    /// The field for the proxy's password was written in.
+    ProxyPassword(Secret),
+    /// Whether that field has the keyboard, after a press of the mouse.
+    ProxyPasswordFocused(bool),
     /// A choice of "What goes wrong?" on the report page was made with the pointer.
     ReportChoose(Problem),
     /// A tick of the report page was set or cleared with the pointer.
@@ -1296,6 +1301,12 @@ impl App {
                         operation::is_focused(report_view::describe_id())
                             .map(Message::DescribeFocused),
                     ])
+                } else if self.password_stop().is_some() {
+                    Task::batch([
+                        address,
+                        operation::is_focused(notice_view::password_id())
+                            .map(Message::ProxyPasswordFocused),
+                    ])
                 } else {
                     address
                 }
@@ -1387,6 +1398,23 @@ impl App {
                 self.site.close_panel();
                 let moved = self.set_focus(Focus::Stop(index));
                 Task::batch([moved, self.report_press(index)])
+            },
+            Message::ProxyPassword(typed) => {
+                self.notice.type_password(typed);
+                if let Some(index) = self.password_stop() {
+                    self.focus = Focus::Stop(index);
+                }
+                Task::none()
+            },
+            Message::ProxyPasswordFocused(focused) => {
+                if let Some(index) = self.password_stop() {
+                    if focused {
+                        self.focus = Focus::Stop(index);
+                    } else if self.focus == Focus::Stop(index) {
+                        self.focus = Focus::Page;
+                    }
+                }
+                Task::none()
             },
             Message::DescribeFocused(focused) => {
                 let describe = self.report_stop_index(ReportStop::Describe);
