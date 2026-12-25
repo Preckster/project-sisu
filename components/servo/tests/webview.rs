@@ -2473,7 +2473,8 @@ fn test_stop_drops_a_traversal_asked_for_as_it_arrives() {
 }
 
 /// The headers of the next page are on their way to a content process that is busy when Stop
-/// is pressed, so that page may still be made after Stop. No load of it is reported.
+/// is pressed. Whether that page has taken the tab by then or not, nothing of its load is
+/// reported after Stop, and the tab stays on the page that it shows.
 #[test]
 fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     let servo_test = ServoTest::new();
@@ -2517,16 +2518,18 @@ fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
     other.wait_for_requests(&servo_test, "/second", 1);
     webview.stop();
     delegate.load_statuses.borrow_mut().clear();
+    // The next page where it took the tab before Stop, the old one where it did not.
+    let shown = webview.url();
 
     let start = Instant::now();
     servo_test.spin(move || start.elapsed() < Duration::from_secs(4));
-    // Nothing of the next page is reported: no start of it, not even a short one.
+    // No start of a load and no body, not even for a short time.
     let statuses = delegate.load_statuses.borrow();
     assert!(
         !statuses.contains(&LoadStatus::Started) && !statuses.contains(&LoadStatus::HeadParsed),
         "reported after Stop: {statuses:?}"
     );
-    assert_eq!(webview.url(), Some(page.url("/a")));
+    assert_eq!(webview.url(), shown);
 }
 
 /// The page that follows a stopped one is reported as started, although the stopped one never got
