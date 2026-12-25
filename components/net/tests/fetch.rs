@@ -435,11 +435,14 @@ fn test_cors_preflight_when_safelisted_headers_are_too_long_together() {
         let mut headers = HeaderMap::new();
         for _ in 0..4 {
             headers.append(header::ACCEPT, long.clone());
+        }
+        for _ in 0..3 {
             headers.append(header::CONTENT_LANGUAGE, long.clone());
         }
-        if more > 0 {
-            headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("a"));
-        }
+        let rest = HeaderValue::from_str(&"a".repeat(127 + more)).unwrap();
+        headers.append(header::CONTENT_LANGUAGE, rest);
+        // Set here, or fetch adds one of the user's language, which counts too.
+        headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("a"));
         let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
             .policy_container(Default::default())
             .origin(mock_origin())
