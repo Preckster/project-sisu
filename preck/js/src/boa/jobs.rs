@@ -77,6 +77,21 @@ pub struct Jobs {
     next_cleanup: Cell<u64>,
 }
 
+thread_local! {
+    /// What [`interrupt_ends_only_what_runs_while`] was given.
+    static OVERDUE: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+}
+
+/// While `overdue` says yes, an interrupt is for the script that has had its time and not for the whole thread (the
+/// last handlers of a closed tab, issue #1391): the executor then drops the promise jobs, which would be that
+/// script's next step, and runs the other jobs, the host's own microtasks. Other pages of the thread wait for
+/// those: a mutation observer's notification that is dropped is never queued again. Each of them runs with the
+/// interrupt request taken, so whoever asks for the interrupt asks again while script still runs, and asks again
+/// afterwards if the thread is to end. `None`: an interrupt drops every job.
+pub fn interrupt_ends_only_what_runs_while(overdue: Option<fn() -> bool>) {
+    OVERDUE.set(overdue);
+}
+
 /// A job of the queue.
 enum Queued {
     Promise(PromiseJob),
@@ -147,7 +162,8 @@ impl JobExecutor for Jobs {
         loop {
             // A job of native functions only may make the next one without end, and the engine
             // looks at the flag nowhere in it.
-            if stop.load(Ordering::Relaxed) {
+            let overdue = OVERDUE.get().is_some_and(|overdue| overdue());
+            if !overdue && stop.load(Ordering::Relaxed) {
                 // Taken out first: dropping a job must not find the queue borrowed.
                 let dropped = std::mem::take(&mut *self.queue.borrow_mut());
                 drop(dropped);
@@ -159,8 +175,12 @@ impl JobExecutor for Jobs {
                 return Ok(());
             };
             match job {
+                Queued::Promise(_) | Queued::Import(_) if overdue => continue,
                 Queued::Promise(job) => run_promise_job(job, context)?,
                 Queued::Generic(job) => {
+                    if overdue {
+                        stop.store(false, Ordering::Relaxed);
+                    }
                     job.call(context)?;
                 },
                 // `NoModules` answers at once, so the job ends the first time it is polled.

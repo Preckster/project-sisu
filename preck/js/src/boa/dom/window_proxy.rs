@@ -734,10 +734,16 @@ pub fn is_window_proxy(object: *mut JSObject) -> bool {
 /// The global object of the `Window` that the window proxy `proxy` points at, or null if `proxy` is not a window
 /// proxy's object. SpiderMonkey's `GetProxyPrivate` of the proxy gives the target; so does this.
 pub fn window_proxy_target(proxy: HandleObject<'_>) -> *mut JSObject {
-    let Some(pointer) = std::ptr::NonNull::new(proxy.get()) else {
+    window_proxy_global(proxy.get())
+}
+
+/// [`window_proxy_target`] of an object that the caller holds and has no handle to: what reads which
+/// `WindowProxy` script gave. No realm is asked.
+pub fn window_proxy_global(proxy: *mut JSObject) -> *mut JSObject {
+    let Some(pointer) = std::ptr::NonNull::new(proxy) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: the handle holds a live object.
+    // SAFETY: the caller holds the object.
     let object = unsafe { object_from_raw(pointer) };
     window_data(&object)
         .and_then(|data| {

@@ -460,6 +460,7 @@ mod tests {
 
     use super::super::super::context::{JSContext, RawJSContext};
     use super::super::super::dom::testing;
+    use super::super::super::jobs;
     use super::super::super::jsapi::{JSObject, OnNewGlobalHookOption};
     use super::super::super::jsval::{JSVal, UndefinedValue};
     use super::super::super::realm::{AutoRealm, CurrentRealm};
@@ -941,6 +942,32 @@ mod tests {
                 "the checkpoint ended by itself"
             );
             assert_eq!(microtasks::pending(cx), 0);
+        });
+    }
+
+    #[test]
+    fn an_interrupt_for_an_overdue_script_keeps_the_hosts_microtasks() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            check(
+                cx,
+                global.handle(),
+                "var log = []; Promise.resolve().then(() => log.push('job')); true",
+            );
+            microtasks::enqueue(cx, task_that_logs("task"));
+            let context = rust::ThreadSafeJSContext::current();
+            context.request_interrupt_callback();
+            jobs::interrupt_ends_only_what_runs_while(Some(|| true));
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            jobs::interrupt_ends_only_what_runs_while(None);
+            assert!(
+                !context.take_interrupt_request(),
+                "the task took the request"
+            );
+            assert_eq!(microtasks::pending(cx), 0);
+            check(cx, global.handle(), "log.join() === 'task'");
         });
     }
 

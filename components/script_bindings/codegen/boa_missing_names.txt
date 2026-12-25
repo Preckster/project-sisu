@@ -103,4 +103,3 @@ resolve_global  # crate::utils::resolve_global: crate file utils.rs names what i
 resolve_window  # crate::utils::resolve_window: crate file utils.rs names what is not on Boa
 set_property_descriptor  # crate::proxyhandler::set_property_descriptor: crate file proxyhandler.rs names what is not on Boa
 trace_global  # crate::utils::trace_global: crate file utils.rs names what is not on Boa
-windowproxy_from_handlevalue  # crate::conversions::windowproxy_from_handlevalue: crate file conversions.rs names what is not on Boa

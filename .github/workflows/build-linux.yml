@@ -1238,7 +1238,7 @@ jobs:
       # Closing a tab ends its endless script (issue #855). It takes a few seconds.
       - name: A tab with an endless script is closed on the Boa build (tests/boa/tab-close)
         if: ${{ !cancelled() && github.job == 'boa' }}
-        run: python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
       # through WebDriver by the program that the build step made. tests/boa/wpt/failures.txt lists what fails; the

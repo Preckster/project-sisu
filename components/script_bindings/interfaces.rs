@@ -77,6 +77,10 @@ pub trait DomHelpers<D: DomTypes> {
         rval: MutableHandleValue,
     ) -> bool;
 
+    /// The `WindowProxy` that `object` is the object of, or `None` if it is none.
+    #[cfg(not(feature = "spidermonkey"))]
+    fn window_proxy_of_object(object: *mut JSObject) -> Option<DomRoot<D::WindowProxy>>;
+
     fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<D>>>>;
 
     // not yet ported: 6e
