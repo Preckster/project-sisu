@@ -143,9 +143,11 @@ pub mod menu;
 pub mod motion;
 pub mod notice;
 pub mod notification;
+pub mod pace;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod panics;
 pub mod permission;
 pub mod report_page;
 pub mod resting;
@@ -168,6 +170,7 @@ pub mod suggest_view;
 pub mod surfaces;
 pub mod switch;
 pub mod tab;
+pub mod tab_drag;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;
@@ -233,6 +236,8 @@ pub mod report_view;
 pub mod resting_view;
 #[cfg(all(test, feature = "window"))]
 mod ring_tests;
+#[cfg(feature = "window")]
+pub mod screen;
 #[cfg(feature = "window")]
 pub mod settings_view;
 #[cfg(feature = "window")]

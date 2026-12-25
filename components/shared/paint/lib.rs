@@ -29,7 +29,7 @@ pub mod viewport_description;
 use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
-use display_list::PaintDisplayListInfo;
+use display_list::{DisplayListDepth, PaintDisplayListInfo};
 use embedder_traits::ScreenGeometry;
 use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
@@ -164,6 +164,8 @@ pub enum PaintMessage {
         display_list_info: Box<PaintDisplayListInfo>,
         /// The serialized `DisplayListPayload`.
         display_list_data: SerializableDisplayListPayload,
+        /// How deep the display list goes, and where in it the embedded pages are.
+        display_list_depth: DisplayListDepth,
     },
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.
@@ -260,25 +262,22 @@ impl CrossProcessPaintApi {
     /// As [`new`](CrossProcessPaintApi::new) with the callback that [`PaintProxy`] makes, for one
     /// content process: `rule` sees each message first, on the router thread of the first
     /// process, and returns it if it may go on to `Paint`. A rule that returns `None` has dealt
-    /// with the message itself (`docs/design/process-broker.md`).
+    /// with the message itself (`docs/design/process-broker.md`). The rule is also given what
+    /// cannot be read, to refuse it; an error that it returns is not passed on.
     ///
     /// `group` is the process's own on the router (issue #645).
-    pub fn new_checked(
+    pub fn new_checked<R>(
         sender: Sender<Result<PaintMessage, SendError>>,
         waker: Box<dyn EventLoopWaker>,
         group: RouterGroup,
-        mut rule: impl FnMut(PaintMessage) -> Option<PaintMessage> + Send + 'static,
-    ) -> Self {
+        mut rule: R,
+    ) -> Self
+    where
+        R: FnMut(Result<PaintMessage, SendError>) -> Option<PaintMessage> + Send + 'static,
+    {
         let callback = GenericCallback::new_in_group(
             group,
             move |message: Result<PaintMessage, SendError>| {
-                let message = match message {
-                    Ok(message) => message,
-                    Err(error) => {
-                        warn!("Script to Paint message error: {error}");
-                        return;
-                    },
-                };
                 let Some(message) = rule(message) else {
                     return;
                 };
@@ -831,6 +830,29 @@ pub enum ImageUpdate {
     /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
     /// to modify the data offset for image animations.
     UpdateImageForAnimation(ImageKey, ImageDescriptor),
+}
+
+impl ImageUpdate {
+    /// The same update without shared memory: see [`GenericSharedMemory::to_heap`].
+    pub fn into_heap(self) -> Self {
+        let heap = |data| match data {
+            SerializableImageData::Raw(memory) => SerializableImageData::Raw(memory.to_heap()),
+            external => external,
+        };
+        match self {
+            Self::AddImage(key, descriptor, data, is_animated) => {
+                Self::AddImage(key, descriptor, heap(data), is_animated)
+            },
+            Self::UpdateImage(key, descriptor, data, epoch) => {
+                Self::UpdateImage(key, descriptor, heap(data), epoch)
+            },
+            Self::AddImages(mut bundle) => {
+                bundle.bytes = bundle.bytes.to_heap();
+                Self::AddImages(bundle)
+            },
+            other => other,
+        }
+    }
 }
 
 impl Debug for ImageUpdate {

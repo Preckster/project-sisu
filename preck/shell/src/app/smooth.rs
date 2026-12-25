@@ -32,7 +32,6 @@ pub(super) struct Run {
     script: SmoothScript,
     record: Recorder,
     pub(super) drawn: RefCell<Drawn>,
-    refresh: Option<u32>,
     page: (u32, u32),
 }
 
@@ -43,17 +42,23 @@ impl Run {
             script: SmoothScript::default(),
             record: Recorder::default(),
             drawn: RefCell::default(),
-            refresh: screen::refresh(),
             page: (0, 0),
         }
     }
 
     /// The engine has a new picture of the page of `size` pixels: it drew it in `paint`, and
     /// `copy` is what it took to get it into the window.
-    pub(super) fn page(&mut self, size: (u32, u32), paint: Duration, copy: Duration) {
+    pub(super) fn page(
+        &mut self,
+        size: (u32, u32),
+        paint: Duration,
+        copy: Duration,
+        after_the_clock: Option<Duration>,
+    ) {
         self.take_pictures();
         self.page = size;
         self.record.page(paint, copy);
+        self.record.after_the_clock(after_the_clock);
         self.drawn.get_mut().changes += 1;
     }
 
@@ -66,8 +71,9 @@ impl Run {
         }
     }
 
-    pub(super) fn subscription(&self) -> Subscription<Message> {
-        let rate = self.refresh.unwrap_or(USUAL_RATE);
+    /// The run turns the wheel `rate` times a second.
+    pub(super) fn subscription(&self, rate: Option<f64>) -> Subscription<Message> {
+        let rate = rate.map_or(USUAL_RATE, |rate| rate.round() as u32);
         Subscription::batch([
             Subscription::run_with(rate, clock),
             window::frames().filter_map(|_| {
@@ -164,6 +170,11 @@ impl App {
             return Task::none();
         };
         let scale = self.scale;
+        let timing = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.clock().timing())
+            .unwrap_or_default();
         let facts = Facts {
             version: crate::version::version().to_string(),
             release: !cfg!(debug_assertions),
@@ -175,8 +186,10 @@ impl App {
                 (self.window_height * scale).round() as u32,
             ),
             page: run.page,
-            refresh: run.refresh,
+            refresh: timing.rate.map(|rate| rate.round() as u32),
+            by_the_screen: timing.by_the_screen,
             window_drawer: crate::drawing::said(),
+            window_adapter: crate::drawing::adapter(),
         };
         print!("{}", smooth::report(&facts, &run.record));
         // The program's own page must move; a person's page may be too short to.
@@ -185,32 +198,5 @@ impl App {
             EXIT_CODE.store(1, Ordering::Relaxed);
         }
         exit()
-    }
-}
-
-/// The screen's refresh rate.
-mod screen {
-    /// Pictures a second of the main screen, on Windows.
-    #[cfg(windows)]
-    pub(super) fn refresh() -> Option<u32> {
-        use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, VREFRESH};
-
-        // SAFETY: asks for the drawing context of the whole screen, which needs no window.
-        let screen = unsafe { GetDC(None) };
-        if screen.is_invalid() {
-            return None;
-        }
-        // SAFETY: `screen` was just given and is not yet released.
-        let rate = unsafe { GetDeviceCaps(Some(screen), VREFRESH) };
-        // SAFETY: gives back what `GetDC` gave, once.
-        unsafe { ReleaseDC(None, screen) };
-        // 0 and 1 stand for "the hardware's own", which is no figure.
-        u32::try_from(rate).ok().filter(|rate| *rate > 1)
-    }
-
-    /// Other systems are not asked.
-    #[cfg(not(windows))]
-    pub(super) fn refresh() -> Option<u32> {
-        None
     }
 }

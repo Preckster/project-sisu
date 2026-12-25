@@ -92,6 +92,12 @@ fn take_folder(options: &mut Options) -> Option<Option<Held>> {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    // A check fails when a thread panicked while it ran (`panics.rs`).
+    preck_shell::panics::verdict(code)
+}
+
+fn run() -> ExitCode {
     // Before anything else: a program that was started to run pages for another one opens no
     // window and no profile, and reads no other argument (`content_process.rs`).
     if let Some(code) = content_process::run_if_asked() {
@@ -118,6 +124,11 @@ fn main() -> ExitCode {
         },
     };
 
+    // Before any other thread starts, so that no panic of a check is missed.
+    if options.has_time_limit() || options.check_location || options.check_system_location {
+        preck_shell::panics::watch();
+    }
+
     // Before anything else is done, written or started (`first_run.rs`).
     let mut finished = None;
     if first_run_is_due(&options) {
@@ -141,6 +152,10 @@ fn main() -> ExitCode {
     // What draws the window, which Iced reads from the environment.
     // SAFETY: the program has started no thread yet.
     unsafe { drawing::choose(options.software) };
+
+    if options.card_for_pages {
+        preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+    }
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.
@@ -263,6 +278,7 @@ fn main() -> ExitCode {
     // Two frames are shown first, so that the loss is one of a window that was being drawn.
     let lose_card = options.lose_card;
     if lose_card {
+        preck_shell::panics::card_is_lost_on_purpose();
         iced_wgpu::loss::lose_after(2);
     }
 

@@ -217,6 +217,7 @@ impl App {
             tabs_said: None,
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
+            drag: Default::default(),
             tab_scroll: 0.0,
             restore: None,
             after_restart: None,

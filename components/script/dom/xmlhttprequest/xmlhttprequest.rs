@@ -79,6 +79,7 @@ use crate::dom::workerglobalscope::WorkerGlobalScope;
 use crate::dom::xmlhttprequesteventtarget::XMLHttpRequestEventTarget;
 use crate::dom::xmlhttprequestupload::XMLHttpRequestUpload;
 use crate::event_loop::document_loader::DocumentLoader;
+use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimerHandle};
 use crate::fetch::body::{
     BodySource, Extractable, ExtractedBody, decode_to_utf16_with_bom_removal,
@@ -761,7 +762,7 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
             .headers((*self.request_headers.borrow()).clone())
             .unsafe_request(true)
             // XXXManishearth figure out how to avoid this clone
-            .body(extracted_or_serialized.map(|e| e.into_net_request_body(cx).0))
+            .body(extracted_or_serialized.map(|e| e.into_net_request_body(cx, false).0))
             .synchronous(self.sync.get())
             .mode(RequestMode::CorsMode)
             .use_cors_preflight(self.upload_listener.get())
@@ -1681,37 +1682,50 @@ impl XMLHttpRequest {
             let timeout = self.timeout.get();
             let deadline = (!timeout.is_zero()).then(|| self.fetch_time.get() + timeout);
             let worker = global.downcast::<WorkerGlobalScope>();
+            let tab = global.downcast::<Window>().map(Window::webview_id);
+            let started = Instant::now();
             loop {
                 // Whoever ends a worker joins its thread, so the wait must not depend on the server.
                 // The request is cancelled when the worker's global is torn down.
                 if worker.is_some_and(WorkerGlobalScope::is_told_to_end) {
                     return Err(Error::Abort(Some("The worker is closing".into())));
                 }
-                // A worker wakes now and then to look whether it is closing.
-                let wake = worker.map(|_| Instant::now() + CLOSING_CHECK_INTERVAL);
-                let message = match deadline.into_iter().chain(wake).min() {
-                    None => script_port.recv().unwrap(),
-                    Some(until) => match script_port.recv_deadline(until) {
-                        Err(RecvTimeoutError::Timeout)
-                            if deadline.is_none_or(|deadline| Instant::now() < deadline) =>
-                        {
-                            continue;
-                        },
-                        Err(RecvTimeoutError::Timeout) => {
-                            // <https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send>
-                            // Step 12.6. If processedResponse is false, then set this’s timed out
-                            // to true and terminate this’s fetch controller.
-                            self.controller.safe_borrow_mut(cx.no_gc()).terminate();
-                            self.process_partial_response(
-                                cx,
-                                XHRProgress::Errored(self.generation_id.get(), ErrorType::Timeout),
-                            );
-                            return Err(Error::Timeout(Some(
-                                "Synchronous request timed out".into(),
-                            )));
-                        },
-                        message => message.unwrap(),
+                // Nor must closing a tab: the last handlers of its pages may be waiting here.
+                if tab.is_some_and(|tab| ScriptThread::synchronous_request_is_over(tab, started)) {
+                    self.controller.safe_borrow_mut(cx.no_gc()).terminate();
+                    self.process_partial_response(
+                        cx,
+                        XHRProgress::Errored(self.generation_id.get(), ErrorType::Network),
+                    );
+                    return Err(Error::Network(Some("The tab was closed".into())));
+                }
+                // Wake now and then to look whether the worker or the tab is closing.
+                let wake = Instant::now() + CLOSING_CHECK_INTERVAL;
+                let until = deadline.map_or(wake, |deadline| deadline.min(wake));
+                let message = match script_port.recv_deadline(until) {
+                    Err(RecvTimeoutError::Timeout)
+                        if deadline.is_none_or(|deadline| Instant::now() < deadline) =>
+                    {
+                        continue;
                     },
+                    Err(RecvTimeoutError::Timeout) => {
+                        // <https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send>
+                        // Step 12.6. If processedResponse is false, then set this’s timed out
+                        // to true and terminate this’s fetch controller.
+                        self.controller.safe_borrow_mut(cx.no_gc()).terminate();
+                        self.process_partial_response(
+                            cx,
+                            XHRProgress::Errored(self.generation_id.get(), ErrorType::Timeout),
+                        );
+                        return Err(Error::Timeout(Some("Synchronous request timed out".into())));
+                    },
+                    message => message.ok(),
+                };
+                // Nobody is left to answer: the browser quits without this page.
+                let Some(message) = message else {
+                    return Err(Error::Network(Some(
+                        "The browser quit before the request was answered".into(),
+                    )));
                 };
                 match worker {
                     Some(worker) => {
@@ -1722,6 +1736,7 @@ impl XMLHttpRequest {
                     None => {
                         if !global.process_event(cx, message) {
                             // We're exiting.
+                            self.controller.safe_borrow_mut(cx.no_gc()).terminate();
                             return Err(Error::Abort(None));
                         }
                     },
