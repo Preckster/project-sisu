@@ -52,9 +52,10 @@ fn test_a_glyph_above_the_limit_is_left_out() {
          body {{ margin: 0; overflow: hidden }}\
          div {{ position: absolute; top: 0; left: 0; line-height: 1 }}\
          </style>\
-         <div style='font: 320px large; color: red'>X</div>\
-         <div style='font: 400px ahem; color: green'>X</div>\
-         <script>document.fonts.ready.then(() => document.title = 'ready')</script>"
+         <div id=large style='font: 320px large; color: red'>X</div>\
+         <div id=ahem style='font: 400px ahem; color: green'>X</div>\
+         <script>document.fonts.ready.then(() => document.title =\
+         large.offsetWidth > 2000 && ahem.offsetWidth == 400 ? 'ready' : 'no font')</script>"
     ))
     .expect("The URL of the page should be valid");
 
