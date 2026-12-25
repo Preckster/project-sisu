@@ -13,6 +13,7 @@ What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-c
 - `src/`: A unit test of the launcher's own two channels (issue #271): a program of Windows that ends at once is started in a child's place with the three handles inherited, and once it has ended the launcher can no longer write to the channel on which a child is told things, and the channel on which a child reports has closed, each within 5 seconds;
   so the launcher holds neither of the child's ends.
   Another (issue #772): what the launcher sends a child on the first channel is on that child's account, so that shared memory which the child does not take is refused beyond the bound of the `ipc-channel` fork.
+- `tests/child_signal.rs` (Linux, issue #1269): the test program is run again with `SIGCHLD` ignored, and a child of the launcher and a program of `start_program` are still there to be collected when they have ended. A handler that an embedder has set stays, unless it asks the kernel to collect the children (`SA_NOCLDWAIT`).
 - `tests/descriptors.rs`: a content process cannot use up the descriptors in flight that the first process needs (F37, issue #511).
 - `tests/first_process_limit.rs`: the first process raises its own limit on open descriptors to what its bounds assume (F37, issue #511).
 - `tests/launch.rs`: It starts a real child, a small program of its own, and tests: that a lockdown's hooks run before the child receives its channels, in a fixed order (the log of the two processes is compared line by line);
