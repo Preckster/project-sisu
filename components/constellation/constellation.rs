@@ -134,8 +134,8 @@ use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
-use net_traits::request::UpgradeInsecureNavigations;
-use net_traits::{self, AsyncRuntime, FetchThread, ResourceThreads};
+use net_traits::request::{Referrer, UpgradeInsecureNavigations};
+use net_traits::{self, AsyncRuntime, FetchThread, ReferrerPolicy, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
     WebRenderExternalImageIdManager,
@@ -1835,6 +1835,7 @@ where
             // It replaces a page of the tab that is still pending (self.pending_changes).
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
+                load_data.user_navigation = true;
 
                 if !url_request.headers.is_empty() {
                     load_data.headers.extend(url_request.headers);
@@ -4765,11 +4766,27 @@ where
             viewport_details,
             user_content_manager_id,
             is_private,
+            link,
         }: NewWebViewDetails,
     ) {
         let pipeline_id = PipelineId::new();
         let browsing_context_id = BrowsingContextId::from(webview_id);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        let mut load_data = LoadData::new_for_new_unrelated_webview(url);
+        // The embedder's own new tab. One that a page opens is `handle_script_new_auxiliary`'s.
+        match link {
+            None => load_data.user_navigation = true,
+            // A tab for a link of a page is that page's doing, not the person's.
+            Some(link) if matches!(load_data.url.scheme(), "http" | "https") => {
+                if let Some(origin) = link.origin {
+                    load_data.load_origin = LoadOrigin::Script(origin);
+                }
+                load_data.referrer = link
+                    .referrer
+                    .map_or(Referrer::NoReferrer, Referrer::ReferrerUrl);
+                load_data.referrer_policy = ReferrerPolicy::from(link.referrer_policy.as_str());
+            },
+            Some(_) => {},
+        }
 
         // Register this new top-level browsing context id as a webview and set
         // its focused browsing context to be itself.
@@ -5577,6 +5594,7 @@ where
             user_content_manager_id,
             // A page that a page opened has its opener's kind, whatever the embedder says.
             is_private: _,
+            link: _,
         } = match webview_id_receiver.recv() {
             Ok(Some(new_webview_details)) => new_webview_details,
             Ok(None) | Err(_) => {

@@ -800,6 +800,8 @@ struct Held {
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
     named: VecDeque<Name>,
+    /// Those of these pages whose load the person made with the browser itself.
+    user_navigations: VecDeque<PipelineId>,
     /// The origins that the constellation named as the initiators of those pages' navigations
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
@@ -1104,6 +1106,11 @@ impl ProcessRecord {
         held.forgot_a_name |= keep_newest(&mut held.named, MOST_NAMED_PAGES, name);
     }
 
+    /// Whether the constellation put the page into this process with a load that the person made.
+    pub(crate) fn is_user_navigation(&self, pipeline: PipelineId) -> bool {
+        self.held().user_navigations.contains(&pipeline)
+    }
+
     /// Whether a name that the constellation gave the process, or an answer to one of its
     /// navigations, has been forgotten to make room. A page that starts very many loads at once
     /// does that, and what is then refused is not one of the refusals that end it (check 50).
@@ -1212,6 +1219,14 @@ impl ProcessRecord {
     /// it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
+        {
+            let mut held = self.held();
+            held.user_navigations.retain(|page| *page != pipeline);
+            if load.user_navigation {
+                held.forgot_a_name |=
+                    keep_newest(&mut held.user_navigations, MOST_NAMED_PAGES, pipeline);
+            }
+        }
         if let LoadOrigin::Script(initiator) = &load.load_origin {
             self.name_initiator(pipeline, &load.url, initiator.immutable());
         }

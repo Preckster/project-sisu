@@ -218,6 +218,13 @@ fn load_data(
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
+    // Only the constellation says that a person made a load (check 8).
+    if load.user_navigation {
+        return Err(Refused::new(
+            message,
+            "it sent a load as if a person had made it".to_owned(),
+        ));
+    }
     only_what_the_engine_writes(message, load)?;
     // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
     // address and in the process of that address's site. The engine writes the address of the

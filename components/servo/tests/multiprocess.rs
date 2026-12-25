@@ -54,6 +54,7 @@ mod multiprocess {
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;
     pub(crate) mod left_page_frames;
+    pub(crate) mod link_headers;
     pub(crate) mod link_in_new_tab;
     pub(crate) mod load_without_page;
     pub(crate) mod loaded_again;
