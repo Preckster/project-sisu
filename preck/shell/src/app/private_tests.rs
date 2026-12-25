@@ -554,7 +554,9 @@ fn one_run() {
     // Closing the last private window while it arrives asks first (rule PV5). The question has
     // the keyboard, also when a field had it: nothing typed gets past it.
     let _ = app.set_focus(Focus::Address);
-    let typed = app.tabs.active().address.clone();
+    // An address is typed and not yet gone to.
+    let typed = private("not-yet");
+    let _ = app.update(Message::AddressEdited(typed.clone()));
     assert!(
         app.request_close().units() > 0,
         "the field keeps the keyboard"
@@ -562,6 +564,10 @@ fn one_run() {
     let _ = app.update(Message::AddressEdited("elsewhere".to_owned()));
     let _ = app.update(Message::Command(crate::commands::Command::GoToAddress));
     assert_eq!(app.tabs.active().address, typed);
+    assert!(
+        app.tabs.active().address_edited,
+        "Enter went to the address"
+    );
     assert_eq!(app.close_question, Some(Stop::Keep));
     let _ = app.update(key(Key::Enter));
     assert_eq!(app.close_question, None);
