@@ -26,7 +26,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use ipc_channel::ipc::{self, IpcSender};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestMode,
+    BodyChunkRequest, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestMode,
 };
 use net_traits::{CoreResourceMsg, FetchChannels};
 use preck_broker::storage::cache_storage_rule;
@@ -274,6 +274,73 @@ fn the_mark_for_the_cache_api_names_the_asking_process() {
     }
 }
 
+/// The network asks for the chunks of a navigation's carried body on the stream that the first
+/// process kept when it put the page into the process, not on one that the request came with.
+/// The chunks are read in the writer's group of the router, so the stream has to be the writer's.
+fn a_carried_body_is_asked_of_its_writer() {
+    let page = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    let asking = ProcessRecord::quiet("asks");
+    let writer = ProcessRecord::quiet("wrote the body");
+    asking.hold_url(&page);
+    asking.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &page);
+
+    let (stream, writers_end) = ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(writer.unreadable_report());
+    let mut load = LoadData::new_for_new_unrelated_webview(page.clone());
+    load.data = Some(body);
+    asking.name_navigation(TEST_PIPELINE_ID, &load);
+
+    let (own_stream, askers_end) = ipc::channel().expect("a channel");
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(page.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(page.origin())
+    .mode(RequestMode::Navigate)
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .redirect_mode(RedirectMode::Manual)
+    .body(Some(RequestBody::new(own_stream, BodySource::Object, None)));
+    let message = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+    let Some(CoreResourceMsg::Fetch(passed, _)) = resource::rule(&asking, message) else {
+        panic!("the navigation passes: {:?}", asking.refusals());
+    };
+
+    // As the network does when it is done with the request: that leaves the kept body open.
+    let passed = passed.body.expect("a body");
+    let (chunks, _chunks_port) = ipc::channel().expect("a channel");
+    passed
+        .clone_stream()
+        .lock()
+        .as_ref()
+        .expect("a stream")
+        .send(BodyChunkRequest::Connect(chunks))
+        .expect("sent");
+    passed.close_stream();
+
+    assert!(
+        matches!(
+            writers_end.try_recv_timeout(WAIT),
+            Ok(BodyChunkRequest::Connect(_))
+        ),
+        "the writer's stream is not asked"
+    );
+    assert!(
+        askers_end.try_recv().is_err(),
+        "the asker's stream is asked"
+    );
+    assert!(
+        asking
+            .navigation_body(TEST_PIPELINE_ID)
+            .expect("the body is kept")
+            .clone_stream()
+            .lock()
+            .is_some(),
+        "the kept body was closed"
+    );
+}
+
 #[test]
 fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     several_processes();
@@ -282,6 +349,7 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     preferences.dom_serviceworker_enabled = true;
     servo_config::prefs::set(preferences);
     the_mark_for_the_cache_api_names_the_asking_process();
+    a_carried_body_is_asked_of_its_writer();
     let honest = ProcessRecord::quiet("honest");
     let hostile = ProcessRecord::quiet("leaves messages unfinished");
 

@@ -10,7 +10,7 @@ Part of [the checks of the first process](../process-broker.md); the numbers F21
 
 The first process reads many channels on one thread, `router-proxy`, and `ipc-channel`'s router catches no panic: a callback that panics ends the thread, and every route with it. A content process writes some of these channels itself. Two callbacks panicked on bytes that do not deserialize (`message.expect`, `message.unwrap`). Both now end their own channel only: the WebSocket is closed as failed, the request fails with a network error. The message is counted against the process as `(unreadable)` on `resource`, like one that a gate cannot read. Neither channel passes a gate, so `resource::rule` writes into every request whom the network tells (`RequestBuilder::unreadable_report`, a number that stands for the process's record). It writes over what the process put there.
 
-**The body of a form is its writer's.** In a `POST` navigation one process writes the body, and the process that runs the new page makes the request; for a form of another site that is another process, and for a form that targets an iframe the body also goes through the process of the parent page. The first process follows it: the constellation's gate writes the writer into the body of every load (`RequestBody::unreadable_report`, over what was there); what the constellation sends to a parent page is noted on that process's record (`carry_body`), so that the load that comes back keeps its writer; and the record of the process that gets the page is told it with the page's name (`name_navigation`). For such a navigation `resource::rule` takes that report and not the sender's. **What this does not show:** a taken-over process that carries a body can put a stream of its own in its place, and what it writes there is counted against the writer of the form. The first process cannot tell the two streams apart.
+**The body of a form is its writer's.** In a `POST` navigation one process writes the body, and the process that runs the new page makes the request; for a form of another site that is another process, and for a form that targets an iframe the body also goes through the process of the parent page. The first process follows it: the constellation's gate writes the writer into the body of every load (`RequestBody::unreadable_report`, over what was there); what the constellation sends to a parent page is noted on that process's record (`carry_body`), and that body is kept, so that the load that comes back has it again; and the record of the process that gets the page keeps the body with the page's name (`name_navigation`). For such a navigation `resource::rule` writes the kept body and its report over the sender's (#1450).
 
 A request body that is collected before it is sent is not sent at all when a chunk of it cannot be read, or when its channel closes before it says that it is done. This also ends a wait that had no end: the network looped for ever on a body whose channel the process closed without saying that it was done. A body that is streamed (no known length) has already begun; the server sees it end as if it were whole, and the page gets the network error.
 
@@ -22,6 +22,9 @@ A request body that is collected before it is sent is not sent at all when a chu
 | A request body's chunks (`http_loader.rs`) | **the content process** | the request fails; counted |
 | Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | logged and dropped, not counted. `paint::rule` has no `unwrap`, `expect`, index or assertion of its own, but one thing that it calls on the same thread panics when the first process has no descriptors left: `gpu::interpose` (for `GenerateImageKey`). It does not depend on what the message holds. #532 settles it (pull request 713) |
 | The embedder's callback with one process (`ScriptToEmbedderChan::new`, `shared/embedder/lib.rs`) | the script threads of the one process. A content process of its own gets `new_checked` instead, which reads on a thread of its own | logged and dropped, as in `new_checked` |
+| A service worker manager's channels to the constellation and for namespaces (`admit_relay`) | **the content process** | logged and dropped, not counted |
+| The handle of a cache (`cache_storage.rs`) | **the content process** | dropped, not counted |
+| The handle for the body of an opaque response (`shared/net/response.rs`) | **the content process** | dropped, not counted |
 | A storage connection, towards the backend (`storage/connection.rs`) | **the content process** | logged and dropped, not counted |
 | The developer tools' channels (`process_to_devtools_callback`, one for each content process and each shared worker manager; `script_to_devtools_callback` for the script threads of the first process) | **the content process** | logged and dropped, not counted |
 | A shared worker manager's lifeline when the manager is a thread (`constellation/sharedworker.rs`, `SharedWorkerLifeline::Thread`) | the first process. A worker's process has a lifeline that is read on a thread of its own instead (issue #771) | the message is not looked at |
@@ -57,7 +60,7 @@ A request body that is collected before it is sent is not sent at all when a chu
 | The gate writes no writer into an iframe's load | carried |
 | The gate writes no writer into a new iframe's load | says |
 | The gate writes no writer into an auxiliary page's load | says |
-| The writer is not noted for the page's name | net |
-| The writer of a carried body is not used | carried |
+| The body is not kept for the page's name | net |
+| The kept body of a carried load is not used | carried |
 | A carried body is not used up | carried |
-| `resource::rule` ignores the body's writer | net |
+| `resource::rule` ignores the kept body | net, `router_groups.rs` |

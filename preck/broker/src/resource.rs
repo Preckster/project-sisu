@@ -1768,23 +1768,34 @@ where
 /// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
 /// Every request is written over, so that a process cannot have its messages counted against
 /// another. The one exception is a navigation with a body that the constellation put into the
-/// process: the body was written by whoever submitted the form, and it is that process that is
-/// told of. A request that asks for its answer to be kept for the Cache API names the asking
-/// process: no navigation of the engine does, and the handles that its answer carries are in the
-/// group of the router of the process that is named here (issue #1450).
+/// process: the first process kept that body and writes it over the request's, so that the
+/// network reads the stream of whoever submitted the form, and it is that process that is told
+/// of. A request that asks for its answer to be kept for the Cache API names the asking process:
+/// no navigation of the engine does, and the handles that its answer carries are in the group of
+/// the router of the process that is named here (issue #1450).
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
-        let writer = match builder.pipeline_id {
+        let carried = match builder.pipeline_id {
             Some(pipeline)
                 if builder.mode == RequestMode::Navigate && !builder.retain_response_for_cache =>
             {
-                record.body_writer(pipeline)
+                record.navigation_body(pipeline)
             },
             _ => None,
         };
-        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
+        builder.unreadable_report = match carried {
+            Some(carried) => {
+                let report = carried.unreadable_report();
+                // A redirect that dropped the body has none to write over.
+                if let Some(body) = &mut builder.body {
+                    *body = carried;
+                }
+                report
+            },
+            None => record.unreadable_report(),
+        };
     }
 }
 

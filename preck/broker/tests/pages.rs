@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
-use net_traits::request::{BodySource, RequestBody, UnreadableReport};
+use net_traits::request::{BodyChunkRequest, BodySource, RequestBody, UnreadableReport};
 use paint_api::{
     ImageBundle, ImageUpdate, PaintMessage, PipelineExitSource, SerializableImageData,
     unused_font_instance_key, unused_font_key,
@@ -2654,6 +2654,11 @@ fn body_saying(report: UnreadableReport) -> Option<RequestBody> {
 
 /// The report of the body that is in `message` once the gate has passed it on.
 fn passed_report(world: &World, message: M) -> UnreadableReport {
+    passed_body(world, message).unreadable_report()
+}
+
+/// The body that is in `message` once the gate has passed it on.
+fn passed_body(world: &World, message: M) -> RequestBody {
     let passed = constellation::rule(&world.record, (world.webview, world.page, message));
     let load = match passed {
         Some((_, _, M::LoadUrl(load, ..))) => load,
@@ -2661,7 +2666,7 @@ fn passed_report(world: &World, message: M) -> UnreadableReport {
         Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
         _ => panic!("the load was refused: {:?}", world.record.refusals()),
     };
-    load.data.expect("a body").unreadable_report()
+    load.data.expect("a body")
 }
 
 /// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
@@ -2714,21 +2719,38 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     let victim = ProcessRecord::quiet("victim");
     let frame = context(OWN_NAMESPACE, 9);
     let mut load = load_of(own(), Some(parent.page));
-    load.data = body_saying(writer.unreadable_report());
+    let (stream, writers_end) = ipc_channel::ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(writer.unreadable_report());
+    load.data = Some(body);
     parent.record.carry_body(frame, &load);
 
     let back = || {
         let mut loaded = iframe_load(parent.page, parent.webview, PipelineId::new(), frame, own());
-        // What the parent writes in the report is not used.
+        // What the parent writes in the body is not used.
         loaded.load_data.data = body_saying(victim.unreadable_report());
-        passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
+        passed_body(&parent, M::ScriptLoadedURLInIFrame(loaded))
     };
-    back().tell("not a message");
+    let carried = back();
+    carried
+        .clone_stream()
+        .lock()
+        .as_ref()
+        .expect("a stream")
+        .send(BodyChunkRequest::Chunk)
+        .expect("sent");
+    assert!(
+        writers_end
+            .try_recv_timeout(Duration::from_secs(10))
+            .is_ok(),
+        "the body does not have the writer's stream"
+    );
+    carried.unreadable_report().tell("not a message");
     assert_eq!(writer.refused(), 1);
     assert_eq!(parent.record.refused(), 0);
 
     // It was carried once: the next body is the parent's own.
-    back().tell("not a message");
+    back().unreadable_report().tell("not a message");
     assert_eq!(writer.refused(), 1);
     assert_eq!(parent.record.refused(), 1);
     assert_eq!(victim.refused(), 0);

@@ -24,7 +24,7 @@ use http::HeaderMap;
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
-    PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
+    PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
@@ -577,21 +577,21 @@ struct Load {
     by_the_person: bool,
 }
 
-/// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
-/// it put the page into the process.
-#[derive(Clone, Copy, Debug)]
-struct BodyWriter {
+/// The body of a page's navigation (a form's `POST`), as the constellation had it when it put the
+/// page into the process: its stream and who wrote it.
+#[derive(Debug)]
+struct NavigationBody {
     pipeline: PipelineId,
-    report: UnreadableReport,
+    body: RequestBody,
 }
 
 /// A body that the constellation sent to this process inside a load for one of its iframes, which
-/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
+/// the process sends back (`ScriptLoadedURLInIFrame`), as it was sent.
 #[derive(Debug)]
 struct CarriedBody {
     context: BrowsingContextId,
     address: String,
-    report: UnreadableReport,
+    body: RequestBody,
 }
 
 /// A redirect that the network answered a navigation of the process with, which the process may
@@ -762,8 +762,8 @@ struct Held {
     /// the frame asked for a load from elsewhere, and the numbers of the questions that have not
     /// been answered. One entry for each iframe, however often its frame asks.
     frame_loads: VecDeque<FrameLoad>,
-    /// Who wrote the bodies of those navigations (issue #835).
-    body_writers: VecDeque<BodyWriter>,
+    /// The bodies of those navigations (issues #835 and #1450).
+    navigation_bodies: VecDeque<NavigationBody>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
     carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
@@ -1143,41 +1143,41 @@ impl ProcessRecord {
 
     /// The constellation puts the page of `pipeline` into this process with `load`: it names the
     /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
-    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
-    /// it.
+    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, it keeps
+    /// that body.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
         if let LoadOrigin::Script(initiator) = &load.load_origin {
             self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
         let mut held = self.held();
-        held.body_writers
-            .retain(|writer| writer.pipeline != pipeline);
+        held.navigation_bodies
+            .retain(|named| named.pipeline != pipeline);
         if let Some(body) = &load.data {
             keep_newest(
-                &mut held.body_writers,
+                &mut held.navigation_bodies,
                 MOST_NAMED_PAGES,
-                BodyWriter {
+                NavigationBody {
                     pipeline,
-                    report: body.unreadable_report(),
+                    body: body.detached_copy(),
                 },
             );
         }
     }
 
-    /// Who wrote the body of the navigation of `pipeline`'s page, if the constellation put the
-    /// page into this process with a body.
-    pub fn body_writer(&self, pipeline: PipelineId) -> Option<UnreadableReport> {
+    /// The body of the navigation of `pipeline`'s page, if the constellation put the page into
+    /// this process with a body. The copy is the caller's to close.
+    pub fn navigation_body(&self, pipeline: PipelineId) -> Option<RequestBody> {
         self.held()
-            .body_writers
+            .navigation_bodies
             .iter()
-            .find(|writer| writer.pipeline == pipeline)
-            .map(|writer| writer.report)
+            .find(|named| named.pipeline == pipeline)
+            .map(|named| named.body.detached_copy())
     }
 
     /// The constellation sends `load` to this process, for the iframe `context` of one of its
-    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
-    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
+    /// pages: a body in it was written elsewhere, and is kept, for the load that the process
+    /// sends back ([`stamp_body`](ProcessRecord::stamp_body)).
     pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
         let Some(body) = &load.data else {
             return;
@@ -1188,7 +1188,7 @@ impl ProcessRecord {
             CarriedBody {
                 context,
                 address: navigation_key(&load.url),
-                report: body.unreadable_report(),
+                body: body.detached_copy(),
             },
         );
     }
@@ -1294,11 +1294,10 @@ impl ProcessRecord {
                 .position(|carried| carried.context == context && carried.address == address)?;
             held.carried_bodies.remove(position)
         });
-        let report = match carried {
-            Some(carried) => carried.report,
-            None => self.unreadable_report(),
-        };
-        body.set_unreadable_report(report);
+        match carried {
+            Some(carried) => *body = carried.body,
+            None => body.set_unreadable_report(self.unreadable_report()),
+        }
     }
 
     /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
