@@ -856,6 +856,48 @@ fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
     }
 }
 
+#[test]
+fn a_keepalive_body_is_no_longer_than_it_was_declared() {
+    // The length that is declared, the length that is sent, and whether the request arrives.
+    for (declared, length, arrives) in [
+        (5, 5, true),
+        (5, 6, false),
+        (64 * 1024, 64 * 1024, true),
+        (0, 64 * 1024, false),
+    ] {
+        let handler =
+            move |_: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                *response.body_mut() = make_body(b"Yay!".to_vec());
+            };
+        let (server, url) = make_server(handler);
+
+        let mut request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+            .body(Some(request_body_whose_writer_goes(
+                vec![b'x'; length],
+                declared,
+            )))
+            .method(Method::POST)
+            .destination(Destination::Document)
+            .origin(mock_origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+            .build();
+        request.keep_alive = true;
+
+        let response = fetch(request, None);
+        let _ = server.close();
+
+        let status = response.clone().to_actual().status.try_code();
+        assert_eq!(
+            status.is_some_and(|code| code.is_success()),
+            arrives,
+            "declared {declared}, sent {length}: {:?}",
+            response.get_network_error()
+        );
+    }
+}
+
 /// A request body that gives `content` each time the network asks for it, from the first stream
 /// and from every stream that is extracted again.
 fn repeatable_body(content: &'static [u8], source: BodySource) -> RequestBody {
