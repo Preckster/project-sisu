@@ -198,8 +198,8 @@ impl App {
     pub(super) fn open_panel(&mut self, typed: &str) {
         let mut rows = address_suggest::suggest(
             &self.open_tabs(),
-            &self.bookmarks.bookmarks,
-            &self.history.history,
+            &self.bookmarks.bookmarks.borrow(),
+            &self.history.history.borrow(),
             typed,
             history::now(),
         );
