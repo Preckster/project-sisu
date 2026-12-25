@@ -323,6 +323,8 @@ impl App {
                     stop,
                     self.pixel_scale(),
                     Message::NoticePressed,
+                    self.notice.password(),
+                    |typed| Message::ProxyPassword(Secret(typed)),
                 ),
                 None => {
                     let page =

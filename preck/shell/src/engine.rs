@@ -30,15 +30,16 @@ use dpi::PhysicalSize;
 use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
-    ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
-    DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
-    EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus, Modifiers, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts,
-    PermissionFeature, PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue,
-    Preferences, RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
-    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
-    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
+    AuthenticationRequest, ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate,
+    DeviceIntRect, DeviceIntSize, DevicePoint, DeviceVector2D, Download, DownloadEvent,
+    DownloadFetch, EmbedderControl, EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent,
+    InputEventId, InputEventResult, InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus,
+    Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest,
+    Notification, Opts, PermissionFeature, PermissionRequest, PermissionSource, PipelineId,
+    PixelFormat, PrefValue, Preferences, RefreshDriver, RenderingContext, Servo, ServoBuilder,
+    ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
+    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use url::Url;
 
@@ -48,7 +49,9 @@ use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
-use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
+use crate::page::{
+    LoadFailure, LoadFailureKind, PageState, ProxyAsk, ProxyQuestion, Secret, load_error_line,
+};
 use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
@@ -177,6 +180,14 @@ impl RefreshDriver for Paced {
 /// What the engine's delegate learns, shared with the [`Engine`].
 #[derive(Default)]
 struct Shared {
+    /// The password that the person typed, and the proxy and user that asked for it, until the
+    /// engine asks for that one. It is the window's: every tab holds the same one.
+    proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
+    /// The proxy wanted a password and the window had none.
+    proxy_question: RefCell<ProxyQuestion>,
+    /// The proxy that a typed password was given to for this tab: a further question of the
+    /// same one means that it refused it.
+    proxy_password_given: RefCell<Option<Url>>,
     url: RefCell<Option<Url>>,
     title: RefCell<Option<String>>,
     status: Cell<Option<LoadStatus>>,
@@ -683,6 +694,47 @@ impl WebViewDelegate for Delegate {
         }
     }
 
+    /// The proxy wants a password (rule XP9). It is given the one that the person has typed;
+    /// without one the request fails, and the page shown for that asks. A site that asks for a
+    /// sign-in is not answered: dropping the request says so.
+    fn request_authentication(&self, _webview: WebView, request: AuthenticationRequest) {
+        if !request.for_proxy() {
+            return;
+        }
+        let user = proxy::decode_user(request.url().username());
+        // The question names who the password is for, so without a name there is none.
+        if user.is_empty() {
+            return;
+        }
+        // Only to the one that asked before: with the system's settings, `http:` and `https:`
+        // can have a proxy each.
+        let proxy = request.url().clone();
+        let typed = self
+            .0
+            .proxy_password
+            .borrow_mut()
+            .take_if(|(asked, _)| *asked == proxy);
+        if let Some((_, password)) = typed {
+            *self.0.proxy_password_given.borrow_mut() = Some(proxy);
+            self.0.proxy_question.borrow_mut().password_given();
+            request.authenticate(user, password.0);
+            return;
+        }
+        // The question waits for the engine's page for the failed load, which comes after it.
+        let refused = self
+            .0
+            .proxy_password_given
+            .borrow_mut()
+            .take_if(|given| *given == proxy)
+            .is_some();
+        self.0.proxy_question.borrow_mut().ask(ProxyAsk {
+            proxy,
+            user,
+            refused,
+        });
+        self.0.changed();
+    }
+
     /// A page asks for something that needs the person's leave. It is put in the queue that the
     /// window takes (`Engine::take_permission_asks`); the page goes on while it waits.
     fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
@@ -900,6 +952,9 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
             {
                 eprintln!("{line}");
             }
+            if failure.is_some() {
+                shared.proxy_question.borrow_mut().failure_read(document);
+            }
             *shared.failure.borrow_mut() = failure;
             shared.failure_read.set(shared.failure_read.get() + 1);
             // It is of the page on screen, so a change of address before it says nothing of it.
@@ -1104,6 +1159,12 @@ impl View {
             reading_failure: self.reading_failure(),
             failure_read: self.shared.failure_read.get(),
             icon: self.icon(),
+            proxy_asks: self
+                .shared
+                .failure
+                .borrow()
+                .as_ref()
+                .and_then(|_| self.shared.proxy_question.borrow().of_failure().cloned()),
         }
     }
 
@@ -1141,6 +1202,8 @@ impl View {
 /// Servo, with the pages of the window in it: one for each tab, all drawn into one rendering
 /// context, of which one is shown. Every call that does not name a tab is about the shown one.
 pub struct Engine {
+    /// See [`Shared::proxy_password`].
+    proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
     // The pages go before the engine and the context, so that they are dropped first.
     views: Vec<View>,
     /// The number of the page that is shown.
@@ -1444,6 +1507,7 @@ impl Engine {
         let mut engine = Engine {
             #[cfg(windows)]
             shared,
+            proxy_password: Rc::default(),
             views: Vec::new(),
             active: 0,
             servo,
@@ -1491,7 +1555,10 @@ impl Engine {
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
     fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
-        let shared = Rc::new(Shared::default());
+        let shared = Rc::new(Shared {
+            proxy_password: self.proxy_password.clone(),
+            ..Shared::default()
+        });
         shared.requested.borrow_mut().push(url.to_string());
         let mut builder = WebViewBuilder::new(&self.servo, self.context.clone());
         if let Some(link) = link {
@@ -1833,11 +1900,23 @@ impl Engine {
     /// Changes the proxy while the engine runs. The three preferences change at once, so that no
     /// address is ever used with the exceptions of another.
     pub fn set_proxy(&self, proxy: &proxy::Preferences) {
+        // What was asked and typed was for the proxy that was set.
+        self.proxy_password.borrow_mut().take();
+        for view in &self.views {
+            view.shared.proxy_question.take();
+            view.shared.proxy_password_given.borrow_mut().take();
+            view.shared.changed();
+        }
         self.servo.set_preferences(vec![
             ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
             ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
             ("network_proxy_bypass", PrefValue::Str(proxy.bypass.clone())),
         ]);
+    }
+
+    /// What to answer when `proxy` ([`ProxyAsk::proxy`]) next asks for the password.
+    pub fn use_proxy_password(&self, proxy: Url, password: Secret) {
+        *self.proxy_password.borrow_mut() = Some((proxy, password));
     }
 
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
