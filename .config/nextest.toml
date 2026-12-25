@@ -70,12 +70,25 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'test(late_keepalive_fetches_are_cancelled)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# They send addresses and bodies of up to 100 MiB through debug builds (issue #1617).
+[[profile.default.overrides]]
+filter = 'test(check_1617_) | test(test_a_large_data_address)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 [profile.ci.junit]
 path = "junit.xml"
 
 # On Windows a test is ended after 60 seconds here, not 20, so that the call stacks of one that
 # stands still can be read before (etc/ci/hang_stacks.ps1, issue #879): reading a test program
 # takes longer than the 8 seconds that were left.
+# A `data:` address of 33 MiB, read again by each process it passes, took more than 60 seconds in a
+# debug build on Windows (issue #1617). The first override that matches counts, so this one stands
+# above the next.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(test_a_large_data_address)'
+slow-timeout = { period = "20s", terminate-after = 12 }
+
 [[profile.ci.overrides]]
 platform = 'cfg(windows)'
 slow-timeout = { period = "5s", terminate-after = 12 }
