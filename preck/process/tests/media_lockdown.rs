@@ -424,6 +424,31 @@ fn no_socket_can_be_made_or_connected() {
     });
 }
 
+/// The start line says that Landlock holds signals and abstract sockets (issue #939).
+#[test]
+fn the_start_line_says_that_signals_are_held() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    if version < 6 {
+        assert!(
+            std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_none(),
+            "Landlock version {version}"
+        );
+        eprintln!("skipped: Landlock version {version} holds no signals");
+        return;
+    }
+    under_each_rule("", |_, run, _| {
+        run.logged("signals and abstract sockets are held by Landlock");
+    });
+}
+
 /// Where a user namespace is refused, Landlock holds the paths; where that does not work either,
 /// the child is not started.
 #[test]
@@ -436,6 +461,17 @@ fn a_refused_namespace_leaves_landlock_and_without_both_nothing_starts() {
             .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
         run.logged("can be read (Landlock)");
         run.says("read unlisted", "EACCES");
+    }
+    // With a namespace, a kernel without Landlock starts the child as before (issue #939).
+    if rules()
+        .iter()
+        .any(|(rule, _)| *rule == PathRule::MountNamespaceElseLandlock)
+    {
+        let run = start(&place, lockdown(), "no-landlock")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.logged("can be read (a mount namespace)");
+        run.logged("signals and abstract sockets are NOT held by Landlock (there is no Landlock)");
+        run.says("read unlisted", "ENOENT");
     }
     let Err((error, log)) = start(&place, lockdown(), "no-namespace,no-landlock") else {
         panic!("the child started");

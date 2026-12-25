@@ -11,7 +11,7 @@
 //! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
 //!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot. A
 //!   page may finish after its load event, so it is read again, for up to 10 seconds, until its
-//!   rules hold. The pages in [`BY_NAME_ONLY`] are left out unless they are asked for by name.
+//!   rules hold.
 //! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
@@ -36,6 +36,8 @@ use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, 
 #[cfg(target_os = "linux")]
 use crate::server::Hit;
 use crate::server::{Server, THIRD_SITE};
+#[cfg(windows)]
+use crate::shell::handles_held;
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
@@ -43,6 +45,8 @@ use crate::shell::{
     running_content_processes, take_broker_passes, take_broker_refusals,
 };
 use crate::webdriver::Client;
+#[cfg(windows)]
+use crate::windows_handle_list::not_on_the_list;
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it. The longest honest one is
@@ -53,10 +57,6 @@ const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 /// rounds of answers, and the work of a debug build.
 #[cfg(target_os = "linux")]
 const HEAVY_PATIENCE: Duration = Duration::from_secs(600);
-
-/// The pages that the ordinary run leaves out, each with the number of the issue that says why.
-/// They fail now and then on a loaded machine. Run one with `--page NAME`.
-const BY_NAME_ONLY: [(&str, u32); 2] = [("media-reclaim", 1451), ("media-reclaim-waits", 1451)];
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -129,18 +129,15 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         return Ok(results);
     }
     for (index, page) in pages.iter().enumerate() {
-        if let Some(issue) = by_name_only(page) {
-            // Said in the log like a page that is skipped on this system.
-            report(CheckResult {
-                name: format!("{page}.html (skipped: by name only, issue #{issue})"),
-                problems: Vec::new(),
-            });
-            continue;
-        }
         server.set_run(index + 1);
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // Only on Linux is the engine built with a media library, and only under `--sandbox` for now.
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox {
+        report(check_video_plays(&server, &options.load));
+    }
     report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
@@ -249,6 +246,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     #[cfg(windows)]
     if options.load.shell.sandbox {
         report(check_windows_pieces(&server, &pages[0], &options.load));
+        report(check_windows_handles(&server, &pages[0], &options.load));
         if options.load.shell.multiprocess {
             for page in TEXT_PAGES {
                 report(check_text_under_the_lockdown(&server, page, options));
@@ -1035,6 +1033,57 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A short clip begins to play, with the events and the size that it should have, and its frame
+/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
+/// report it (issue #1270). It plays in a media process, under `--sandbox`. Without the lockdown
+/// the content process now and then ends with a memory fault while the video plays (issue #1487),
+/// so the check does not run there until that is mended.
+#[cfg(target_os = "linux")]
+fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clip plays and its frame is shown".to_owned(),
+        problems: Vec::new(),
+    };
+    let expectation = Expectation {
+        contains: vec!["video 2x2: loadedmetadata canplay playing".to_owned()],
+        // The clip's green as the decoder turns it back into RGB.
+        pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
+        ..Expectation::default()
+    };
+    let mut options = options.clone();
+    options
+        .shell
+        .preferences
+        .push("media_process_enabled=true".to_owned());
+    let url = server.url("/video-plays.html");
+    let loaded = Run::start(&options).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        // Read before the engine ends: its log is gone with the run.
+        let log = run.log_tail();
+        run.finish();
+        page.map(|page| (page, log))
+    });
+    match loaded {
+        Ok((page, log)) => {
+            result.problems = expectation.check(&page.text, &page.screenshot_png);
+            if !result.problems.is_empty() {
+                result.problems.push(format!(
+                    "the page text was {:?}; the log ends:\n{log}",
+                    shortened(&page.text)
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }
@@ -1851,14 +1900,6 @@ fn list_pages(dir: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The issue of a page that only runs when it is asked for by name.
-fn by_name_only(page: &str) -> Option<u32> {
-    BY_NAME_ONLY
-        .iter()
-        .find(|(name, _)| *name == page)
-        .map(|(_, issue)| *issue)
-}
-
 /// The pages that were asked for, each with or without `.html`.
 fn named_pages(pages: &[String], wanted: &[String]) -> Result<Vec<String>> {
     wanted
@@ -2564,6 +2605,102 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
+/// What a content process of servoshell may hold a handle of besides what is on the written
+/// list of `preck-process` (`windows_handle_list.rs`), which is that of the probe's child: what
+/// the engine itself holds when it has drawn a page.
+#[cfg(windows)]
+const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
+    // The engine's own threads. A thread of another process is not covered.
+    ("Thread", "of its own"),
+    ("Mutant", ""),
+    // Memory with no name, which the engine shares to pass large data.
+    ("Section", ""),
+    ("WaitCompletionPacket", "(cannot be copied)"),
+    // What is left of a channel of the engine whose receiving end is gone.
+    ("File", "(a pipe whose other end is closed)"),
+];
+
+/// What such a process may hold that is an object of servoshell too, besides the directories
+/// that the written list names.
+#[cfg(windows)]
+const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
+    // The engine's channels: an end that sends is copied from one process to the other.
+    ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    // Such a copy when the receiving end is closed: Windows gives no name for it then.
+    ("File", "(a pipe whose other end is closed)"),
+    ("Section", ""),
+];
+
+/// With `--sandbox` on Windows, every handle that a content process of servoshell holds after it
+/// has drawn a page is on the written list (issue #945): a handle that is already open gives a
+/// process what its token would refuse it.
+#[cfg(windows)]
+fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "lockdown: every handle of each content process is on the written list".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let read = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let engine = run
+            .engine_process()
+            .ok_or_else(|| Error::new("servoshell is not running"))?;
+        let mut content = Vec::new();
+        for pid in run.content_processes()? {
+            content.push((pid, handles_held(pid, engine)?));
+        }
+        Ok(content)
+    });
+    run.finish();
+    let content = match read {
+        Ok(content) => content,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not read the handles: {error}"));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result
+            .problems
+            .push("servoshell has no content process to look at".to_owned());
+    }
+    for (pid, held) in content {
+        let shared = held
+            .iter()
+            .filter(|held| !held.shared_with.is_empty())
+            .count();
+        println!(
+            "        handles of content process {pid}: {}, of objects of servoshell too: {shared}",
+            held.len()
+        );
+        // The questions work: the process has its pipes, and a directory of Windows that
+        // servoshell has open too.
+        if shared == 0 || !held.iter().any(|held| held.kind == "File") {
+            result.problems.push(format!(
+                "content process {pid}: the list of its handles shows no file, or nothing that \
+                 servoshell holds too"
+            ));
+        }
+        result.problems.extend(not_on_the_list(
+            &format!("content process {pid}"),
+            &held,
+            MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
+            MORE_SHARED_WITH_SERVOSHELL,
+        ));
+    }
+    result
+}
+
 /// A page of text is drawn the same, to the byte, without `--sandbox` and under the pieces
 /// that are turned on, in which the content process can open no file and load no library
 /// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
@@ -2828,16 +2965,9 @@ mod tests {
     }
 
     #[test]
-    fn pages_that_run_by_name_only() {
+    fn pages_that_are_asked_for_by_name() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
         let pages = list_pages(&dir).expect("the pages of the smoke test");
-        // A page that is renamed must not stay in the list under its old name.
-        for (name, issue) in BY_NAME_ONLY {
-            assert!(pages.iter().any(|page| page == name), "no page {name}");
-            assert_eq!(by_name_only(name), Some(issue));
-        }
-        assert_eq!(by_name_only("media-reclaim-errors"), None);
-
         let wanted = [
             "media-reclaim.html".to_owned(),
             "media-reclaim-waits".to_owned(),

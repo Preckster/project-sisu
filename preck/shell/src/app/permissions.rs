@@ -32,7 +32,13 @@ impl App {
             } else {
                 page.loads
             };
-            (page.url.clone().unwrap_or_default(), loads)
+            // A page for a failure that stays while the next page is on its way is the same
+            // page, whatever address the tab has by then.
+            let address = match &page.failure {
+                Some(failure) if !screen.is_crash() => Some(failure.address.clone()),
+                _ => page.url.clone(),
+            };
+            (address.unwrap_or_default(), loads)
         });
         if key == self.notice_shown {
             return Task::none();
@@ -40,6 +46,11 @@ impl App {
         self.notice_shown.clone_from(&key);
         match (key, screen) {
             (Some(_), Some(screen)) if takes_keyboard(&screen, self.focus) => {
+                // The leak test of the proxy reads this line to see which page is shown
+                // (`etc/ci/check_proxy_leaks.py`, XT3). It names no address.
+                if screen.which == notice::Which::Proxy {
+                    eprintln!("preck-shell: {}", screen.sentences.join(" "));
+                }
                 self.set_focus(match screen.first_stop() {
                     Some(index) => Focus::Stop(index),
                     None => Focus::Page,

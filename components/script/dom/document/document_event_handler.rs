@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{
     Cursor, CursorMetadata, EditingAction, EmbedderMsg, ImeEvent, InputEvent, InputEventId,
-    InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, LinkLoad,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
     TouchEvent as EmbedderTouchEvent, TouchEventType, TouchId, TouchPointerType,
     WheelEvent as EmbedderWheelEvent,
 };
@@ -31,7 +31,7 @@ use log::warn;
 use net_traits::image_cache::{
     Image, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
 };
-use net_traits::request::InternalRequest;
+use net_traits::request::{InternalRequest, Referrer};
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
@@ -52,9 +52,9 @@ use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::CursorId;
 use servo_config::pref;
 use servo_constellation_traits::{
-    KeyboardScroll, LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage,
 };
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use style::Atom;
 use style::values::computed::Image as StyleImage;
 use style_traits::CSSPixel;
@@ -76,9 +76,11 @@ use crate::dom::event::{EventBubbles, EventCancelable, EventComposed, EventFlags
 use crate::dom::gamepad::gamepad::{Gamepad, contains_user_gesture};
 #[cfg(feature = "gamepad")]
 use crate::dom::gamepad::gamepadevent::GamepadEventType;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::htmldialogelement::HTMLDialogElement;
 use crate::dom::html::htmlelement::HTMLElement;
+use crate::dom::html::links::relations::{LinkRelations, hyperlink_load_data};
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
@@ -97,7 +99,8 @@ use crate::dom::window::scrolling_box::{
 };
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
-use crate::navigation::navigate;
+use crate::event_loop::script_thread::ScriptThread;
+use crate::navigation::{may_open, navigate, refuse_the_file};
 use crate::realms::enter_auto_realm;
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
@@ -1487,7 +1490,7 @@ impl DocumentEventHandler {
                     result &&
                     pointer_event_result &&
                     !is_compatibility_event_for_touch &&
-                    Self::link_url_at(cx, node).is_none()
+                    Self::link_at(cx, node).is_none()
                 {
                     self.window.send_to_embedder(EmbedderMsg::UnusedMiddlePress(
                         self.window.webview_id(),
@@ -2730,6 +2733,12 @@ impl DocumentEventHandler {
         }
 
         node.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+        // A key that a script made up is not the person's.
+        if event.upcast::<Event>().IsTrusted() &&
+            let Some(button) = node.downcast::<HTMLButtonElement>()
+        {
+            button.resend_the_form_of_a_notice();
+        }
         event.upcast::<Event>().mark_as_handled();
     }
 
@@ -3564,20 +3573,22 @@ impl DocumentEventHandler {
         *self.drag_gesture.borrow_mut() = Some(drag_gesture);
     }
 
-    /// The address of the link that this node is in, if it is in one.
-    fn link_url_at(cx: &mut JSContext, node: &Node) -> Option<ServoUrl> {
+    /// The link that this node is in, if it is in one, and its address.
+    fn link_at(cx: &mut JSContext, node: &Node) -> Option<(DomRoot<Element>, ServoUrl)> {
         node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
             .find_map(|node| {
-                node.downcast::<Element>()
-                    .and_then(|element| element.as_maybe_hyperlink())
-                    .and_then(|hyperlink| hyperlink.full_href_url_for_user_interface())
+                let element = node.downcast::<Element>()?;
+                let url = element
+                    .as_maybe_hyperlink()?
+                    .full_href_url_for_user_interface()?;
+                Some((DomRoot::from_ref(element), url))
             })
     }
 
     /// Maybe activate a link in this node or one of its ancestors when it is the target
     /// of an auxiliary click.
     fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
-        let Some(url) = Self::link_url_at(cx, node) else {
+        let Some((link, url)) = Self::link_at(cx, node) else {
             return;
         };
         self.window.send_to_embedder(EmbedderMsg::MiddleClickedLink(
@@ -3585,16 +3596,50 @@ impl DocumentEventHandler {
             self.window.pipeline_id(),
             url.clone().into_url(),
             self.window.get_url().into_url(),
+            self.link_load(&link, url.clone()),
         ));
-        self.open_url_in_new_webview(cx, url);
+        self.open_url_in_new_webview(cx, &link, url);
     }
 
-    /// Open the URL in a new WebView, if possible.
+    /// What the load of `link` says of this page, for an embedder that opens the link itself. A
+    /// private window says nothing.
+    fn link_load(&self, link: &Element, url: ServoUrl) -> LinkLoad {
+        if ScriptThread::is_private() {
+            return LinkLoad::default();
+        }
+        let relations = LinkRelations::for_element(link);
+        let load = hyperlink_load_data(link, relations, url, &self.window, false);
+        LinkLoad {
+            origin: match load.load_origin {
+                LoadOrigin::Script(origin) => Some(origin),
+                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+            },
+            referrer: match load.referrer {
+                Referrer::NoReferrer => None,
+                Referrer::Client(url) | Referrer::ReferrerUrl(url) => Some(url),
+            },
+            referrer_policy: load.referrer_policy.to_string(),
+        }
+    }
+
+    /// Open the URL of the link or picture `subject` in a new WebView, if possible.
     ///
-    /// TODO: This should be sending a referrer and not setting `noopener`.
-    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
+    /// TODO: This should not always be setting `noopener`.
+    pub(crate) fn open_url_in_new_webview(
+        &self,
+        cx: &mut JSContext,
+        subject: &Element,
+        url: ServoUrl,
+    ) {
         // Asked before a WebView is, so that no empty one is left behind.
         if !can_open_in_new_webview(&url) {
+            return;
+        }
+        // The new WebView names no page as its initiator, so what may open a local file is
+        // decided here, by the page of the link.
+        let opens_a_file = url.scheme() == "file";
+        if !may_open(&url, &self.window.Document()) {
+            refuse_the_file(cx, &self.window, &url);
             return;
         }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
@@ -3617,7 +3662,21 @@ impl DocumentEventHandler {
 
         let target_window = target_document.window();
         let target = Trusted::new(target_window);
-        let load_data = LoadData::new_for_no_page(url);
+        // A web address is loaded as a click on the link would load it. A private window, and
+        // other schemes, say nothing of the page.
+        let load_data = if !ScriptThread::is_private() && matches!(url.scheme(), "http" | "https") {
+            let relations = LinkRelations::for_element(subject);
+            hyperlink_load_data(subject, relations, url, target_window, true)
+        } else {
+            let mut load_data = LoadData::new_for_no_page(url);
+            if opens_a_file {
+                // Nobody's still, and a local file's: `navigate` asks this of a `file:` load.
+                load_data.load_origin = LoadOrigin::Script(
+                    MutableOrigin::new(ImmutableOrigin::new_opaque_for_file()).snapshot(),
+                );
+            }
+            load_data
+        };
         let task = task!(open_link_in_new_webview: move |cx| {
             let window = target.root();
             let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);

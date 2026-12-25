@@ -10,6 +10,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use servo::LinkLoad;
+
 use super::*;
 use crate::autoscroll::{Axes, sign_picture};
 use crate::page_view::Sign;
@@ -43,21 +45,21 @@ impl MiddleScroll {
     fn links_to_open(
         &mut self,
         place: Option<(TabId, u64)>,
-        links: Vec<(Url, Url)>,
+        links: Vec<(Url, Url, LinkLoad)>,
         now: Instant,
-    ) -> Vec<Url> {
+    ) -> Vec<(Url, LinkLoad)> {
         self.releases
             .retain(|(_, at)| now.saturating_duration_since(*at) <= LINK_WAIT);
         links
             .into_iter()
-            .filter(|(url, from)| opens_behind(url, from))
-            .filter_map(|(url, _)| {
+            .filter(|(url, from, _)| opens_behind(url, from))
+            .filter_map(|(url, _, link)| {
                 let release = self
                     .releases
                     .iter()
                     .position(|(on, _)| Some(*on) == place)?;
                 self.releases.remove(release);
-                Some(url)
+                Some((url, link))
             })
             .collect()
     }
@@ -146,7 +148,7 @@ impl App {
         Task::batch(
             opened
                 .into_iter()
-                .map(|url| self.open_tab(Some(url), false))
+                .map(|(url, link)| self.open_link_tab(url, link))
                 .collect::<Vec<_>>(),
         )
     }
@@ -371,6 +373,7 @@ mod tests {
             (
                 Url::parse(address).expect("an address"),
                 Url::parse("https://example.org/").expect("an address"),
+                LinkLoad::default(),
             )
         };
         let two = || vec![link("https://example.org/a"), link("https://example.org/b")];
@@ -381,10 +384,9 @@ mod tests {
         assert!(middle.links_to_open(Some(here), two(), now).is_empty());
 
         middle.released_on(here, now);
-        assert_eq!(
-            middle.links_to_open(Some(here), two(), now),
-            [link("https://example.org/a").0]
-        );
+        let opened = middle.links_to_open(Some(here), two(), now);
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].0, link("https://example.org/a").0);
         assert!(middle.links_to_open(Some(here), two(), now).is_empty());
 
         // Two clicks that a busy page says afterwards open two.

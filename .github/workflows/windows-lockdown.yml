@@ -25,6 +25,10 @@ concurrency:
   group: windows-lockdown-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   probe:
     name: preck-process on ${{ matrix.runner }}

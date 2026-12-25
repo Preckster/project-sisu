@@ -204,6 +204,7 @@ fn test_end_of_private_session_empties_cache_storage() {
             callback,
             proxy: bottle(&threads, StorageIdentifier::Caches),
             origin: origin(),
+            writer: Default::default(),
         },
     )
     .unwrap();

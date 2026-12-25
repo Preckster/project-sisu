@@ -16,7 +16,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use app_units::Au;
-use embedder_traits::{EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource};
+use embedder_traits::{
+    EmbedderMsg, EventLoopWaker, PermissionAnswer, PermissionFeature, PermissionSource,
+};
 use fonts_traits::{
     FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
 };
@@ -25,7 +27,8 @@ use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply}
 use net_traits::{CoreResourceMsg, ResourceThreads};
 use paint_api::PaintMessage;
 use preck_broker::{
-    ProcessRecord, admit_font_service, embedder, files, gate, paint, resource, storage,
+    ProcessRecord, admit_font_service, admit_hang_monitor, admit_namespace_requests, admit_paint,
+    admit_with, embedder, files, gate, paint, resource, storage,
 };
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
@@ -34,6 +37,7 @@ use servo_base::id::{
 use servo_config::opts::{self, Opts};
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
 use storage_traits::client_storage::{
     ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap, StorageType,
 };
@@ -168,6 +172,56 @@ fn check_532_a_message_whose_descriptors_cannot_be_taken_is_refused_whole() {
     file_token_gates_that_cannot_be_made_are_refused();
     a_font_key_without_a_channel_is_refused_and_the_gate_goes_on();
     a_claim_whose_gates_cannot_be_made_stays_with_the_page();
+    a_process_whose_gates_cannot_be_made_is_not_to_be_started();
+}
+
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {}
+}
+
+/// #744: what the first process makes for a process that starts is made on the constellation's
+/// thread. Without a descriptor it is no panic there, and the record says not to start it.
+fn a_process_whose_gates_cannot_be_made_is_not_to_be_started() {
+    fn not_to_be_started(make: impl FnOnce(&Arc<ProcessRecord>)) {
+        let record = ProcessRecord::quiet("no-descriptors-to-start");
+        assert_eq!(record.start_failure(), None);
+        with_no_room(|| make(&record));
+        assert!(record.start_failure().is_some());
+    }
+    let (painting, _port) = crossbeam_channel::unbounded();
+    let (alerts, _alerted) = channel().expect("a channel");
+    let (namespaces, _asked) = channel().expect("a channel");
+    let (resources, _requests) = channel().expect("a channel");
+    let (client_storage, _client) = channel().expect("a channel");
+    let (indexed_db, _indexed) = channel().expect("a channel");
+    let (web_storage, _web) = channel().expect("a channel");
+    let (cache_storage, _cache) = channel().expect("a channel");
+    let resource_threads = ResourceThreads::new(resources);
+    let storage_threads =
+        StorageThreads::new(client_storage, indexed_db, web_storage, cache_storage);
+    let (embedder_chan, _embedder) = crossbeam_channel::unbounded();
+
+    not_to_be_started(|record| {
+        drop(admit_paint(record, painting.clone(), Box::new(NoWaker)));
+    });
+    not_to_be_started(|record| drop(admit_hang_monitor(record, alerts)));
+    not_to_be_started(|record| drop(admit_namespace_requests(record, namespaces)));
+    not_to_be_started(|record| {
+        drop(admit_with(
+            record.clone(),
+            &resource_threads,
+            &storage_threads,
+            embedder_chan,
+            Box::new(NoWaker),
+        ));
+    });
 }
 
 /// A claim on a blob address that a page sends to a shared worker is renewed by the worker's

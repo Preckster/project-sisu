@@ -58,6 +58,7 @@ Release checklist (docs/releasing.md) for <tag>
 - [ ] 14. The release note claims no more about screen readers than the statement of what works
 - [ ] 15. The program calls itself by the number of the tag
 - [ ] 16. `SECURITY.md` is right for this release
+- [ ] 17. Windows: a packet capture shows that with a proxy set nothing goes past it
 ```
 
 ## The licence steps
@@ -271,7 +272,7 @@ The person who ticks reads what the last line prints: it is still true with this
 
 Steps 10 to 13 are what [the specification of the blocker's lists](design/blocker-lists.md) asks of a release, as it stands after the legal review (issue #252). They apply to a package in which a program has the blocker. Rule BJ10 puts a lists file into every such build, so a package with a blocker and without a lists file is not let off: it fails step 11.
 
-**Today** the browser window has the blocker (issue #248), and starts it only when it is given a lists file (`--lists FILE`, [shell.md](shell.md#the-content-blocker-issue-248)). No lists file is in the repository or in a package, no job builds one, and by [rule BL5](design/blocker-lists.md#31-the-rules) no list may be shipped yet. [Section 3.5](design/blocker-lists.md#35-what-a-release-may-hold) of the specification has a row for this state, and its answer to "May a release with a blocker go out?" is "no: there is no list to block with, since the things the answers ask for are not built (BL5)". So for a zip of the browser window the four steps apply and are not met. The release check that they name, test BT7, is not written; the tests that exist are BT1, BT3, BT4, BT5 and BT8 ([checks.md](checks.md#tests-of-each-crate)). Until it is, its cases exist only in the model in `docs/design/blocker-lists/model/` (`node examples.mjs`), which tries it on made-up packages; no real package can be checked.
+**Today** the browser window has the blocker (issue #248), and starts it only when it is given a lists file (`--lists FILE`, [shell.md](shell.md#the-content-blocker-issue-248)). No lists file is in the repository or in a package, no job builds one, and by [rule BL5](design/blocker-lists.md#31-the-rules) no list may be shipped yet. [Section 3.5](design/blocker-lists.md#35-what-a-release-may-hold) of the specification has a row for this state, and its answer to "May a release with a blocker go out?" is "no: there is no list to block with, since the things the answers ask for are not built (BL5)". So for a zip of the browser window the four steps apply and are not met. The release check that they name, test BT7, is not written; the tests that exist are BT1, BT3, BT4, BT5 and BT8 ([tests of `preck-blocker`](checks/tests/preck-blocker.md)). Until it is, its cases exist only in the model in `docs/design/blocker-lists/model/` (`node examples.mjs`), which tries it on made-up packages; no real package can be checked.
 
 ### 10. The lists file holds cleared lists only, and the release check passes
 
@@ -325,6 +326,14 @@ unzip -p "$zip" README.txt | grep -n -i -E "$words"
 
 If the statement itself has been revised since the last release, the note follows the revised one.
 
+## The proxy
+
+### 17. Windows: a packet capture shows that with a proxy set nothing goes past it
+
+**Rule.** The leak test of the proxy does not run on Windows ([the design of proxy settings](design/proxy.md), section 7). Before a release whose Windows window has proxy settings, the build is run on Windows with a proxy set while the computer's network traffic is captured, and the capture holds no connection and no name lookup of the browser but those to the proxy. The pages tried are those of the rows of `etc/ci/check_proxy_leaks.py`.
+
+**Shown by.** By hand: write down with the tick the capture program, the kind of proxy, and that the capture was read.
+
 ## What cannot be ticked today
 
 As of 11 December 2026.
@@ -335,7 +344,7 @@ As of 11 December 2026.
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
-Steps 1 to 5, 8, 9, 14, 15 and 16 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
+Steps 1 to 5, 8, 9, 14, 15, 16 and 17 can be ticked today (step 3 for `preck-shell`, the only program in a package; step 2 once the release build has filled in the tag, which it does by itself).
 
 ## Tried
 

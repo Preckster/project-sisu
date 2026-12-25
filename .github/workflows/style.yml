@@ -31,6 +31,10 @@ concurrency:
   group: style-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   style:
     name: Style
@@ -61,7 +65,7 @@ jobs:
         run: python3 etc/ci/check_engine_calls.py
 
       # Reads text files only: the `cargo test` commands of the build workflows against
-      # the table of tests in docs/checks.md.
+      # the tables of tests under docs/checks/tests/.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
         run: |
           python3 etc/ci/check_checks_doc.py
@@ -134,6 +138,10 @@ jobs:
       - name: Tests of the check of a release's tag (etc/ci/check_release_version.py)
         run: python3 etc/ci/check_release_version.py --self-test
 
+      # What a release build runs so that no legal text is still to be written (issue #553).
+      - name: Tests of the check of the legal texts (etc/ci/check_legal_texts.py)
+        run: python3 etc/ci/check_legal_texts.py --self-test
+
       # What names the tests that passed only on a retry in the two build workflows (issue #879).
       - name: Tests of the list of retried tests (etc/ci/flaky_tests.py)
         run: python3 etc/ci/flaky_tests.py --self-test
@@ -156,6 +164,13 @@ jobs:
         run: |
           python3 etc/ci/check_one_door.py --self-test
           python3 etc/ci/check_one_door.py
+
+      # Reads source files only: a route of an IPC router that is made without a group needs a
+      # line that says why no content process writes into it (issue #1450).
+      - name: Routes without a group (etc/ci/check_router_groups.py)
+        run: |
+          python3 etc/ci/check_router_groups.py --self-test
+          python3 etc/ci/check_router_groups.py
 
       # Reads Cargo.toml files and source files only: a `#[test]` in a target that says
       # `test = false` is never compiled. The first command tries the check on made-up crates.
@@ -229,6 +244,9 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component rustfmt
           cargo --version
           cargo fmt --version
+
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        run: python3 etc/ci/cargo_fetch.py
 
       - name: Tidy and formatting (./mach test-tidy)
         run: ./mach test-tidy --no-progress --all

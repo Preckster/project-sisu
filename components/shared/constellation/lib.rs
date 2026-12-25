@@ -250,7 +250,17 @@ pub struct PortMessageTask {
     /// The origin of this task.
     pub origin: ImmutableOrigin,
     /// A data-holder for serialized data and transferred objects.
+    #[serde(serialize_with = "serialize_port_data")]
     pub data: StructuredSerializedData,
+}
+
+/// Says that this is a message of a port, to the queue that may hold it for a content process.
+fn serialize_port_data<S: serde::Serializer>(
+    data: &StructuredSerializedData,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    servo_base::generic_channel::note_port_message();
+    data.serialize(serializer)
 }
 
 /// The information needed by a global to process the transfer of a port.

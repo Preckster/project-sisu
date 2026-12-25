@@ -463,18 +463,30 @@ impl HTMLMediaElement {
     }
 
     /// The new player of a resuming element knows the resource: tell it where to go on.
-    pub(super) fn resume_at_position(&self, cx: &mut JSContext) {
+    pub(super) fn resume_at_position(&self, cx: &mut JSContext, duration: Option<Duration>) {
         if self.player_use.resume_seek_sent.get() {
             return;
         }
         let position = self.current_playback_position.get();
+        // The file may have changed while the element had no player. The metadata has the new
+        // length then, and no event for it need follow.
+        if let Some(length) = duration {
+            if length.as_secs_f64() < position {
+                self.resume_shorter(cx, duration);
+                return;
+            }
+            self.playback_duration_changed(duration);
+        }
         if !self.seeking.get() && position == 0. {
             self.finish_resume(cx);
             return;
         }
         self.player_use.resume_seek_sent.set(true);
         // A picture from before the seek must not be shown.
-        self.video_renderer.lock().unwrap().drop_pending_picture();
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .set_aside_pending_picture();
         // In a statement of its own: `finish_resume` locks the player again.
         let sought = self
             .player
@@ -485,6 +497,10 @@ impl HTMLMediaElement {
             error!("Could not seek player: {error:?}");
             // The file may have got shorter. A seek that the page asked for ends all the same.
             self.playback_seek_done(cx, self.current_seek_position.get());
+            self.video_renderer
+                .lock()
+                .unwrap()
+                .take_back_set_aside_picture();
             self.finish_resume(cx);
         }
     }
@@ -503,21 +519,34 @@ impl HTMLMediaElement {
         self.finish_resume(cx);
     }
 
-    /// A new player may learn the length of the file only after it was told where to go. If the
-    /// file got shorter than that, its answer is for another place, and nothing else would end
-    /// the page's seek.
+    /// A new player may learn the length of the file, or a better one, only after its metadata.
     pub(super) fn resume_duration_changed(&self, cx: &mut JSContext, duration: Option<Duration>) {
         let Some(length) = duration.map(|duration| duration.as_secs_f64()) else {
             return;
         };
         let position = self.current_playback_position.get();
-        if !self.player_use.resume_seek_sent.get() || length >= position {
-            return;
+        if length >= position {
+            self.playback_duration_changed(duration);
+        } else if self.player_use.resume_seek_sent.get() {
+            // The player was told to go to a place that the file does not have: its answer is
+            // for another one, and nothing else would end the page's seek.
+            self.resume_shorter(cx, duration);
         }
+    }
+
+    /// Ends the resume of an element whose file is now shorter than where the element was.
+    fn resume_shorter(&self, cx: &mut JSContext, duration: Option<Duration>) {
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .take_back_set_aside_picture();
+        // Go on first, while the element still has the old length: one that is not paused plays,
+        // as when the new player knows the length at once. From the new end it would not be
+        // started, and would never be told that it got there.
+        self.finish_resume(cx);
         // This seeks to the new end, as for any element whose resource got shorter.
         self.playback_duration_changed(duration);
         self.playback_seek_done(cx, self.current_seek_position.get());
-        self.finish_resume(cx);
     }
 
     fn finish_resume(&self, cx: &mut JSContext) {

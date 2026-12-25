@@ -7,7 +7,7 @@
 //! The media process's end.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use servo_media::Backend;
 use servo_media_player::context::{GlApi, GlContext, NativeDisplay, PlayerGLContext};
 use servo_media_player::metadata::Metadata;
 use servo_media_player::video::{VideoFrame, VideoFrameRenderer};
-use servo_media_player::{Player, PlayerError, PlayerEvent, SeekLock};
+use servo_media_player::{Player, PlayerEvent, SeekLock};
 use servo_media_traits::ClientContextId;
 
 use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia};
@@ -130,6 +130,8 @@ struct Shared {
     seek: Mutex<Option<SeekLock>>,
     /// The seeks that are being unlocked: the player has not said that it has finished with them.
     unlocking: AtomicUsize,
+    /// Bytes wait to be given to the player, here or in the content process.
+    bytes_wait: AtomicBool,
 }
 
 /// Marks a seek as being unlocked until it is dropped, which a panic of `unlock` does too.
@@ -158,6 +160,9 @@ impl Shared {
             PlayerEvent::VideoFrameUpdated => return,
             PlayerEvent::MetadataUpdated(metadata) => Event::MetadataUpdated(bounded(metadata)),
             PlayerEvent::DurationChanged(duration) => Event::DurationChanged(duration),
+            // The element answers this with a seek and a new fetch, which would throw away what
+            // waits. The player asks again when it has used up what it is about to be given.
+            PlayerEvent::NeedData if self.bytes_wait.load(Ordering::SeqCst) => return,
             PlayerEvent::NeedData => Event::NeedData,
             PlayerEvent::PositionChanged(position) if position.is_finite() => {
                 Event::PositionChanged(position)
@@ -260,8 +265,9 @@ impl PlayerGLContext for NoGlContext {
 struct Live {
     player: Arc<Mutex<dyn Player>>,
     shared: Arc<Shared>,
-    /// The bytes that the player has not taken yet, at most `MAX_PUSHES_IN_FLIGHT` of them.
-    pushes: VecDeque<Vec<u8>>,
+    /// The bytes that the player has not taken yet, at most `MAX_PUSHES_IN_FLIGHT` of them, and
+    /// for each whether more waited behind it in the content process.
+    pushes: VecDeque<(Vec<u8>, bool)>,
     /// The end of the stream comes after the bytes.
     end: bool,
     /// Whether bytes have come, so that there is something to ask the ranges of.
@@ -288,6 +294,7 @@ impl Live {
                 player: self.shared.number,
             });
         }
+        self.shared.bytes_wait.store(false, Ordering::SeqCst);
         self.end = false;
     }
 
@@ -303,15 +310,24 @@ impl Live {
         if self.shared.unlocking.load(Ordering::SeqCst) > 0 {
             return;
         }
-        while let Some(data) = self.pushes.front() {
-            let result = self.player.lock().unwrap().push_data(data.clone());
-            match result {
-                // It is full: ask again at the next tick.
-                Err(PlayerError::EnoughData) => return,
-                Err(error) => log::warn!("preck-media: could not push data: {error:?}"),
-                Ok(()) => {},
+        while !self.pushes.is_empty() {
+            let player = self.player.lock().unwrap();
+            // Asked first, so that the bytes are moved into the player and never copied: a
+            // piece that is refused is gone. If it is full, ask again at the next tick.
+            if !player.has_room() {
+                return;
             }
-            self.pushes.pop_front();
+            let Some((data, more)) = self.pushes.pop_front() else {
+                return;
+            };
+            // Said before the player has them: what it asks once it has used them up counts.
+            self.shared
+                .bytes_wait
+                .store(more || !self.pushes.is_empty(), Ordering::SeqCst);
+            if let Err(error) = player.push_data(data) {
+                log::warn!("preck-media: could not push data: {error:?}");
+            }
+            drop(player);
             // What it took may change the ranges, however late it takes it.
             self.quiet = 0;
             self.shared.out.send(FromMedia::Taken {
@@ -474,9 +490,10 @@ impl Server<'_> {
             ToMedia::SetVideoTrack { index, enabled, .. } => {
                 live.player.lock().unwrap().set_video_track(index, enabled)
             },
-            ToMedia::PushData { data, .. } => {
+            ToMedia::PushData { data, more, .. } => {
                 live.fed = true;
-                live.pushes.push_back(data.to_vec());
+                live.shared.bytes_wait.store(true, Ordering::SeqCst);
+                live.pushes.push_back((data.to_vec(), more));
                 Ok(())
             },
             ToMedia::EndOfStream { .. } => {
@@ -516,6 +533,7 @@ impl Server<'_> {
             pool: Default::default(),
             seek: Default::default(),
             unlocking: Default::default(),
+            bytes_wait: Default::default(),
         });
         let events = shared.clone();
         let callback = GenericCallback::new(move |event| match event {

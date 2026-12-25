@@ -402,6 +402,66 @@ fn test_cors_preflight_fetch() {
     };
 }
 
+/// The safelisted headers may hold 1,024 bytes together. With one byte more the other site is
+/// asked first, about each of their names.
+#[test]
+fn test_cors_preflight_when_safelisted_headers_are_too_long_together() {
+    // In the last case the page sets no `Accept`: fetch adds one, which does not count either.
+    for (first, more, expected) in [
+        (header::ACCEPT, 0, None),
+        (
+            header::ACCEPT,
+            1,
+            Some("accept,accept-language,content-language"),
+        ),
+        (header::CONTENT_LANGUAGE, 0, None),
+    ] {
+        let asked = Arc::new(Mutex::new(None));
+        let asked_by_server = asked.clone();
+        let handler =
+            move |request: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                response
+                    .headers_mut()
+                    .typed_insert(AccessControlAllowOrigin::ANY);
+                if request.method() == Method::OPTIONS {
+                    *asked_by_server.lock().unwrap() = request
+                        .headers()
+                        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+                        .map(|names| names.to_str().unwrap().to_owned());
+                    response.headers_mut().insert(
+                        header::ACCESS_CONTROL_ALLOW_HEADERS,
+                        HeaderValue::from_static("accept,accept-language,content-language"),
+                    );
+                }
+            };
+        let (server, url) = make_server(handler);
+
+        let long = HeaderValue::from_str(&"a".repeat(128)).unwrap();
+        let mut headers = HeaderMap::new();
+        for _ in 0..4 {
+            headers.append(first.clone(), long.clone());
+            headers.append(header::CONTENT_LANGUAGE, long.clone());
+        }
+        // Without this one, fetch adds an `Accept-Language` of its own, which does not count.
+        if more > 0 {
+            headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("a"));
+        }
+        let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
+            .policy_container(Default::default())
+            .origin(mock_origin())
+            .mode(RequestMode::CorsMode)
+            .unsafe_request(true)
+            .headers(headers)
+            .build();
+        let response = fetch(request, None);
+        let _ = server.close();
+
+        assert!(!response.is_network_error(), "{more}");
+        assert_eq!(asked.lock().unwrap().as_deref(), expected, "{more}");
+    }
+}
+
 #[test]
 fn test_cors_preflight_cache_fetch() {
     static ACK: &'static [u8] = b"ACK";
