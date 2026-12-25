@@ -65,6 +65,8 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The page of the check that four heavy frames of other sites load at once (issue #532).
+const GALLERY_FRAMES_PAGE: &str = include_str!("../tests/broker/gallery-frames.html");
 /// The pages of the check that a frame navigates itself (issue #843): the page, a frame around the
 /// frame, and the frame, whose text holds how it was asked for.
 const SELF_NAVIGATION_PAGE: &str = include_str!("../tests/broker/self-navigation.html");
@@ -198,6 +200,7 @@ pub struct Hit {
 pub const THIRD_SITE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
 pub struct Server {
+    address: Ipv4Addr,
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
     run: Arc<AtomicUsize>,
@@ -267,11 +270,25 @@ fn bind() -> io::Result<Vec<TcpListener>> {
 impl Server {
     /// Starts serving `root` on a free port of the loopback interface.
     pub fn start(root: &Path) -> Result<Server> {
+        Server::start_on(Ipv4Addr::LOCALHOST, root)
+    }
+
+    /// [`start`](Server::start) on another loopback address. To the browser it is another site.
+    /// (Linux answers on all of `127.0.0.0/8`; other systems may not.)
+    pub fn start_on(address: Ipv4Addr, root: &Path) -> Result<Server> {
         let root = root.canonicalize().context(format!(
             "cannot read the pages directory {}",
             root.display()
         ))?;
-        let listeners = listen()?;
+        // The server of the loopback interface listens on all its addresses; another site's
+        // has the one.
+        let listeners = if address == Ipv4Addr::LOCALHOST {
+            listen()?
+        } else {
+            let listener = TcpListener::bind((address, 0))?;
+            lengthen_queue(&listener)?;
+            vec![listener]
+        };
         let port = listeners[0].local_addr()?.port();
         let hits = Arc::new(Mutex::new(Vec::new()));
         let run = Arc::new(AtomicUsize::new(0));
@@ -296,6 +313,7 @@ impl Server {
             threads.push((address, thread));
         }
         Ok(Server {
+            address,
             port,
             hits,
             run,
@@ -310,7 +328,7 @@ impl Server {
 
     /// The address of a path on this server.
     pub fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("http://{}:{}{path}", self.address, self.port)
     }
 
     /// From now on, requests are logged as belonging to run `number`.
@@ -645,6 +663,13 @@ fn serve(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             WINDOWS_CHILD.as_bytes(),
+        ),
+        "/gallery-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GALLERY_FRAMES_PAGE.as_bytes(),
         ),
         "/cross-site-frame.html" => respond(
             &mut stream,

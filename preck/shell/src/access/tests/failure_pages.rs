@@ -7,6 +7,7 @@
 //! Tests of failure pages in the accessibility tree.
 
 use super::*;
+use crate::page::PageState;
 
 const CONNECT: &str = "client error (Connect)";
 
@@ -29,6 +30,40 @@ fn children_of(tree: &Tree, id: NodeId) -> Vec<Child> {
             (child.role(), name, child.value(), child.description())
         })
         .collect()
+}
+
+#[test]
+fn the_page_for_a_crash_is_said_when_it_comes() {
+    let page = PageState {
+        url: Some("https://example.org/".to_owned()),
+        crashed: Some("gone".to_owned()),
+        ..PageState::default()
+    };
+    let screen = notice::State::default()
+        .screen(&page)
+        .expect("a page of ours");
+    let crashed = State {
+        ours: Some(screen),
+        page_tree: page_tree(true, false),
+        ..state()
+    };
+    let update = build(&crashed, &layout());
+    let document = node_named(&update, Role::Document, "This page stopped working");
+    assert_eq!(document.live(), Some(Live::Polite));
+
+    // The page for a load that failed is told by the tab's new title instead.
+    let failed = page_of_ours(
+        &failure(
+            crate::page::LoadFailureKind::Error,
+            "https://example.org/",
+            CONNECT,
+        ),
+        false,
+        false,
+    );
+    let update = build(&failed, &layout());
+    let document = node_named(&update, Role::Document, "This page could not be loaded");
+    assert_eq!(document.live(), None);
 }
 
 #[test]

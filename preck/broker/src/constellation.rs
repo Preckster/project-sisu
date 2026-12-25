@@ -209,6 +209,10 @@ fn the_act_is_the_persons(record: &ProcessRecord, message: &mut Message) {
 /// that runs the new page, which may make the navigation's request for it (check 7), so it is not
 /// the sender's to choose: a process that holds one site could otherwise name another, and have
 /// the new page's request made for it, with that site's `Sec-Fetch-Site` and `Origin`.
+///
+/// A load that no page made is the constellation's own or WebDriver's, and neither is in a content
+/// process: one that says so is refused. A process that means a load of no page names an opaque
+/// origin ([`LoadData::new_for_no_page`]).
 fn load_data(
     record: &ProcessRecord,
     message: &'static str,
@@ -232,8 +236,37 @@ fn load_data(
             ));
         }
     }
-    if let LoadOrigin::Script(initiator) = &load.load_origin {
-        origin_of_a_held_site(record, message, initiator.immutable())?;
+    // No wildcard arm: a new kind of origin does not compile here until someone has said
+    // whether a content process may state it.
+    match &load.load_origin {
+        LoadOrigin::Script(initiator) => {
+            origin_of_a_held_site(record, message, initiator.immutable())?
+        },
+        LoadOrigin::Constellation => {
+            return Err(Refused::new(
+                message,
+                "it said that the first process started the load".to_owned(),
+            ));
+        },
+        LoadOrigin::WebDriver => {
+            return Err(Refused::new(
+                message,
+                "it said that WebDriver started the load".to_owned(),
+            ));
+        },
+    }
+    // The first process alone says which load to bring back after a crash.
+    if load.before_crash.is_some() {
+        return Err(Refused::new(
+            message,
+            "it gave a load to bring back after a crash".to_owned(),
+        ));
+    }
+    if load.is_initial_about_blank && load.url.as_str() != "about:blank" {
+        return Err(Refused::new(
+            message,
+            format!("it called a load of {} the initial about:blank", load.url),
+        ));
     }
     match load.creator_pipeline_id {
         Some(creator) => own_pipeline(record, message, creator),
@@ -473,10 +506,13 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::TopLevelHeadParsed |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -671,7 +707,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostMessage { target, .. } => vec![Named::BrowsingContext(*target)],
         M::GetBrowsingContextInfo(pipeline, _) |
         M::IsCurrentlyFullyActive(pipeline, _) |
-        M::ForwardKeyboardScroll(pipeline, _) |
+        M::ForwardKeyboardScroll(pipeline, ..) |
         M::GetDocumentOrigin(pipeline, _) |
         M::GetDocumentOriginDetails(pipeline, _) => vec![Named::OwnOrAncestor(*pipeline)],
         M::RemoveIFrame(context, _) | M::SetFrameTargetSnapshotParams(context, _) => {
@@ -732,9 +768,12 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::ActivateDocument |
         M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -1002,8 +1041,11 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ActivateDocument |
         M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -1141,10 +1183,24 @@ fn rule_as(
                 record.note_history_address(*pipeline, url);
             }
             match &message.2 {
-                M::ScriptNewIFrame(load) => record.note_frame_page(
-                    load.info.new_pipeline_id,
-                    Some(load.info.browsing_context_id),
-                ),
+                M::ScriptNewIFrame(load) => {
+                    record.note_frame_page(
+                        load.info.new_pipeline_id,
+                        Some(load.info.browsing_context_id),
+                    );
+                    // Noted here, in the order of the process's messages: the frame's script may
+                    // change its history before the constellation has heard of the frame. An
+                    // answer to the constellation's question has no load of its own.
+                    if load.info.frame_request.is_none() {
+                        record.note_blank_page(
+                            load.info.new_pipeline_id,
+                            load.info.parent_pipeline_id,
+                            &load.load_data,
+                            load.load_data.creation_sandboxing_flag_set |
+                                load.info.target_snapshot_params.sandboxing_flags,
+                        );
+                    }
+                },
                 M::ScriptLoadedURLInIFrame(load) => {
                     record.note_frame_page(load.info.new_pipeline_id, None)
                 },

@@ -74,6 +74,7 @@
 //! The rest is built with the `window` feature, which is on by default:
 //!
 //! * [`engine`] is the only code that touches the embedding API.
+//! * [`keep_awake`] keeps the screen on while a page holds a screen wake lock.
 //! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
 //!   engine's key from Iced's.
 //! * [`resting_view`] draws the address at rest over the address field.
@@ -140,6 +141,7 @@ pub mod pace;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod panics;
 pub mod permission;
 pub mod report_page;
 pub mod resting;
@@ -162,6 +164,7 @@ pub mod suggest_view;
 pub mod surfaces;
 pub mod switch;
 pub mod tab;
+pub mod tab_drag;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;
@@ -199,6 +202,8 @@ pub mod frame;
 pub mod group_view;
 #[cfg(feature = "window")]
 pub mod history_view;
+#[cfg(feature = "window")]
+pub mod keep_awake;
 #[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]

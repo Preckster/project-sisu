@@ -561,7 +561,8 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
         None,
-    );
+    )
+    .expect("the content process's own gate");
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

@@ -216,8 +216,17 @@ pub enum ScriptThreadMessage {
     UnloadDocument(PipelineId),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
     HidePage(PipelineId, LeftPage),
+    /// Notifies the script that the browser has closed this tab. It comes before anything else
+    /// that the pages of the tab are told about that.
+    CloseTab(WebViewId),
+    /// Notifies the script to fire `beforeunload` at the document with this pipeline, and at
+    /// no other. Nothing waits for it.
+    FireBeforeUnload(PipelineId),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
+    /// The person sent a tab to another site: what this thread holds of the tab's browsing
+    /// contexts is of no use from now on. The handles say `closed`, and no name finds them.
+    SeverBrowsingContext(WebViewId),
     /// Notifies the script that the whole thread should be closed.
     ExitScriptThread,
     /// Sends a DOM event.
@@ -272,10 +281,8 @@ pub enum ScriptThreadMessage {
         PipelineId,
         UpdatePipelineIdReason,
     ),
-    /// Updates the history state and url of a given pipeline. The flag says that the two entries
-    /// have different states, which the document cannot always tell from the number: it gets
-    /// none for a state that another process saved.
-    UpdateHistoryState(PipelineId, Option<HistoryStateId>, ServoUrl, bool),
+    /// Updates the history state and url of a given pipeline.
+    UpdateHistoryState(PipelineId, Option<HistoryStateId>, ServoUrl),
     /// Removes inaccesible history states.
     RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
     /// Focus a `Document` as part of the focusing steps which focuses all parent `Document`s of a
@@ -357,7 +364,7 @@ pub enum ScriptThreadMessage {
     /// by canvas to perform uploads while the display list is being built.
     NoLongerWaitingOnAsychronousImageUpdates(PipelineId),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Request readiness for a screenshot from the given pipeline. The pipeline will
     /// respond when it is ready to take the screenshot or will not be able to take it
     /// in the future.

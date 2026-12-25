@@ -42,6 +42,17 @@ impl DocumentCollection {
             .filter(|document| !document.window_detached())
     }
 
+    /// Like [`Self::find_document`], but also finds a document that is still in the list after
+    /// its window has been given a new one, and whose pipeline has yet to exit.
+    pub(crate) fn find_document_even_if_detached(
+        &self,
+        pipeline_id: PipelineId,
+    ) -> Option<DomRoot<Document>> {
+        self.map
+            .get(&pipeline_id)
+            .map(|doc| DomRoot::from_ref(&**doc))
+    }
+
     pub(crate) fn find_window(&self, pipeline_id: PipelineId) -> Option<DomRoot<Window>> {
         self.find_document(pipeline_id)
             .map(|doc| DomRoot::from_ref(doc.window()))

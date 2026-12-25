@@ -533,6 +533,10 @@ pub enum EmbedderMsg {
         ClipboardReader,
         GenericCallback<Result<String, String>>,
     ),
+    /// The first process refused a page's read of the clipboard, so that the window does not get
+    /// the request: it is told of the document that read, to show that it asked. Only the first
+    /// process makes this message, and nothing answers it.
+    ClipboardReadRefused(WebViewId, PermissionSource),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
     /// Register a new cursor image in the embedder

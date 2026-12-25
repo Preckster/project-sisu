@@ -152,7 +152,6 @@ impl History {
         cx: &mut JSContext,
         state_id: Option<HistoryStateId>,
         url: ServoUrl,
-        entry_changed: bool,
     ) {
         // Steps 5
         let document = self.window.Document();
@@ -168,23 +167,14 @@ impl History {
         }
 
         // Step 11
-        // `popstate` is for every change of entry, also between two whose states this process
-        // cannot read, which both come without a number.
-        let state_changed = entry_changed || state_id != self.state_id.get();
         self.state_id.set(state_id);
         let serialized_data = state_id.and_then(|state_id| self.read_state_data(state_id));
         self.set_state(cx, serialized_data);
 
         // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
         // Step 16.1
-        if state_changed {
-            PopStateEvent::dispatch_jsval(
-                cx,
-                self.window.upcast::<EventTarget>(),
-                &self.window,
-                self.state.as_handle_value(),
-            );
-        }
+        // Another entry is shown, also if neither this one nor the last one has a state.
+        self.fire_popstate(cx);
 
         // Step 16.3
         if hash_changed {
@@ -201,6 +191,23 @@ impl History {
                 .upcast::<Event>()
                 .fire(cx, self.window.upcast::<EventTarget>());
         }
+    }
+
+    /// The entry that a fragment navigation makes has no state.
+    /// <https://html.spec.whatwg.org/multipage/#navigate-fragid>
+    pub(crate) fn activate_fragment_entry(&self, cx: &mut JSContext) {
+        self.state_id.set(None);
+        self.state.set(NullValue());
+        self.fire_popstate(cx);
+    }
+
+    fn fire_popstate(&self, cx: &mut JSContext) {
+        PopStateEvent::dispatch_jsval(
+            cx,
+            self.window.upcast::<EventTarget>(),
+            &self.window,
+            self.state.as_handle_value(),
+        );
     }
 
     pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {

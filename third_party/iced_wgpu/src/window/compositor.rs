@@ -8,7 +8,7 @@ use crate::settings::{self, Settings};
 use crate::{Engine, Held, Renderer};
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The loss of the graphics device, for the program that draws: what it can ask about it and,
@@ -47,6 +47,13 @@ pub mod loss {
             COUNTDOWN.store(left - 1, Ordering::Relaxed);
         }
     }
+}
+
+static ADAPTER: Mutex<Option<wgpu::AdapterInfo>> = Mutex::new(None);
+
+/// What the adapter is that the latest device was taken from, for the program that draws.
+pub fn adapter_info() -> Option<wgpu::AdapterInfo> {
+    ADAPTER.lock().ok()?.clone()
 }
 
 /// Takes the device away. Direct3D 12 removes it, as when its driver fails, and `wgpu` is told
@@ -341,6 +348,11 @@ impl Compositor {
                         shell.clone(),
                     );
                     engine.lost = lost.clone();
+
+                    // Also after a loss: the new adapter replaces the old one.
+                    if let Ok(mut latest) = ADAPTER.lock() {
+                        *latest = Some(adapter.get_info());
+                    }
 
                     return Ok(Compositor {
                         instance,

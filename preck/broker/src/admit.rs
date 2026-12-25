@@ -8,11 +8,12 @@
 //! ones that every process shared.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
-use fonts_traits::SystemFontServiceProxySender;
+use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
@@ -23,7 +24,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_answering_late, gate_late, gate_late_with_claims};
+use crate::gate::{gate, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
@@ -101,13 +102,11 @@ pub fn admit_resource_threads(
 ) -> ResourceThreads {
     // A request that the process may not have answered into (it has as many senders in flight as
     // it may) is answered with a network error, so that the page does not wait for ever.
-    ResourceThreads::new(gate_answering_late(
+    record.cancel_at_close(resource_threads.core_thread.clone());
+    ResourceThreads::new(resource::gate(
         record,
-        resource::CHANNEL,
         resource_threads.core_thread.clone(),
         resource::rule,
-        resource::turned_away,
-        resource::late,
     ))
 }
 
@@ -254,16 +253,42 @@ pub fn admit_font_service(
     record: &Arc<ProcessRecord>,
     target: &SystemFontServiceProxySender,
 ) -> SystemFontServiceProxySender {
-    let service = target.0.clone();
+    // A number of its own for each gate, never used again. 0 is the first process.
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let gate = FontGate {
+        process: NEXT.fetch_add(1, Ordering::Relaxed),
+        service: target.0.clone(),
+    };
     SystemFontServiceProxySender(gate_late(
         record,
         fonts::CHANNEL,
         target.0.clone(),
         move |record, message| {
-            fonts::note_given_key(record, &service, fonts::rule(record, message)?)
+            fonts::note_given_key(
+                gate.process,
+                record,
+                &gate.service,
+                fonts::rule(record, message)?,
+            )
         },
         |record, message| fonts::check(record, message).is_ok(),
     ))
+}
+
+/// What a font gate holds. It goes when the gate's thread ends, which is when the process's
+/// channel has closed, and tells the service so.
+struct FontGate {
+    process: u64,
+    service: GenericSender<SystemFontServiceMessage>,
+}
+
+impl Drop for FontGate {
+    fn drop(&mut self) {
+        // A service that is gone holds nothing.
+        let _ = self
+            .service
+            .send(SystemFontServiceMessage::ProcessEnded(self.process));
+    }
 }
 
 /// The process's own channel for its requests for a pipeline namespace (check 31).

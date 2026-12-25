@@ -4,8 +4,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #1011, #1012 and #1040). The
-Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines share.
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012 and
+#1040). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines
+share.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
@@ -20,12 +21,13 @@ import sys
 import threading
 from pathlib import Path
 
-# The page, the tag of its lines and how many of them say PASS.
+# The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
 PAGES = [
-    ("index.html", "W625", 81),
-    ("named.html", "W632", 34),
-    ("prototypes.html", "W1011", 18),
-    ("caches.html", "W1040", 7),
+    ("index.html", "W625", 84, []),
+    ("named.html", "W632", 42, []),
+    ("prototypes.html", "W1011", 18, []),
+    ("caches.html", "W1040", 7, []),
+    ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
 ]
 TIMEOUT = 240
 
@@ -43,9 +45,9 @@ def serve() -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
-def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
+def load(servoshell: str, address: str, tag: str, expected: int, options: list[str]) -> bool:
     program = subprocess.Popen(
-        [servoshell, "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [servoshell, "--headless", *options, address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
     timer = threading.Timer(TIMEOUT, program.kill)
     timer.start()
@@ -79,7 +81,9 @@ def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
 def main() -> int:
     here, other = serve(), serve()
     pages = [entry for entry in PAGES if not sys.argv[2:] or entry[0] in sys.argv[2:]]
-    results = [load(sys.argv[1], f"{here}{page}?{other}", tag, passes) for page, tag, passes in pages]
+    results = [
+        load(sys.argv[1], f"{here}{page}?{other}", tag, passes, options) for page, tag, passes, options in pages
+    ]
     return 0 if results and all(results) else 1
 
 

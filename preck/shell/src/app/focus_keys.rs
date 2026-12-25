@@ -48,6 +48,9 @@ impl App {
         // The menu of a row of downloads closes when the keyboard goes past it.
         let focus = self.leave_downloads_menu(focus);
         self.focus = focus;
+        if focus != Focus::Page {
+            self.take_settings_draft();
+        }
         // The menu of a tab is closed when the keyboard goes anywhere else.
         if !matches!(focus, Focus::TabMenu(_) | Focus::GroupMenu(_)) {
             self.tab_menu = None;

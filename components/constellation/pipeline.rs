@@ -81,8 +81,8 @@ pub struct Pipeline {
 
     /// The most recently loaded URL in this pipeline.
     /// Note that this URL can change, for example if the page navigates
-    /// to a hash URL.
-    pub url: ServoUrl,
+    /// to a hash URL. Written by [`Pipeline::set_url`] alone, which tells the first process too.
+    url: ServoUrl,
 
     /// Whether this is an iframe of another page.
     is_frame: bool,
@@ -260,6 +260,11 @@ impl Pipeline {
         pipeline.send_webview_hidden(webview_hidden);
 
         pipeline
+    }
+
+    /// The most recently loaded URL in this pipeline.
+    pub(crate) fn url(&self) -> &ServoUrl {
+        &self.url
     }
 
     /// The page is at `url` from now on. The frames of a page at the top of a tab are judged by
