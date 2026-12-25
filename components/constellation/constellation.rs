@@ -3593,12 +3593,24 @@ where
                     &origin,
                 );
 
+                let constellation_sender = if is_private {
+                    self.private_sw_manager_sender.clone()
+                } else {
+                    self.sw_manager_sender.clone()
+                };
+                // A manager that is a process of its own speaks for its own origin only.
+                #[cfg(feature = "multiprocess")]
+                let constellation_sender = match &manager_record {
+                    Some(record) => preck_broker::admit_service_worker_manager(
+                        record,
+                        &origin,
+                        constellation_sender,
+                    ),
+                    None => constellation_sender,
+                };
+
                 let sw_senders = SWManagerSenders {
-                    constellation_sender: if is_private {
-                        self.private_sw_manager_sender.clone()
-                    } else {
-                        self.sw_manager_sender.clone()
-                    },
+                    constellation_sender,
                     resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,

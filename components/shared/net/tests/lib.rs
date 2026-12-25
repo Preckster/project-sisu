@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use net_traits::blob_url_store::{UrlWithBlobClaim, parse_blob_url};
 use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::response::Response;
 use net_traits::{
     CoreResourceMsg, NetworkError, ResourceAttribute, ResourceFetchTiming, ResourceTimeValue,
     ResourceTimingType, send_blocking_fetch,
@@ -14,6 +15,30 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel;
 use servo_url::ServoUrl;
 use uuid::Uuid;
+
+#[test]
+fn an_answer_is_not_decoded_with_a_chain_of_internal_responses() {
+    let response = || {
+        Response::new(
+            ServoUrl::parse("https://localhost/").unwrap(),
+            ResourceFetchTiming::new(ResourceTimingType::Resource),
+        )
+    };
+    let nested = |depth| {
+        (0..depth).fold(response(), |inner, _| {
+            let mut outer = response();
+            outer.internal_response = Some(Box::new(inner));
+            outer
+        })
+    };
+
+    // The last one: a refusal leaves the next decode as it was.
+    for (depth, decodes) in [(0, true), (1, true), (2, false), (1, true)] {
+        let (sender, receiver) = ipc_channel::ipc::channel::<Response>().unwrap();
+        sender.send(nested(depth)).unwrap();
+        assert_eq!(receiver.recv().is_ok(), decodes, "{depth}");
+    }
+}
 
 #[test]
 fn test_set_start_time_to_fetch_start_if_nonzero_tao() {
