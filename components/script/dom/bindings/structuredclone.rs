@@ -112,6 +112,7 @@ use crate::realms::enter_auto_realm;
 #[repr(u32)]
 pub(super) enum StructuredCloneTags {
     /// To support additional types, add new tags with values incremented from the last one before Max.
+    #[expect(dead_code, reason = "a bound of the range, which no code reads")]
     Min = 0xFFFF8000,
     DomBlob = 0xFFFF8001,
     DomFile = 0xFFFF8002,
@@ -135,6 +136,7 @@ pub(super) enum StructuredCloneTags {
     ImageData = 0xFFFF8014,
     #[cfg(feature = "subtlecrypto")]
     CryptoKey = 0xFFFF8015,
+    #[expect(dead_code, reason = "a bound of the range, which no code reads")]
     Max = 0xFFFFFFFF,
 }
 

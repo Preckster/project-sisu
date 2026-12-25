@@ -536,6 +536,8 @@ pub mod by_value {
         snapshot: &SharedSnapshot,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
+        // A message that waits to be written still holds the snapshot's shared memory.
+        servo_base::generic_channel::note_held_region();
         ByValue {
             size: snapshot.size,
             memory: Cow::Borrowed(&snapshot.data[..]),

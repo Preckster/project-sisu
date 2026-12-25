@@ -252,6 +252,8 @@ inventory = { workspace = true }
 itertools = { workspace = true }
 net = { workspace = true, features = ["test-util"] }
 preck-broker = { workspace = true }
+# The tests of IndexedDB damage a stored record.
+rusqlite = { workspace = true }
 rustls = { workspace = true, default-features = false }
 # This must always be a path dependency, we don't want to add a dependency on a
 # crates.io version of ourselves - we want to enable a feature of ourselves.
