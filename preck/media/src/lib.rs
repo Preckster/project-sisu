@@ -5,11 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The media process of a content process: what the two say to each other, and both ends of it
-//! (section 8.4 of `docs/design/process-broker.md`, issue #460).
+//! (section 8.4 of `docs/design/process-broker/454-media-process.md`, issue #460).
 //!
 //! * [`RemoteBackend`] is the media backend of a content process. Its players send messages and
 //!   answer script's questions from what they keep, without waiting.
 //! * [`serve`] is the media process's end. It drives the players of any [`servo_media::Backend`].
+//! * `sound` (Linux) is the pipe that the media process's sound goes through to the first
+//!   process.
 //!
 //! Neither end trusts the other: every message is checked by the end that receives it
 //! ([`rules`]). A message that fails is refused, logged and counted ([`Refusals`]), and its player
@@ -19,11 +21,15 @@
 
 mod protocol;
 mod proxy;
+mod request;
 pub mod rules;
 mod server;
+#[cfg(target_os = "linux")]
+pub mod sound;
 
 pub use crate::protocol::{Event, FromMedia, TimeRanges, ToMedia, TypeTable};
-pub use crate::proxy::{RemoteBackend, Timeouts};
+pub use crate::proxy::{Channels, RemoteBackend, Starter, Timeouts};
+pub use crate::request::{MediaChannels, MediaProcessRequest};
 pub use crate::rules::Refusals;
 pub use crate::server::serve;
 

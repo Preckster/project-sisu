@@ -60,9 +60,9 @@ tracing = ["dep:tracing", "script_bindings/tracing"]
 subtlecrypto = ["script_webcrypto/subtlecrypto"]
 webgl_backtrace = ["servo-canvas-traits/webgl_backtrace"]
 webgl = [
-    "dep:mozangle",
     "script_bindings/webgl",
     "script_traits/webgl",
+    "servo-canvas-traits/shader-translation",
     "servo-constellation-traits/webgl",
 ]
 webgpu = [
@@ -129,7 +129,6 @@ mime_guess = { workspace = true }
 net_traits = { workspace = true }
 nom-rfc8288 = { workspace = true }
 num-traits = { workspace = true }
-num_cpus = { workspace = true }
 paint_api = { workspace = true }
 parking_lot = { workspace = true }
 percent-encoding = { workspace = true }
@@ -189,6 +188,3 @@ webrender_api = { workspace = true }
 webxr-api = { workspace = true, optional = true }
 xml5ever = { workspace = true }
 xpath = { workspace = true }
-
-[target.'cfg(not(target_os = "ios"))'.dependencies]
-mozangle = { workspace = true, optional = true }

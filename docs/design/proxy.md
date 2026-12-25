@@ -6,7 +6,7 @@
 
 # Design: proxy settings
 
-- **Status:** a specification. Of section 8, steps 2 to 7 and 9 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582), [#583](https://github.com/Preckster/project-sisu/issues/583), [#587](https://github.com/Preckster/project-sisu/issues/587), [#586](https://github.com/Preckster/project-sisu/issues/586)); what section 1 measured is from before them
+- **Status:** a specification. Of section 8, steps 2 to 7, 9 and 11 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582), [#583](https://github.com/Preckster/project-sisu/issues/583), [#587](https://github.com/Preckster/project-sisu/issues/587), [#586](https://github.com/Preckster/project-sisu/issues/586), [#588](https://github.com/preck-dev/project-sisu/issues/588)); what section 1 measured is from before them
 - **Date:** 22 December 2026
 - **Issue:** [#539](https://github.com/Preckster/project-sisu/issues/539), part 1
 - **Builds on:** [settings](ux/settings.md) (the group "Network" of General is its half of this design) and [own requests](own-requests.md), rules UR2 and UC7
@@ -62,7 +62,7 @@ A part of the engine that asks whether "the connection is direct" (XP10 to XP16)
 
 **XP1. One door.** One module of `components/net` opens every connection to another computer and makes every name lookup: the HTTP connector and WebSocket call it, and nothing else in the engine opens a socket. It is the only code that reads the configuration.
 
-**XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later. A proxy that does not open the tunnel (`CONNECT` or SOCKS5) within the time limit of a connection (`network_connection_timeout`, 15 seconds) fails the request too. An `http:` request that an HTTP proxy forwards needs no tunnel, and waits for the proxy as it would for a server.
+**XP2. No fallback.** While the configuration is not `Direct`, a failure of the proxy (not there, refuses, wrong password, broken answer) fails the request. Nothing is tried another way, then or later. A proxy that does not open the tunnel (`CONNECT` or SOCKS5) within the time limit of a connection (`network_connection_timeout`, 15 seconds), counted from when the connection has its place among the open ones, fails the request too. An `http:` request that an HTTP proxy forwards needs no tunnel, and waits for the proxy as it would for a server.
 
 **XP3. What cannot be read is `Refuse`.** An unknown scheme, a missing host, a port out of range, system settings that cannot be read or that need what the browser cannot do: all give `Refuse`, never `Direct`. An address in an environment variable or in the system's settings that names no scheme (`host:3128`) is an HTTP proxy, as it is read today.
 
@@ -188,7 +188,7 @@ A fake proxy only shows what reaches it. A leak is what does **not** reach it, s
 
 **XT7. No second door.** The Style check fails if `components/`, `ports/` or `preck/` gain a `TcpStream::connect`, `HttpConnector` (it looks up names and connects), `connect_async`, `TcpSocket`, `UdpSocket`, `to_socket_addrs`, `lookup_host` or `GaiResolver` outside the door and a written list of exceptions (connections to servers on this computer, tests). It is `etc/ci/check_one_door.py`; [the checks](../checks.md#style) say what it counts as each. It cannot see inside dependencies; XT1 is for them.
 
-**Not covered:** XT1 does not run on Windows, which has no `strace`. XP14 to XP16 are tested there by unit tests of which code path is chosen; that Windows itself sends nothing is not observed. A by-hand check with a packet capture on Windows belongs in the release checklist before the Windows window says that it has proxy settings.
+**On Windows:** XT1 does not run there, which has no `strace`. XP14 to XP16 are tested there by unit tests of which code path is chosen. What the computer sends is observed before a release, by [step 17 of the release checklist](../releasing.md#17-windows-a-packet-capture-shows-that-with-a-proxy-set-nothing-goes-past-it): `etc/ci/check_proxy_windows.py`, a job started by hand and no check of a pull request.
 
 ## 8. Build issues
 

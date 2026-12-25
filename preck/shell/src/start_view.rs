@@ -13,10 +13,11 @@
 //! (`docs/shell.md`), so the window keeps the focus itself (`app.rs`), and these functions only
 //! draw a ring round the stop that has it.
 
-use iced::widget::{Space, button, column, container, text};
-use iced::{Element, Fill};
+use iced::widget::{Space, button, column, container, row, text};
+use iced::{Center, Element, Fill, Padding};
 
 use crate::check_box::check_box;
+use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
 use crate::start_page::{Choice, Choices, PinnedSite, blocking_sentence};
 use crate::{fonts, look, strings};
@@ -45,33 +46,76 @@ fn stop<'a, M: 'a>(paint: Paint, body: impl Into<Element<'a, M>>, focused: bool)
         .into()
 }
 
-/// The new tab page (section 5.5): the person's own pinned sites, empty at first, with nothing
-/// preset. There is no search box (the address field is that) and nothing fetched.
+/// The new tab page (section 5.5, page 5 of the design): the person's own pinned sites, empty at
+/// first, with nothing preset, and the line that counts what was blocked, if there is one
+/// (`blocked_days.rs`). There is no search box (the address field is that) and nothing fetched.
 ///
-/// The line that counts what was blocked is not here, because there is no blocker yet to count.
-/// A line that said "0" would claim a protection that does not exist.
+/// The design's dashed tile "Pin a site" is not here: pinning does not exist, and a tile that
+/// looks pressable and does nothing would mislead.
 pub fn new_tab<'a, M: Clone + 'a>(
     paint: Paint,
     sites: &'a [PinnedSite],
+    blocked: Option<String>,
+    scale: f32,
     focus: Option<usize>,
     open: fn(usize) -> M,
 ) -> Element<'a, M> {
-    let mut body = column![heading(strings::NEW_TAB_SITES)].spacing(look::GAP * 2.0);
+    let mut body = column![
+        text(strings::NEW_TAB_SITES)
+            .size(look::NEW_TAB_HEADING)
+            .font(fonts::BOLD)
+    ]
+    .spacing(look::NEW_TAB_GAP);
     if sites.is_empty() {
         body = body.push(text(strings::NEW_TAB_NO_SITES).size(look::TEXT));
     }
     for (index, site) in sites.iter().enumerate() {
         body = body.push(stop(
             paint,
-            button(text(site.title.clone()).size(look::TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(open(index)),
+            crate::animate::button(
+                paint,
+                button(text(site.title.clone()).size(look::TEXT))
+                    .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                    .on_press(open(index)),
+                paint.button(),
+                true,
+            ),
             focus == Some(index),
         ));
     }
-    page(body)
+    if let Some(line) = blocked {
+        body = body.push(
+            container(Space::new())
+                .width(Fill)
+                .height(look::EDGE_WIDTH)
+                .style(paint.rule()),
+        );
+        body = body.push(
+            row![
+                container(Picture::new(Icon::Blocking, look::ICON_BLOCKED_LINE, scale))
+                    .style(paint.quiet(true)),
+                column![
+                    text(line).size(look::TEXT),
+                    container(text(strings::BLOCKED_STAYS_HERE).size(look::SMALL_TEXT))
+                        .style(paint.quiet(true)),
+                ]
+                .spacing(look::LINE_GAP),
+            ]
+            .spacing(look::LIST_ROW_GAP)
+            .align_y(Center),
+        );
+    }
+    container(container(body).max_width(look::NEW_TAB_COLUMN).width(Fill))
+        .padding(Padding {
+            top: look::NEW_TAB_TOP,
+            right: look::PAGE_PADDING,
+            bottom: look::PAGE_PADDING,
+            left: look::PAGE_PADDING,
+        })
+        .center_x(Fill)
+        .height(Fill)
+        .into()
 }
 
 /// The welcome page (section 5.13): four sentences on what the browser does without being asked
@@ -113,11 +157,15 @@ pub fn welcome<'a, M: Clone + 'a>(
         .spacing(look::GAP),
         stop(
             paint,
-            button(text(strings::WELCOME_CONTINUE).size(look::TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(proceed),
+            crate::animate::button(
+                paint,
+                button(text(strings::WELCOME_CONTINUE).size(look::TEXT))
+                    .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                    .on_press(proceed),
+                paint.button(),
+                true
+            ),
             focus == Some(2),
         ),
         Space::new().height(look::GAP),

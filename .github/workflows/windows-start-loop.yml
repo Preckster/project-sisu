@@ -23,6 +23,10 @@ concurrency:
   group: windows-start-loop
   cancel-in-progress: false
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   loop:
     name: Windows start loop
@@ -86,7 +90,7 @@ jobs:
         run: |
           $folder = "$env:RUNNER_TEMP\trial"
           $watcher = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\etc\ci\hang_stacks.ps1", '-Watch', '-After', '15', '-Folder', $folder
-          $window = Start-Process target\debug\preck-shell.exe -PassThru -ArgumentList 'about:blank'
+          $window = Start-Process target\debug\preck-shell.exe -PassThru -ArgumentList '--no-profile', 'about:blank'
           Start-Sleep -Seconds 120
           Stop-Process -Id $watcher.Id, $window.Id
           Get-ChildItem $folder -File | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName }

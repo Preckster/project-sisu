@@ -61,6 +61,9 @@ pub enum Control {
     /// use the location (rule LS4 of `docs/design/location.md`): opens Windows' settings at the
     /// page of the location.
     OpenSystemSettings,
+    /// "Settings for all sites", the last line of the panel (rule SD8): opens Settings at
+    /// "Privacy and protection".
+    Settings,
 }
 
 impl Control {
@@ -80,6 +83,7 @@ impl Control {
             Control::Ask(kind) => format!("panel-ask-{}", kind.id()),
             Control::ChoosePlace => "panel-choose-place".to_owned(),
             Control::OpenSystemSettings => "panel-open-system-settings".to_owned(),
+            Control::Settings => "panel-settings".to_owned(),
         }
     }
 }
@@ -220,6 +224,7 @@ impl Panel {
                 ],
             });
             sections.push(Panel::not_working_section(blocking));
+            sections.push(Panel::settings_section());
         }
         Panel {
             view: View::Main,
@@ -419,6 +424,22 @@ impl Panel {
             name: strings::SECTION_NOT_WORKING.to_owned(),
             description: None,
             rows,
+        }
+    }
+
+    /// The last part of the panel: the way to the settings for all sites (rule SD8).
+    fn settings_section() -> Section {
+        Section {
+            name: strings::SECTION_SETTINGS.to_owned(),
+            description: None,
+            rows: vec![Row::Button {
+                control: Control::Settings,
+                beside: None,
+                label: strings::SETTINGS_FOR_ALL.to_owned(),
+                name: strings::SETTINGS_FOR_ALL.to_owned(),
+                description: None,
+                expanded: None,
+            }],
         }
     }
 
@@ -695,7 +716,8 @@ mod tests {
                 "Connection",
                 "Blocking",
                 "What this site may do",
-                "Site not working?"
+                "Site not working?",
+                "Settings"
             ]
         );
         assert_eq!(
@@ -704,7 +726,8 @@ mod tests {
                 Control::Switch,
                 Control::Show,
                 Control::StepOne,
-                Control::StepTwo
+                Control::StepTwo,
+                Control::Settings
             ]
         );
         let connection = &panel.sections[0];
@@ -736,6 +759,39 @@ mod tests {
                 "The connection is encrypted. What you send and receive cannot be read or changed on the way. This says nothing about who runs the site."
             )
         );
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn the_knob_of_the_panels_switch_slides() {
+        use std::time::{Duration, Instant};
+
+        use crate::animate::tests::Held;
+        use crate::look::{Colours, Scheme, System, Variant};
+
+        let paint = crate::paint::Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ));
+        let drawn = |blocking| {
+            let panel = Panel::new(&facts(
+                "https://example.org/",
+                Connection::Encrypted,
+                Some(blocking),
+                0,
+            ));
+            crate::site_view::panel(paint, &panel, 1.0, crate::focus::Focus::Page, |_| 1)
+        };
+        let start = Instant::now();
+        let mut held = Held::new(drawn(Blocking::On));
+        assert!(!held.picture(start, None), "at rest");
+        held = held.view(drawn(Blocking::OffHere));
+        assert!(
+            held.picture(start + Duration::from_millis(1), None),
+            "it slides"
+        );
+        assert!(!held.picture(start + Duration::from_secs(1), None));
     }
 
     #[test]
@@ -810,7 +866,10 @@ mod tests {
         // Rule SP5: the label does not change with the state.
         assert_eq!(*label, "Block ads and trackers on this site");
         // "Tell us about it" is the only other control (step 2, rule SP11).
-        assert_eq!(panel.controls(), [Control::Switch, Control::StepTwo]);
+        assert_eq!(
+            panel.controls(),
+            [Control::Switch, Control::StepTwo, Control::Settings]
+        );
         let words = texts(&panel);
         assert!(words.contains(&"Nothing is blocked on this site.".to_owned()));
         assert!(words.contains(&"1. Blocking is already off for this site.".to_owned()));
@@ -834,7 +893,11 @@ mod tests {
                 Some(blocking),
                 0,
             ));
-            assert_eq!(panel.controls(), [Control::StepTwo], "{blocking:?}");
+            assert_eq!(
+                panel.controls(),
+                [Control::StepTwo, Control::Settings],
+                "{blocking:?}"
+            );
             let words = texts(&panel);
             assert!(words.contains(&line.to_owned()), "{blocking:?}");
             assert!(words.contains(&"1. Blocking is not on.".to_owned()));

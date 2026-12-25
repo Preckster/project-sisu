@@ -14,9 +14,9 @@ use accesskit::{
 };
 use dpi::PhysicalSize;
 use embedder_traits::{
-    ContextMenuAction, ContextMenuItem, Cursor as CursorInternal, CursorMetadata,
+    AutoscrollAxes, ContextMenuAction, ContextMenuItem, Cursor as CursorInternal, CursorMetadata,
     EmbedderControlId, EmbedderControlRequest, Image, InputEvent, InputEventAndId, InputEventId,
-    JSValue, JavaScriptEvaluationError, LoadStatus, MediaSessionActionType, NamedCursor,
+    JSValue, JavaScriptEvaluationError, LinkLoad, LoadStatus, MediaSessionActionType, NamedCursor,
     NewWebViewDetails, PermissionFeature, ScreenGeometry, ScreenshotCaptureError, Scroll, Theme,
     TraversalId, UrlRequest, ViewportDetails, WebViewPoint, WebViewRect,
 };
@@ -37,7 +37,7 @@ use servo_geometry::DeviceIndependentPixel;
 use servo_url::ServoUrl;
 use style_traits::CSSPixel;
 use url::Url;
-use webrender_api::units::{DeviceIntRect, DevicePixel, DevicePoint, DeviceSize};
+use webrender_api::units::{DeviceIntRect, DevicePixel, DevicePoint, DeviceSize, DeviceVector2D};
 
 use crate::clipboard_delegate::{ClipboardDelegate, DefaultClipboardDelegate};
 #[cfg(feature = "gamepad")]
@@ -121,6 +121,9 @@ pub(crate) struct WebViewInner {
     /// A counter for changes to the grafted accesskit tree for this webview.
     /// See [`Self::grafted_accesskit_tree_id`].
     grafted_accesskit_tree_epoch: Option<Epoch>,
+    /// Whether the embedder has been given an update of the tree that is grafted now. Until then
+    /// the focus of this [`WebView`]'s own tree cannot rest on the graft node.
+    grafted_accesskit_tree_sent: bool,
     /// Set when the paint layer applies a change to this [`WebView`]'s accessibility viewport
     /// geometry — its size, page or pinch zoom, or HiDPI scale — via
     /// [`WebViewTrait::notify_viewport_updated()`]. The root accessibility node is re-sent from
@@ -133,9 +136,13 @@ pub(crate) struct WebViewInner {
     user_content_manager: Option<Rc<UserContentManager>>,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     load_status: LoadStatus,
+    /// A reload has been asked for and no page has said anything of a load since.
+    reload_unanswered: bool,
+    pending_load_url: Option<Url>,
     status_text: Option<String>,
     page_title: Option<String>,
     favicon: Option<Image>,
+    favicon_document: Option<Url>,
     focused: bool,
     animating: bool,
     cursor: Cursor,
@@ -186,12 +193,16 @@ impl WebView {
             accesskit_tree_id: None,
             grafted_accesskit_tree_id: None,
             grafted_accesskit_tree_epoch: None,
+            grafted_accesskit_tree_sent: false,
             accessibility_viewport_changed: Cell::new(false),
             hidpi_scale_factor: builder.hidpi_scale_factor,
             load_status: LoadStatus::Started,
+            reload_unanswered: false,
+            pending_load_url: None,
             status_text: None,
             page_title: None,
             favicon: None,
+            favicon_document: None,
             focused: true,
             animating: false,
             cursor: Cursor::Named(NamedCursor::Pointer),
@@ -225,6 +236,7 @@ impl WebView {
             viewport_details,
             user_content_manager_id,
             is_private: builder.private,
+            link: builder.link.take(),
         };
 
         // There are two possibilities here. Either the WebView is a new toplevel
@@ -342,8 +354,20 @@ impl WebView {
         self.inner().load_status
     }
 
+    /// What the engine says of the load of the page shown. The status of one that is shown again
+    /// (issue #1245), or of the page shown for a crash (issue #1538), may arrive after a reload
+    /// has been asked for and must not end that.
+    pub(crate) fn page_says_load_status(self, status: LoadStatus, may_be_outdated: bool) {
+        if may_be_outdated && self.inner().reload_unanswered {
+            return;
+        }
+        self.inner_mut().reload_unanswered = false;
+        self.set_load_status(status);
+    }
+
     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
-        if self.inner().load_status == new_value {
+        let old_value = self.inner().load_status;
+        if old_value == new_value {
             return;
         }
         self.inner_mut().load_status = new_value;
@@ -404,11 +428,19 @@ impl WebView {
         Ref::filter_map(self.inner(), |inner| inner.favicon.as_ref()).ok()
     }
 
-    pub(crate) fn set_favicon(self, new_value: Option<Image>) {
+    /// The address of the document that [`WebView::favicon`] was read for. It can differ from
+    /// [`WebView::url`], as the two are not told in a fixed order.
+    pub fn favicon_document(&self) -> Option<Url> {
+        self.inner().favicon_document.clone()
+    }
+
+    pub(crate) fn set_favicon(self, new_value: Option<(Url, Image)>) {
         if new_value.is_none() && self.inner().favicon.is_none() {
             return;
         }
-        self.inner_mut().favicon = new_value;
+        let (document, image) = new_value.unzip();
+        self.inner_mut().favicon = image;
+        self.inner_mut().favicon_document = document;
         self.delegate().notify_favicon_changed(self);
     }
 
@@ -582,6 +614,7 @@ impl WebView {
     /// This pushes a new entry onto the navigation history, so the user can navigate
     /// back to the previous page.
     pub fn load(&self, url: Url) {
+        self.inner_mut().reload_unanswered = false;
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::LoadUrl(
@@ -595,6 +628,7 @@ impl WebView {
     /// This pushes a new entry onto the navigation history, so the user can navigate
     /// back to the previous page.
     pub fn load_request(&self, url_request: UrlRequest) {
+        self.inner_mut().reload_unanswered = false;
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::LoadUrl(
@@ -606,9 +640,40 @@ impl WebView {
     /// Reload the currently loaded page in this [`WebView`].
     pub fn reload(&self) {
         self.inner_mut().load_status = LoadStatus::Started;
+        self.inner_mut().reload_unanswered = true;
         self.servo()
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::Reload(self.id()))
+    }
+
+    /// The address of the page that this [`WebView`] waits for: one that is to take the place
+    /// of the page shown and has not arrived. [`WebViewDelegate::notify_pending_load_changed`]
+    /// says when it changes.
+    pub fn pending_load_url(&self) -> Option<Url> {
+        self.inner().pending_load_url.clone()
+    }
+
+    pub(crate) fn set_pending_load_url(self, url: Option<Url>) {
+        if self.inner().pending_load_url == url {
+            return;
+        }
+        self.inner_mut().pending_load_url.clone_from(&url);
+        self.delegate().notify_pending_load_changed(self, url);
+    }
+
+    /// Stop loading, as the person asks: a page that has not arrived is given up and the page
+    /// shown stays, and the page shown stops loading what it still loads, as `window.stop()`
+    /// does. A tab whose first page has not arrived gets `about:blank`.
+    pub fn stop(&self) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::Stop(self.id()));
+        // Said at once, so that the embedder does not take the load to go on.
+        self.clone().set_pending_load_url(None);
+        // Nothing is left to stop in a page that is complete.
+        if self.load_status() != LoadStatus::Complete {
+            self.clone().set_load_status(LoadStatus::Stopped);
+        }
     }
 
     /// Whether or not this [`WebView`] can go backward in its navigation history.
@@ -625,6 +690,7 @@ impl WebView {
     /// [`WebViewDelegate::notify_traversal_complete`] callback to determine when the
     /// traversal is complete.
     pub fn go_back(&self, amount: usize) -> TraversalId {
+        self.inner_mut().reload_unanswered = false;
         let request = SessionHistoryTraversalRequest::new(
             self.id(),
             TraversalDirection::Back(amount),
@@ -652,6 +718,7 @@ impl WebView {
     /// [`WebViewDelegate::notify_traversal_complete`] callback to determine when the
     /// traversal is complete.
     pub fn go_forward(&self, amount: usize) -> TraversalId {
+        self.inner_mut().reload_unanswered = false;
         let request = SessionHistoryTraversalRequest::new(
             self.id(),
             TraversalDirection::Forward(amount),
@@ -756,6 +823,30 @@ impl WebView {
         self.servo()
             .paint()
             .adjust_pinch_zoom(self.id(), pinch_zoom_delta, center);
+    }
+
+    /// Take hold of the innermost area of the page at `point` that a person can scroll, to
+    /// scroll it at a speed until [`Self::stop_autoscroll`]. Returns the ways it can go, or
+    /// `None` if nothing at the point can scroll. The scrolling is done where the page is
+    /// drawn, by the clock, so it goes on while a script of the page is busy.
+    pub fn start_autoscroll(&self, point: DevicePoint) -> Option<AutoscrollAxes> {
+        self.servo()
+            .paint()
+            .start_autoscroll(self.id(), point)
+            .map(|(sideways, up_and_down)| AutoscrollAxes {
+                sideways,
+                up_and_down,
+            })
+    }
+
+    /// The speed of the autoscroll, in device pixels a second; positive is right and down.
+    pub fn set_autoscroll_speed(&self, speed: DeviceVector2D) {
+        self.servo().paint().set_autoscroll_speed(self.id(), speed);
+    }
+
+    /// End the autoscroll, if there is one.
+    pub fn stop_autoscroll(&self) {
+        self.servo().paint().stop_autoscroll(self.id());
     }
 
     /// Get the pinch zoom of the [`WebView`].
@@ -1010,6 +1101,7 @@ impl WebView {
         if old_grafted_tree_id == Some(grafted_tree_id) {
             return;
         }
+        self.inner_mut().grafted_accesskit_tree_sent = false;
         self.send_accessibility_root_node();
     }
 
@@ -1075,6 +1167,13 @@ impl WebView {
         let mut graft_node = AccesskitNode::new(Role::GenericContainer);
         graft_node.set_tree_id(grafted_tree_id);
         root_node.set_children(vec![graft_node_id]);
+        // A re-send for a new viewport must leave the focus where it is: on the graft node, once
+        // the document's tree is there.
+        let focus = if self.inner().grafted_accesskit_tree_sent {
+            graft_node_id
+        } else {
+            root_node_id
+        };
         self.delegate().notify_accessibility_tree_update(
             self.clone(),
             TreeUpdate {
@@ -1085,7 +1184,7 @@ impl WebView {
                     toolkit_version: None,
                 }),
                 tree_id: webview_accesskit_tree_id,
-                focus: root_node_id,
+                focus,
             },
         );
     }
@@ -1140,6 +1239,7 @@ impl WebView {
             self.delegate()
                 .notify_accessibility_tree_update(self.clone(), tree_update);
 
+            self.inner_mut().grafted_accesskit_tree_sent = true;
             self.move_accessibility_focus_to_graft_node();
             return;
         }
@@ -1196,6 +1296,7 @@ pub struct WebViewBuilder {
     delegate: Rc<dyn WebViewDelegate>,
     url: Option<Url>,
     private: bool,
+    link: Option<LinkLoad>,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     create_new_webview_responder: Option<AutomaticResponder<Option<NewWebViewDetails>>>,
     user_content_manager: Option<Rc<UserContentManager>>,
@@ -1216,6 +1317,7 @@ impl WebViewBuilder {
             rendering_context,
             url: None,
             private: false,
+            link: None,
             hidpi_scale_factor: Scale::new(1.0),
             delegate: Rc::new(DefaultWebViewDelegate),
             create_new_webview_responder: None,
@@ -1247,6 +1349,16 @@ impl WebViewBuilder {
     /// Set the initial URL to load in the [`WebView`] being created.
     pub fn url(mut self, url: Url) -> Self {
         self.url = Some(url);
+        self
+    }
+
+    /// The [`WebView`] loads a link of a page, which
+    /// [`WebViewDelegate::notify_middle_clicked_link`] said: the request says of that page what a
+    /// click on the link would, and nothing of the person. Ignored for a `WebView` that a page
+    /// asked for. What `link` says of the page is also ignored if this `WebView` is private and
+    /// the page's was not, or the other way round.
+    pub fn opened_by_link(mut self, link: LinkLoad) -> Self {
+        self.link = Some(link);
         self
     }
 

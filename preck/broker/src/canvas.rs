@@ -39,7 +39,7 @@ use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
 use webrender_api::ImageKey;
 
 use crate::Refused;
-use crate::gate::gate_direct_inner;
+use crate::gate::try_gate_direct_then;
 use crate::gpu::{MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, interpose};
 use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
@@ -56,7 +56,7 @@ fn pixels_of(message: &'static str, width: u64, height: u64) -> Result<u64, Refu
         height > MOST_CANVAS_SIDE ||
         width.saturating_mul(height) > MOST_CANVAS_AREA
     {
-        return Err(Refused::new(
+        return Err(Refused::asked_by_a_page(
             message,
             format!(
                 "it named a canvas of {width} by {height} pixels, and a canvas may be at most \
@@ -73,7 +73,7 @@ fn pixels_of(message: &'static str, width: u64, height: u64) -> Result<u64, Refu
 pub fn creation(record: &ProcessRecord, width: u64, height: u64) -> Result<u64, Refused> {
     let pixels = pixels_of("CreateCanvasPaintThread", width, height)?;
     record.may_have_canvas(pixels).map_err(|reason| {
-        Refused::new(
+        Refused::asked_by_a_page(
             "CreateCanvasPaintThread",
             format!("it asked for a canvas, and {reason}"),
         )
@@ -119,11 +119,12 @@ pub fn interpose_creation(
 
 /// The process's own channel to the canvas thread. When the process is gone, the canvases that it
 /// still held are destroyed, which the thread would never do (it keeps a canvas until it is told).
+/// `None`, refused and recorded, if the first process cannot make it.
 fn admit(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CanvasMsg>,
-) -> GenericSender<CanvasMsg> {
-    gate_direct_inner(
+) -> Option<GenericSender<CanvasMsg>> {
+    try_gate_direct_then(
         record,
         CHANNEL,
         target,
@@ -133,11 +134,10 @@ fn admit(
                 let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
             }
         },
-        || {},
-        None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
-        None,
     )
+    .map_err(|reason| record.refuse_asked(CHANNEL, "CreateCanvasPaintThread", reason))
+    .ok()
 }
 
 /// What the commands of one message do to the canvases that the process holds, worked out before
@@ -202,7 +202,7 @@ impl Plan {
                 let total = self.total(record);
                 let after = total.saturating_sub(before).saturating_add(pixels);
                 if after > MOST_CANVAS_PIXELS {
-                    return Err(Refused::new(
+                    return Err(Refused::asked_by_a_page(
                         "Recreate",
                         format!("its canvases would hold more than {MOST_CANVAS_PIXELS} pixels"),
                     ));
@@ -374,7 +374,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: CanvasMsg) -> Option<CanvasMsg
         // Late: the process has ended, or its window is gone. Nothing is to be updated for it.
         Ok(false) => None,
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.turn_away(CHANNEL, &refused);
             None
         },
     }

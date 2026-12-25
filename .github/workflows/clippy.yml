@@ -28,6 +28,10 @@ concurrency:
   group: clippy-${{ github.event.pull_request.number || github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   # The check that the rulesets of `dev` and `main` require, in one job, so that a push takes one
   # runner for it and waits for a runner once. Its second step says whether the lint is needed: not for
@@ -118,6 +122,10 @@ jobs:
           ./mach bootstrap --yes --skip-lints --skip-nextest
           cargo clippy --version
 
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        if: ${{ steps.decide.outputs.build != 'false' }}
+        run: python3 etc/ci/cargo_fetch.py --target x86_64-unknown-linux-gnu
+
       - name: Clippy (./mach clippy)
         if: ${{ steps.decide.outputs.build != 'false' }}
         run: ./mach clippy --locked -- -- --deny warnings
@@ -177,6 +185,13 @@ jobs:
           python3 "$measure/stub_count.py" --scripting
           cargo check --locked -p servoshell --no-default-features \
             --features boa,default_engine,media-gstreamer
+
+      # Every build of the browser has the feature `multiprocess`, but it can be left out: `servo`
+      # has it in its default features only. The C API (`ffi/capi`) does not name it, so it builds
+      # `servo` and `servo-constellation` without content processes (issue #1211).
+      - name: Check of the C API, built without multiprocess (cargo check)
+        if: ${{ steps.decide.outputs.build != 'false' }}
+        run: cargo check --locked -p servo-capi
 
       - name: Report disk and memory use
         if: ${{ always() && steps.decide.outputs.build != 'false' }}

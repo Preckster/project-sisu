@@ -25,7 +25,8 @@ use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::match_domstring_ascii;
 use script_bindings::reflector::DomObject;
-use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
+use servo_base::generic_channel::GenericSharedMemory;
+use servo_constellation_traits::{FormPost, LoadData, LoadOrigin, NavigationHistoryBehavior};
 use style::attr::AttrValue;
 use style::str::split_html_space_chars;
 use stylo_atoms::Atom;
@@ -90,7 +91,7 @@ use crate::dom::types::{DocumentFragment, HTMLIFrameElement};
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::fetch::body::Extractable;
-use crate::navigation::navigate;
+use crate::navigation::{may_open, navigate, refuse_the_file};
 
 /// <https://html.spec.whatwg.org/multipage/#the-form-element>
 #[dom_struct]
@@ -954,6 +955,12 @@ impl HTMLFormElement {
         // parsed action, and target.
         let noopener = self.relations.get().get_element_noopener(target.as_ref());
 
+        // Before a target is chosen: a refusal opens no tab.
+        if !may_open(&action_components, &doc) {
+            refuse_the_file(cx, doc.window(), &action_components);
+            return;
+        }
+
         // Step 22. Let targetNavigable be the first return value of applying the rules
         // for choosing a navigable given target, form's node navigable, and noopener.
         let Some(chosen) = doc.browsing_context().and_then(|source| {
@@ -1130,10 +1137,15 @@ impl HTMLFormElement {
 
         let global = self.global();
 
+        load_data.form_post = Some(FormPost {
+            url: load_data.url.clone(),
+            body: GenericSharedMemory::from_bytes(&bytes),
+        });
+
         let request_body = bytes
             .extract(cx, &global, false)
             .expect("Couldn't extract body.")
-            .into_net_request_body(cx)
+            .into_net_request_body(cx, false)
             .0;
         load_data.data = Some(request_body);
 
@@ -1213,6 +1225,7 @@ impl HTMLFormElement {
         // given the form element and the following steps:
         let form = Trusted::new(self);
         let window = Trusted::new(target);
+        let owner_doc = Trusted::new(&*self.owner_document());
         let task = task!(navigate_to_form_planned_navigation: move |cx| {
             // 4.1 Set the form's planned navigation to null.
             // Note: we implement the equivalent by incrementing the counter above,
@@ -1228,13 +1241,15 @@ impl HTMLFormElement {
             }
 
             // 4.2 Navigate targetNavigable to url
-            navigate(
+            // <https://github.com/whatwg/html/issues/13497>
+            let _ = navigate(
                 cx,
                 &window.root(),
+                Some(&owner_doc.root()),
                 history_handling,
                 false,
                 load_data,
-            )
+            );
         });
 
         // 5. Set the form's planned navigation to the just-queued task.
@@ -1958,22 +1973,29 @@ pub(crate) trait FormControl: FormControlObject + NodeTraits {
     /// <https://html.spec.whatwg.org/multipage/#association-of-controls-and-forms>
     fn register_if_necessary(&self) {
         let elem = self.to_element();
-        let form_id = elem.get_string_attribute(&local_name!("form"));
+        let form_id = elem
+            .get_attribute_string_ref(&local_name!("form"))
+            .unwrap_or_default();
+
+        let form_id = form_id.value();
         let node = elem.upcast::<Node>();
 
         if self.is_listed() && !form_id.is_empty() && node.is_connected() {
             node.owner_document()
-                .register_form_id_listener(form_id, self);
+                .register_form_id_listener(form_id.as_ref(), self);
         }
     }
 
     fn unregister_if_necessary(&self) {
         let elem = self.to_element();
-        let form_id = elem.get_string_attribute(&local_name!("form"));
+        let form_id = elem
+            .get_attribute_string_ref(&local_name!("form"))
+            .unwrap_or_default();
 
+        let form_id = form_id.value();
         if self.is_listed() && !form_id.is_empty() {
             elem.owner_document()
-                .unregister_form_id_listener(form_id, self);
+                .unregister_form_id_listener(form_id.as_ref(), self);
         }
     }
 

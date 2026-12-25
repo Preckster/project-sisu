@@ -34,7 +34,7 @@ use pixels::{
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
 use resvg::tiny_skia;
-use resvg::usvg::{self, fontdb};
+use resvg::usvg::{self};
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, WebViewId};
@@ -45,6 +45,8 @@ use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
+use crate::svg_circles::without_circles;
+use crate::svg_drawing::{MAX_SVG_DRAWING, svg_drawing_work};
 use crate::svg_work::{
     GZIP_MAGIC_NUMBER, MAX_SVG_WORK, is_svg_source_simple, is_svg_type, take_svg_work, unpack_svg,
 };
@@ -121,10 +123,24 @@ const SVG_TOO_LARGE: SvgError = SvgError::Refused("it is too large");
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
+    font_resolver: Arc<dyn FontResolver>,
 ) -> Result<(usvg::Tree, VectorImageNaturalSize), SvgError> {
+    let image_string_href_resolver =
+        Box::new(move |_: &str, _: &usvg::Options, _: &usvg::Resolvers| {
+            // Do not try to load `href` in <image> as local file path.
+            None
+        });
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: svg_data_resolver(),
+            resolve_string: image_string_href_resolver,
+        },
+        font: font_resolver.as_ref(),
+    };
+
     SVG_SOURCE_LEFT.set(Some(MAX_SVG_SOURCE));
     let source = svg_source(bytes)?;
-    let result = parse_svg_tree(&source, &usvg_options);
+    let result = parse_svg_tree(&source, &usvg_options, &resolvers);
     // `usvg` leaves out a picture inside of this one that is refused, and goes on.
     if SVG_SOURCE_LEFT.get().is_none() {
         return Err(SvgError::Refused(
@@ -167,38 +183,52 @@ fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, SvgError> {
 /// What `usvg` calls for the pictures in `data:` addresses. The limits hold for SVG in them too.
 fn svg_data_resolver() -> usvg::ImageHrefDataResolverFn<'static> {
     let resolve = usvg::ImageHrefResolver::default_data_resolver();
-    Box::new(move |mime, data, options| {
+    Box::new(move |mime, data, options, resolvers| {
         if !mime
             .split_once('/')
             .is_some_and(|(main, sub)| is_svg_type(main, sub))
         {
-            return resolve(mime, data, options);
+            return resolve(mime, data, options, resolvers);
         }
         let unpacked = match svg_source(&data).ok()? {
             Cow::Owned(unpacked) => Some(Arc::new(unpacked)),
             Cow::Borrowed(_) => None,
         };
-        resolve(mime, unpacked.unwrap_or(data), options)
+        resolve(mime, unpacked.unwrap_or(data), options, resolvers)
     })
+}
+
+fn parse_svg_xml(text: &str) -> Result<usvg::roxmltree::Document<'_>, usvg::Error> {
+    let parsing_options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    usvg::roxmltree::Document::parse_with_options(text, parsing_options)
+        .map_err(usvg::Error::ParsingFailed)
 }
 
 fn parse_svg_tree(
     bytes: &[u8],
     usvg_options: &usvg::Options,
+    resolvers: &usvg::Resolvers,
 ) -> Result<(usvg::Tree, VectorImageNaturalSize), SvgError> {
     let invalid = |error: usvg::Error| SvgError::Invalid(error.to_string());
     // This is what `usvg::Tree::from_data` does as well.
     let text = std::str::from_utf8(bytes).map_err(|_| invalid(usvg::Error::NotAnUtf8Str))?;
-    let parsing_options = usvg::roxmltree::ParsingOptions {
-        allow_dtd: true,
-        ..Default::default()
-    };
-    let document = usvg::roxmltree::Document::parse_with_options(text, parsing_options)
-        .map_err(|error| invalid(error.into()))?;
-    take_svg_work(&document, MAX_SVG_DEPTH, &Cell::new(MAX_SVG_WORK)).map_err(|_| {
+    let document = parse_svg_xml(text).map_err(invalid)?;
+    let new_source = without_circles(&document, usvg_options.max_depth);
+    let new_document = new_source
+        .as_deref()
+        .map(parse_svg_xml)
+        .transpose()
+        .map_err(invalid)?;
+    // The work has to be counted on the document that `usvg` gets. In the original, the count would
+    // go round in a circle until it is too deep.
+    let drawn = new_document.as_ref().unwrap_or(&document);
+    take_svg_work(drawn, MAX_SVG_DEPTH, &Cell::new(MAX_SVG_WORK)).map_err(|_| {
         SvgError::Refused("it is too large, or it uses its parts too often or too deeply")
     })?;
-    let svg_tree = usvg::Tree::from_xmltree(&document, usvg_options).map_err(invalid)?;
+    let svg_tree = usvg::Tree::from_xmltree(drawn, usvg_options, resolvers).map_err(invalid)?;
     let natural_size = natural_size_of_svg_document(&document, &svg_tree);
     Ok((svg_tree, natural_size))
 }
@@ -258,6 +288,7 @@ fn decode_bytes_sync(
     cors: CorsStatus,
     content_type: Option<Mime>,
     usvg_options: Arc<usvg::Options>,
+    font_resolver: Arc<dyn FontResolver>,
 ) -> DecoderMsg {
     let is_svg_document = content_type.is_some_and(|content_type| {
         (
@@ -270,7 +301,7 @@ fn decode_bytes_sync(
     // A picture that cannot be decoded is a broken picture, also if the decoder panics.
     let image = catch_decoder_panic(|| {
         if is_svg_document {
-            match parse_svg_document_in_memory(bytes, usvg_options) {
+            match parse_svg_document_in_memory(bytes, usvg_options, font_resolver) {
                 Ok((svg_tree, natural_size)) => Ok(RasterOrVectorImage::Vector(VectorImageData {
                     natural_size,
                     svg_tree: Arc::new(svg_tree),
@@ -581,6 +612,8 @@ struct RasterizationTask {
     #[ignore_malloc_size_of = "Fn is difficult to measure"]
     listeners: Vec<(PipelineId, ImageCacheResponseCallback)>,
     result: Option<RasterImage>,
+    /// A message for the page's console, if the picture is not drawn. The first listener gets it.
+    refusal: Option<String>,
 }
 
 /// Used for storing images that do not have a `WebRenderImageKey` yet.
@@ -659,11 +692,13 @@ impl SvgRasterizationTaskStore {
     }
 }
 
-/// Tell these listeners that the rasterization they wait for has ended.
+/// Tell these listeners that the rasterization they wait for has ended. Only the first one gets the
+/// `refusal`, so that the page's console has it once.
 fn notify_rasterization_listeners(
     listeners: Vec<(PipelineId, ImageCacheResponseCallback)>,
     image_id: PendingImageId,
     requested_size: DeviceIntSize,
+    refusal: &mut Option<String>,
 ) {
     for (pipeline_id, callback) in listeners {
         callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
@@ -671,6 +706,7 @@ fn notify_rasterization_listeners(
                 pipeline_id,
                 image_id,
                 requested_size,
+                refusal: refusal.take(),
             },
         ));
     }
@@ -697,6 +733,9 @@ struct ImageCacheStore {
 
     /// Maps a pending image id to a set of sizes for which that image was requested
     svg_rasterization_task_store: SvgRasterizationTaskStore,
+
+    /// The vector images that were too much work to draw at some size.
+    refused_drawings: FxHashSet<PendingImageId>,
 
     /// The [`RasterImage`] used for the broken image icon, initialized lazily, only when necessary.
     #[conditional_malloc_size_of]
@@ -836,16 +875,43 @@ impl ImageCacheStore {
         pending_image_id: PendingImageId,
         requested_size: DeviceIntSize,
     ) {
-        let listeners = {
-            self.rasterized_vector_images
-                .get_mut(&(pending_image_id, requested_size))
-                .map(|task| {
-                    task.result = Some(rasterized_image);
-                    std::mem::take(&mut task.listeners)
-                })
-                .unwrap_or_default()
+        let Some(task) = self
+            .rasterized_vector_images
+            .get_mut(&(pending_image_id, requested_size))
+        else {
+            return;
         };
-        notify_rasterization_listeners(listeners, pending_image_id, requested_size);
+        task.result = Some(rasterized_image);
+        notify_rasterization_listeners(
+            std::mem::take(&mut task.listeners),
+            pending_image_id,
+            requested_size,
+            &mut task.refusal,
+        );
+    }
+
+    /// Keep a message for the page's console: this picture is too much work to draw at this size.
+    /// The page gets one for each picture, not one for each size.
+    fn refuse_drawing(&mut self, image_id: PendingImageId, requested_size: DeviceIntSize) {
+        let task = self
+            .rasterized_vector_images
+            .get_mut(&(image_id, requested_size));
+        let (Some(task), true) = (task, self.refused_drawings.insert(image_id)) else {
+            return;
+        };
+        // The address of an inline SVG holds the whole picture.
+        let address: String = self
+            .completed_loads
+            .iter()
+            .find(|(_, load)| load.id == image_id)
+            .map(|((url, ..), _)| url.as_str().chars().take(200).collect())
+            .unwrap_or_default();
+        let message = format!(
+            "The SVG picture {address} is not shown at {} x {} pixels: it is too much work to draw.",
+            requested_size.width, requested_size.height
+        );
+        warn!("{message}");
+        task.refusal = Some(message);
     }
 
     /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
@@ -934,7 +1000,7 @@ impl ImageCacheStore {
                 self.evict_image_from_keycache(image_id, device_size);
                 // Nothing will come of this rasterization any more. Whoever waits for it would wait
                 // forever, and hold up screenshots and its own next picture.
-                notify_rasterization_listeners(entry.listeners, *image_id, *device_size);
+                notify_rasterization_listeners(entry.listeners, *image_id, *device_size, &mut None);
             }
         } else {
             // If there is no corresponding rasterized_vector_image result,
@@ -1012,26 +1078,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
         paint_api: &CrossProcessPaintApi,
         font_resolver: Arc<dyn FontResolver>,
     ) -> Arc<dyn ImageCache> {
-        let image_string_href_resolver = Box::new(move |_: &str, _: &usvg::Options| {
-            // Do not try to load `href` in <image> as local file path.
-            None
-        });
-        let font_resolver2 = font_resolver.clone();
-        let font_resolver3 = font_resolver.clone();
-        let usvg_font_resolver = usvg::FontResolver {
-            select_font: Box::new(move |font, database| font_resolver2.resolve(font, database)),
-            select_fallback: Box::new(move |char, ids, database| {
-                font_resolver3.resolve_fallback(char, ids, database)
-            }),
-        };
-
         let opt = usvg::Options {
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: svg_data_resolver(),
-                resolve_string: image_string_href_resolver,
-            },
-            font_resolver: usvg_font_resolver,
-            fontdb: Arc::new(fontdb::Database::new()),
             max_depth: MAX_SVG_DEPTH,
             ..usvg::Options::default()
         };
@@ -1048,12 +1095,13 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 webview_id,
                 key_cache: KeyCache::new(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
+                refused_drawings: FxHashSet::default(),
             })),
             inline_svg_users: Arc::new(Mutex::new(FxHashMap::default())),
             broken_image_icon_data: self.broken_image_icon_data.clone(),
             thread_pool: self.thread_pool.clone(),
             usvg_options: Arc::new(opt),
-            usvg_font_resolver: font_resolver.clone(),
+            usvg_font_resolver: font_resolver,
             image_codec: self.image_decoder.clone(),
         })
     }
@@ -1070,7 +1118,7 @@ pub struct ImageCacheImpl {
     /// same process.
     thread_pool: Arc<ThreadPool>,
     /// The options for usvg. Contains a fontdb::Database and fontresolver.
-    usvg_options: Arc<usvg::Options<'static>>,
+    usvg_options: Arc<usvg::Options>,
     /// A font resolve used for resolving fonts when rasterizing SVGs.
     ///
     /// This is only used inside `usvg::Options` but is here so we can measure it.
@@ -1209,29 +1257,33 @@ impl ImageCache for ImageCacheImpl {
         requested_size: DeviceIntSize,
         callback: ImageCacheResponseCallback,
     ) {
-        {
+        let refusal = {
             let mut store = self.store.lock();
             let key = (image_id, requested_size);
             // Nothing will come of an image or a task that is unknown, for example because the
             // rasterization has failed. Whoever asks is told so at once, and does not wait.
             if !store.vector_images.contains_key(&image_id) {
                 warn!("Unknown image requested for rasterization for key {key:?}");
+                None
             } else if let Some(task) = store.rasterized_vector_images.get_mut(&key) {
                 // If `result` is `None`, the task is still pending.
                 if task.result.is_none() {
                     task.listeners.push((pipeline_id, callback));
                     return;
                 }
+                task.refusal.take()
             } else {
                 warn!("Image rasterization task not found in the cache for key {key:?}");
+                None
             }
-        }
+        };
 
         callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
             RasterizationCompleteResponse {
                 pipeline_id,
                 image_id,
                 requested_size,
+                refusal,
             },
         ));
     }
@@ -1312,11 +1364,6 @@ impl ImageCache for ImageCacheImpl {
                 tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
                 tinyskia_requested_size.height() as f32 / natural_size.height() as f32,
             );
-            let mut pixmap = tiny_skia::Pixmap::new(
-                tinyskia_requested_size.width(),
-                tinyskia_requested_size.height(),
-            )
-            .unwrap();
 
             // Some SVG documents, primarily ones created by fuzzers, can cause resvg to fail
             // assertions and panic. We catch any panics in `resvg::render` here so that we don't
@@ -1333,21 +1380,34 @@ impl ImageCache for ImageCacheImpl {
                 #[cfg(feature = "test-util")]
                 assert_ne!(requested_size, SIZE_THAT_PANICS, "wanted by a test");
 
-                resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
+                let (mut width, mut height) = tinyskia_requested_size.dimensions();
+                let is_refused = svg_drawing_work(
+                    &vector_image.svg_tree,
+                    transform,
+                    width,
+                    height,
+                    MAX_SVG_DRAWING,
+                )
+                .is_err();
+                if is_refused {
+                    // One transparent pixel takes the place of the picture.
+                    (width, height) = (1, 1);
+                }
+                let mut pixmap = tiny_skia::Pixmap::new(width, height).unwrap();
+                if !is_refused {
+                    resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
+                }
 
                 let bytes = pixmap.take();
                 let frame = ImageFrame {
                     delay: None,
                     byte_range: 0..bytes.len(),
-                    width: tinyskia_requested_size.width(),
-                    height: tinyskia_requested_size.height(),
+                    width,
+                    height,
                 };
 
-                RasterImage {
-                    metadata: ImageMetadata {
-                        width: tinyskia_requested_size.width(),
-                        height: tinyskia_requested_size.height(),
-                    },
+                let image = RasterImage {
+                    metadata: ImageMetadata { width, height },
                     format: PixelFormat::RGBA8,
                     frames: vec![frame],
                     bytes: Arc::new(bytes),
@@ -1356,12 +1416,16 @@ impl ImageCache for ImageCacheImpl {
                     load_time: None,
                     is_opaque: false,
                     loop_count: None,
-                }
+                };
+                (image, is_refused)
             });
 
             match resvg_result {
-                Some(rasterized_image) => {
+                Some((rasterized_image, is_refused)) => {
                     let mut store = store.lock();
+                    if is_refused {
+                        store.refuse_drawing(image_id, requested_size);
+                    }
                     store.load_image_with_keycache(PendingKey::Svg((
                         image_id,
                         rasterized_image,
@@ -1389,7 +1453,12 @@ impl ImageCache for ImageCacheImpl {
 
                     // Whoever waits for this rasterization would wait forever.
                     if let Some(task) = task {
-                        notify_rasterization_listeners(task.listeners, image_id, requested_size);
+                        notify_rasterization_listeners(
+                            task.listeners,
+                            image_id,
+                            requested_size,
+                            &mut None,
+                        );
                     }
                 },
             }
@@ -1427,6 +1496,7 @@ impl ImageCache for ImageCacheImpl {
 
         store.completed_loads.remove(&key);
         store.vector_images.remove(&image_id);
+        store.refused_drawings.remove(&image_id);
         let images_to_remove = store
             .rasterized_vector_images
             .keys()
@@ -1519,6 +1589,7 @@ impl ImageCache for ImageCacheImpl {
                         let local_store = self.store.clone();
                         let usvg_options = self.usvg_options.clone();
                         let image_decoder = self.image_codec.clone();
+                        let font_resolver = self.usvg_font_resolver.clone();
                         self.thread_pool.spawn(move || {
                             let msg = decode_bytes_sync(
                                 image_decoder.as_ref(),
@@ -1527,6 +1598,7 @@ impl ImageCache for ImageCacheImpl {
                                 cors_status,
                                 content_type,
                                 usvg_options,
+                                font_resolver,
                             );
                             local_store.lock().handle_decoder(msg);
                         });
@@ -1544,6 +1616,7 @@ impl ImageCache for ImageCacheImpl {
                     pending_load.bytes.set_capacity(size);
                 }
             },
+            (FetchResponseMsg::Accepted(..), _) => {},
         }
     }
 
@@ -1643,6 +1716,7 @@ impl ImageCacheStore {
         self.vector_images = Default::default();
         self.rasterized_vector_images = Default::default();
         self.svg_rasterization_task_store = Default::default();
+        self.refused_drawings = Default::default();
         self.pending_loads = Default::default();
         self.key_cache = Default::default();
 

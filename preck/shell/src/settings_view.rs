@@ -9,6 +9,7 @@
 //! from), and what a key or a click does is `settings/page.rs`'s: this file draws, and sends the
 //! act of the item that was pressed. Sizes and colours are the palette's (`look.rs`).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -19,6 +20,7 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Padding};
 
+use crate::animate::Switch;
 use crate::check_box::check_box;
 use crate::icons::{Icon, Picture};
 use crate::look::{Colours, Role, Scheme, System, Variant};
@@ -26,8 +28,8 @@ use crate::paint::Paint;
 use crate::repaint::repainted;
 use crate::settings::cards::{self, Block};
 use crate::settings::describe::{Act, Item, Kind, Region, has_keyboard};
-use crate::settings::page::{Page, Stop};
-use crate::settings::place;
+use crate::settings::page::{Page, ServerField, Stop};
+use crate::settings::{place, proxy};
 use crate::sidebar::{Entry, Sidebar};
 use crate::strings::{location as location_words, settings as words, sidebar as sidebar_words};
 use crate::{fonts, look, sidebar_view, tap};
@@ -109,11 +111,16 @@ pub fn switch<'a, M: Clone + 'static>(
     word: String,
     keyboard: bool,
     press: M,
+    name: &str,
 ) -> Element<'a, M> {
     let drawn = toggler(on)
         .size(look::SWITCH_HEIGHT)
         .style(paint.switch())
         .on_toggle(move |_| press.clone());
+    // Which switch it is: another one at the same place shows its state at once.
+    let mut key = DefaultHasher::new();
+    name.hash(&mut key);
+    let drawn = Switch::new(drawn, on, paint, key.finish());
     row![text(word).size(look::TEXT), stop(paint, drawn, keyboard)]
         .spacing(look::GAP)
         .align_y(iced::Center)
@@ -124,7 +131,11 @@ pub fn switch<'a, M: Clone + 'static>(
 /// is and the arrows are not on a town.
 fn open_field(page: &Page) -> Option<&'static str> {
     match page.focus {
-        Stop::Thing("site_data.keep_for_sites") if page.adding.is_some() => Some(words::ADD_FIELD),
+        Stop::Thing(id) if page.adding.as_ref().is_some_and(|field| field.list == id) => {
+            Some(words::ADD_FIELD)
+        },
+        Stop::Field(ServerField::Host) => Some(words::SERVER_HOST),
+        Stop::Field(ServerField::Port) => Some(words::SERVER_PORT),
         Stop::Thing(place::ID) => page
             .placing
             .as_ref()
@@ -258,11 +269,15 @@ fn item<'a, M: Clone + 'static>(
             };
             stop(
                 paint,
-                button(face)
-                    .height(look::TARGET)
-                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
-                    .on_press(press(item.act.clone())),
+                crate::animate::button(
+                    paint,
+                    button(face)
+                        .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                        .on_press(press(item.act.clone())),
+                    paint.button(),
+                    true,
+                ),
                 keyboard,
             )
         },
@@ -295,35 +310,44 @@ fn item<'a, M: Clone + 'static>(
             item.value.clone(),
             keyboard,
             press(item.act.clone()),
+            &item.name,
         ),
         // While the list is open, the ring is on the value that the arrows are on.
         Kind::Choice { open } => stop(
             paint,
-            button(
-                row![
-                    text(item.label.clone()).size(look::TEXT).width(Fill),
-                    Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
-                ]
-                .spacing(look::GAP)
-                .align_y(iced::Center),
-            )
-            .width(look::CHOICE_WIDTH)
-            .height(look::TARGET)
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.button())
-            .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
+            crate::animate::button(
+                paint,
+                button(
+                    row![
+                        text(item.label.clone()).size(look::TEXT).width(Fill),
+                        Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
+                    ]
+                    .spacing(look::GAP)
+                    .align_y(iced::Center),
+                )
+                .width(look::CHOICE_WIDTH)
+                .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
+                paint.button(),
+                !item.disabled,
+            ),
             keyboard && !open,
         ),
         Kind::Option { current, .. } => stop(
             paint,
-            button(text(item.name.clone()).size(look::TEXT).font(if current {
-                fonts::BOLD
-            } else {
-                fonts::REGULAR
-            }))
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.button())
-            .on_press(press(item.act.clone())),
+            crate::animate::button(
+                paint,
+                button(text(item.name.clone()).size(look::TEXT).font(if current {
+                    fonts::BOLD
+                } else {
+                    fonts::REGULAR
+                }))
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .on_press(press(item.act.clone())),
+                paint.button(),
+                true,
+            ),
             keyboard,
         ),
         Kind::ModeGroup => text(item.name.clone())
@@ -364,14 +388,22 @@ fn item<'a, M: Clone + 'static>(
             keyboard,
         ),
         Kind::Field => {
-            let body = container(caret_line(format!("{}|", item.value)))
+            // A field that is always on the page has a caret only while it has the keyboard.
+            let at_rest = matches!(item.stop, Some(Stop::Field(_))) && !field_keyboard;
+            let caret = if at_rest { "" } else { "|" };
+            let body = container(caret_line(format!("{}{caret}", item.value)))
                 .padding([0.0, look::PANEL_PADDING])
                 .width(Fill)
                 .style(paint.panel());
-            container(body)
+            let field = container(body)
                 .padding(look::RING_WIDTH + look::RING_GAP)
-                .style(paint.field_ring(field_keyboard))
-                .into()
+                .style(paint.field_ring(field_keyboard));
+            if item.act == Act::None {
+                field.into()
+            } else {
+                // A click gives a field of the proxy server the keyboard.
+                tap::area(field, Some(press(item.act.clone()))).into()
+            }
         },
     };
     // The depth of an item is how far in it stands (a line under a setting, a button of a list).
@@ -503,7 +535,7 @@ fn row_of<'a, M: Clone + 'static>(
         at
     });
     if cards::stacked(&items[range.clone()]) {
-        let under: Vec<Element<'a, M>> = range
+        let mut under: Vec<Element<'a, M>> = range
             .filter_map(|at| {
                 let widget = widgets[at].take()?;
                 Some(
@@ -518,6 +550,20 @@ fn row_of<'a, M: Clone + 'static>(
                 )
             })
             .collect();
+        // The list of the proxy's kinds says only its value, and no name stands at its left
+        // here: the setting's name and the list's label stand above it (rule EG6).
+        if items[head].stop == Some(Stop::Thing(proxy::SERVER)) {
+            let name = text(items[head].name.clone())
+                .size(look::TEXT)
+                .font(fonts::BOLD);
+            under.splice(
+                0..0,
+                [
+                    Element::from(name),
+                    said(paint, words::SERVER_KIND.to_owned()),
+                ],
+            );
+        }
         return column(under).spacing(look::GAP).width(Fill).into();
     }
     let mut left = column![].spacing(look::LINE_GAP).width(Fill);

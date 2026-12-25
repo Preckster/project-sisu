@@ -346,7 +346,7 @@ mod tests {
         use iced::advanced::overlay::Overlay as _;
         use iced::widget::Space;
 
-        let renderer = Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut menu: Element<'_, u8> = Space::new().width(220.0).height(80.0).into();
         let mut tree = Tree::new(&menu);
         let mut hanging = Hanging {

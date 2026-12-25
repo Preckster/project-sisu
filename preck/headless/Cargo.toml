@@ -23,6 +23,11 @@ path = "src/lib.rs"
 name = "preck-headless"
 path = "src/main.rs"
 
+[features]
+# For `smoke --sandbox` against a servoshell whose engine writes no machine code (Boa): the
+# content processes are then expected to have the ban on new machine code too.
+engine-makes-no-machine-code = []
+
 [dependencies]
 base64 = { workspace = true }
 image = { workspace = true }
@@ -34,7 +39,7 @@ libc = { workspace = true }
 
 # Reading the integrity level of the engine's processes, for `smoke --sandbox` (issue #91).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

@@ -13,9 +13,9 @@ use background_hang_monitor_api::{
     BackgroundHangMonitorControlMsg, BackgroundHangMonitorExitSignal, HangAlert, HangAnnotation,
     MonitoredComponentId, MonitoredComponentType, ScriptHangAnnotation,
 };
-use servo_background_hang_monitor::HangMonitorRegister;
+use servo_background_hang_monitor::{EXIT_COMPONENT_WAIT, HangMonitorRegister};
 use servo_base::generic_channel;
-use servo_base::id::TEST_SCRIPT_EVENT_LOOP_ID;
+use servo_base::id::{ScriptEventLoopId, TEST_SCRIPT_EVENT_LOOP_ID};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -278,6 +278,85 @@ fn test_hang_monitoring_exit_signal_inner(op_order: fn(&mut dyn FnMut(), &mut dy
     // Drop the channels and join on the worker thread.
     drop(background_hang_monitor);
     drop(background_hang_monitor_register);
+    join_handle
+        .join()
+        .expect("Failed to join on the BHM worker thread");
+}
+
+/// One component is told to exit (issue #855): it is signalled after a wait, also if it registers only after
+/// the message, and not at all if it ends by itself in that time.
+#[test]
+fn test_hang_monitoring_exit_component() {
+    let _lock = SERIAL.lock().unwrap();
+
+    struct BHMExitSignal(Arc<AtomicBool>);
+
+    impl BackgroundHangMonitorExitSignal for BHMExitSignal {
+        fn signal_to_exit(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let (alert_sender, _alert_receiver) = generic_channel::channel().expect("ipc channel failure");
+    let (control_sender, control_receiver) =
+        generic_channel::channel().expect("ipc channel failure");
+    // Without active monitoring, so that only the wait itself wakes the monitor.
+    let (register, join_handle) = HangMonitorRegister::init(alert_sender, control_receiver, false);
+
+    let id = || MonitoredComponentId(ScriptEventLoopId::new(), MonitoredComponentType::Script);
+    let component = |id: &MonitoredComponentId| {
+        let signalled = Arc::new(AtomicBool::new(false));
+        let component = register.register_component(
+            id.clone(),
+            Duration::from_millis(10),
+            Duration::from_millis(1000),
+            Box::new(BHMExitSignal(signalled.clone())),
+        );
+        (component, signalled)
+    };
+    let exit = |id: &MonitoredComponentId| {
+        control_sender
+            .send(BackgroundHangMonitorControlMsg::ExitComponent(id.clone()))
+            .unwrap();
+    };
+
+    let (hanging_id, ending_id, late_id) = (id(), id(), id());
+    let (hanging, hanging_signalled) = component(&hanging_id);
+    let (ending, ending_signalled) = component(&ending_id);
+    exit(&hanging_id);
+    exit(&ending_id);
+    exit(&late_id);
+    // A fixed time, so that a wait that is too short shows here.
+    thread::sleep(Duration::from_secs(1));
+    let (late, late_signalled) = component(&late_id);
+    assert!(
+        !hanging_signalled.load(Ordering::SeqCst),
+        "signalled without a wait"
+    );
+
+    // One ends by itself. A new one of the same name shows that nothing is left of the message.
+    ending.unregister();
+    let (again, again_signalled) = component(&ending_id);
+
+    thread::sleep(EXIT_COMPONENT_WAIT);
+    assert!(hanging_signalled.load(Ordering::SeqCst));
+    assert!(late_signalled.load(Ordering::SeqCst));
+    assert!(!ending_signalled.load(Ordering::SeqCst));
+    assert!(!again_signalled.load(Ordering::SeqCst));
+
+    // One that is still there is signalled again.
+    hanging_signalled.store(false, Ordering::SeqCst);
+    thread::sleep(Duration::from_secs(2));
+    assert!(
+        hanging_signalled.load(Ordering::SeqCst),
+        "signalled only once"
+    );
+
+    for component in [hanging, late, again] {
+        component.unregister();
+    }
+    drop(ending);
+    drop(register);
     join_handle
         .join()
         .expect("Failed to join on the BHM worker thread");

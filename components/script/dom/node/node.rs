@@ -122,6 +122,7 @@ use crate::dom::raredata::NodeRareData;
 use crate::dom::servoparser::html::HtmlSerialize;
 use crate::dom::servoparser::serialize_html_fragment;
 use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
+use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::traversal::LightDomNoGcTraversal;
 use crate::dom::types::{CDATASection, KeyboardEvent, ProcessingInstruction};
@@ -206,7 +207,9 @@ bitflags! {
         /// animating image. This flag is never cleared once it is set.
         const HAS_EVER_ANIMATED = 1 << 3;
 
-        // There is one free bit here.
+        /// Whether this is an `<svg>` in [`Document::inline_svg_pictures`], which has to know when
+        /// something in it changes.
+        const HAS_INLINE_SVG_PICTURE = 1 << 4;
 
         /// Whether the style declarations mapped from attributes (presentational hints)
         /// have been resolved already and are up-to-date.
@@ -473,8 +476,9 @@ impl Node {
             }
         };
 
-        for node in root.traverse_preorder(ShadowIncluding::No) {
-            cleanup_node(cx, &node);
+        rooted_vec!(let nodes <- root.traverse_preorder_unrooted(cx.no_gc(), ShadowIncluding::No).map(|node| Dom::from_ref(&**node)));
+        for node in nodes.iter() {
+            cleanup_node(cx, node);
 
             // Make sure that we don't accidentally initialize the rare data for this node
             // by setting it to None
@@ -722,6 +726,44 @@ impl Node {
         )
     }
 
+    /// Whether CSS and script animations of this node run. The elements inside an inline SVG
+    /// have no boxes of their own: they run while the outermost `<svg>` is rendered and none of
+    /// them, up to it, is taken out with `display: none`.
+    pub(crate) fn is_rendered_for_animations(&self, pseudo_element: Option<PseudoElement>) -> bool {
+        if self.is_being_rendered_or_delegates_rendering(pseudo_element) {
+            return true;
+        }
+        if pseudo_element.is_some() {
+            return false;
+        }
+        let Some(element) = self
+            .downcast::<Element>()
+            .filter(|element| *element.namespace() == ns!(svg))
+        else {
+            return false;
+        };
+        let mut current = DomRoot::from_ref(element);
+        while let Some(parent) = current
+            .upcast::<Node>()
+            .GetParentElement()
+            .filter(|parent| *parent.namespace() == ns!(svg))
+        {
+            // Without a style it is below an element with `display: none`.
+            if current
+                .style_without_reflow()
+                .is_none_or(|style| style.get_box().display.is_none())
+            {
+                return false;
+            }
+            current = parent;
+        }
+        // The outermost `<svg>` has a box if it is shown.
+        *current != *element &&
+            current
+                .upcast::<Node>()
+                .is_being_rendered_or_delegates_rendering(None)
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#being-rendered>
     pub(crate) fn is_being_rendered(&self, pseudo_element: Option<PseudoElement>) -> bool {
         matches!(
@@ -933,7 +975,8 @@ impl Node {
         // its descendants version, and the document's version. Normally, this will just be
         // the document's version, but we do have to deal with the case where the node has moved
         // document, so may have a higher version count than its owning document.
-        let document = UnrootedDom::upcast::<Node>(self.owner_doc_unrooted(no_gc));
+        let owner_document = self.owner_doc_unrooted(no_gc);
+        let document = owner_document.upcast::<Node>();
         let version = cmp::max(
             self.inclusive_descendants_version(),
             document.inclusive_descendants_version(),
@@ -941,6 +984,11 @@ impl Node {
 
         for node in self.inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No) {
             node.inclusive_descendants_version.set(version);
+            if node.get_flag(NodeFlags::HAS_INLINE_SVG_PICTURE) &&
+                let Some(svg) = node.downcast::<SVGSVGElement>()
+            {
+                owner_document.inline_svg_pictures().note_change(svg);
+            }
         }
         document.inclusive_descendants_version.set(version);
     }
@@ -2644,7 +2692,8 @@ impl Node {
         // of node’s shadow-including inclusive descendants, in shadow-including
         // tree order:
         if &*old_doc != document {
-            for descendant in node.traverse_preorder(ShadowIncluding::Yes) {
+            rooted_vec!(let nodes <- node.traverse_preorder_unrooted(cx.no_gc(), ShadowIncluding::Yes).map(|node| Dom::from_ref(&**node)));
+            for descendant in nodes.iter() {
                 // Step 3.1. Set inclusiveDescendant’s node document to document.
                 descendant.set_owner_doc(document);
 
@@ -2713,7 +2762,7 @@ impl Node {
                 }
 
                 // Step 3.4. Run the adopting steps with inclusiveDescendant and oldDocument.
-                vtable_for(&descendant).adopting_steps(cx, &old_doc);
+                vtable_for(descendant).adopting_steps(cx, &old_doc);
             }
 
             // It's possible that in the process of adopting this node a Range has moved from the
@@ -3061,7 +3110,8 @@ impl Node {
 
             // Step 7.7. For each shadow-including inclusive descendant inclusiveDescendant of node,
             // in shadow-including tree order:
-            for descendant in kid.traverse_preorder(ShadowIncluding::Yes) {
+            rooted_vec!(let descendants <- kid.traverse_preorder_unrooted(cx.no_gc(), ShadowIncluding::Yes).map(|node| Dom::from_ref(&**node)));
+            for descendant in descendants.iter() {
                 // Step 7.7.1. Run the insertion steps with inclusiveDescendant.
                 // This is done in `parent.add_child()`.
 
@@ -3117,8 +3167,7 @@ impl Node {
                 // is scoped is true, then append inclusiveDescendant’s node
                 // document to inclusiveDescendant’s custom element registry’s
                 // scoped document set.
-                else if let Some(shadow_root) =
-                    DomRoot::downcast::<ShadowRoot>(descendant.clone()) &&
+                else if let Some(shadow_root) = descendant.clone().downcast::<ShadowRoot>() &&
                     let Some(custom_element_registry) = shadow_root.custom_element_registry() &&
                     custom_element_registry.is_scoped()
                 {
@@ -3129,7 +3178,7 @@ impl Node {
                 //           in shadow-including tree order, append inclusiveDescendant to staticNodeList.
                 static_node_list
                     .get_or_insert_default()
-                    .push(descendant.as_traced());
+                    .push(descendant.clone());
             }
         }
 
@@ -3212,7 +3261,7 @@ impl Node {
         document.add_script_and_layout_blocker();
 
         // Step 1. Let removedNodes be parent’s children.
-        rooted_vec!(let removed_nodes <- parent.children().map(|child| DomRoot::as_traced(&child)));
+        rooted_vec!(let removed_nodes <- parent.children_unrooted(cx.no_gc()).map(|node| Dom::from_ref(&**node)));
 
         // Step 2. Let addedNodes be the empty set.
         // Step 3. If node is a DocumentFragment node, then set addedNodes to node’s children.
@@ -4799,6 +4848,7 @@ impl VirtualMethods for Node {
         }
 
         if event.type_() == atom!("keydown") &&
+            event.IsTrusted() &&
             let Some(event) = event.downcast::<KeyboardEvent>()
         {
             self.owner_document()

@@ -9,7 +9,7 @@ name = "preck-media"
 version = "0.1.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
-description = "The protocol between a content process and its media process, and both ends of it (section 8.4 of docs/design/process-broker.md)."
+description = "The protocol between a content process and its media process, and both ends of it (section 8.4 of docs/design/process-broker/454-media-process.md)."
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -40,8 +40,8 @@ servo-media-traits = { workspace = true }
 [dev-dependencies]
 servo-media-dummy = { workspace = true }
 
-# The test that sends a frame as a media process that has been taken over would.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The pipe of the sound.
+[target.'cfg(target_os = "linux")'.dependencies]
 libc = { workspace = true }
 
 [lints]

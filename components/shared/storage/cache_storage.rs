@@ -5,7 +5,8 @@
 use std::ops::{Deref, DerefMut};
 
 use malloc_size_of_derive::MallocSizeOf;
-use net_traits::request::RequestBuilder;
+use net_traits::request::{RequestBuilder, UnreadableReport};
+use net_traits::response::{OpaqueResponseBody, Response};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericCallback, GenericSender};
 use servo_url::ImmutableOrigin;
@@ -73,12 +74,21 @@ pub enum CacheOperation {
         options: CacheQueryOptions,
         callback: GenericCallback<CacheOperationResponse>,
     },
+    /// <https://w3c.github.io/ServiceWorker/#cache-put>
+    Put {
+        request: Box<RequestBuilder>,
+        response: Box<Response>,
+        opaque_body: Option<OpaqueResponseBody>,
+        callback: GenericCallback<CacheOperationResponse>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum CacheOperationResponse {
     /// <https://w3c.github.io/ServiceWorker/#cache-keys>
     KeysResult(Result<Vec<RequestBuilder>, String>),
+    /// <https://w3c.github.io/ServiceWorker/#cache-put>
+    PutResult(Result<(), String>),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -96,6 +106,10 @@ pub enum CacheStorageThreadMessage {
         callback: GenericCallback<CacheStorageThreadResponse>,
         proxy: StorageProxyMap,
         origin: ImmutableOrigin,
+        /// Who is given the handle that answers this: the cache thread makes it in that
+        /// process's group of the router (issue #1450). No content process's message is passed
+        /// on today (F43); a gate that passes one on writes this over what the process says.
+        writer: UnreadableReport,
     },
     DeleteCache {
         cache_name: String,

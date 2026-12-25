@@ -196,6 +196,19 @@ fn function_object(realm: &Realm, name: JsString, length: usize, function: Nativ
         .into()
 }
 
+/// The getter or setter of an attribute. Where the attribute is a property of the global object, a name alone
+/// reaches it, and it is then called on that object and not on the realm's `this`, the window proxy (our fork's
+/// `takes_global_object`): a page that was left reads its own window so, and not the one that the proxy has
+/// moved on to. What a member gives to script goes through `outer_object`, so script gets no global object.
+fn accessor_object(realm: &Realm, name: JsString, length: usize, function: NativeFn) -> JsObject {
+    FunctionObjectBuilder::new(realm, NativeFunction::from_fn_ptr(function))
+        .name(name)
+        .length(length)
+        .takes_global_object()
+        .build()
+        .into()
+}
+
 /// Whether `condition` (if there is one) holds for `object`, in `global`'s realm. The two objects are rooted for
 /// the call: a condition runs the embedder's code, which can collect.
 fn condition_holds(
@@ -283,14 +296,14 @@ pub fn define_members(
                     .build()
             },
             Function::Accessor { getter, setter } => {
-                let getter = function_object(
+                let getter = accessor_object(
                     &realm,
                     JsString::from(format!("get {}", member.name)),
                     0,
                     getter,
                 );
                 let setter = setter.map(|setter| {
-                    function_object(
+                    accessor_object(
                         &realm,
                         JsString::from(format!("set {}", member.name)),
                         1,
@@ -919,7 +932,8 @@ pub fn create_callback_interface_object(
 }
 
 /// The object of a namespace: an ordinary object with the static members, the constants and `Symbol.toStringTag`,
-/// defined on `global`, and the world's object for `constructor_id`.
+/// defined on `global`, and the world's object for `constructor_id`. Its prototype is an empty object of its
+/// own, as SpiderMonkey's build makes it and the Console Standard asks of `console`.
 pub fn create_namespace_object(
     cx: &mut JSContext,
     global: &JsObject,
@@ -928,7 +942,8 @@ pub fn create_namespace_object(
     members: &[Member],
     constants: &[ConstantGroup],
 ) -> JsObject {
-    let object = prototype_object(cx, global, None, members);
+    let prototype = JsObject::with_object_proto(cx.boa_context().intrinsics());
+    let object = prototype_object(cx, global, Some(&prototype), members);
     define_to_string_tag(cx, &object, name);
     define_constants(cx, &object, global, constants);
     set_world_interface_object(cx, constructor_id, &object);

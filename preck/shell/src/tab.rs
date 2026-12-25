@@ -107,6 +107,9 @@ pub struct Tab {
     /// When it was last in front: a larger number is later, and 0 is never (rule G7 of the
     /// address field).
     pub used: u64,
+    /// The address of a page that is not loaded until the person goes to the tab: one that was
+    /// open when the window asked to be started again (issue #1032).
+    pub unloaded: Option<String>,
 }
 
 /// What the history was told of a tab's page: the number of loads then, its address and title.
@@ -168,6 +171,14 @@ impl Tab {
         self.notice.is_some() && self.notice == self.refusal
     }
 
+    /// The page of the web that the tab is on, or will load when the person goes to it (issue
+    /// #1032): what another tab may offer to switch to (rule G8).
+    pub fn open_address(&self) -> Option<String> {
+        self.unloaded
+            .clone()
+            .or_else(|| self.page.url.clone().filter(|url| url != "about:blank"))
+    }
+
     /// The address that the tab is opened again at, if it is one that can be (rule TB8): a page
     /// of the web, or the page of settings. The new tab page and the welcome page have nothing
     /// to open again, and the report page lives and dies with the page it was made on (rule
@@ -175,6 +186,9 @@ impl Tab {
     pub fn closed_address(&self) -> Option<String> {
         match self.content {
             Content::Web => {
+                if let Some(address) = &self.unloaded {
+                    return Some(address.clone());
+                }
                 let address = self
                     .page
                     .url
@@ -205,6 +219,8 @@ impl Tab {
             },
             Content::Web => match self.page.title.as_deref() {
                 Some(title) if !title.is_empty() => title.to_string(),
+                // A page that has not been loaded has no title yet: its address says which.
+                _ if self.unloaded.is_some() => self.address.clone(),
                 _ => empty.to_string(),
             },
         }
@@ -243,11 +259,12 @@ impl Tab {
         remembered
     }
 
-    /// What the tab shows after an address that was typed turned out to be a file (rule DL1 of
-    /// `docs/design/ux/downloads.md`): the tab is still on the page it was on, so the field says
+    /// What the tab shows after an address that was typed gave no page: the load was stopped, or
+    /// the answer was a file (rule DL1 of
+    /// `docs/design/ux/downloads.md`). The tab is still on the page it was on, so the field says
     /// that page's address again, unless the person has typed in it since. A tab that was on
     /// the engine's blank page goes back to the window's new tab page.
-    pub fn after_download(&mut self) {
+    pub fn after_no_page(&mut self) {
         if self.address_edited || self.content != Content::Web {
             return;
         }
@@ -716,13 +733,13 @@ mod tests {
         tab.page.url = Some("https://example.org/".to_string());
         // What `submit_address` leaves: the file's address, not edited since.
         tab.address = "https://example.org/a.zip".to_string();
-        tab.after_download();
+        tab.after_no_page();
         assert_eq!(tab.address, "https://example.org/");
         assert_eq!(tab.content, Content::Web);
         // The person typed again: what they typed stays.
         tab.address = "exam".to_string();
         tab.address_edited = true;
-        tab.after_download();
+        tab.after_no_page();
         assert_eq!(tab.address, "exam");
         // From the new tab page, the tab goes back to it.
         let mut blank = Tab {
@@ -731,7 +748,7 @@ mod tests {
             ..Tab::default()
         };
         blank.page.url = Some("about:blank".to_string());
-        blank.after_download();
+        blank.after_no_page();
         assert_eq!(blank.content, Content::Start(StartPage::NewTab));
         assert!(blank.address.is_empty());
         // A page of the window is left as it is.
@@ -740,7 +757,7 @@ mod tests {
             address: "about:settings".to_string(),
             ..Tab::default()
         };
-        settings.after_download();
+        settings.after_no_page();
         assert_eq!(settings.content, Content::Settings);
         assert_eq!(settings.address, "about:settings");
     }
@@ -897,6 +914,36 @@ mod tests {
             .map(|closed| closed.address)
             .collect();
         assert_eq!(left, ["https://c.test/", "https://a.test/"]);
+    }
+
+    #[test]
+    fn a_tab_that_is_not_loaded_keeps_and_shows_its_address() {
+        // The field leaves out a user name and a password (rule D3); what is loaded, offered
+        // and kept is the whole address.
+        let mut tab = Tab {
+            content: Content::Web,
+            address: "https://example.org/a".to_owned(),
+            unloaded: Some("https://ana:secret@example.org/a".to_owned()),
+            ..Tab::default()
+        };
+        // The engine's page stands on its blank page until the person goes to the tab.
+        tab.adopt(PageState {
+            url: Some("about:blank".to_owned()),
+            loaded: true,
+            loads: 1,
+            ..PageState::default()
+        });
+        assert_eq!(tab.content, Content::Web);
+        assert_eq!(tab.label("New tab"), "https://example.org/a");
+        assert_eq!(
+            tab.open_address().as_deref(),
+            Some("https://ana:secret@example.org/a")
+        );
+        assert_eq!(
+            tab.closed_address().as_deref(),
+            Some("https://ana:secret@example.org/a")
+        );
+        assert_eq!(tab.take_visited(), None);
     }
 
     #[test]

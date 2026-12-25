@@ -127,9 +127,82 @@ fn is_allowed_feature(plugin: &str, feature: &gstreamer::PluginFeature) -> bool 
         .is_some_and(|klass| klass.contains("Network"))
 }
 
+/// The allowed plugins that open a device of this computer. A media process has none of them.
+const DEVICE_PLUGINS: &[&str] = &[
+    "alsa",
+    "nvcodec",
+    "oss4",
+    "ossaudio",
+    "pipewire",
+    "pulseaudio",
+    "v4l2codecs",
+    "video4linux2",
+];
+
+pub(crate) fn remove_devices() -> Removed {
+    let registry = gstreamer::Registry::get();
+    let mut removed = Removed::default();
+    for plugin in registry.plugins() {
+        let name = plugin.plugin_name();
+        if DEVICE_PLUGINS.contains(&name.as_str()) {
+            removed.features.extend(registry.features_by_plugin(&name));
+            registry.remove_plugin(&plugin);
+            removed.plugins.push(plugin);
+        }
+    }
+    removed
+}
+
+/// What [`remove_devices`] took out of the registry.
+#[derive(Default)]
+pub(crate) struct Removed {
+    plugins: Vec<gstreamer::Plugin>,
+    features: Vec<gstreamer::PluginFeature>,
+}
+
+impl Removed {
+    pub(crate) fn put_back(self) {
+        let registry = gstreamer::Registry::get();
+        for plugin in self.plugins {
+            if let Err(error) = registry.add_plugin(&plugin) {
+                log::warn!("A plug-in of a device could not be put back: {error}");
+            }
+        }
+        for feature in self.features {
+            if let Err(error) = registry.add_feature(&feature) {
+                log::warn!("An element of a device could not be put back: {error}");
+            }
+        }
+    }
+}
+
+/// Loads the library of every plugin that is in the registry, and takes out one that cannot be
+/// loaded.
+pub(crate) fn load_all() {
+    let registry = gstreamer::Registry::get();
+    for plugin in registry.plugins() {
+        if plugin.load().is_err() {
+            registry.remove_plugin(&plugin);
+        }
+    }
+    // Loading registers a plugin's elements again.
+    remove_all_others();
+}
+
 /// Takes everything that is not allowed out of the registry. To be called after `gstreamer::init`
 /// and after any plugin has been loaded, and before the first element is made.
 pub(crate) fn remove_all_others() {
+    remove(true);
+}
+
+/// As [`remove_all_others`], but no plugin is loaded: for the table of `canPlayType`, which the
+/// first process reads from the registry alone. What the first process makes elements of later, to
+/// play the sound of media processes, is loaded at its first use.
+pub(crate) fn remove_all_others_without_loading() {
+    remove(false);
+}
+
+fn remove(load: bool) {
     let registry = gstreamer::Registry::get();
     for plugin in registry.plugins() {
         let name = plugin.plugin_name();
@@ -146,7 +219,7 @@ pub(crate) fn remove_all_others() {
         }
         // GStreamer reads a plugin's library at the first use of one of its elements, and the
         // library then registers all of them again. So it is loaded before anything is taken out.
-        if plugin.load().is_err() {
+        if load && plugin.load().is_err() {
             registry.remove_plugin(&plugin);
             continue;
         }
@@ -224,6 +297,52 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// The device plug-ins and their elements that are in the registry.
+    fn devices() -> Vec<String> {
+        let registry = gstreamer::Registry::get();
+        let mut found = vec![];
+        for plugin in registry.plugins() {
+            let name = plugin.plugin_name();
+            if !DEVICE_PLUGINS.contains(&name.as_str()) {
+                continue;
+            }
+            found.push(name.to_string());
+            for feature in registry.features_by_plugin(&name) {
+                found.push(format!("{name}: {}", feature.name()));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// The table of `canPlayType` that the first process makes (issue #460) is what a media
+    /// process, which has loaded its plug-ins, can play. The first process keeps its device
+    /// plug-ins: it plays the sound of the media processes.
+    #[test]
+    fn the_table_made_without_loading_is_that_of_a_media_process() {
+        gstreamer::init().unwrap();
+        let before = devices();
+        let table = crate::type_table_without_loading().unwrap();
+        assert_eq!(devices(), before, "the first process lost a device");
+        // What was put back makes elements too. Making one opens no device.
+        if let Some(sink) = ["alsasink", "pulsesink", "pipewiresink", "osssink"]
+            .into_iter()
+            .find(|sink| {
+                before
+                    .iter()
+                    .any(|found| found.ends_with(&format!(": {sink}")))
+            })
+        {
+            gstreamer::ElementFactory::make(sink).build().expect(sink);
+        }
+        // A media process has no device plug-in.
+        remove_devices();
+        load_all();
+        let loaded = crate::registry_scanner::GStreamerRegistryScanner::new().supported_types();
+        assert!(!loaded.0.is_empty() && !loaded.1.is_empty());
+        assert_eq!(table, loaded);
     }
 
     /// Windows and macOS builds ship the plugins on these lists. One that the list above refuses

@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.4.2"
+version = "0.5.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -35,11 +35,16 @@ window = [
     "dep:dpi",
     "dep:euclid",
     "dep:iced",
+    "dep:iced_renderer",
     "dep:iced_tiny_skia",
+    "dep:iced_wgpu",
     "dep:image",
+    "dep:preck-process",
     "dep:rfd",
     "dep:rustls",
     "dep:servo",
+    "dep:x11rb",
+    "dep:zbus",
     "preck-blocker/engine",
 ]
 
@@ -62,20 +67,28 @@ accesskit = { workspace = true }
 accesskit_consumer = { workspace = true }
 dpi = { workspace = true, optional = true }
 euclid = { workspace = true, optional = true }
-# Only the software renderer (`tiny-skia`) is turned on. The GPU renderer (`wgpu`) is left out
-# for now: see docs/shell.md, "How the page gets into the window".
+# Both renderers: the GPU one (`wgpu`), and the software one (`tiny-skia`) for where that cannot
+# start and for `--software` (`src/drawing.rs`; docs/shell.md, "What draws the window").
+# `web-colors` blends as `tiny-skia` does, so that both draw the same colours.
 iced = { version = "0.14", optional = true, default-features = false, features = [
     "advanced",
     "image-without-codecs",
     "thread-pool",
     "tiny-skia",
     "wayland",
+    "web-colors",
+    "wgpu",
     "x11",
 ] }
+# Iced's two renderers by name, so that the window can say which one draws. Already in `iced`.
+iced_renderer = { version = "0.14", optional = true, default-features = false }
 # Iced's software renderer by name, for `tests/check_box.rs`, which asks it what changed between
 # two frames. Already the renderer of `iced`. Not a dev-dependency: those are built also without
 # the window, where `softbuffer` has no backend and does not compile.
 iced_tiny_skia = { version = "0.14", optional = true, default-features = false }
+# Iced's GPU renderer by name, for `--lose-card`. Already in `iced`, and ours is taken in its
+# place (third_party/iced_wgpu).
+iced_wgpu = { version = "0.14", optional = true, default-features = false }
 image = { workspace = true, optional = true }
 # The days and clock times of the history page, in the system's time zone (issue #549). The
 # engine already holds it, so the lock file gains no new package. Not optional, so that the tests
@@ -85,6 +98,9 @@ jiff = { workspace = true }
 # types are also the site button's (issue #278): what a stop is, and why it was made. The part that
 # joins it to the engine is only built with the window.
 preck-blocker = { workspace = true }
+# How the file manager is started for a download (`src/download_manager.rs`, issue #1066). The
+# engine already holds it, so the lock file gains no new package.
+preck-process = { workspace = true, optional = true }
 # The Public Suffix List, which gives the site name of a host (rule D7 of the address field, and
 # `docs/design/ux/site-button.md`, section 2). The blocker's matching library holds the same
 # crate, so the lock file gains no new package.
@@ -110,7 +126,6 @@ serde_json = { workspace = true }
 # it is built without crown: see docs/shell.md, "Building and running".
 servo = { workspace = true, optional = true, features = [
     "background_hang_monitor",
-    "bluetooth",
     "bundled",
     "default_tooling",
     "default_web_features",
@@ -139,6 +154,9 @@ windows = { workspace = true, features = [
     # (`Foundation`), the launcher that opens Windows' settings at the page of the location
     # (`System`) and the call that says a thread may use Windows' runtime (`Win32_System_WinRT`).
     "Devices_Geolocation",
+    # The wait for the next picture of the window's screen (`src/screen.rs`, issue #1224).
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Foundation",
     "System",
     "Win32_Foundation",
@@ -149,10 +167,25 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # Keeping the screen on while a page holds a wake lock (`src/keep_awake.rs`, issue #1152).
+    "Win32_System_Power",
+    # The graphics card that Windows' settings name for this program (`src/drawing.rs`).
+    "Win32_System_Registry",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The rate of the screen that the window is on, on X11 (`src/screen.rs`, issue #1224). The window
+# library already holds it, with the same feature, so the lock file gains no new package.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", optional = true, features = ["randr"] }
+
+# The desktop's screen saver is asked over D-Bus to stay away while a page holds a screen wake
+# lock (`src/keep_awake.rs`, issue #1152). The engine already holds it, so the lock file gains
+# no new package.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+zbus = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
@@ -163,6 +196,11 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 
 [lints]
 workspace = true
+
+# The page test of the setting that asks websites for less motion (issue #852).
+[[test]]
+name = "less_motion_page"
+required-features = ["window"]
 
 # The page test of what script animations cost (issue #663): a page where nothing moves asks for
 # no rendering updates, and removed elements are let go.
@@ -180,6 +218,12 @@ required-features = ["window"]
 # pictures of a notification and the requests of workers, also after their tab has been closed.
 [[test]]
 name = "blocker_no_tab"
+required-features = ["window"]
+
+# The page test of a lost content process (issue #934): the process of one tab is ended, the tab
+# shows that it crashed, the other goes on, and "reload" brings the page back.
+[[test]]
+name = "crash_page"
 required-features = ["window"]
 
 # The page test of the site button (issue #278): the count of what was stopped, the switch that
@@ -217,6 +261,11 @@ required-features = ["window"]
 name = "typing_page"
 required-features = ["window"]
 
+# The test that the program exports none of zlib's names (issue #1251).
+[[test]]
+name = "zlib_names"
+required-features = ["window"]
+
 # The page test of the tabs (issue #344): three tabs on three pages, each a page of its own in the
 # engine, switched, one closed and opened again, and the tabs written for the next start.
 [[test]]
@@ -237,6 +286,16 @@ required-features = ["window"]
 name = "clear_page"
 required-features = ["window"]
 
+# The page test of what websites keep from one run to the next (issue #1126), and of clearing it.
+[[test]]
+name = "kept_page"
+required-features = ["window"]
+
+# A second start on a folder that is held hands its address over and ends (issue #1126).
+[[test]]
+name = "second_start"
+required-features = ["window"]
+
 # The page test of downloads (issue #348): a server of its own sends files slowly; a download
 # starts and shows progress, one is cancelled, one is paused and resumed, one that failed in the
 # middle is started again, and each file ends with the bytes the server sent.
@@ -249,6 +308,24 @@ required-features = ["window"]
 # `preck-shell --check-location`, which the automated checks run on Linux and on Windows.
 [[test]]
 name = "location_page"
+required-features = ["window"]
+
+# The page test of a minimised window (issue #990): the page is told that it is hidden and keeps
+# its size, no tab is shown meanwhile, and it is shown again when the window comes back.
+[[test]]
+name = "minimised_page"
+required-features = ["window"]
+
+# The page test of the picture clock in the engine (issue #1224): what waits of the pointer goes to
+# the page before a button or another tab, and a hidden window is given no picture.
+[[test]]
+name = "pace_page"
+required-features = ["window"]
+
+# The test of what the window asks of a Linux desktop to keep the screen on (issue #1152), against
+# a screen saver that stands in.
+[[test]]
+name = "keep_awake"
 required-features = ["window"]
 
 # The page test of the question for the location (issue #375): a page asks for the position after a

@@ -11,20 +11,19 @@
 //! that was pressed. Sizes and colours are the palette's (`look.rs`).
 
 use iced::advanced::widget::Id;
-use iced::widget::{
-    Column, Space, button, center, column, container, mouse_area, row, scrollable, text,
-};
-use iced::{Element, Fill};
+use iced::widget::{Space, button, center, column, container, mouse_area, row, text};
+use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
-use crate::bookmarks::describe::{Item, Kind, has_keyboard};
+use crate::bookmarks::describe::{Item, Kind, has_keyboard, is_said};
 use crate::bookmarks::page::{Page, Stop};
 use crate::icons::{Icon, Picture};
+pub use crate::list_view::Around;
 use crate::paint::Paint;
-use crate::repaint::repainted;
+use crate::popup::Popup;
 use crate::settings_view::caret_line;
 use crate::suggest_view::{ENTER_LINE_ID, SUGGESTIONS_ID, suggestion_id};
-use crate::{fonts, look, sidebar_view, tap};
+use crate::{fonts, list_view, look, sidebar_view};
 
 /// The id of the scrolling part, so that the window can bring the stop that has the keyboard
 /// into view.
@@ -69,12 +68,16 @@ pub fn star<'a, M: Clone + 'static>(
     press: M,
 ) -> Element<'a, M> {
     let picture = Picture::new(Icon::Bookmark, look::ICON_STAR, scale).filled(kept);
-    let face = button(center(picture))
-        .width(look::FIELD_BUTTON)
-        .height(look::FIELD_BUTTON)
-        .padding(0)
-        .style(paint.tool_button(look::SMALL_RADIUS))
-        .on_press_maybe(available.then_some(press));
+    let face = crate::animate::button(
+        paint,
+        button(center(picture))
+            .width(look::FIELD_BUTTON)
+            .height(look::FIELD_BUTTON)
+            .padding(0)
+            .on_press_maybe(available.then_some(press)),
+        paint.tool_button(look::SMALL_RADIUS),
+        available,
+    );
     container(
         container(face)
             .padding(look::RING_WIDTH + look::RING_GAP)
@@ -84,114 +87,249 @@ pub fn star<'a, M: Clone + 'static>(
     .into()
 }
 
-/// A stop of the keyboard: a ring that is there, transparent, when the stop has no keyboard, so
-/// that nothing moves when it does.
-fn stop<'a, M: 'a>(paint: Paint, body: impl Into<Element<'a, M>>, focused: bool) -> Element<'a, M> {
-    container(body)
-        .padding(look::RING_WIDTH + look::RING_GAP)
-        .style(paint.ring(focused))
-        .into()
+/// How far in a row stands: what a folder holds is further in than the folder.
+fn indent(items: u8) -> Option<f32> {
+    (items > 0).then(|| f32::from(items) * look::LIST_INDENT - look::LIST_ROW_GAP)
 }
 
-fn indent(items: u8) -> f32 {
-    f32::from(items) * look::GAP * 4.0
-}
-
-/// A field that holds text: the text and a bar where the caret is when the field has the
-/// keyboard. The words of its name stand in an empty search field until the keyboard is there.
-fn field<'a, M: Clone + 'static>(
+/// What draws the items: the page, and what is the same for each of them.
+struct Draw<'a, 'p, M> {
     paint: Paint,
-    item: &Item,
-    keyboard: bool,
-    press: M,
-    name_when_empty: bool,
-) -> Element<'a, M> {
-    let shown = if item.value.is_empty() && !keyboard && name_when_empty {
-        item.name.clone()
-    } else {
-        item.value.clone()
-    };
-    let caret = if keyboard { "|" } else { "" };
-    let body = container(caret_line(format!("{shown}{caret}")))
-        .padding([0.0, look::PANEL_PADDING])
-        .width(Fill)
-        .style(paint.panel());
-    container(mouse_area(body).on_press(press))
-        .padding(look::RING_WIDTH + look::RING_GAP)
-        .style(paint.field_ring(keyboard))
-        .into()
-}
-
-/// One item as a widget, or nothing for the items that are only in the tree.
-fn entry<'a, M: Clone + 'static>(
-    paint: Paint,
-    page: &Page,
-    index: usize,
-    item: &'a Item,
+    page: &'p Page,
+    items: &'a [Item],
     send: fn(Stop) -> M,
     active: bool,
-) -> Option<Element<'a, M>> {
-    let keyboard = active && has_keyboard(page, item);
-    let press = |stop: &Option<Stop>| send(stop.clone().unwrap_or(Stop::Search));
-    let widget: Element<'a, M> = match item.kind {
-        Kind::Document | Kind::List | Kind::Group | Kind::Row => return None,
-        // Only the history page has boxes, choices and days.
-        Kind::Radio | Kind::Check | Kind::Subheading => return None,
-        Kind::Heading => text(item.name.clone())
-            .size(look::HEADING)
-            .font(fonts::BOLD)
-            .into(),
-        Kind::Name => text(item.name.clone())
-            .size(look::TEXT)
-            .font(fonts::BOLD)
-            .into(),
-        Kind::Text => text(item.name.clone()).size(look::SMALL_TEXT).into(),
-        Kind::Status => text(item.name.clone())
-            .size(look::TEXT)
-            .font(fonts::BOLD)
-            .into(),
-        Kind::Search => field(paint, item, keyboard, press(&item.stop), true),
-        Kind::Field => {
-            let label = text(item.name.clone()).size(look::SMALL_TEXT);
-            column![
-                label,
-                field(paint, item, keyboard, press(&item.stop), false)
-            ]
-            .spacing(look::GAP / 2.0)
-            .into()
-        },
-        Kind::Button => {
-            let opens_a_page = matches!(item.stop, Some(Stop::Open(_)));
-            let face = text(item.label.clone())
-                .size(look::TEXT)
-                .font(if opens_a_page {
-                    fonts::BOLD
-                } else {
-                    fonts::REGULAR
-                });
-            stop(
-                paint,
-                button(face)
-                    .height(look::TARGET)
-                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
-                    .on_press(press(&item.stop)),
-                keyboard,
-            )
-        },
-    };
-    // A row of the list has nothing of its own to draw: its buttons and its address are drawn in
-    // the line of the list, which `page` puts together.
-    Some(
-        container(row![Space::new().width(indent(item.indent)), widget])
-            .id(item_id(index))
-            .into(),
-    )
+    around: Around<M>,
 }
 
-/// The page: the heading, the search field, "New folder", the line of what was done, and the
-/// list, which scrolls. A row of the list is one line: the name of the page (or of the folder),
-/// its address, "Edit" and "Delete"; the form of an edit stands under the row.
+impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
+    fn keyboard(&self, index: usize) -> bool {
+        self.active && has_keyboard(self.page, &self.items[index])
+    }
+
+    fn press(&self, index: usize) -> M {
+        (self.send)(self.items[index].stop.clone().unwrap_or(Stop::Search))
+    }
+
+    /// A widget with the id of its item.
+    fn placed(&self, index: usize, widget: impl Into<Element<'a, M>>) -> Element<'a, M> {
+        container(widget).id(item_id(index)).into()
+    }
+
+    /// The words of an item, as they are drawn.
+    fn words(&self, index: usize, size: f32) -> Element<'a, M> {
+        self.placed(index, text(self.items[index].label.clone()).size(size))
+    }
+
+    fn quiet(&self, index: usize, size: f32) -> Element<'a, M> {
+        container(self.words(index, size))
+            .style(self.paint.quiet(true))
+            .into()
+    }
+
+    fn strong(&self, index: usize, size: f32) -> Element<'a, M> {
+        self.placed(
+            index,
+            text(self.items[index].label.clone())
+                .size(size)
+                .font(fonts::BOLD),
+        )
+    }
+
+    /// A button of a form.
+    fn worded(&self, index: usize) -> Element<'a, M> {
+        let face = crate::animate::button(
+            self.paint,
+            button(
+                container(text(self.items[index].label.clone()).size(look::TEXT)).center_y(Fill),
+            )
+            .height(look::LIST_BUTTON)
+            .padding([0.0, look::BUTTON_SIDE])
+            .on_press(self.press(index)),
+            self.paint.button(),
+            true,
+        );
+        self.placed(
+            index,
+            sidebar_view::ringed(self.paint, face, self.keyboard(index)),
+        )
+    }
+
+    /// A field with its name over it: the text and a bar where the caret is when the field has
+    /// the keyboard.
+    fn field(&self, index: usize) -> Element<'a, M> {
+        let item = &self.items[index];
+        let keyboard = self.keyboard(index);
+        let caret = if keyboard { "|" } else { "" };
+        let body = container(caret_line(format!("{}{caret}", item.value)))
+            .padding([0.0, look::PANEL_PADDING])
+            .width(Fill)
+            .style(self.paint.panel());
+        // A text field keeps its ring after a press too (issue #730).
+        let field = container(mouse_area(body).on_press(self.press(index)))
+            .padding(look::RING_WIDTH)
+            .style(self.paint.field_ring(keyboard));
+        let name = text(item.name.clone()).size(look::SMALL_TEXT);
+        self.placed(index, column![name, field].spacing(look::LINE_GAP))
+    }
+
+    /// A form, of an edit or of a file: its lines and fields under one another, its buttons in
+    /// a row.
+    fn form(&self, parts: std::ops::Range<usize>) -> Element<'a, M> {
+        let mut body = column![].spacing(look::GAP);
+        let mut buttons = row![].spacing(look::GAP);
+        let mut after = Vec::new();
+        for index in parts {
+            match self.items[index].kind {
+                Kind::Group => body = body.push(self.strong(index, look::SUBHEADING)),
+                Kind::Field => body = body.push(self.field(index)),
+                Kind::Button => buttons = buttons.push(self.worded(index)),
+                Kind::Status => after.push(self.strong(index, look::TEXT)),
+                _ => body = body.push(self.quiet(index, look::SMALL_TEXT)),
+            }
+        }
+        body = body.push(buttons.wrap()).extend(after);
+        container(body)
+            .padding([look::LIST_ROW_PAD, look::ROW_SIDE])
+            .width(Fill)
+            .into()
+    }
+
+    /// The dots of a row, with the menu under them while it is open.
+    fn dots(&self, index: usize, entries: Vec<usize>) -> Element<'a, M> {
+        let dots = self.placed(
+            index,
+            list_view::icon_button(
+                self.paint,
+                Icon::More,
+                self.around.scale,
+                self.keyboard(index),
+                self.press(index),
+            ),
+        );
+        if entries.is_empty() {
+            return dots;
+        }
+        let entries = entries
+            .into_iter()
+            .map(|index| {
+                self.placed(
+                    index,
+                    list_view::menu_entry(
+                        self.paint,
+                        None,
+                        self.items[index].label.clone(),
+                        self.around.scale,
+                        self.keyboard(index),
+                        self.press(index),
+                    ),
+                )
+            })
+            .collect();
+        Popup::new(
+            dots,
+            list_view::menu(self.paint, entries),
+            self.around.close.clone(),
+            look::LINE_GAP,
+            0.0,
+        )
+        .into()
+    }
+
+    /// One row: the arrow of a folder, the square, the name over the address, and the dots; the
+    /// form of an edit under it. The whole row is the button of its page or folder. `parts` are
+    /// the places of the row's items, the row's own first.
+    fn line(&self, parts: std::ops::Range<usize>) -> Element<'a, M> {
+        let head = parts.start;
+        let mut open = None;
+        let mut under = Vec::new();
+        let mut more = None;
+        let mut entries = Vec::new();
+        let mut form = None;
+        for index in parts.clone().skip(1) {
+            let item = &self.items[index];
+            match (item.kind, &item.stop) {
+                (Kind::Group, _) => {
+                    form = Some(self.form(index..parts.end));
+                    break;
+                },
+                (_, Some(Stop::Open(_))) => open = Some(index),
+                (_, Some(Stop::More(_))) => more = Some(index),
+                (_, Some(Stop::Edit(_) | Stop::Delete(_))) => entries.push(index),
+                (Kind::Text, _) => under.push(index),
+                _ => {},
+            }
+        }
+        let mut line = row![].spacing(look::LIST_ROW_GAP).align_y(iced::Center);
+        line = line.extend(
+            indent(self.items[head].indent).map(|width| Element::from(Space::new().width(width))),
+        );
+        if let Some(open) = open {
+            let folder = self.items[open].expanded;
+            if let Some(expanded) = folder {
+                let arrow = if expanded {
+                    Icon::OpensDown
+                } else {
+                    Icon::Opens
+                };
+                let picture = Picture::new(arrow, look::LIST_CHEVRON, self.around.scale);
+                line = line.push(container(picture).style(self.paint.quiet(true)));
+            }
+            let icon = if folder.is_some() {
+                Icon::Folder
+            } else {
+                Icon::Site
+            };
+            line = line.push(list_view::tile(self.paint, icon, self.around.scale));
+            let mut words = column![list_view::line(
+                self.items[open].label.clone(),
+                look::TEXT,
+                fonts::BOLD
+            )]
+            .width(Fill);
+            for index in under {
+                let below = list_view::line(
+                    self.items[index].label.clone(),
+                    look::SMALL_TEXT,
+                    fonts::REGULAR,
+                );
+                words =
+                    words.push(container(self.placed(index, below)).style(self.paint.quiet(true)));
+            }
+            line = line.push(words);
+        }
+        line = line.extend(more.map(|index| self.dots(index, entries)));
+        let line = container(line)
+            .padding([look::LIST_ROW_PAD, look::ROW_SIDE])
+            .width(Fill);
+        let face: Element<'a, M> = match open {
+            // The row is the button, so the ring goes round the row. Its dots keep their
+            // presses.
+            Some(open) => {
+                let face = crate::animate::button(
+                    self.paint,
+                    button(line)
+                        .width(Fill)
+                        .padding(0)
+                        .on_press(self.press(open)),
+                    self.paint.menu_row(self.keyboard(open)),
+                    true,
+                );
+                self.placed(open, face)
+            },
+            None => line.into(),
+        };
+        let face = self.placed(head, face);
+        match form {
+            Some(form) => column![face, form].into(),
+            None => face,
+        }
+    }
+}
+
+/// The page: the search field, the head with "New folder", "Import" and "Export", the form of a
+/// file while it is open, and the two parts, each a heading over a card of rows. It scrolls as
+/// one; the bar that says what was just done stands under it.
 pub fn page<'a, M: Clone + 'static>(
     paint: Paint,
     state: &'a Page,
@@ -199,77 +337,133 @@ pub fn page<'a, M: Clone + 'static>(
     send: fn(Stop) -> M,
     active: bool,
     rows: Option<Element<'a, M>>,
+    around: Around<M>,
 ) -> Element<'a, M> {
-    let mut top = column![].spacing(look::GAP);
-    let mut list = column![].spacing(look::GAP / 2.0);
-    let mut in_list = false;
-    let mut bar: Vec<Element<'a, M>> = Vec::new();
-    let mut line: Vec<Element<'a, M>> = Vec::new();
-    let flush = |list: Column<'a, M>, line: &mut Vec<Element<'a, M>>| {
-        if line.is_empty() {
-            list
-        } else {
-            list.push(
-                row(std::mem::take(line))
-                    .spacing(look::GAP)
-                    .align_y(iced::Center),
-            )
-        }
+    let narrow = around.narrow;
+    let draw = Draw {
+        paint,
+        page: state,
+        items,
+        send,
+        active,
+        around,
     };
-    for (index, item) in items.iter().enumerate() {
-        if item.kind == Kind::List {
-            in_list = true;
-            top = flush(top, &mut bar);
-        }
-        if !in_list {
-            if let Some(widget) = entry(paint, state, index, item, send, active) {
-                // Buttons that follow one another stand side by side: "New folder", "Import"
-                // and "Export", and the two of a form.
-                if item.kind == Kind::Button {
-                    bar.push(widget);
-                } else {
-                    top = flush(top, &mut bar).push(widget);
+    let mut parts = list_view::Parts::default();
+    let mut lists = 0;
+    let mut index = 0;
+    while index < items.len() {
+        let item = &items[index];
+        match (item.kind, &item.stop) {
+            (Kind::Document, _) => {},
+            (Kind::Heading, _) => parts.title = Some(draw.strong(index, look::HEADING)),
+            (Kind::Text, _) if parts.sentence.is_none() => {
+                parts.sentence = Some(draw.quiet(index, look::TEXT));
+            },
+            (Kind::Search, _) => {
+                parts.search = Some(draw.placed(
+                    index,
+                    list_view::search(
+                        paint,
+                        &item.name,
+                        &item.value,
+                        draw.keyboard(index),
+                        draw.around.scale,
+                        draw.press(index),
+                    ),
+                ));
+            },
+            (_, Some(Stop::NewFolder | Stop::Import | Stop::Export)) => {
+                let icon = match item.stop {
+                    Some(Stop::NewFolder) => Icon::NewFolder,
+                    Some(Stop::Import) => Icon::Downloads,
+                    _ => Icon::Upload,
+                };
+                parts.buttons.push(draw.placed(
+                    index,
+                    list_view::button_with(
+                        paint,
+                        icon,
+                        item.label.clone(),
+                        draw.around.scale,
+                        draw.keyboard(index),
+                        draw.press(index),
+                    ),
+                ));
+            },
+            (_, Some(Stop::Undo)) => {
+                parts.undo = Some(draw.placed(
+                    index,
+                    list_view::undo(
+                        paint,
+                        item.label.clone(),
+                        draw.keyboard(index),
+                        draw.press(index),
+                    ),
+                ));
+            },
+            (Kind::Group, _) => {
+                let end = items[index + 1..]
+                    .iter()
+                    .position(|next| next.depth <= item.depth)
+                    .map_or(items.len(), |offset| index + 1 + offset);
+                let form = list_view::card(paint, vec![draw.form(index..end)]);
+                parts.body.push(
+                    container(form)
+                        .padding(Padding {
+                            bottom: look::LIST_HEAD_BOTTOM,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                );
+                index = end;
+                continue;
+            },
+            (kind, _) if is_said(kind, &item.name, state.line.as_deref()) => {
+                parts.said = Some(draw.words(index, look::TEXT));
+            },
+            (Kind::Status, _) => parts.body.push(draw.strong(index, look::TEXT)),
+            (Kind::Subheading, _) => {
+                let mut heading = row![draw.strong(index, look::SUBHEADING)]
+                    .spacing(look::LIST_GROUP_BOTTOM)
+                    .align_y(iced::Bottom);
+                if items
+                    .get(index + 1)
+                    .is_some_and(|next| next.kind == Kind::Text)
+                {
+                    index += 1;
+                    heading = heading.push(draw.quiet(index, look::SMALL_TEXT));
                 }
-            }
-            continue;
+                parts.body.push(
+                    container(heading)
+                        .padding(Padding {
+                            top: if lists > 0 { look::LIST_GROUP_TOP } else { 0.0 },
+                            bottom: look::LIST_GROUP_BOTTOM,
+                            ..Padding::ZERO
+                        })
+                        .into(),
+                );
+            },
+            (Kind::List, _) => {
+                let mut lines = Vec::new();
+                let mut at = index + 1;
+                while items.get(at).is_some_and(|item| item.kind == Kind::Row) {
+                    let end = items[at + 1..]
+                        .iter()
+                        .position(|item| item.depth <= 2)
+                        .map_or(items.len(), |offset| at + 1 + offset);
+                    lines.push(draw.line(at..end));
+                    at = end;
+                }
+                parts
+                    .body
+                    .push(draw.placed(index, list_view::card(paint, lines)));
+                lists += 1;
+                index = at;
+                continue;
+            },
+            _ => parts.body.push(draw.quiet(index, look::TEXT)),
         }
-        // Inside the list a row starts a line, and what hangs from it (depth 3) is put in the
-        // line; the form of an edit (depth 4) and the line that follows it start lines of their
-        // own, under the row.
-        if item.kind == Kind::Row {
-            list = flush(list, &mut line);
-            continue;
-        }
-        let Some(widget) = entry(paint, state, index, item, send, active) else {
-            continue;
-        };
-        if item.depth <= 3 && item.kind != Kind::Group {
-            line.push(widget);
-        } else {
-            list = flush(list, &mut line);
-            list = list.push(widget);
-        }
+        index += 1;
     }
-    list = flush(list, &mut line);
-    top = flush(top, &mut bar);
-    let list = container(list)
-        .padding(look::PAGE_PADDING / 2.0)
-        .max_width(look::PAGE_COLUMN * 1.5);
-    if let Some(rows) = rows {
-        let page = container(column![top, list].spacing(look::GAP * 2.0))
-            .padding(look::PAGE_PADDING)
-            .width(Fill);
-        return sidebar_view::narrow_page(MAIN_ID, rows, page);
-    }
-    let body = repainted(
-        scrollable(tap::area(list, None))
-            .id(MAIN_ID)
-            .width(Fill)
-            .height(Fill),
-    );
-    container(column![top, body].spacing(look::GAP * 2.0))
-        .padding(look::PAGE_PADDING)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    list_view::frame(paint, MAIN_ID, parts, rows, narrow)
 }

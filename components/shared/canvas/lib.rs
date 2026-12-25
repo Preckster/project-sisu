@@ -13,6 +13,12 @@ use profile_traits::mem::ReportsChan;
 use crate::canvas::CanvasId;
 
 pub mod canvas;
+#[cfg(feature = "shader-translation")]
+pub mod shader_macros;
+#[cfg(feature = "shader-translation")]
+pub mod shader_translation;
+#[cfg(feature = "shader-translation")]
+pub mod thread_time;
 #[macro_use]
 pub mod webgl;
 

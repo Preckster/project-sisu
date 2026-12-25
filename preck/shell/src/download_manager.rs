@@ -9,9 +9,12 @@
 //! DL13). The window shows [`Manager::list`]; it calls [`Manager::tick`] on every turn.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::download::{
     Action, Entry, Head, State, default_folder, file_name, part_path, unique_path,
@@ -32,6 +35,8 @@ pub struct Manager {
     folder: PathBuf,
     ask: bool,
     transfers: HashMap<u64, Transfer>,
+    /// When each transfer began, and how far the file was then, for the time it still takes.
+    began: HashMap<u64, (Instant, u64)>,
     wake: Wake,
     /// Set when a row changed in a way that the window shows.
     changed: bool,
@@ -52,6 +57,7 @@ impl Manager {
             folder: folder.unwrap_or_else(default_folder),
             ask,
             transfers: HashMap::new(),
+            began: HashMap::new(),
             wake,
             changed: false,
             said: Vec::new(),
@@ -155,6 +161,8 @@ impl Manager {
         let wake = self.wake.clone();
         let transfer = Transfer::spawn(job, source, move || wake());
         self.transfers.insert(id, transfer);
+        let from = self.list.get(id).map_or(0, |entry| entry.received);
+        self.began.insert(id, (Instant::now(), from));
         if let Some(entry) = self.list.get_mut(id) {
             entry.state = State::Running;
         }
@@ -225,6 +233,25 @@ impl Manager {
         self.list.save();
     }
 
+    /// About how many seconds the running download `id` still takes.
+    pub fn seconds_left(&self, id: u64) -> Option<u64> {
+        let entry = self.list.get(id).filter(|entry| entry.is_running())?;
+        let (at, from) = self.began.get(&id)?;
+        seconds_left(
+            at.elapsed().as_secs_f64(),
+            *from,
+            entry.received,
+            entry.total?,
+        )
+    }
+
+    /// "Open folder": the folder that the next download goes to, in the system's file manager.
+    pub fn open_folder(&self) {
+        if std::fs::create_dir_all(&self.folder).is_ok() {
+            open_file(&self.folder);
+        }
+    }
+
     /// "Clear the list" (rule DL13).
     pub fn clear(&mut self) {
         self.list.clear();
@@ -292,6 +319,16 @@ impl Manager {
             },
             Err(why) => self.set_state(id, State::Failed(why)),
         }
+    }
+
+    /// A transfer of the row `id` whose file has arrived, for the next [`Manager::tick`].
+    #[cfg(test)]
+    pub(crate) fn end_transfer_of(&mut self, id: u64) {
+        use crate::download_transfer::{Incoming, Poll};
+
+        let job = self.job_for(id, 0, false, false);
+        let done = |_| Poll::Event(Incoming::Done);
+        self.transfers.insert(id, Transfer::spawn(job, done, || {}));
     }
 
     /// Reads how far the transfers are, and the ones that ended. Answers whether anything
@@ -368,28 +405,99 @@ impl Manager {
     }
 }
 
+/// What is left of a transfer that began `elapsed` seconds ago at byte `from`, at the speed it
+/// has had since. Nothing in the first two seconds, when the speed says little, or without a
+/// byte since.
+fn seconds_left(elapsed: f64, from: u64, received: u64, total: u64) -> Option<u64> {
+    let arrived = received.checked_sub(from).filter(|arrived| *arrived > 0)?;
+    let left = total.checked_sub(received).filter(|left| *left > 0)?;
+    (elapsed >= 2.0).then(|| (left as f64 * elapsed / arrived as f64).ceil() as u64)
+}
+
+/// Asks the system to open a folder in its file manager.
+pub fn open(folder: &Path) {
+    open_file(&std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned()));
+}
+
 /// Asks the system to open a file as it would from its own file manager (rule DL8). A file is
 /// never opened by itself.
 fn open_file(path: &Path) {
     #[cfg(windows)]
-    let _ = Command::new("explorer.exe").arg(path).spawn();
+    start_explorer(&for_explorer("", path));
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(path).spawn();
+    start(Path::new("open"), &[path.as_os_str()]);
     #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(path).spawn();
+    start(Path::new("xdg-open"), &[path.as_os_str()]);
 }
 
 /// Asks the system to show a file in its folder (rule DL8).
 fn show_in_folder(path: &Path) {
     #[cfg(windows)]
-    let _ = Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+    start_explorer(&for_explorer("/select,", path));
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    start(Path::new("open"), &[OsStr::new("-R"), path.as_os_str()]);
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let folder = path.parent().unwrap_or(path);
-        let _ = Command::new("xdg-open").arg(folder).spawn();
+        start(Path::new("xdg-open"), &[folder.as_os_str()]);
+    }
+}
+
+/// What Windows' file manager reads after its name: `switch` and then `path`, always in quotes,
+/// also when it holds no space. The file manager cuts its line into arguments by rules of its
+/// own, so the line is passed as written. A path on Windows holds no quotation mark.
+#[cfg(any(windows, test))]
+fn for_explorer(switch: &str, path: &Path) -> OsString {
+    let mut line = OsString::from(switch);
+    line.push("\"");
+    line.push(path);
+    line.push("\"");
+    line
+}
+
+/// Windows' file manager, by its path: nothing is searched for.
+#[cfg(windows)]
+fn explorer() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(windows).join("explorer.exe")
+}
+
+#[cfg(windows)]
+fn start_explorer(arguments: &OsStr) {
+    let _ = preck_process::start_program_with_line(&explorer(), arguments);
+}
+
+/// Starts a program of the system. Not with Rust's `Command`: on Windows a program that it
+/// starts while a content process is starting can inherit that process's first channels (issue
+/// #1066). A failure is that nothing opens.
+#[cfg(not(windows))]
+fn start(program: &Path, arguments: &[&OsStr]) {
+    let _ = preck_process::start_program(program, arguments);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{for_explorer, seconds_left};
+
+    #[test]
+    fn the_time_left_is_at_the_speed_since_the_transfer_began() {
+        // 20 of the 100 bytes came in 4 seconds, from byte 40 on: 40 are left.
+        assert_eq!(seconds_left(4.0, 40, 60, 100), Some(8));
+        assert_eq!(seconds_left(1.0, 40, 60, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 40, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 100, 100), None);
+    }
+
+    #[test]
+    fn the_file_manager_gets_a_path_always_in_quotes() {
+        for path in [r"C:\d\a,b.txt", r"C:\d e\a;b=c.txt"] {
+            assert_eq!(for_explorer("", Path::new(path)), *format!("\"{path}\""));
+            assert_eq!(
+                for_explorer("/select,", Path::new(path)),
+                *format!("/select,\"{path}\"")
+            );
+        }
     }
 }

@@ -919,6 +919,10 @@ pub(crate) struct ReadableStream {
     /// <https://streams.spec.whatwg.org/#readablestream-disturbed>
     disturbed: Cell<bool>,
 
+    /// Whether the stream was closed by cancelling it: a read then says "done" although what
+    /// was read is not all of it.
+    cancelled: Cell<bool>,
+
     /// <https://streams.spec.whatwg.org/#readablestream-reader>
     reader: RefCell<Option<ReaderType>>,
 
@@ -934,6 +938,7 @@ impl ReadableStream {
             controller: RefCell::new(None),
             stored_error: Heap::default(),
             disturbed: Default::default(),
+            cancelled: Default::default(),
             reader: RefCell::new(None),
             state: Cell::new(Default::default()),
         }
@@ -1265,22 +1270,6 @@ impl ReadableStream {
         }
     }
 
-    /// Returns a boolean reflecting whether the stream has all data in memory.
-    /// Useful for native source integration only.
-    pub(crate) fn in_memory(&self) -> bool {
-        match self.controller.borrow().as_ref() {
-            Some(ControllerType::Default(controller)) => controller
-                .get()
-                .expect("Stream should have controller.")
-                .in_memory(),
-            Some(ControllerType::Byte(controller)) => controller
-                .get()
-                .expect("Stream should have controller.")
-                .in_memory(),
-            _ => unreachable!("Checking if source is in memory for a stream without a controller"),
-        }
-    }
-
     /// Return bytes for synchronous use, if the stream has all data in memory.
     /// Useful for native source integration only.
     pub(crate) fn get_in_memory_bytes(&self, cx: &mut JSContext) -> Option<GenericSharedMemory> {
@@ -1414,6 +1403,10 @@ impl ReadableStream {
             Some(ReaderType::BYOB(reader)) => reader.get().is_some(),
             None => false,
         }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.get()
     }
 
     pub(crate) fn is_disturbed(&self) -> bool {
@@ -1642,6 +1635,7 @@ impl ReadableStream {
             promise.reject_native(cx, &rval.handle());
             return promise;
         }
+        self.cancelled.set(true);
         // Perform ! ReadableStreamClose(stream).
         self.close(cx);
 

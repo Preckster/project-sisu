@@ -10,8 +10,9 @@
 //! forwards to now, so that a navigation can change that while the proxy keeps its identity. It is the `this`
 //! and the `globalThis` of the window's realm, and every value that would be the global object of a `Window` is
 //! the proxy instead ([`outer_object`]; SpiderMonkey's `ToWindowProxyIfWindow`), also the `this` of a getter or
-//! setter that a name alone reaches (our fork's topic `global-accessor-this`), so that script holds no global
-//! object of a window.
+//! setter of script that a name alone reaches (our fork's topic `global-accessor-this`), so that script holds no
+//! global object of a window. The getters and setters of the DOM get the global object there (`dom::interface`),
+//! so that a page that was left reads its own window by a name alone.
 //!
 //! **It is the boundary between origins.** Every trap, and every generated member that is called on a window
 //! ([`check_window_access`]), first asks whether the realm that is current may reach the window: the realm of the
@@ -28,6 +29,13 @@
 //! interface type (`unwrap_dom_of_script`): the conversion fails for a window that may not be reached, and script
 //! gets a `TypeError`.
 //!
+//! **A `Location` is checked the same way** (issue 3 of milestone 5). Its object is a `Proxy` of its ordinary
+//! wrapper ([`create_window_checked_handler`]), with the same traps: each asks whether the realm that is current may
+//! reach the window in whose realm the `Location` was made, and then forwards to the wrapper. HTML's
+//! `[[SetPrototypeOf]]`, `[[IsExtensible]]` and `[[PreventExtensions]]` of a `Location` are those of a window proxy.
+//! Which document a `Location` stands for after a navigation is its members' own question (`location.rs` of
+//! `script`, which asks for the entry settings object's origin).
+//!
 //! Script that a `Window` may not be reached from gets a `SecurityError` for every operation. The members that
 //! another origin may reach (`postMessage`, `closed` and so on) stay 6e's. What 6e must keep, each with the test
 //! that it needs:
@@ -42,15 +50,12 @@
 //!   `true` and `[[PreventExtensions]]` `false`, none with a `SecurityError`: `Object.getPrototypeOf(other) === null`.
 //! - `ownKeys` is `CrossOriginOwnPropertyKeys` (the frame indices, the members, the three symbols):
 //!   `Reflect.ownKeys(other)` is that list.
-//! - `Location` (issue #626).
+//! - `Location`: the setter of `href` and `replace` are for another origin too; the rest is as for a window.
 //!
 //! **Known differences.** Every property that the proxy reports is `configurable: true`, also a `var` and a
 //! `[LegacyUnforgeable]` member of `Window` (ECMAScript's invariants allow no other answer about a property that
 //! the proxy's target does not have), and `Object.defineProperty` with `configurable: false` gives a `TypeError`.
-//! Numbers are not the names of child frames (`window[0]`). In a realm that was left (its browsing context has
-//! navigated), a DOM attribute that is read by a name alone (`window`, `document`, `name`) reaches the window that
-//! the proxy points at now, not the old one: a `SecurityError` for another origin, the new page for the same one
-//! (issue #912).
+//! Numbers are not the names of child frames (`window[0]`).
 //!
 //! A realm's `this` is made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own
 //! `this`. The `WindowProxy` of a browsing context whose page is in another script thread is an object of the same
@@ -64,12 +69,12 @@ use std::cell::Cell;
 
 use boa_engine::native_function::NativeFunction;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
-use boa_engine::property::PropertyDescriptor;
-use boa_engine::{Context, JsNativeError, JsResult, JsValue, js_string};
+use boa_engine::property::{PropertyDescriptor, PropertyKey};
+use boa_engine::{Context, JsNativeError, JsResult, JsSymbol, JsValue, js_string};
 use boa_gc::{Finalize, GcRefCell, Trace};
 
 use super::proxy::{proxy_data, set_proxy_data};
-use super::world::ContextAccess;
+use super::world::{ContextAccess, set_world_proxy_handler};
 use super::wrap::own_wrapper_realm;
 use crate::boa::context::JSContext;
 use crate::boa::gc::HandleObject;
@@ -142,7 +147,7 @@ pub(super) fn existing_window_this(proxy: JsObject) -> Option<WindowThis> {
 /// forwards where it did until [`set_window_proxy_target`] says otherwise.
 pub(super) fn install_window_this(ctx: &mut Context, this: WindowThis, global: &JsObject) {
     if let Some(handler) = &this.handler {
-        install_traps(ctx, handler);
+        install_traps(ctx, handler, get_own_property_descriptor, define_property);
         let target = window_data(&this.proxy).expect("a proxy that was just made has its data");
         set_target(&target, global.clone());
     }
@@ -227,9 +232,87 @@ fn may_access(ctx: &mut Context, global: &JsObject) -> JsResult<()> {
     }
 }
 
-/// What the generated members do with their `this` before they run: if it is a window proxy or the global object
-/// of a window, the realm that is current (the member's own) must be allowed to reach that window. `false`, with
-/// the exception of the check pending, if it is not.
+/// The key of the property that marks a handler of [`create_window_checked_handler`] and each proxy made with it.
+/// A symbol that no script has.
+fn checked_key() -> PropertyKey {
+    thread_local! {
+        static CHECKED: JsSymbol = JsSymbol::new(Some(js_string!("preck window checked")))
+            .expect("a symbol can be made");
+    }
+    CHECKED.with(|symbol| PropertyKey::from(symbol.clone()))
+}
+
+/// Whether `object` is marked with [`checked_key`]. No trap runs.
+pub(super) fn is_window_checked(object: &JsObject) -> bool {
+    object.borrow().properties().get(&checked_key()).is_some()
+}
+
+/// Marks `object` with [`checked_key`].
+pub(super) fn mark_window_checked(object: &JsObject) {
+    object.insert_property(
+        checked_key(),
+        PropertyDescriptor::builder()
+            .value(true)
+            .writable(false)
+            .enumerable(false)
+            .configurable(false)
+            .build(),
+    );
+}
+
+/// The global object of the window in whose realm the wrapper `object` was made, if that is a window's.
+fn window_of_wrapper(object: &JsObject) -> Option<JsObject> {
+    let realm = own_wrapper_realm(object)?;
+    let host = realm.host_defined();
+    host.get::<WindowRealm>()
+        .map(|window| window.global.clone())
+}
+
+/// The global object of the window that says who may use `object`: the one that a window proxy points at, or the
+/// one that a `Location` is of. `None` for any other object.
+fn guarded_global(object: &JsObject) -> Option<JsObject> {
+    if let Some(data) = object.downcast_ref::<WindowProxyData>() {
+        return target_of(&data);
+    }
+    // Every generated member asks this of its `this`: an object that is no proxy of ours is answered with this one
+    // look-up of a property. Only a proxy is asked for the mark as well.
+    let held = proxy_data(object)?;
+    if let Some(data) = held.downcast_ref::<WindowProxyData>() {
+        return target_of(&data);
+    }
+    if !is_window_checked(object) {
+        return None;
+    }
+    window_of_wrapper(&held)
+}
+
+/// The global object that the window proxy with the data `data` points at.
+fn target_of(data: &WindowProxyData) -> Option<JsObject> {
+    data.target.borrow().clone()
+}
+
+/// Makes the handler of the interface `proto_id` in the current world, for an interface whose objects only a realm
+/// that may reach their window may use (`Location`): what [`wrap`](super::wrap) gives each new object of the
+/// interface as the handler of its proxy. Call it before an object of the interface can be wrapped.
+///
+/// # Panics
+/// If the realm is not a world.
+pub fn create_window_checked_handler(cx: &mut impl ContextAccess, proto_id: u16) {
+    let ctx = cx.boa_context();
+    let handler = JsObject::with_null_proto();
+    install_traps(
+        ctx,
+        &handler,
+        own_property_descriptor_as_it_is,
+        define_own_property,
+    );
+    mark_window_checked(&handler);
+    set_world_proxy_handler(cx, proto_id, &handler);
+}
+
+/// What the generated members do with their `this` before they run: if it is a window proxy, a `Location` or the
+/// global object of a window, the realm that is current (the member's own) must be allowed to reach that window.
+/// `false`, with the exception of the check pending, if it is not.
 pub fn check_window_access(cx: &mut JSContext, object: &JsObject) -> bool {
     match access_to(cx.boa_context(), object) {
         Ok(()) => true,
@@ -241,14 +324,8 @@ pub fn check_window_access(cx: &mut JSContext, object: &JsObject) -> bool {
 }
 
 fn access_to(ctx: &mut Context, object: &JsObject) -> JsResult<()> {
-    if let Some(data) = window_data(object) {
-        let global = data
-            .downcast_ref::<WindowProxyData>()
-            .and_then(|data| data.target.borrow().clone());
-        return match global {
-            Some(global) => may_access(ctx, &global),
-            None => Ok(()),
-        };
+    if let Some(global) = guarded_global(object) {
+        return may_access(ctx, &global);
     }
     if realm_of_window_global(object).is_some() {
         return may_access(ctx, object);
@@ -299,9 +376,15 @@ impl Forward {
 /// trap's arguments without the proxy's target.
 type Trap = fn(&mut Context, &Forward, JsValue, &[JsValue]) -> JsResult<JsValue>;
 
-/// Puts the traps of a window proxy on `handler`. Every trap that `Proxy` has for an ordinary object is here,
-/// so that no operation reaches the empty target without the check.
-fn install_traps(ctx: &mut Context, handler: &JsObject) {
+/// Puts the traps of a window proxy, or of a `Location`, on `handler`. Every trap that `Proxy` has for an ordinary
+/// object is here, so that no operation reaches the target without the check. The two differ in how they report and
+/// take property descriptors.
+fn install_traps(
+    ctx: &mut Context,
+    handler: &JsObject,
+    get_own_property_descriptor: Trap,
+    define_property: Trap,
+) {
     let traps: [(_, usize, Trap); 11] = [
         (js_string!("getPrototypeOf"), 1, get_prototype_of),
         (js_string!("setPrototypeOf"), 2, set_prototype_of),
@@ -322,14 +405,22 @@ fn install_traps(ctx: &mut Context, handler: &JsObject) {
     for (name, length, trap) in traps {
         let function = NativeFunction::from_copy_closure_with_captures(
             |_, args, trap: &TrapPointer, ctx| {
+                // The `Proxy`'s target: the empty object of a window proxy, which says where to forward, or the
+                // wrapper of a `Location`, which is what is forwarded to.
                 let data = args.first().and_then(JsValue::as_object);
-                let global = data
-                    .as_ref()
-                    .and_then(|data| data.downcast_ref::<WindowProxyData>())
-                    .and_then(|data| data.target.borrow().clone())
-                    .ok_or_else(|| {
-                        JsNativeError::typ().with_message("not the trap of a window proxy")
-                    })?;
+                let found =
+                    data.as_ref()
+                        .and_then(|data| match data.downcast_ref::<WindowProxyData>() {
+                            Some(window) => {
+                                let global = window.target.borrow().clone()?;
+                                Some((global.clone(), global))
+                            },
+                            None => Some((window_of_wrapper(data)?, data.clone())),
+                        });
+                let (global, target) = found.ok_or_else(|| {
+                    JsNativeError::typ()
+                        .with_message("not the trap of a window proxy or of a `Location`")
+                })?;
                 may_access(ctx, &global)?;
                 let forward = forward_of(&global).ok_or_else(|| {
                     JsNativeError::typ().with_message("this window is not one of this thread's")
@@ -337,7 +428,7 @@ fn install_traps(ctx: &mut Context, handler: &JsObject) {
                 (trap.0)(
                     ctx,
                     &forward,
-                    global.into(),
+                    target.into(),
                     args.get(1..).unwrap_or_default(),
                 )
             },
@@ -442,6 +533,44 @@ fn get_own_property_descriptor(
     let descriptor = descriptor_of(ctx, &found)?;
     descriptor.set(js_string!("configurable"), true, true, ctx)?;
     Ok(descriptor.into())
+}
+
+/// `[[GetOwnProperty]]` of a `Location` for the same origin: the wrapper's own answer (it has its unforgeable
+/// members itself, and they are not configurable). The answer is handed on without a prototype: what reads a
+/// trap's result also reads inherited properties.
+fn own_property_descriptor_as_it_is(
+    ctx: &mut Context,
+    forward: &Forward,
+    target: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let found = call(
+        ctx,
+        &forward.get_own_property_descriptor,
+        &[target, argument(args, 0)],
+    )?;
+    let Some(found) = found.as_object() else {
+        return Ok(found);
+    };
+    Ok(descriptor_of(ctx, &found)?.into())
+}
+
+/// `[[DefineOwnProperty]]` of a `Location` for the same origin: the wrapper's own.
+fn define_own_property(
+    ctx: &mut Context,
+    forward: &Forward,
+    target: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let Some(given) = argument(args, 1).as_object() else {
+        return Ok(false.into());
+    };
+    let descriptor = descriptor_of(ctx, &given)?;
+    call(
+        ctx,
+        &forward.define_property,
+        &[target, argument(args, 0), descriptor.into()],
+    )
 }
 
 fn define_property(
@@ -585,28 +714,36 @@ pub(crate) fn proxied_global(object: &JsObject) -> Option<JsObject> {
         .and_then(|data| data.target.borrow().clone())
 }
 
-/// Whether `object` is a window proxy's object whose window the current realm may not reach. No realm is entered
-/// for such an object (`realm_to_enter`): the window's own realm would pass the check that the current one fails.
+/// Whether `object` is a window proxy's object, or a `Location`, whose window the current realm may not reach. No
+/// realm is entered for such an object (`realm_to_enter`): the window's own realm would pass the check that the
+/// current one fails.
 pub(crate) fn is_unreachable_window_proxy(ctx: &mut Context, object: &JsObject) -> bool {
-    proxied_global(object).is_some_and(|global| may_access(ctx, &global).is_err())
+    guarded_global(object).is_some_and(|global| may_access(ctx, &global).is_err())
 }
 
-/// Whether `object` is a window proxy's object. A callback interface object that is one is called in the realm of
-/// whoever gave it (`script_bindings::callback`), as a cross-compartment wrapper is on SpiderMonkey.
+/// Whether `object` is a window proxy's object or a `Location`. A callback interface object that is one is called
+/// in the realm of whoever gave it (`script_bindings::callback`), as a cross-compartment wrapper is on SpiderMonkey.
 pub fn is_window_proxy(object: *mut JSObject) -> bool {
     std::ptr::NonNull::new(object).is_some_and(|object| {
         // SAFETY: the caller of a callback's API holds it rooted.
-        window_data(&unsafe { object_from_raw(object) }).is_some()
+        let object = unsafe { object_from_raw(object) };
+        window_data(&object).is_some() || is_window_checked(&object)
     })
 }
 
 /// The global object of the `Window` that the window proxy `proxy` points at, or null if `proxy` is not a window
 /// proxy's object. SpiderMonkey's `GetProxyPrivate` of the proxy gives the target; so does this.
 pub fn window_proxy_target(proxy: HandleObject<'_>) -> *mut JSObject {
-    let Some(pointer) = std::ptr::NonNull::new(proxy.get()) else {
+    window_proxy_global(proxy.get())
+}
+
+/// [`window_proxy_target`] of an object that the caller holds and has no handle to: what reads which
+/// `WindowProxy` script gave. No realm is asked.
+pub fn window_proxy_global(proxy: *mut JSObject) -> *mut JSObject {
+    let Some(pointer) = std::ptr::NonNull::new(proxy) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: the handle holds a live object.
+    // SAFETY: the caller holds the object.
     let object = unsafe { object_from_raw(pointer) };
     window_data(&object)
         .and_then(|data| {

@@ -13,8 +13,8 @@ use std::pin::Pin;
 
 use headers::{ContentType, HeaderMapExt};
 use servo::protocol_handler::{
-    DoneChannel, FILE_CHUNK_SIZE, FetchContext, NetworkError, ProtocolHandler, RelativePos,
-    Request, ResourceFetchTiming, Response, ResponseBody,
+    DoneChannel, FILE_CHUNK_SIZE, FetchContext, NetworkError, ProtocolHandler, Request,
+    ResourceFetchTiming, Response, ResponseBody,
 };
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -65,7 +65,6 @@ impl ResourceProtocolHandler {
                 reader,
                 response.body.clone(),
                 context.cancellation_listener.clone(),
-                RelativePos::full_range(),
             );
 
             response

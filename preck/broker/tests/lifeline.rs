@@ -21,18 +21,21 @@ use crossbeam_channel::{Receiver, unbounded};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, TryRecvError};
-use net_traits::ResourceThreads;
+use net_traits::{CoreResourceMsg, ResourceThreads};
+#[cfg(target_os = "linux")]
+use preck_broker::wait_within_thread_limit;
 use preck_broker::{
-    LifelineRead, LifelineTimes, ProcessRecord, admit_worker, profilers, watch_lifeline,
-    watch_lifeline_reading, what_was_read,
+    LifelineRead, LifelineTimes, MOST_REFUSALS_IN_WINDOW, ProcessRecord, admit_worker, profilers,
+    watch_lifeline, watch_lifeline_reading, what_was_read,
 };
 use preck_process::{
-    CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, enter_with,
+    CONTENT_PROCESS_ARGUMENT, ChildKind, ChildProcess, Confinement, Launcher, Lockdown, enter_with,
 };
 use profile_traits::mem::{self, Reporter};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
-    GenericCallback, GenericReceiver, GenericSender, ReceiveError, TryReceiveError, channel,
+    GenericCallback, GenericReceiver, GenericSend, GenericSender, ReceiveError, TryReceiveError,
+    channel,
 };
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -43,6 +46,8 @@ const TIMES: LifelineTimes = LifelineTimes {
     tick: Duration::from_millis(200),
     silence: Duration::from_secs(3),
     grace: Duration::from_secs(3),
+    // Longer than an honest process here takes to end.
+    end_grace: Duration::from_secs(12),
 };
 
 /// What anything is waited for at most.
@@ -51,16 +56,45 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// What another process's message may take.
 const AT_ONCE: Duration = Duration::from_secs(2);
 
+/// What the lifeline of these tests carries.
+#[derive(Default, Deserialize, Serialize)]
+struct Bytes {
+    bytes: Vec<u8>,
+    end: End,
+}
+
+/// Set when a `Bytes` has been serialised to its end.
+static SERIALISED: AtomicBool = AtomicBool::new(false);
+
+/// The last field of `Bytes`: when it is serialised, what stands before it has been.
+#[derive(Default, Deserialize)]
+struct End;
+
+impl Serialize for End {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SERIALISED.store(true, Ordering::SeqCst);
+        serializer.serialize_unit()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 enum How {
     /// Keeps the lifeline open for longer than two silences, then ends.
     Honest,
     Sends,
+    /// Starts this many threads besides its own and keeps them, then ends when it is told. With
+    /// `true` it first takes a name that is not UTF-8.
+    StartsThreads(usize, bool, IpcReceiver<()>),
     ClosesAndRunsOn,
     SendsHalf,
     /// The same, but only when it is told to, after the watching has begun. It says in the
     /// second channel when the message is part of the way.
     SendsHalfLater(IpcReceiver<()>, IpcSender<()>),
+    /// Keeps the lifeline open and runs on, whatever it is told.
+    Ignores,
+    /// Asks its channel to the network for what it may not, this many times. With `usize::MAX`
+    /// it never stops; otherwise it then runs for two silences more and ends.
+    Asks(usize, ResourceThreads),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,7 +102,7 @@ enum Role {
     /// The lifeline carries bytes here, so that a large message can be begun in it; the first
     /// process does with it what it does with the engine's `()`.
     Lifeline {
-        lifeline: GenericSender<Vec<u8>>,
+        lifeline: GenericSender<Bytes>,
         how: How,
         ready: IpcSender<()>,
     },
@@ -110,12 +144,33 @@ fn main() {
     println!("test silences_that_are_not_in_a_row_are_no_refusal ... ok");
     a_worker_managers_refusal_is_counted_and_its_names_are_let_go();
     println!("test a_worker_managers_refusal_is_counted_and_its_names_are_let_go ... ok");
+    a_process_that_ignores_its_end_is_ended();
+    println!("test a_process_that_ignores_its_end_is_ended ... ok");
+    a_process_that_is_told_to_end_has_the_time_to_do_it();
+    println!("test a_process_that_is_told_to_end_has_the_time_to_do_it ... ok");
+    a_process_that_keeps_asking_for_what_it_may_not_is_ended();
+    println!("test a_process_that_keeps_asking_for_what_it_may_not_is_ended ... ok");
+    a_process_that_is_refused_less_often_is_left_to_go_on();
+    println!("test a_process_that_is_refused_less_often_is_left_to_go_on ... ok");
+    what_an_ended_process_held_is_given_back();
+    println!("test what_an_ended_process_held_is_given_back ... ok");
+    #[cfg(target_os = "linux")]
+    {
+        a_process_that_starts_too_many_threads_is_ended();
+        println!("test a_process_that_starts_too_many_threads_is_ended ... ok");
+        a_process_with_a_name_that_is_not_utf8_has_its_threads_counted();
+        println!("test a_process_with_a_name_that_is_not_utf8_has_its_threads_counted ... ok");
+        a_process_with_many_threads_within_its_limit_is_left();
+        println!("test a_process_with_many_threads_within_its_limit_is_left ... ok");
+        the_wait_for_a_process_without_a_lifeline_counts_its_threads();
+        println!("test the_wait_for_a_process_without_a_lifeline_counts_its_threads ... ok");
+    }
 }
 
 // ---- The content processes --------------------------------------------------------------------
 
 fn child(token: String) {
-    let bootstrap = enter_with::<Role>(token, None).expect("the child enters");
+    let bootstrap = enter_with::<Role>(token, Some(&ThreadLimit(0))).expect("the child enters");
     match bootstrap.started().expect("the launcher is still there") {
         Role::Lifeline {
             lifeline,
@@ -127,9 +182,34 @@ fn child(token: String) {
                 thread::sleep(TIMES.silence * 3);
             },
             How::Sends => {
-                lifeline.send(Vec::new()).expect("sent");
+                lifeline.send(Bytes::default()).expect("sent");
                 ready.send(()).expect("the test");
                 run_on();
+            },
+            How::StartsThreads(count, odd_name, end) => {
+                #[cfg(not(target_os = "linux"))]
+                let _ = odd_name;
+                #[cfg(target_os = "linux")]
+                if odd_name {
+                    let name = c"\xff\xfe";
+                    // SAFETY: the name ends with a zero byte, and the call only reads it.
+                    let named = unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+                    assert_eq!(named, 0, "the name is taken");
+                }
+                for _ in 0..count {
+                    thread::Builder::new()
+                        .stack_size(64 * 1024)
+                        .spawn(|| {
+                            loop {
+                                thread::park();
+                            }
+                        })
+                        .expect("a thread");
+                }
+                ready.send(()).expect("the test");
+                // An error: the test has gone.
+                let _ = end.recv();
+                drop(lifeline);
             },
             How::ClosesAndRunsOn => {
                 drop(lifeline);
@@ -143,6 +223,21 @@ fn child(token: String) {
                 // `ready` is kept: the test sees the process's end by its closing.
                 send_half(lifeline, &stalled);
             },
+            How::Ignores => {
+                ready.send(()).expect("the test");
+                run_on();
+            },
+            How::Asks(times, network) => {
+                ready.send(()).expect("the test");
+                let page = ServoUrl::parse("https://own.example/").expect("an address");
+                for _ in 0..times {
+                    let refused = CoreResourceMsg::DeleteCookie(page.clone(), "a".to_owned());
+                    if network.send(refused).is_err() {
+                        run_on();
+                    }
+                }
+                thread::sleep(TIMES.silence * 2);
+            },
         },
         Role::Page { asked, answer } => {
             while asked.recv().is_ok() {
@@ -154,16 +249,25 @@ fn child(token: String) {
 
 /// Begin a large message in `lifeline` and never finish it. Then say so in `stalled`. Nobody
 /// may read the lifeline until then.
-fn send_half(lifeline: GenericSender<Vec<u8>>, stalled: &IpcSender<()>) -> ! {
+fn send_half(lifeline: GenericSender<Bytes>, stalled: &IpcSender<()>) -> ! {
     // Nobody can have read it all at once, so the send stops part of the way; then the thread
     // that sends is stopped where it is, and the rest is never sent.
     let whole = Arc::new(AtomicBool::new(false));
     let sent = whole.clone();
     let sender = thread::spawn(move || {
-        let _ = lifeline.send(vec![0; 32 * 1024 * 1024]);
+        let _ = lifeline.send(Bytes {
+            bytes: vec![0; 32 * 1024 * 1024],
+            end: End,
+        });
         sent.store(true, Ordering::SeqCst);
         run_on();
     });
+    // Making the message ready to send comes before the write of its first part, and may take
+    // long on a busy machine (issue #1084). A thread stopped before the write has sent nothing,
+    // and then nothing is refused. So the second is counted from here.
+    while !SERIALISED.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(10));
+    }
     thread::sleep(Duration::from_secs(1));
     assert!(!whole.load(Ordering::SeqCst), "the message was sent whole");
     stop_thread(&sender);
@@ -218,6 +322,15 @@ fn start(role: Role) -> ChildProcess {
         .expect("the content process starts")
 }
 
+/// A lockdown that confines nothing and says how many threads a child may have.
+struct ThreadLimit(u64);
+
+impl Lockdown for ThreadLimit {
+    fn thread_limit(&self, _: ChildKind) -> Option<u64> {
+        Some(self.0)
+    }
+}
+
 /// Whether the system still keeps the number `pid` for the process that had it.
 #[cfg(unix)]
 fn number_is_held(pid: u32) -> bool {
@@ -234,8 +347,8 @@ fn number_is_held(_pid: u32) -> bool {
 }
 
 /// A content process that holds the other end of a lifeline and does `how`.
-fn started(how: How) -> (ChildProcess, GenericReceiver<Vec<u8>>, IpcReceiver<()>) {
-    let (lifeline, receiver): (GenericSender<Vec<u8>>, GenericReceiver<Vec<u8>>) =
+fn started(how: How) -> (ChildProcess, GenericReceiver<Bytes>, IpcReceiver<()>) {
+    let (lifeline, receiver): (GenericSender<Bytes>, GenericReceiver<Bytes>) =
         channel().expect("a channel");
     let (ready, is_ready) = ipc::channel().expect("a channel");
     let process = start(Role::Lifeline {
@@ -276,9 +389,13 @@ impl Watched {
 
 /// Start a content process that does `how`, and watch it once it has done it.
 fn watched(how: How) -> Watched {
+    watched_with(how, ProcessRecord::quiet("a test content process"))
+}
+
+/// [`watched`], with the record that the watching asks.
+fn watched_with(how: How, record: Arc<ProcessRecord>) -> Watched {
     let (process, receiver, alive) = started(how);
     let pid = process.pid();
-    let record = ProcessRecord::quiet("a test content process");
     let (released_sender, released) = unbounded();
     let (ended_sender, ended) = unbounded();
     let since = Instant::now();
@@ -300,6 +417,172 @@ fn watched(how: How) -> Watched {
         released,
         ended,
         since,
+    }
+}
+
+/// A content process that asks `times` times for what it may not through its channel to the
+/// network, with the record that its channel checks with. The first process keeps no sending end
+/// of the channel.
+fn asking(times: usize) -> Watched {
+    let (core, network) = channel().expect("a channel");
+    let origin = ServoUrl::parse("https://own.example/")
+        .expect("an address")
+        .origin();
+    let admitted = admit_worker(
+        "a test content process".to_owned(),
+        &origin,
+        &ResourceThreads::new(core),
+    );
+    let watched = watched_with(How::Asks(times, admitted.resource_threads), admitted.record);
+    // Nothing that was refused went on to the network.
+    assert!(network.try_recv().is_err());
+    watched
+}
+
+/// A second content process, which answers each time it is asked, on the router's one thread as
+/// the engine reads what most processes send.
+struct SecondPage {
+    process: ChildProcess,
+    ask: IpcSender<()>,
+    heard: Receiver<bool>,
+}
+
+impl SecondPage {
+    fn start() -> SecondPage {
+        let (ask, asked) = ipc::channel().expect("a channel");
+        let (answer, answers) = ipc::channel::<()>().expect("a channel");
+        let process = start(Role::Page { asked, answer });
+        let (sender, heard) = unbounded();
+        ROUTER.add_typed_route(
+            answers,
+            Box::new(move |message| {
+                let _ = sender.send(message.is_ok());
+            }),
+        );
+        let page = SecondPage {
+            process,
+            ask,
+            heard,
+        };
+        // It has started once it answers.
+        page.ask.send(()).expect("the second process");
+        assert_eq!(page.heard.recv_timeout(PATIENCE), Ok(true));
+        page
+    }
+
+    fn goes_on(&self) {
+        self.ask.send(()).expect("the second process");
+        assert_eq!(
+            self.heard.recv_timeout(AT_ONCE),
+            Ok(true),
+            "the second process's message was not read"
+        );
+    }
+
+    fn end(mut self) {
+        self.process.kill();
+    }
+}
+
+fn a_process_that_ignores_its_end_is_ended() {
+    let page = SecondPage::start();
+    let watched = watched(How::Ignores);
+    // Not before it was told to end, however long it runs.
+    assert!(watched.ended.recv_timeout(TIMES.silence).is_err());
+    let told = Instant::now();
+    watched.record.close();
+    page.goes_on();
+    watched.wait_for_the_end(PATIENCE);
+    assert!(
+        told.elapsed() >= TIMES.end_grace,
+        "the process had {:?} to end",
+        told.elapsed()
+    );
+    assert_gone(&watched);
+    assert_eq!(watched.record.refused(), 0);
+    page.goes_on();
+    page.end();
+}
+
+fn a_process_that_is_told_to_end_has_the_time_to_do_it() {
+    let watched = watched(How::Honest);
+    watched.record.close();
+    watched.wait_for_the_end(PATIENCE);
+    assert!(
+        watched.since.elapsed() >= TIMES.silence * 2,
+        "a process that was about to end was ended after {:?}",
+        watched.since.elapsed()
+    );
+}
+
+fn a_process_that_keeps_asking_for_what_it_may_not_is_ended() {
+    let page = SecondPage::start();
+    let watched = asking(usize::MAX);
+    page.goes_on();
+    watched.wait_for_the_end(PATIENCE);
+    assert_gone(&watched);
+    assert!(watched.record.refused() >= MOST_REFUSALS_IN_WINDOW);
+    page.goes_on();
+    page.end();
+}
+
+fn a_process_that_is_refused_less_often_is_left_to_go_on() {
+    let watched = asking(MOST_REFUSALS_IN_WINDOW - 1);
+    watched.wait_for_the_end(PATIENCE);
+    assert!(
+        watched.since.elapsed() >= TIMES.silence * 2,
+        "the process was ended after {:?}",
+        watched.since.elapsed()
+    );
+    assert_eq!(watched.record.refused(), MOST_REFUSALS_IN_WINDOW - 1);
+}
+
+/// What the first process holds: its descriptors and its threads (on Windows its handles, among
+/// which the threads are).
+#[cfg(unix)]
+fn held_by_the_first_process() -> usize {
+    let count = |path| std::fs::read_dir(path).expect("procfs").count();
+    count("/proc/self/fd") + count("/proc/self/task")
+}
+
+#[cfg(windows)]
+fn held_by_the_first_process() -> usize {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+
+    let mut count = 0;
+    // SAFETY: the pseudo handle of this process is always valid, and `count` lives through the
+    // call.
+    let done = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) };
+    assert_ne!(done, 0, "the handles are counted");
+    count as usize
+}
+
+/// The gate's thread, the descriptors or handles of the channels and of the process are given back
+/// when a process was ended, as the constellation then lets go of its event loop.
+fn what_an_ended_process_held_is_given_back() {
+    let end_one = || {
+        let watched = asking(usize::MAX);
+        watched.wait_for_the_end(PATIENCE);
+        watched.record.close();
+    };
+    // The first one also starts what the program keeps for good.
+    end_one();
+    thread::sleep(Duration::from_secs(2));
+    let before = held_by_the_first_process();
+    const MORE: usize = 4;
+    for _ in 0..MORE {
+        end_one();
+    }
+    // Each process would keep several if nothing were given back; threads take a moment to go.
+    let since = Instant::now();
+    while held_by_the_first_process() >= before + MORE {
+        assert!(
+            since.elapsed() < PATIENCE,
+            "{} held before {MORE} processes, {} after",
+            before,
+            held_by_the_first_process()
+        );
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -390,8 +673,15 @@ fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
     // At once: well before the grace would have ended it.
     watched.wait_for_the_end(TIMES.grace);
     assert_gone(&watched);
-    assert_eq!(watched.record.refused(), 1);
+    assert_eq!(
+        watched.record.refused(),
+        1,
+        "{:?}",
+        watched.record.refusals()
+    );
     assert_eq!(watched.record.refusals()[0].channel, "lifeline");
+    // Check 19: what the gate passed of it and is read now starts no media process.
+    assert!(!watched.record.media_start_wanted(1));
 }
 
 fn a_process_that_closes_its_lifeline_and_runs_on_is_ended() {
@@ -402,7 +692,12 @@ fn a_process_that_closes_its_lifeline_and_runs_on_is_ended() {
         "the process had no time to end by itself"
     );
     assert_gone(&watched);
-    assert_eq!(watched.record.refused(), 0);
+    assert_eq!(
+        watched.record.refused(),
+        0,
+        "{:?}",
+        watched.record.refusals()
+    );
 }
 
 fn half_a_message_is_refused_and_holds_up_no_other_process() {
@@ -429,7 +724,12 @@ fn half_a_message_is_refused_and_holds_up_no_other_process() {
     );
     watched.wait_for_the_end(PATIENCE);
     assert_gone(&watched);
-    assert_eq!(watched.record.refused(), 1);
+    assert_eq!(
+        watched.record.refused(),
+        1,
+        "{:?}",
+        watched.record.refusals()
+    );
     assert_eq!(
         watched.record.refusals()[0].reason,
         "a message was begun in it and not finished"
@@ -476,7 +776,7 @@ fn half_a_message_that_begins_late_is_refused() {
         alive.try_recv_timeout(AT_ONCE),
         Err(TryRecvError::IpcError(IpcError::Disconnected))
     ));
-    assert_eq!(record.refused(), 1);
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
     assert_eq!(
         record.refusals()[0].reason,
         "a message was begun in it and not finished"
@@ -521,7 +821,7 @@ fn a_reading_that_fails_is_a_refusal() {
         times,
         AT_ONCE * 5,
     );
-    assert_eq!(record.refused(), 1);
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
     assert_eq!(
         record.refusals()[0].reason,
         "the reading of the lifeline failed"
@@ -602,4 +902,108 @@ fn a_worker_managers_refusal_is_counted_and_its_names_are_let_go() {
     );
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
     assert!(record.is_closed());
+}
+
+// ---- The threads of a process (issue #1236) ---------------------------------------------------
+
+/// A content process that may have `limit` threads and starts `count` besides its own. It ends
+/// when the sender that is returned is used. For `odd_name` see [`How::StartsThreads`].
+#[cfg(target_os = "linux")]
+fn with_threads(
+    limit: u64,
+    count: usize,
+    odd_name: bool,
+) -> (ChildProcess, GenericReceiver<Bytes>, IpcSender<()>) {
+    let (lifeline, receiver): (GenericSender<Bytes>, GenericReceiver<Bytes>) =
+        channel().expect("a channel");
+    let (ready, is_ready) = ipc::channel().expect("a channel");
+    let (end, ended) = ipc::channel().expect("a channel");
+    let process = Launcher::new()
+        .program(Some(std::env::current_exe().expect("this program")))
+        .lockdown(Some(Arc::new(ThreadLimit(limit))))
+        .spawn(
+            ChildKind::Content,
+            Confinement::LockedDown,
+            Role::Lifeline {
+                lifeline,
+                how: How::StartsThreads(count, odd_name, ended),
+                ready,
+            },
+        )
+        .expect("the content process starts");
+    is_ready
+        .try_recv_timeout(PATIENCE)
+        .expect("the content process has its threads");
+    (process, receiver, end)
+}
+
+/// Watch a process of [`with_threads`]. The receiver says when it has ended.
+#[cfg(target_os = "linux")]
+fn watched_with_threads(limit: u64, count: usize, odd_name: bool) -> (Receiver<()>, IpcSender<()>) {
+    let (process, receiver, end) = with_threads(limit, count, odd_name);
+    let (ended_sender, ended) = unbounded();
+    watch_lifeline(
+        process,
+        receiver,
+        None,
+        TIMES,
+        || {},
+        move || {
+            let _ = ended_sender.send(());
+        },
+    );
+    (ended, end)
+}
+
+#[cfg(target_os = "linux")]
+fn a_process_that_starts_too_many_threads_is_ended() {
+    // Kept: the process would end by itself if it were dropped.
+    let (ended, _end) = watched_with_threads(40, 100, false);
+    ended
+        .recv_timeout(PATIENCE)
+        .expect("the process is ended for its threads");
+}
+
+#[cfg(target_os = "linux")]
+fn a_process_with_a_name_that_is_not_utf8_has_its_threads_counted() {
+    // Kept: the process would end by itself if it were dropped.
+    let (ended, _end) = watched_with_threads(40, 100, true);
+    ended
+        .recv_timeout(PATIENCE)
+        .expect("the process is ended for its threads");
+}
+
+#[cfg(target_os = "linux")]
+fn a_process_with_many_threads_within_its_limit_is_left() {
+    let (ended, end) = watched_with_threads(200, 100, false);
+    assert!(
+        ended.recv_timeout(TIMES.tick * 10).is_err(),
+        "a process within its limit was ended"
+    );
+    end.send(()).expect("the process is there");
+    ended.recv_timeout(PATIENCE).expect("it ends by itself");
+}
+
+#[cfg(target_os = "linux")]
+fn the_wait_for_a_process_without_a_lifeline_counts_its_threads() {
+    // All three are kept: without the sender the child would end by itself, and without the
+    // receiver its lifeline would not be what a running process has.
+    let (mut over, _lifeline_of_over, _end_of_over) = with_threads(40, 100, false);
+    let since = Instant::now();
+    wait_within_thread_limit(&over, TIMES.tick, |tick| {
+        thread::sleep(tick);
+        since.elapsed() > PATIENCE
+    });
+    assert!(since.elapsed() < PATIENCE, "the threads were not counted");
+    over.kill();
+
+    let (mut within, _lifeline, _end) = with_threads(200, 100, false);
+    let mut ticks = 0;
+    wait_within_thread_limit(&within, TIMES.tick, |tick| {
+        thread::sleep(tick);
+        ticks += 1;
+        ticks > 5
+    });
+    assert_eq!(ticks, 6, "the wait ended before it was told to");
+    within.kill();
 }

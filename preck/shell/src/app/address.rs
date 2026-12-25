@@ -67,12 +67,22 @@ impl App {
         }
     }
 
+    /// The address of what is loading: the page that is waited for, or the page on screen.
+    fn loading_address(&self) -> String {
+        self.engine
+            .as_ref()
+            .and_then(Engine::pending_url)
+            .unwrap_or_else(|| self.page_address())
+    }
+
     /// What the panel over the page says, if it is shown.
     pub(super) fn status_text(&self) -> Option<String> {
         let tab = self.tabs.active();
         if self.engine.as_ref().is_some_and(Engine::drawing_stopped) {
-            // It stays: nothing that the window does brings the pages back (issue #968).
-            Some(strings::DRAWING_STOPPED.to_string())
+            // It stays: nothing that the window does brings the pages back (issue #968). It says
+            // that the tabs come back only if they were kept (issue #1032).
+            let come_back = self.after_restart.as_ref().is_some_and(|(_, kept)| *kept);
+            Some(strings::drawing_stopped(come_back).to_string())
         } else if self.demo_panel {
             Some(strings::OVERLAY_DEMO.to_string())
         } else if let Some(problem) = &self.problem {
@@ -85,8 +95,11 @@ impl App {
             Some(notice.clone())
         } else if let Some(said) = &self.downloads_said {
             Some(said.clone())
-        } else if tab.content == Content::Web &&
-            let Some(said) = self.load.said(&self.page_address())
+        } else if let Some(said) = &self.kept_said {
+            Some(said.clone())
+        } else if (tab.content == Content::Web ||
+            (self.load == Load::Stopped && matches!(tab.content, Content::Start(_)))) &&
+            let Some(said) = self.load.said(&self.loading_address())
         {
             // NG3: "Loading example.org" when a load starts and "Page loaded" when it ends.
             Some(said)
@@ -164,8 +177,7 @@ impl App {
             .enumerate()
             .filter(|(index, tab)| *index != front && tab.content == Content::Web)
             .filter_map(|(_, tab)| {
-                let url = tab.page.url.clone().filter(|url| url != "about:blank")?;
-                let url = crate::address::shown_address(&url);
+                let url = crate::address::shown_address(&tab.open_address()?);
                 Some(OpenTab {
                     id: tab.id,
                     title: tab
@@ -333,7 +345,7 @@ impl App {
         // A name typed with no scheme is tried with encryption first, and is asked about when
         // nobody answers (NH2); one that the person agreed to open without encryption is loaded
         // with `http:` straight away (NH4).
-        let url = self.notice.typed(&typed, url);
+        let url = self.notice.typed(&typed, url, &tab.page);
         tab.notice = None;
         tab.address = url.to_string();
         tab.address_edited = false;

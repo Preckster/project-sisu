@@ -52,10 +52,11 @@ use malloc_size_of::MallocSizeOfOps;
 use malloc_size_of_derive::MallocSizeOf;
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
+use script_bindings::reflector::DomObject;
 use script_bindings::script_runtime::mark_runtime_dead;
+use script_bindings::settings_stack::{run_a_callback, run_a_script};
 use servo_config::pref;
 
-use crate::ScriptThread;
 use crate::boa::promise::start_rejection_tracker;
 use crate::boa::scripting::refuse_import;
 use crate::dom::bindings::codegen::UnionTypes::TrustedScriptOrString;
@@ -68,6 +69,7 @@ use crate::dom::trustedtypes::trustedscript::TrustedScript;
 use crate::engine::handle::current_js_engine_handle;
 use crate::messaging::ScriptEventLoopSender;
 use crate::runtime::job_queue::{JobQueue, job_queue_clear};
+use crate::{DomTypeHolder, ScriptThread};
 
 /// What `RuntimeCallbackData` of SpiderMonkey's was for, the engine's callbacks that reach the script thread, has no
 /// use on Boa (see the table above): so the runtime is the engine's runtime and the queue's place.
@@ -130,6 +132,15 @@ impl Runtime {
             cx,
             content_security_policy_allows,
             code_for_eval_gets,
+        );
+        // HTML's settings objects around a promise job, and the incumbent one of a callback the engine keeps.
+        js::jobs::settings_with(
+            cx,
+            js::jobs::Settings {
+                incumbent: incumbent_settings,
+                run_a_script: run_in_entry_settings,
+                run_a_callback: run_in_incumbent_settings,
+            },
         );
         limits::apply(cx);
         // SpiderMonkey's `set_gc_zeal_options`, with `debugmozjs`.
@@ -231,6 +242,39 @@ pub(crate) fn get_reports(
 /// The consumer of a stream that WebAssembly compiles. WebAssembly is Wasmtime's, from milestone 8; the type is here
 /// because `trace.rs` says that it has nothing to trace.
 pub(crate) struct StreamConsumer;
+
+/// The global object of the incumbent settings object, for a callback that the engine records (the stand-in's
+/// `HostMakeJobCallback`). SpiderMonkey asks through `get_host_defined_global`.
+fn incumbent_settings(_cx: &mut JSContext) -> *mut JSObject {
+    GlobalScope::incumbent().map_or(std::ptr::null_mut(), |global| {
+        global.reflector().get_jsobject().get()
+    })
+}
+
+/// "Prepare to run script" around a promise job, with the global of the job's realm: the entry settings object.
+#[expect(unsafe_code)]
+fn run_in_entry_settings(
+    cx: &mut JSContext,
+    global: *mut JSObject,
+    run: &mut dyn FnMut(&mut JSContext),
+) {
+    // SAFETY: the stand-in gives the global object of a realm of a DOM object, which is alive.
+    let global = unsafe { GlobalScope::from_object(global) };
+    run_a_script::<DomTypeHolder, _, _>(cx, &global, |cx| run(cx));
+}
+
+/// "Prepare to run a callback" around a callback that the engine calls, with the global that was incumbent when it
+/// recorded the callback.
+#[expect(unsafe_code)]
+fn run_in_incumbent_settings(
+    cx: &mut JSContext,
+    global: *mut JSObject,
+    run: &mut dyn FnMut(&mut JSContext),
+) {
+    // SAFETY: the stand-in keeps the global object that `incumbent_settings` gave.
+    let global = unsafe { GlobalScope::from_object(global) };
+    run_a_callback::<DomTypeHolder, _>(&global, || run(cx));
+}
 
 /// Whether a script may compile a string (`eval`, `Function`) in the current realm: the content security policy's
 /// check, and the one of Trusted Types (`can_compile_string_with_trusted_type`). What SpiderMonkey asks through

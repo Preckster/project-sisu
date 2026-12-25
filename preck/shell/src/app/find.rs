@@ -12,9 +12,14 @@
 //! questions to the engine, gives the machine the answers, keeps the keyboard where the rules say,
 //! and draws the row between the line and the page.
 
+use iced::widget::column;
+
+use super::view::icon_button;
 use super::*;
 use crate::find::Ask;
 use crate::find::bar::Bar;
+use crate::icons::{Icon, Picture};
+use crate::toolbar::{FindShape, find_shape};
 
 /// The id of the text field in Iced, so that the keyboard can be given to it.
 pub(super) const FIELD_ID: &str = "find-field";
@@ -187,45 +192,99 @@ impl App {
         parts
     }
 
-    /// The row between the line and the page, while the bar is open (rules FP2 and FP3): the
-    /// field, the count and the three buttons.
+    /// The row between the line and the page, while the bar is open (rules FP2 and FP3).
     pub(super) fn find_row<'a>(&'a self, state: &access::State) -> Option<Element<'a, Message>> {
         let facts = state.find.as_ref()?;
-        let paint = self.paint;
-        let field = field_ring(
-            paint,
-            text_input(strings::find::PLACEHOLDER, &facts.query)
-                .id(widget::Id::new(FIELD_ID))
-                .on_input(Message::FindEdited)
-                .size(look::TEXT)
-                .padding(look::GAP)
-                .style(paint.field()),
-            state.focus == Focus::Find,
-        )
-        .width(iced::Length::Fixed(FIELD_WIDTH));
-        let mut items = row![
-            field,
-            text(facts.count.clone())
-                .size(look::TEXT)
-                .width(iced::Length::Fixed(COUNT_WIDTH)),
-        ]
-        .spacing(look::GAP)
-        .align_y(iced::Center);
-        for command in [Command::FindPrevious, Command::FindNext, Command::FindClose] {
-            items = items.push(command_button(
-                paint,
-                command,
-                state.enabled(command),
-                state.focus == Focus::Button(command),
-            ));
-        }
-        Some(
-            container(items)
-                .padding(look::PANEL_PADDING)
-                .width(Fill)
-                .style(paint.panel())
-                .id(widget::Id::new(BAR_ID))
-                .into(),
-        )
+        Some(find_bar(
+            self.paint,
+            facts,
+            state.focus,
+            [Command::FindPrevious, Command::FindNext, Command::FindClose]
+                .map(|command| state.enabled(command)),
+            self.window_width,
+            self.pixel_scale(),
+        ))
     }
 }
+
+/// The bar: the field, the count and the three buttons, in the shape that fits a window of
+/// `window_width` logical pixels (rule FP3). `enabled` says it of "Previous match", "Next match"
+/// and "Close find bar".
+fn find_bar<'a>(
+    paint: Paint,
+    facts: &crate::find::Facts,
+    focus: Focus,
+    enabled: [bool; 3],
+    window_width: f32,
+    scale: f32,
+) -> Element<'a, Message> {
+    let shape = find_shape(window_width);
+    // Iced does not apply a greatest width to what fills a row, so where the row has the room
+    // the field is given its width. Below that it takes what is left.
+    let field_width = if window_width < look::FIND_FIELD_FULL_FROM {
+        Fill
+    } else {
+        iced::Length::Fixed(FIELD_WIDTH)
+    };
+    let field = field_ring(
+        paint,
+        text_input(strings::find::PLACEHOLDER, &facts.query)
+            .id(widget::Id::new(FIELD_ID))
+            .on_input(Message::FindEdited)
+            .size(look::TEXT)
+            .padding(look::GAP)
+            .style(paint.field()),
+        focus == Focus::Find,
+    )
+    .width(field_width);
+    let count = text(facts.count.clone())
+        .size(look::TEXT)
+        .width(match shape {
+            FindShape::Words => iced::Length::Fixed(COUNT_WIDTH),
+            FindShape::Signs | FindShape::TwoRows => iced::Length::Shrink,
+        });
+    let buttons = [
+        (Command::FindPrevious, Icon::PreviousMatch, enabled[0]),
+        (Command::FindNext, Icon::NextMatch, enabled[1]),
+        (Command::FindClose, Icon::CloseFind, enabled[2]),
+    ]
+    .map(|(command, icon, enabled)| {
+        let focused = focus == Focus::Button(command);
+        if shape == FindShape::Words {
+            command_button(paint, command, enabled, focused)
+        } else {
+            // The sign stands for the words. The name in the accessibility tree and in the
+            // tooltip stays the command's.
+            icon_button(
+                paint,
+                command,
+                Picture::new(icon, look::ICON_FIND, scale),
+                enabled,
+                focused,
+            )
+        }
+    });
+    let items = row![field, count]
+        .spacing(look::BAR_GAP)
+        .align_y(iced::Center);
+    // Iced keeps the field's keyboard and cursor by its place in the tree, so the field is at
+    // the same place in every shape: in the first row of a column.
+    let items = if shape == FindShape::TwoRows {
+        column![items, row(buttons).spacing(look::BAR_GAP)]
+    } else {
+        column![items.extend(buttons)]
+    };
+    container(items.spacing(look::GAP))
+        .padding(iced::Padding {
+            top: look::BAR_BLOCK,
+            right: look::BAR_LEFT,
+            bottom: look::BAR_BLOCK,
+            left: look::BAR_LEFT,
+        })
+        .width(Fill)
+        .id(widget::Id::new(BAR_ID))
+        .into()
+}
+
+#[cfg(test)]
+mod tests;

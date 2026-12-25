@@ -24,10 +24,10 @@ use fonts_traits::{StylesheetWebFontLoadFinishedCallback, WebFontSetDifference};
 use icu_locale_core::subtags::Language;
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
-    ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes,
-    LCPCandidate, Layout, LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode,
-    NodeRenderingType, OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun,
-    ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult,
+    ContainerTimingRecord, ContentBoxMapping, DangerousStyleNode, HitTestFlags, HitTestResult,
+    IFrameSizes, LCPCandidate, Layout, LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory,
+    LayoutNode, NodeRenderingType, OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal,
+    ReflowPhasesRun, ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult,
     ReflowStatistics, ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity,
     TrustedNodeAddress, node_id_from_scroll_id, with_layout_state,
 };
@@ -102,10 +102,11 @@ use crate::query::{
     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
     process_box_area_request, process_box_areas_request, process_client_rect_request,
     process_containing_block_descendant_query, process_containing_block_query,
-    process_current_css_zoom_query, process_effective_overflow_query,
-    process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
-    process_resolved_font_style_query, process_resolved_style_request,
-    process_scroll_container_query,
+    process_content_box_mapping_request, process_current_css_zoom_query,
+    process_effective_overflow_query, process_node_scroll_area_request,
+    process_offset_parent_query, process_padding_request, process_resolved_font_style_query,
+    process_resolved_style_request, process_scroll_container_query,
+    process_styles_of_detached_tree_query,
 };
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
@@ -296,6 +297,15 @@ impl Drop for LayoutThread {
     }
 }
 
+/// What `prefers-reduced-motion` answers (preference `layout_prefers_reduced_motion`).
+fn preferred_motion() -> PrefersReducedMotion {
+    if pref!(layout_prefers_reduced_motion) {
+        PrefersReducedMotion::Reduce
+    } else {
+        PrefersReducedMotion::NoPreference
+    }
+}
+
 impl Layout for LayoutThread {
     fn device(&self) -> &Device {
         self.stylist.device()
@@ -309,6 +319,18 @@ impl Layout for LayoutThread {
         }
 
         device.set_color_scheme(theme);
+        self.device_has_changed = true;
+        true
+    }
+
+    fn refresh_reduced_motion(&mut self) -> bool {
+        let motion = preferred_motion();
+        let device = self.stylist.device_mut();
+        if motion == device.reduced_motion() {
+            return false;
+        }
+
+        device.set_reduced_motion(motion);
         self.device_has_changed = true;
         true
     }
@@ -491,6 +513,26 @@ impl Layout for LayoutThread {
     }
 
     #[servo_tracing::instrument(skip_all)]
+    fn query_content_box_mapping(
+        &self,
+        node: TrustedNodeAddress,
+        rect: Rect<Au, CSSPixel>,
+        direction: ContentBoxMapping,
+    ) -> Option<Rect<Au, CSSPixel>> {
+        with_layout_state(|| {
+            // As for `query_box_area`, which this can be run after without a layout.
+            if self.fragment_tree.borrow().is_none() {
+                return None;
+            }
+
+            let node = unsafe { ServoLayoutNode::new(&node) };
+            let stacking_context_tree = self.stacking_context_tree.borrow();
+            let stacking_context_tree = stacking_context_tree.as_ref()?;
+            process_content_box_mapping_request(self, stacking_context_tree, node, rect, direction)
+        })
+    }
+
+    #[servo_tracing::instrument(skip_all)]
     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel> {
         with_layout_state(|| {
             let node = unsafe { ServoLayoutNode::new(&node) };
@@ -582,6 +624,34 @@ impl Layout for LayoutThread {
                 &pseudo,
                 &property_id,
             )
+        })
+    }
+
+    #[servo_tracing::instrument(skip_all)]
+    fn query_styles_of_detached_tree(
+        &self,
+        root: TrustedNodeAddress,
+        parent_style: ServoArc<ComputedValues>,
+        animations: DocumentAnimationSet,
+        animation_timeline_value: f64,
+    ) -> Vec<Option<ServoArc<ComputedValues>>> {
+        with_layout_state(|| {
+            let root = unsafe { ServoLayoutNode::new(&root) };
+            let document = unsafe { root.dangerous_style_node() }.owner_doc();
+            let shared_locks = document.shared_style_locks();
+            let guards = StylesheetGuards {
+                author: &shared_locks.author.read(),
+                ua_or_user: &shared_locks.ua_or_user.read(),
+            };
+            let snapshot_map = SnapshotMap::new();
+            let shared_style_context = self.build_shared_style_context(
+                guards,
+                &snapshot_map,
+                animation_timeline_value,
+                &animations,
+                TraversalFlags::empty(),
+            );
+            process_styles_of_detached_tree_query(&shared_style_context, root, parent_style)
         })
     }
 
@@ -818,6 +888,22 @@ impl Layout for LayoutThread {
             .and_then(|tree| tree.paint_info.scroll_tree.scroll_offset(id))
     }
 
+    fn reachable_scroll_offset(
+        &self,
+        id: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Option<LayoutVector2D> {
+        self.stacking_context_tree
+            .borrow()
+            .as_ref()
+            .and_then(|tree| {
+                tree.paint_info
+                    .scroll_tree
+                    .reachable_offset(id, to, ScrollType::Script)
+            })
+            .map(|(_, destination)| destination)
+    }
+
     fn needs_new_display_list(&self) -> bool {
         self.need_new_display_list.get()
     }
@@ -927,7 +1013,7 @@ impl LayoutThread {
                 all_pointer_capabilities: PointerCapabilities::default(),
                 // TODO: Obtain these from the embedder via a delegate or preferences.
                 prefers_contrast: PrefersContrast::NoPreference,
-                prefers_reduced_motion: PrefersReducedMotion::NoPreference,
+                prefers_reduced_motion: preferred_motion(),
                 prefers_reduced_transparency: PrefersReducedTransparency::NoPreference,
             },
         );

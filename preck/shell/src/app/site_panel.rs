@@ -63,6 +63,7 @@ impl App {
         }
         let address = self.page_address();
         let pressed = self.site.press(control, &address);
+        self.keep_off_sites();
         // Where the keyboard goes: into the list, to its "Back"; out of it, to "Show" (section
         // 9.1); and otherwise it stays where it was pressed.
         let focus = match control {

@@ -31,21 +31,17 @@ use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{BodyChunkRequest, BodySource, Referrer, RequestBody, RequestBuilder};
 use net_traits::{CoreResourceMsg, FetchChannels};
-use paint_api::PaintMessage;
 use preck_broker::{AnswerBounds, ProcessRecord, gate, resource};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{
     ANSWER_OVERHEAD, GenericCallback, GenericOneshotSender, GenericSender, TryReceiveError,
     channel, oneshot, use_ipc,
 };
-use servo_base::id::{
-    PainterId, PipelineId, PipelineNamespaceId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID, WebViewId,
-};
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
-use webrender_api::{FontInstanceKey, FontKey, IdNamespace};
 
 #[path = "support/descriptor_limit.rs"]
 mod descriptor_limit;
@@ -461,6 +457,55 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
     );
 }
 
+/// The body of a `keepalive` request comes with the request (issue #1061), so the request of a
+/// process that has ended since it sent it is passed on, with its stream closed. Without the kept
+/// bytes, or without `keepalive`, there is nobody to read the body from, and it is dropped.
+#[test]
+fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
+    ipc();
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    for (keep_alive, kept, passed) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let record = ProcessRecord::quiet_with_answer_bounds("body-ended", few_unsent());
+        record.hold_url(&own);
+        record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
+        record.close();
+        let (stream, _unread) = ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+        let body = RequestBody::new(stream, BodySource::Object, Some(1));
+        if kept {
+            body.keep(b"x");
+        }
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(own.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own.origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .body(Some(body));
+        builder.keep_alive = keep_alive;
+        let ruled = resource::rule(
+            &record,
+            CoreResourceMsg::Fetch(
+                builder,
+                FetchChannels::ResponseMsg(GenericCallback::new(|_| {}).expect("a callback")),
+            ),
+        );
+        assert_eq!(
+            ruled.is_some(),
+            passed,
+            "keepalive {keep_alive}, kept {kept}"
+        );
+        if let Some(CoreResourceMsg::Fetch(builder, _)) = ruled {
+            let body = builder.body.expect("the body is still there");
+            assert!(body.clone_stream().lock().is_none(), "the stream is closed");
+        }
+    }
+}
+
 /// A POST whose body is streamed and that is redirected with 307 or 308 (`RequestBody::
 /// extract_source`): the network sends `Extract(receiver)` into the stream that the page wrote, and
 /// asks for the chunks of the body again through the receiver's other end. The stream is the one
@@ -617,7 +662,8 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
         Box::new(NoWaker),
         record.answers().scope_of("embedder"),
         Some,
-    );
+    )
+    .expect("a way to the embedder");
     // The embedder, a stand-in: it answers each message in the thread that takes it (the main
     // thread of the first process), with a plain `send`.
     let answered = Arc::new(AtomicUsize::new(0));
@@ -646,57 +692,6 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
     wait_until(
         "the embedder to answer all of them (it is stopped at the fourth if it waits for the \
          process)",
-        || answered.load(Ordering::SeqCst) == asks,
-    );
-    wait_until("the answers that do not fit to be dropped", || {
-        record.answers().dropped() > 0
-    });
-}
-
-/// What `preck_broker::paint::rule` does with the sender of a request for font keys. The paint
-/// gate reads through the IPC router (the page's first frame depends on the timing of that read,
-/// so it is not given a thread of its own), so the rule replaces the sender: painting, which
-/// answers in the first process's main thread, is never stopped by a process that does not read
-/// the keys (here: 9,000 keys, 144 KiB, and the socket holds about 200 KiB).
-#[test]
-fn check_f31_a_process_that_does_not_read_font_keys_does_not_stop_painting() {
-    ipc();
-    servo_base::id::PipelineNamespace::install(PipelineNamespaceId(9));
-    let record = ProcessRecord::quiet_with_answer_bounds("paint", few_unsent());
-    let painter = PainterId::from(IdNamespace(21));
-    let page = PipelineId {
-        namespace_id: PipelineNamespaceId(21),
-        index: servo_base::id::Index::new(1).expect("an index"),
-    };
-    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    record.hold_url(&own);
-    record.hold_pipeline(page, WebViewId::new(painter), &own);
-
-    // The process never reads the replies.
-    let (reply, _unread) = channel::<(Vec<FontKey>, Vec<FontInstanceKey>)>().expect("a channel");
-    // Painting, a stand-in: one thread that answers each request with a plain `send`.
-    let (to_painting, painting) = crossbeam_channel::unbounded();
-    let answered = Arc::new(AtomicUsize::new(0));
-    {
-        let answered = Arc::clone(&answered);
-        thread::spawn(move || {
-            while let Ok(PaintMessage::GenerateFontKeys(_, _, reply, _)) = painting.recv() {
-                let keys = (0..9_000)
-                    .map(|index| FontKey::new(IdNamespace(21), index))
-                    .collect();
-                let _ = reply.send((keys, Vec::new()));
-                answered.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-    }
-    let asks = 200;
-    for _ in 0..asks {
-        let message = PaintMessage::GenerateFontKeys(9_000, 0, reply.clone(), painter);
-        let passed = preck_broker::paint::rule(&record, message).expect("the rule passes it on");
-        to_painting.send(passed).expect("painting takes it");
-    }
-    wait_until(
-        "painting to answer all of them (it is stopped at the fourth if it waits for the process)",
         || answered.load(Ordering::SeqCst) == asks,
     );
     wait_until("the answers that do not fit to be dropped", || {

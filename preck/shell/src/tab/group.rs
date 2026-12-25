@@ -23,7 +23,7 @@ pub type Move = (usize, usize);
 pub const NAME_MOST: usize = 64;
 
 /// The six colours of a group (rule GR2), in the order of the group's menu.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Colour {
     Blue,
     Green,
@@ -213,6 +213,36 @@ impl Tabs {
         moved
     }
 
+    /// Puts the tab in the place `from` into the place `to` and into `group`, as a drag does
+    /// (rules GR5 and GR6). The caller keeps the tabs of a group side by side. Answers the move,
+    /// if the tab moved.
+    pub fn put(&mut self, from: usize, to: usize, group: Option<GroupId>) -> Option<Move> {
+        if from >= self.list.len() || to >= self.list.len() {
+            return None;
+        }
+        let moved = self.shift(from, to).then_some((from, to));
+        self.list[to].group = group;
+        self.drop_empty_groups();
+        self.open_shown_group();
+        moved
+    }
+
+    /// Puts a dragged tab back into the place it was picked up from, and into the group it was
+    /// in, which is made again if the drag had taken its last tab away (rule GR5). A tab that was
+    /// closed during the drag has moved the old place: the tab still does not end up inside a
+    /// group that is not its own, nor away from the rest of its group.
+    pub fn put_home(&mut self, from: usize, to: usize, group: Option<Group>) -> Option<Move> {
+        let id = group.as_ref().map(|group| group.id);
+        if let Some(group) = group &&
+            self.group(group.id).is_none()
+        {
+            self.groups.push(group);
+        }
+        let moved = self.put_back(from, to, id);
+        self.drop_empty_groups();
+        moved
+    }
+
     /// The tabs stay, the group goes (rule GR4).
     pub fn ungroup(&mut self, id: GroupId) {
         for tab in &mut self.list {
@@ -334,17 +364,15 @@ impl Tabs {
         }
         let moved = self.shift(index, to).then_some((index, to));
         self.list[to].group = group;
-        if group.is_none() {
-            // Between two tabs of a group: just after the group.
-            let around = to.checked_sub(1).and_then(|at| self.group_at(at));
-            if around.is_some() &&
-                around == self.group_at(to + 1) &&
-                let Some((_, last)) = around.and_then(|id| self.span(id))
-            {
-                self.shift(to, last);
-                self.open_shown_group();
-                return (index != last).then_some((index, last));
-            }
+        // Between two tabs of another group: just after that group.
+        let around = to.checked_sub(1).and_then(|at| self.group_at(at));
+        if around != group &&
+            around == self.group_at(to + 1) &&
+            let Some((_, last)) = around.and_then(|id| self.span(id))
+        {
+            self.shift(to, last);
+            self.open_shown_group();
+            return (index != last).then_some((index, last));
         }
         self.open_shown_group();
         moved
@@ -363,6 +391,33 @@ impl Tabs {
         }
         self.drop_empty_groups();
         self.open_shown_group();
+    }
+
+    /// How a group closes (rules TB5 and GR4): the place of the tab to show first, when the
+    /// shown tab is in the group and a tab is not, and then the tabs to close, in order. A tab
+    /// of the group is never shown on the way, which would load one that was not loaded; when
+    /// every tab is in the group, the shown one is last, and closing it closes the window.
+    pub fn closing(&self, id: GroupId) -> (Option<usize>, Vec<TabId>) {
+        let mut tabs = self.tabs_of(id);
+        let shown = self.active().id;
+        let Some((first, last)) = self.span(id).filter(|_| tabs.contains(&shown)) else {
+            return (None, tabs);
+        };
+        let outside = |index: &usize| !(first..=last).contains(index);
+        let sight = self.in_sight();
+        // The one to the right, or else the one to the left, those in sight before others.
+        let next = sight
+            .iter()
+            .copied()
+            .find(|index| *index > last)
+            .or_else(|| sight.iter().copied().rfind(outside))
+            .or_else(|| (last + 1 < self.list.len()).then_some(last + 1))
+            .or_else(|| first.checked_sub(1));
+        if next.is_none() {
+            tabs.retain(|tab| *tab != shown);
+            tabs.push(shown);
+        }
+        (next, tabs)
     }
 
     /// The tabs of a group, by number (rule GR4, "Close group").

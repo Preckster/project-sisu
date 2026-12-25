@@ -21,14 +21,16 @@ impl App {
             // A new document ends what the engine said of the last one, for the line (NM5): on a
             // page of the web. The engine's blank page, which starts a document under the new
             // tab page, is not what an address given at the start was sent from.
-            if matches!(seen, Seen::NewDocument) {
+            if matches!(seen, Seen::NewDocument(_)) {
                 let on_start_page = self.tabs.active().content != Content::Web;
                 self.notice.document_started(on_start_page);
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
                 self.new_document = true;
             }
+            self.blocked_days.see(&seen, blocked_days::today());
             self.site.see(seen);
         }
+        self.blocked_days.save_soon();
         // The addresses that a page sent the tab to and that the browser cannot open (NM8): the
         // tab stayed where it was, and the line says so.
         for address in engine.take_refused() {
@@ -59,9 +61,19 @@ impl App {
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
+            let after_the_clock = frame.after_the_clock;
             self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
             self.frames += 1;
-            self.stats.record(timing, started.elapsed(), width, height);
+            let image = started.elapsed();
+            self.stats.record(timing, image, width, height);
+            if let Some(run) = self.smooth.as_deref_mut() {
+                run.page(
+                    (width, height),
+                    timing.paint,
+                    timing.read_back + image,
+                    after_the_clock,
+                );
+            }
         }
 
         let page = engine.page();
@@ -116,6 +128,7 @@ impl App {
                 .and_then(Script::tabs_seen)
                 .or_else(|| self.script.as_ref().and_then(Script::downloads_seen))
                 .or_else(|| self.script.as_ref().and_then(Script::place_seen))
+                .or_else(|| self.script.as_ref().and_then(Script::stop_seen))
                 .or_else(|| self.script.as_ref().and_then(Script::typing_seen))
                 .map(|seen| format!(" ({seen})"))
                 .unwrap_or_default();
@@ -124,18 +137,27 @@ impl App {
                 CHECK_TIMEOUT.as_secs()
             ))));
         }
-        // The load, for the moving line and the two things said of it (NG1 to NG3): only a page
-        // of the web that the engine drew has one; a page of ours for a failure is read as a page.
+        // The page left a press of Escape alone while it loaded.
+        if self.engine.as_ref().is_some_and(Engine::take_unused_escape) && self.can_stop() {
+            let _ = self.stop_load();
+        }
+        // The load, for the moving line and the two things said of it (NG1 to NG3).
         let loading = self.engine.as_ref().is_some_and(Engine::is_loading);
+        let pending = self.engine.as_ref().and_then(Engine::pending_url).is_some();
         let tab = self.tabs.active();
-        let shows_a_page = tab.content == Content::Web &&
-            tab.page
-                .url
-                .as_deref()
-                .is_some_and(|url| url != "about:blank") &&
-            self.ours().is_none();
+        let shows_a_page = loading::shows_a_page(
+            tab.content == Content::Web,
+            pending,
+            tab.page.url.as_deref(),
+            // A page for a failure that stays while the next page loads does not hide the load.
+            self.ours().is_some() && !(loading && tab.page.failure.is_some()),
+        );
+        let loads = tab.page.loads;
         let before = self.load;
-        self.load = before.next(loading, shows_a_page);
+        self.load = before.next(loading, shows_a_page, loads > self.load_began_at);
+        if before != Load::Loading && self.load == Load::Loading {
+            self.load_began_at = loads;
+        }
         if before == Load::Loading && self.load == Load::Loaded {
             self.loaded_at = Some(Instant::now());
         }
@@ -149,9 +171,11 @@ impl App {
         let focus = self.access_state().focus;
         let report = self.report_screen();
         let tab_facts = self.tab_facts();
+        let panel = self.status_text();
         let download_facts = self.script.is_some().then(|| self.downloads_facts());
         let place_facts = self.options.check_place.then(|| self.place_facts());
         let typing_facts = self.options.check_typing.then(|| self.typing_facts());
+        let stop_facts = self.options.check_stop.then(|| self.stop_facts());
         let Some(script) = self.script.as_mut() else {
             return moved;
         };
@@ -164,7 +188,11 @@ impl App {
         if let Some(facts) = typing_facts {
             script.see_typing(facts, &tab_facts, self.tabs.active_index());
         }
+        if let Some(facts) = stop_facts {
+            script.see_stop(facts);
+        }
         script.see_report(report);
+        script.see_panel(panel);
         script.see_tabs(
             tab_facts,
             self.tabs.active_index(),
@@ -194,6 +222,19 @@ impl App {
             Action::Back => self.run(Command::Back),
             Action::Forward => self.run(Command::Forward),
             Action::Reload => self.run(Command::Reload),
+            // As a click arrives.
+            Action::PressButton(command) => self.handle(Message::Pressed(command)),
+            // As a person's key arrives: the window reads it, and the page is given it.
+            Action::PageEscape => {
+                let window = self.handle(Message::Key(Shortcut {
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    key: Key::Escape,
+                }));
+                let page = self.handle(Message::PageKey(escape_press()));
+                Task::batch([window, page])
+            },
             Action::TypeInField(typed) => self.type_address(typed),
             Action::PressEnter => self.run(Command::GoToAddress),
             // The thread that sleeps wakes the window, which then looks at the script again.
@@ -250,6 +291,17 @@ impl App {
             },
             Action::AccessFocusLink(name) => self.ask_of_link(&name, AccessAction::Focus),
             Action::AccessPressLink(name) => self.ask_of_link(&name, AccessAction::Click),
+            Action::EndDrawing => {
+                if let Some(engine) = &self.engine {
+                    engine.break_drawing_for_testing();
+                }
+                // Nothing of the engine draws after this, so the window is woken to look again.
+                Task::batch([1, 3, 10].map(|seconds| {
+                    Task::perform(address::after(Duration::from_secs(seconds)), |()| {
+                        Message::Wake
+                    })
+                }))
+            },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
                 screenshot_task()
@@ -338,16 +390,23 @@ impl App {
                 }
             },
             PageEvent::Moved(point) => {
-                if let Some(engine) = &self.engine {
+                if !self.autoscroll_moved(point) &&
+                    let Some(engine) = &self.engine
+                {
                     engine.mouse_moved(point.x * scale, point.y * scale);
                 }
             },
             PageEvent::Left => {},
+            PageEvent::PressedOutside => self.end_autoscroll(),
             PageEvent::Button {
                 button,
                 pressed,
                 point,
             } => {
+                // The click that ends scrolling with the middle button does nothing else.
+                if self.autoscroll_takes(button, pressed) {
+                    return Task::none();
+                }
                 let mut moved = Task::none();
                 if pressed {
                     // A click on the page takes the keyboard to the page, out of the address
@@ -357,7 +416,7 @@ impl App {
                     // question that is open unless that has only just appeared (rule PK9).
                     moved = Task::batch([moved, self.page_clicked()]);
                 }
-                let button = match button {
+                let page_button = match button {
                     mouse::Button::Left => Some(PageButton::Left),
                     mouse::Button::Middle => Some(PageButton::Middle),
                     mouse::Button::Right => Some(PageButton::Right),
@@ -365,12 +424,23 @@ impl App {
                     mouse::Button::Forward => Some(PageButton::Forward),
                     mouse::Button::Other(_) => None,
                 };
-                if let (Some(engine), Some(button)) = (&self.engine, button) {
-                    engine.mouse_button(pressed, button, point.x * scale, point.y * scale);
-                }
+                let id = match (&self.engine, page_button) {
+                    (Some(engine), Some(page_button)) => Some(engine.mouse_button(
+                        pressed,
+                        page_button,
+                        point.x * scale,
+                        point.y * scale,
+                    )),
+                    _ => None,
+                };
+                self.autoscroll_button(button, pressed, point, id);
                 return moved;
             },
             PageEvent::Wheel { delta, point } => {
+                // The wheel ends scrolling with the middle button, and does no more.
+                if self.autoscroll_takes_wheel() {
+                    return Task::none();
+                }
                 // With Ctrl held down the wheel zooms the page and does not scroll it (rule PZ1).
                 if self.zoom.ctrl {
                     return self.zoom_wheel(delta);
@@ -393,6 +463,10 @@ impl App {
             return;
         };
         let scale = self.pixel_scale();
+        // A minimised window has no size: the page keeps the one it had.
+        if size.width < 1.0 || size.height < 1.0 {
+            return;
+        }
         let width = (size.width * scale).round().max(1.0) as u32;
         let height = (size.height * scale).round().max(1.0) as u32;
         engine.resize(PhysicalSize::new(width, height), scale);
@@ -409,5 +483,20 @@ impl App {
             self.stats_printed = true;
             print!("{}", self.stats.report());
         }
+    }
+}
+
+/// A press of Escape, as Iced reports one, for the page test of stopping a load.
+fn escape_press() -> iced::keyboard::Event {
+    use iced::keyboard::{Event, Key, Location, Modifiers, key};
+
+    Event::KeyPressed {
+        key: Key::Named(key::Named::Escape),
+        modified_key: Key::Named(key::Named::Escape),
+        physical_key: key::Physical::Code(key::Code::Escape),
+        location: Location::Standard,
+        modifiers: Modifiers::empty(),
+        text: None,
+        repeat: false,
     }
 }

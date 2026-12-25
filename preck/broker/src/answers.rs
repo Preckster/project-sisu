@@ -68,6 +68,13 @@ use servo_base::generic_channel::{
     AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard, LaterScope,
     read_answers_through,
 };
+use servo_url::Host;
+
+use crate::budget::{
+    DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget, HeldDescriptors,
+    MOST_PREFETCHES, MOST_WEBSOCKETS, Slot,
+};
+use crate::ports::{MOST_WAITING_PORT_BYTES, WaitingPortMessages};
 
 /// How many senders that a content process wrote the first process may answer into at once, at
 /// the most. Each is a channel of the first process from the moment its message is read until the
@@ -84,6 +91,11 @@ pub const MOST_ANSWER_CHANNELS: usize = 1024;
 /// read as they come, by a thread that does nothing else: 20,000 answers of 64 bytes, 4,000 of
 /// 64 KiB, are written without a drop.
 pub const MOST_UNSENT_BYTES: usize = 32 * 1024 * 1024;
+
+/// The same bound for the messages of message ports, which are counted apart: all that was kept
+/// for a port ([`MOST_WAITING_PORT_BYTES`]) is handed over at once, with what is sent behind it,
+/// and none of that may be dropped, nor make another answer be dropped.
+pub const MOST_UNSENT_PORT_BYTES: usize = MOST_WAITING_PORT_BYTES + MOST_UNSENT_BYTES;
 
 /// The bounds of one process's answers: [`MOST_ANSWER_CHANNELS`] and [`MOST_UNSENT_BYTES`], unless
 /// the first process's limit on descriptors is lower, or a test asks for fewer, so that it does
@@ -140,6 +152,11 @@ struct Counters {
     unsent: AtomicUsize,
     /// Bytes of answers in the queue or being written.
     unsent_bytes: AtomicUsize,
+    /// The same of the messages of message ports.
+    unsent_port_bytes: AtomicUsize,
+    /// The first site that the process was given: what it leaves behind when it is closed is
+    /// charged to the later processes of that site.
+    site: OnceLock<Host>,
     /// Answers dropped because the queue was full.
     dropped: AtomicUsize,
     /// Answers that the writer has written (or found nobody to read).
@@ -147,6 +164,14 @@ struct Counters {
     /// Senders that were not admitted, because the process had too many already (the message
     /// that carried one was turned away, and so nothing is owed for it but its refusal).
     turned_away: AtomicUsize,
+    /// Descriptors that the first process holds for the process, out of the budget of all
+    /// content processes.
+    descriptors: Arc<AtomicUsize>,
+    /// Prefetches and WebSockets that are under way.
+    prefetches: Arc<AtomicUsize>,
+    websockets: Arc<AtomicUsize>,
+    /// The messages that wait for ports (check 56).
+    port_messages: Arc<WaitingPortMessages>,
 }
 
 /// Counts a sender that the process wrote until the first process lets go of it and nothing is
@@ -154,6 +179,8 @@ struct Counters {
 struct Open {
     counters: Arc<Counters>,
     channel: Arc<AtomicUsize>,
+    /// Its descriptors in the budget, given back with it.
+    _descriptors: HeldDescriptors,
 }
 
 impl Drop for Open {
@@ -168,14 +195,29 @@ impl Drop for Open {
 struct Charge {
     counters: Arc<Counters>,
     bytes: usize,
+    port_messages: bool,
+    /// The shared memory of port messages, which was in the budget while they waited for their
+    /// port and stays there until they are written.
+    _descriptors: Option<HeldDescriptors>,
 }
 
 impl Drop for Charge {
     fn drop(&mut self) {
         self.counters.unsent.fetch_sub(1, Ordering::Relaxed);
         self.counters
-            .unsent_bytes
+            .waiting_bytes(self.port_messages)
             .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+impl Counters {
+    /// The count that an answer's bytes are in.
+    fn waiting_bytes(&self, port_messages: bool) -> &AtomicUsize {
+        if port_messages {
+            &self.unsent_port_bytes
+        } else {
+            &self.unsent_bytes
+        }
     }
 }
 
@@ -191,6 +233,9 @@ struct Outbox {
     what: &'static str,
     log: bool,
     unsent_bytes_bound: usize,
+    /// Where the shared memory of queued port messages is counted; `None` for a queue that never
+    /// has any.
+    budget: Option<Arc<DescriptorBudget>>,
     /// `None` once the process is gone: nothing more is queued.
     queue: Mutex<Option<Sender<AnswerJob>>>,
     /// The writer's end, until the thread that takes it is started.
@@ -198,7 +243,13 @@ struct Outbox {
 }
 
 impl Outbox {
-    fn new(label: &str, what: &'static str, log: bool, unsent_bytes_bound: usize) -> Arc<Outbox> {
+    fn new(
+        label: &str,
+        what: &'static str,
+        log: bool,
+        unsent_bytes_bound: usize,
+        budget: Option<Arc<DescriptorBudget>>,
+    ) -> Arc<Outbox> {
         let (queue, writer) = unbounded();
         Arc::new(Outbox {
             counters: Arc::new(Counters::default()),
@@ -206,6 +257,7 @@ impl Outbox {
             what,
             log,
             unsent_bytes_bound,
+            budget,
             queue: Mutex::new(Some(queue)),
             writer: Mutex::new(Some(writer)),
         })
@@ -214,6 +266,17 @@ impl Outbox {
 
 impl AnswerOutbox for Outbox {
     fn submit(&self, job: AnswerJob, bytes: usize) -> bool {
+        self.enqueue(job, bytes, None)
+    }
+
+    fn submit_port_messages(&self, job: AnswerJob, bytes: usize, regions: usize) -> bool {
+        self.enqueue(job, bytes, Some(regions))
+    }
+}
+
+impl Outbox {
+    /// Put `job` into the queue; `port_regions` is `Some` for port messages.
+    fn enqueue(&self, job: AnswerJob, bytes: usize, port_regions: Option<usize>) -> bool {
         // The writer thread is started by the first answer, and not before: a process that is
         // never answered into a sender of its own costs nothing.
         if let Some(receiver) = self
@@ -248,18 +311,45 @@ impl AnswerOutbox for Outbox {
         // An answer that comes to an empty queue is taken whatever its size: a process that has
         // read all it was sent must be able to receive one answer, large as it is (the first
         // process made it, and holds it already). What is bounded is what waits behind it.
-        let held = self.counters.unsent_bytes.load(Ordering::Relaxed);
-        if held != 0 && held.saturating_add(bytes) > self.unsent_bytes_bound {
-            self.note_dropped();
+        let port_messages = port_regions.is_some();
+        let waiting = self.counters.waiting_bytes(port_messages);
+        let bound = if port_messages {
+            MOST_UNSENT_PORT_BYTES
+        } else {
+            self.unsent_bytes_bound
+        };
+        let held = waiting.load(Ordering::Relaxed);
+        if held != 0 && held.saturating_add(bytes) > bound {
+            self.note_dropped(format_args!(
+                "it has not read the {held} bytes that wait for it, and {bytes} more do not fit \
+                 in {bound}"
+            ));
             return false;
         }
+        let descriptors = match (port_regions, &self.budget) {
+            (Some(regions @ 1..), Some(budget)) => {
+                let left = self
+                    .counters
+                    .site
+                    .get()
+                    .map_or(0, |site| budget.left_by(site));
+                match budget.take(&self.counters.descriptors, left, regions) {
+                    Ok(descriptors) => Some(descriptors),
+                    Err(reason) => {
+                        self.note_dropped(format_args!("{reason}"));
+                        return false;
+                    },
+                }
+            },
+            _ => None,
+        };
         self.counters.unsent.fetch_add(1, Ordering::Relaxed);
-        self.counters
-            .unsent_bytes
-            .fetch_add(bytes, Ordering::Relaxed);
+        waiting.fetch_add(bytes, Ordering::Relaxed);
         let charge = Charge {
             counters: Arc::clone(&self.counters),
             bytes,
+            port_messages,
+            _descriptors: descriptors,
         };
         let counters = Arc::clone(&self.counters);
         let sent = queue.try_send(Box::new(move || {
@@ -272,20 +362,18 @@ impl AnswerOutbox for Outbox {
             // The queue has no end of its own (its bound is the bytes); a writer that is gone
             // drops the job, and the charge with it.
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                self.note_dropped();
+                self.note_dropped(format_args!("the thread that writes them is gone"));
                 false
             },
         }
     }
-}
 
-impl Outbox {
-    fn note_dropped(&self) {
+    fn note_dropped(&self, reason: std::fmt::Arguments<'_>) {
         if self.counters.dropped.fetch_add(1, Ordering::Relaxed) == 0 && self.log {
             eprintln!(
-                "preck-broker: content process {}: it has not read the {} bytes that wait for its \
-                 {}, and what comes after them is dropped",
-                self.label, self.unsent_bytes_bound, self.what
+                "preck-broker: content process {}: one of its {} is dropped, and what comes after \
+                 it: {reason}",
+                self.label, self.what
             );
         }
     }
@@ -306,11 +394,25 @@ pub struct Answers {
     /// puts them into the queue. Made with the first sender.
     router: OnceLock<RouterProxy>,
     closed: AtomicBool,
+    /// What all content processes together may hold.
+    budget: Arc<DescriptorBudget>,
 }
 
 impl Answers {
-    pub(crate) fn new(label: &str, log: bool, bounds: AnswerBounds) -> Answers {
-        let outbox = Outbox::new(label, "answers", log, bounds.unsent_bytes);
+    pub(crate) fn new(
+        label: &str,
+        log: bool,
+        bounds: AnswerBounds,
+        budget: Arc<DescriptorBudget>,
+    ) -> Answers {
+        budget.charge(DESCRIPTORS_OF_A_PROCESS);
+        let outbox = Outbox::new(
+            label,
+            "answers",
+            log,
+            bounds.unsent_bytes,
+            Some(Arc::clone(&budget)),
+        );
         Answers {
             counters: Arc::clone(&outbox.counters),
             outbox,
@@ -320,7 +422,45 @@ impl Answers {
             channels: Mutex::new(HashMap::new()),
             router: OnceLock::new(),
             closed: AtomicBool::new(false),
+            budget,
         }
+    }
+
+    /// The process holds `site` (the first one counts, see [`DescriptorBudget`]).
+    pub(crate) fn set_site(&self, site: &Host) {
+        let _ = self.counters.site.set(site.clone());
+    }
+
+    /// Take `cost` more descriptors from the budget for what the first process holds for this
+    /// process besides the senders (what watches an answer), until the value is dropped; or why
+    /// not.
+    pub(crate) fn hold_descriptors(&self, cost: usize) -> Result<HeldDescriptors, String> {
+        let left = self
+            .counters
+            .site
+            .get()
+            .map_or(0, |site| self.budget.left_by(site));
+        self.budget.take(&self.counters.descriptors, left, cost)
+    }
+
+    /// What this process has waiting for ports.
+    pub(crate) fn waiting_port_messages(&self) -> &Arc<WaitingPortMessages> {
+        &self.counters.port_messages
+    }
+
+    /// A place for one more prefetch of this process (see [`crate::budget::MOST_PREFETCHES`]).
+    pub(crate) fn prefetch_slot(&self) -> Option<Slot> {
+        Slot::take(&self.counters.prefetches, MOST_PREFETCHES)
+    }
+
+    /// A place for one more WebSocket of this process.
+    pub(crate) fn websocket_slot(&self) -> Option<Slot> {
+        Slot::take(&self.counters.websockets, MOST_WEBSOCKETS)
+    }
+
+    /// Descriptors that the first process holds for this process, as the budget counts them.
+    pub fn descriptors(&self) -> usize {
+        self.counters.descriptors.load(Ordering::Relaxed)
     }
 
     /// The scope of the gate of `channel`: the one that a gate reads its messages inside, and
@@ -342,7 +482,7 @@ impl Answers {
     }
 
     /// The scope of `channel`, for a sender that is replaced by a rule and not by a read (the body
-    /// of a request, the font keys of painting).
+    /// of a request).
     pub fn scope_of(self: &Arc<Self>, channel: &'static str) -> Arc<dyn AnswerScope> {
         Arc::clone(&self.channel(channel).0) as Arc<dyn AnswerScope>
     }
@@ -351,6 +491,11 @@ impl Answers {
     /// is in the queue is still written (into senders whose receiving end has gone, which is a
     /// failure that ends the writer's work quickly).
     pub(crate) fn close(&self) {
+        if !self.closed.load(Ordering::Relaxed) &&
+            let Some(site) = self.counters.site.get()
+        {
+            self.budget.leave(site, &self.counters.descriptors);
+        }
         self.closed.store(true, Ordering::Relaxed);
         *self
             .outbox
@@ -379,6 +524,11 @@ impl Answers {
     /// The bytes of those answers, with what each costs besides its size.
     pub fn unsent_bytes(&self) -> usize {
         self.counters.unsent_bytes.load(Ordering::Relaxed)
+    }
+
+    /// The bytes of the port messages that wait in the same queue, counted apart.
+    pub fn unsent_port_bytes(&self) -> usize {
+        self.counters.unsent_port_bytes.load(Ordering::Relaxed)
     }
 
     /// Answers that were dropped, because the process had not read the ones before them.
@@ -411,6 +561,7 @@ impl Drop for Answers {
     /// that has the scope for a moment while the record is dropped elsewhere), which would wait
     /// for itself for ever.
     fn drop(&mut self) {
+        self.budget.release(DESCRIPTORS_OF_A_PROCESS);
         let Some(router) = self.router.take() else {
             return;
         };
@@ -476,7 +627,7 @@ impl ChannelAnswers {
                 .answers
                 .submit(answer, servo_base::generic_channel::ANSWER_OVERHEAD);
         }
-        record.refuse(self.0.channel, message, why.to_owned());
+        record.refuse_asked(self.0.channel, message, why.to_owned());
     }
 }
 
@@ -509,16 +660,33 @@ impl AnswerScope for ChannelScope {
                 answers.bounds.channels
             ));
         }
+        let descriptors = match answers.hold_descriptors(DESCRIPTORS_OF_A_SENDER) {
+            Ok(descriptors) => descriptors,
+            Err(why) => {
+                answers.counters.open.fetch_sub(1, Ordering::Relaxed);
+                self.count.fetch_sub(1, Ordering::Relaxed);
+                answers.counters.turned_away.fetch_add(1, Ordering::Relaxed);
+                return Err(why);
+            },
+        };
         let keep: Arc<dyn Any + Send + Sync> = Arc::new(Open {
             counters: Arc::clone(&answers.counters),
             channel: Arc::clone(&self.count),
+            _descriptors: descriptors,
         });
         let outbox: Arc<dyn AnswerOutbox> = Arc::clone(&answers.outbox) as Arc<dyn AnswerOutbox>;
         Ok(AnswerPlace { keep, outbox })
     }
 
-    fn router(&self) -> &RouterProxy {
-        self.answers.router.get_or_init(RouterProxy::new)
+    fn router(&self) -> Result<&RouterProxy, String> {
+        let router = &self.answers.router;
+        if let Some(router) = router.get() {
+            return Ok(router);
+        }
+        let new = RouterProxy::try_new()
+            .map_err(|error| format!("the first process could not make a router: {error}"))?;
+        // Another thread may have made it first; this one is then ended by its drop.
+        Ok(router.get_or_init(|| new))
     }
 
     fn later(&self) -> LaterScope {
@@ -579,6 +747,7 @@ impl<T: serde::Serialize + Send + 'static> ProcessSender<T> {
                 port,
                 answers.log,
                 answers.bounds.unsent_bytes,
+                None,
             ),
             sender,
             stopped: AtomicBool::new(false),

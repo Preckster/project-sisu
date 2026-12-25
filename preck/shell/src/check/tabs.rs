@@ -9,16 +9,15 @@
 use super::*;
 
 impl Script {
-    /// The page test of the tabs (`check_tabs.rs`), on the three pages at these addresses. `again`
-    /// is the run after the first one, at the start with the tabs of last time.
-    pub fn tabs(pages: [String; 3], again: bool, screenshot: Option<PathBuf>) -> Self {
+    /// The page test of the tabs (`check_tabs.rs`), on the three pages at these addresses.
+    pub fn tabs(pages: [String; 3], run: check_tabs::Run, screenshot: Option<PathBuf>) -> Self {
         Script {
             stage: Stage::Tabs {
                 step: 0,
                 asked: false,
             },
             tab_pages: Some(pages),
-            tabs_again: again,
+            tabs_run: run,
             ..Script::screenshot_only_with(screenshot)
         }
     }
@@ -29,6 +28,11 @@ impl Script {
         self.tabs = tabs;
         self.active_tab = active;
         self.remembered = remembered;
+    }
+
+    /// What the panel over the page says, for the same test. Call it before [`Script::poll`].
+    pub fn see_panel(&mut self, panel: Option<String>) {
+        self.panel = panel;
     }
 
     /// What the window said of its tabs when the page test of the tabs last looked, for the
@@ -44,7 +48,7 @@ impl Script {
     /// screenshot, as the other checks do.
     pub(super) fn tabs_step(&mut self, step: usize, asked: bool, redraws: u64) -> Option<Action> {
         let pages = self.tab_pages.clone()?;
-        let plan = check_tabs::plan(&pages, self.tabs_again);
+        let plan = check_tabs::plan(&pages, self.tabs_run);
         let Some(current) = plan.get(step) else {
             return self.settle(redraws);
         };
@@ -60,6 +64,7 @@ impl Script {
             &self.tabs,
             self.active_tab,
             &self.remembered,
+            self.panel.as_deref(),
         ) {
             return None;
         }

@@ -1,0 +1,75 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The lockdown of content processes on Windows 11 and on Windows Server 2025 (issue #944,
+# docs/design/process-lockdown-windows.md): the tests of preck-process, which hold the probe.
+# The Windows check runs them on Windows Server 2022. This workflow is not one of the required
+# checks, and runs only when the crate or this file changes.
+
+name: Windows lockdown
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - preck/process/**
+      - .github/workflows/windows-lockdown.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-lockdown-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  probe:
+    name: preck-process on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # `windows-11-arm` is the only runner with a Windows for people and not for servers.
+        runner: [windows-11-arm, windows-2025]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain that rust-toolchain.toml names, without the components that only the
+      # build of the engine needs.
+      - name: Install the Rust toolchain
+        run: |
+          $channel = [regex]::Match((Get-Content rust-toolchain.toml -Raw), 'channel = "([^"]+)"').Groups[1].Value
+          if (-not $channel) { throw 'no channel in rust-toolchain.toml' }
+          rustup toolchain install $channel --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          "RUSTUP_TOOLCHAIN=$channel" | Add-Content -Path $env:GITHUB_ENV
+
+      - name: The runner
+        run: |
+          (Get-CimInstance Win32_OperatingSystem) | Format-List Caption, Version, BuildNumber, OSArchitecture
+
+      - name: Unit tests of preck-process (cargo test)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo test --locked -p preck-process -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }

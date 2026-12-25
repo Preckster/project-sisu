@@ -103,6 +103,9 @@ walkdir = { workspace = true }
 webpki-roots = { workspace = true }
 webrender_api = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 # Rule XP14 of docs/design/proxy.md: the roots that the system holds.
 [target.'cfg(windows)'.dependencies]
 schannel = { workspace = true }
@@ -125,12 +128,21 @@ rustls = { workspace = true, features = ["aws-lc-rs"] }
 servo-default-resources = { workspace = true }
 fonts = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests of an unfinished message stop a thread in the middle of its send (issue #645).
+libc = { workspace = true }
+
 [lints]
 workspace = true
 
 [[test]]
 name = "main"
 path = "tests/main.rs"
+
+# Its own program: it starts a resource thread of its own.
+[[test]]
+name = "cancelled_fetch"
+path = "tests/cancelled_fetch.rs"
 
 # Its own program: it changes the proxy preferences of the whole process again and again.
 [[test]]

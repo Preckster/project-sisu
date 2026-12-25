@@ -29,6 +29,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::{Engine, Held, PageButton};
 use preck_shell::notification::{Incoming, Notifications};
@@ -148,7 +151,7 @@ impl Window {
             .engine
             .take_seen()
             .iter()
-            .any(|seen| matches!(seen, Seen::NewDocument));
+            .any(|seen| matches!(seen, Seen::NewDocument(_)));
         let asks = self.engine.take_permission_asks();
         for incoming in self.engine.take_notifications() {
             self.received.push(incoming.clone());
@@ -163,6 +166,8 @@ impl Window {
             new_document,
             asks,
         );
+        // What the window does with its pictures: they show the question, if one is open.
+        self.permissions.seen(self.permissions.showing());
         self.permissions.keep(&mut self.loaded);
     }
 
@@ -241,6 +246,7 @@ fn a_page_that_was_allowed_shows_a_notification_with_its_origin_and_one_that_was
     let host = format!("127.0.0.1:{port}");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

@@ -16,6 +16,7 @@ use iced::advanced::{Renderer as _, mouse};
 use iced::widget::{Space, column, container, scrollable};
 use iced::{Color, Element, Font, Pixels, Rectangle, Renderer, Size, Theme};
 use preck_shell::check_box::check_box;
+use preck_shell::drawing::processor_renderer;
 use preck_shell::look::{self, Colours, Role, Scheme, System, Variant};
 use preck_shell::paint::Paint;
 use preck_shell::repaint::repainted;
@@ -23,6 +24,14 @@ use preck_shell::repaint::repainted;
 const SIDE: u32 = 200;
 /// The height of the area that scrolls.
 const AREA: f32 = 100.0;
+
+/// The software renderer inside the window's renderer.
+fn software(renderer: &mut Renderer) -> &mut iced_tiny_skia::Renderer {
+    match renderer {
+        iced_renderer::fallback::Renderer::Secondary(renderer) => renderer,
+        iced_renderer::fallback::Renderer::Primary(_) => panic!("not the software renderer"),
+    }
+}
 
 fn paint() -> Paint {
     Paint::new(Colours::new(
@@ -43,7 +52,7 @@ fn rows_of_the_tick(ticked: bool, above: f32) -> Vec<u32> {
     ];
     let mut element: Element<'_, ()> = scrollable(page).width(SIDE as f32).height(AREA).into();
 
-    let mut renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let mut renderer = processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     let mut tree = Tree::new(&element);
     let whole = Size::new(SIDE as f32, SIDE as f32);
     let node =
@@ -67,7 +76,7 @@ fn rows_of_the_tick(ticked: bool, above: f32) -> Vec<u32> {
     let mut pixels = tiny_skia::Pixmap::new(SIDE, SIDE).unwrap();
     let mut mask = tiny_skia::Mask::new(SIDE, SIDE).unwrap();
     let viewport = Viewport::with_physical_size(Size::new(SIDE, SIDE), 1.0);
-    renderer.draw(
+    software(&mut renderer).draw(
         &mut pixels.as_mut(),
         &mut mask,
         &viewport,
@@ -140,7 +149,7 @@ fn frame(renderer: &mut Renderer, above: f32, content: f32) -> Vec<iced_tiny_ski
         mouse::Cursor::Unavailable,
         &bounds,
     );
-    renderer.layers().to_vec()
+    software(renderer).layers().to_vec()
 }
 
 /// What the window paints again for the second of two frames.
@@ -160,7 +169,7 @@ fn changed(first: &[iced_tiny_skia::Layer], second: &[iced_tiny_skia::Layer]) ->
 /// The picture after a frame with `before` pixels of content and then one with `after`, painted
 /// as the window paints it (only what changed), and the second frame painted whole.
 fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
-    let mut renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let mut renderer = processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     let viewport = Viewport::with_physical_size(Size::new(SIDE, SIDE), 1.0);
     let bounds = Rectangle::with_size(Size::new(SIDE as f32, SIDE as f32));
     let mut mask = tiny_skia::Mask::new(SIDE, SIDE).unwrap();
@@ -168,7 +177,7 @@ fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
     let mut fresh = tiny_skia::Pixmap::new(SIDE, SIDE).unwrap();
 
     let first = frame(&mut renderer, above, before);
-    renderer.draw(
+    software(&mut renderer).draw(
         &mut screen.as_mut(),
         &mut mask,
         &viewport,
@@ -176,14 +185,14 @@ fn painted_over(above: f32, before: f32, after: f32) -> (Vec<u8>, Vec<u8>) {
         Color::WHITE,
     );
     let second = frame(&mut renderer, above, after);
-    renderer.draw(
+    software(&mut renderer).draw(
         &mut screen.as_mut(),
         &mut mask,
         &viewport,
         &changed(&first, &second),
         Color::WHITE,
     );
-    renderer.draw(
+    software(&mut renderer).draw(
         &mut fresh.as_mut(),
         &mut mask,
         &viewport,
@@ -219,7 +228,7 @@ fn a_scroll_bar_that_comes_is_painted() {
 /// scroll bar and without one.
 #[test]
 fn a_page_that_has_not_changed_is_not_painted_again() {
-    let mut renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let mut renderer = processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     for content in [AREA * 3.0, AREA / 2.0] {
         let first = frame(&mut renderer, 10.25, content);
         let second = frame(&mut renderer, 10.25, content);

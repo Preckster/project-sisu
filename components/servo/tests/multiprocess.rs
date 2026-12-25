@@ -12,199 +12,109 @@
 //! Servo can only be started once in a process, so the test program runs the one test that is
 //! named on its command line, as `nextest` does, and runs each test in a program of its own when
 //! none is named.
+//!
+//! Each test, or group of tests, has a file of its own in `multiprocess/`, with its own imports
+//! and its own `tests!` line. A new file adds one line below, in its place by name; a new test in
+//! a file that is there adds none. What several files use is in this file.
+
+/// The tests of one file, by the name `nextest` gives them.
+struct Tests(&'static [(&'static str, fn())]);
+
+inventory::collect!(Tests);
+
+/// Names the tests of a file to this program.
+macro_rules! tests {
+    ($($(#[$attribute:meta])* $test:ident),+ $(,)?) => {
+        inventory::submit! {
+            crate::Tests(&[$($(#[$attribute])* (stringify!($test), $test)),+])
+        }
+    };
+}
 
 mod common;
-#[path = "multiprocess/history_of_replaced_page.rs"]
-mod history_of_replaced_page;
 
-use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+/// The files of the tests. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for a
+/// file that is not named here, and for a test that its file does not name in `tests!`.
+mod multiprocess {
+    pub(crate) mod back_over_pushed_state;
+    pub(crate) mod back_while_loading;
+    pub(crate) mod bitmaprenderer;
+    pub(crate) mod blob_slices;
+    pub(crate) mod blob_slices_collected;
+    pub(crate) mod bluetooth_channel;
+    pub(crate) mod broken_off_answers;
+    pub(crate) mod cancelled_frame_load;
+    pub(crate) mod ends_with_last_page;
+    pub(crate) mod escaped_windows;
+    pub(crate) mod file_bodies;
+    pub(crate) mod file_dates;
+    pub(crate) mod font_record;
+    pub(crate) mod fonts_that_go;
+    pub(crate) mod form_resubmission;
+    pub(crate) mod frame_navigations;
+    pub(crate) mod frame_src_without_page;
+    pub(crate) mod frame_stop_reload;
+    pub(crate) mod history_fragment_state;
+    pub(crate) mod history_of_replaced_page;
+    pub(crate) mod history_replace_fragment;
+    pub(crate) mod history_replace_state;
+    pub(crate) mod images_of_its_own;
+    pub(crate) mod indexeddb_stored_values;
+    pub(crate) mod large_glyphs;
+    pub(crate) mod left_frame_of_another_site;
+    pub(crate) mod left_page_beforeunload;
+    pub(crate) mod left_page_frames;
+    pub(crate) mod link_headers;
+    pub(crate) mod link_in_new_tab;
+    pub(crate) mod link_upgrade;
+    pub(crate) mod load_without_page;
+    pub(crate) mod loaded_again;
+    pub(crate) mod lost_pages;
+    pub(crate) mod many_workers;
+    pub(crate) mod media_process;
+    pub(crate) mod no_cors_body;
+    pub(crate) mod no_cors_delete;
+    pub(crate) mod notify_crashed;
+    pub(crate) mod opened_documents;
+    pub(crate) mod opened_local_files;
+    pub(crate) mod page_zoom;
+    pub(crate) mod port_messages;
+    pub(crate) mod port_messages_kept;
+    pub(crate) mod preference_observer;
+    pub(crate) mod process_end;
+    pub(crate) mod quit_handlers;
+    pub(crate) mod reload_after_crash;
+    pub(crate) mod reload_on_crash_news;
+    pub(crate) mod sandboxing_flags;
+    pub(crate) mod script_at_a_lost_process;
+    pub(crate) mod scroll_after_back;
+    pub(crate) mod shown_in_tab;
+    pub(crate) mod stalled_uploads;
+    pub(crate) mod text_of_its_own;
+    pub(crate) mod typed_address;
+    pub(crate) mod unanswered_script;
+    pub(crate) mod unbuilt_gates;
+    pub(crate) mod unopenable_link;
+    pub(crate) mod web_fonts;
+    pub(crate) mod webdriver_file_upload;
+    pub(crate) mod webrtc_proxy;
+}
+
+use std::path::Path;
 use std::process::Command;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use common::{
-    ServoTest, WebViewDelegateImpl, evaluate_javascript, wait_for_webview_scene_to_be_up_to_date,
-};
-use http::header::{CONTENT_TYPE, HeaderValue};
-use http_body_util::combinators::BoxBody;
-use hyper::body::{Bytes, Incoming};
-use hyper::{Request as HyperRequest, Response as HyperResponse};
-use net::test_util::{make_body, make_server};
 use servo::profile_traits::mem::MemoryReportResult;
-use servo::{
-    ContentProcessParameters, JSValue, LoadStatus, ServoDelegate, ServoError, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, run_content_process,
-};
+use servo::{ContentProcessParameters, JSValue, run_content_process};
 use servo_base::generic_channel::GenericCallback;
-use servo_config::{opts, prefs};
 use url::Url;
 
-/// The tests of this program, by the name `nextest` gives them.
-const TESTS: &[(&str, fn())] = &[
-    (
-        "test_a_left_answer_sends_nothing_again_in_one_process",
-        history_of_replaced_page::test_a_left_answer_sends_nothing_again_in_one_process,
-    ),
-    (
-        "test_a_left_answer_sends_nothing_again_in_several_processes",
-        history_of_replaced_page::test_a_left_answer_sends_nothing_again_in_several_processes,
-    ),
-    (
-        "test_history_after_replace_in_one_process",
-        history_of_replaced_page::test_history_after_replace_in_one_process,
-    ),
-    (
-        "test_history_after_replace_in_several_processes",
-        history_of_replaced_page::test_history_after_replace_in_several_processes,
-    ),
-    (
-        "test_back_in_a_written_document_in_one_process",
-        history_of_replaced_page::test_back_in_a_written_document_in_one_process,
-    ),
-    (
-        "test_multiprocess_preference_observer",
-        test_multiprocess_preference_observer,
-    ),
-    ("test_notify_crashed", test_notify_crashed),
-    (
-        "test_multiprocess_webrtc_follows_the_proxy",
-        test_multiprocess_webrtc_follows_the_proxy,
-    ),
-    (
-        "test_frame_with_cancelled_load_in_one_process",
-        test_frame_with_cancelled_load_in_one_process,
-    ),
-    (
-        "test_frame_with_cancelled_load_in_several_processes",
-        test_frame_with_cancelled_load_in_several_processes,
-    ),
-    (
-        "test_fonts_of_pages_that_go_in_one_process",
-        test_fonts_of_pages_that_go_in_one_process,
-    ),
-    (
-        "test_fonts_of_pages_that_go_in_several_processes",
-        test_fonts_of_pages_that_go_in_several_processes,
-    ),
-    (
-        "test_a_no_cors_body_keeps_only_a_safelisted_type_in_one_process",
-        test_a_no_cors_body_keeps_only_a_safelisted_type_in_one_process,
-    ),
-    (
-        "test_a_no_cors_body_keeps_only_a_safelisted_type_in_several_processes",
-        test_a_no_cors_body_keeps_only_a_safelisted_type_in_several_processes,
-    ),
-];
+use crate::common::{ServoTest, evaluate_javascript};
 
 /// The name of the environment variable that tells a content process where to write down its
 /// process id. The content processes of a test are this program again, and they inherit it.
 const CONTENT_PROCESS_LIST_VARIABLE: &str = "SERVO_TEST_CONTENT_PROCESS_LIST";
-
-fn test_multiprocess_preference_observer() {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        builder.opts(opts)
-    });
-
-    let delegate = Rc::new(WebViewDelegateImpl::default());
-    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .delegate(delegate.clone())
-        .build();
-
-    let result = evaluate_javascript(&servo_test, webview.clone(), "window.ServoTestUtils");
-    assert_eq!(result, Ok(JSValue::Undefined));
-
-    let mut prefs = prefs::get().clone();
-    prefs.dom_servo_helpers_enabled = true;
-    prefs::set(prefs);
-
-    delegate.load_status_changed.set(false);
-    webview.reload();
-    servo_test.spin(move || !delegate.load_status_changed.get());
-
-    let result = evaluate_javascript(&servo_test, webview.clone(), "window.ServoTestUtils");
-    assert!(matches!(result, Ok(JSValue::Object(..))));
-}
-
-/// Rule XP12 of `docs/design/proxy.md`: every content process that is there learns that a proxy
-/// was set, one that starts afterwards too. A build without WebRTC cannot open a connection, and
-/// then only the refusal is looked at.
-fn test_multiprocess_webrtc_follows_the_proxy() {
-    const MAKE: &str = "try { window.made = new RTCPeerConnection(); 'made' } \
-                        catch (e) { e.name + ': ' + e.message }";
-    const STATE: &str = "window.made.signalingState";
-    const OFF: &str = "NotSupportedError: WebRTC is off while a proxy is set";
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        let mut preferences = servo::Preferences::default();
-        preferences.dom_webrtc_enabled = true;
-        builder.opts(opts).preferences(preferences)
-    });
-    let open = |title: &str| {
-        let delegate = Rc::new(WebViewDelegateImpl::default());
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(page(title))
-            .delegate(delegate)
-            .build();
-        assert!(wait_for_title(&servo_test, &webview, title));
-        webview
-    };
-    let answers = |webview: &servo::WebView, script: &str, wanted: &str| {
-        let start = Instant::now();
-        loop {
-            let answer = evaluate_javascript(&servo_test, webview.clone(), script);
-            if answer == Ok(JSValue::String(wanted.into())) {
-                return;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "{script}: {answer:?}, not {wanted}"
-            );
-            spin_for_at_most(&servo_test, Duration::from_millis(100), || true);
-        }
-    };
-    let set_proxy = |mode: &str| {
-        let mut preferences = prefs::get().clone();
-        preferences.network_proxy_mode = mode.into();
-        preferences.network_proxy_url = "http://127.0.0.1:1".into();
-        prefs::set(preferences);
-    };
-
-    let tabs = [open("first"), open("second")];
-    // "made", or why this build has no WebRTC.
-    let before = evaluate_javascript(&servo_test, tabs[0].clone(), MAKE);
-    let Ok(JSValue::String(before)) = before else {
-        panic!("{before:?}");
-    };
-    assert_ne!(before, OFF);
-    let made = before == "made";
-    for tab in &tabs {
-        answers(tab, MAKE, &before);
-        if made {
-            answers(tab, STATE, "stable");
-        }
-    }
-
-    set_proxy("manual");
-    for tab in &tabs {
-        if made {
-            answers(tab, STATE, "closed");
-        }
-        answers(tab, MAKE, OFF);
-    }
-    answers(&open("third"), MAKE, OFF);
-
-    set_proxy("none");
-    for tab in &tabs {
-        answers(tab, MAKE, &before);
-    }
-}
 
 /// The process ids that the content processes started so far have written down (see
 /// [`write_down_content_process`]), in the order they were started.
@@ -256,85 +166,6 @@ fn spin_for_at_most(
     start.elapsed() >= limit
 }
 
-/// Issue #88: a content process that is killed is reported to the embedder, once, for the tab that
-/// had its page in it and for no other tab, and that tab can be loaded again.
-fn test_notify_crashed() {
-    let list = PathBuf::from(
-        std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
-            .expect("The test program should have been started with a list of content processes"),
-    );
-
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = true;
-        opts.hard_fail = false;
-        builder.opts(opts)
-    });
-
-    // Two tabs, each in a content process of its own. The process of the first tab is the one
-    // that is there when the first tab has loaded; the process of the second is the next one.
-    let delegate_a = Rc::new(WebViewDelegateImpl::default());
-    let tab_a = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(page("tab A"))
-        .delegate(delegate_a.clone())
-        .build();
-    let result = evaluate_javascript(&servo_test, tab_a.clone(), "document.title");
-    assert_eq!(result, Ok(JSValue::String("tab A".into())));
-    let before_b = content_processes(&list);
-
-    let delegate_b = Rc::new(WebViewDelegateImpl::default());
-    let tab_b = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(page("tab B"))
-        .delegate(delegate_b.clone())
-        .build();
-    let result = evaluate_javascript(&servo_test, tab_b.clone(), "document.title");
-    assert_eq!(result, Ok(JSValue::String("tab B".into())));
-    let after_b = content_processes(&list);
-
-    let process_a = *before_b
-        .last()
-        .expect("Tab A should have a content process");
-    assert!(
-        after_b.len() > before_b.len(),
-        "Tab B should have a content process of its own: {before_b:?} then {after_b:?}"
-    );
-    assert_eq!(delegate_a.crashes.get() + delegate_b.crashes.get(), 0);
-
-    kill(process_a);
-
-    // The embedder is told within the time that a request to the tab is given in the probe.
-    let timed_out = spin_for_at_most(&servo_test, Duration::from_secs(5), || {
-        delegate_a.crashes.get() == 0
-    });
-    assert!(
-        !timed_out,
-        "notify_crashed was not called within 5 seconds of the kill"
-    );
-
-    // Not twice, and not for the other tab: wait a while for anything that is still on its way.
-    spin_for_at_most(&servo_test, Duration::from_secs(2), || true);
-    assert_eq!(
-        delegate_a.crashes.get(),
-        1,
-        "notify_crashed should be called once for the tab whose process was killed"
-    );
-    assert_eq!(
-        delegate_b.crashes.get(),
-        0,
-        "notify_crashed should not be called for the other tab"
-    );
-
-    // The tab that crashed can be loaded again, and the other one never stopped working.
-    tab_a.load(page("tab A again"));
-    assert!(
-        wait_for_title(&servo_test, &tab_a, "tab A again"),
-        "The tab should load a page again after its content process was killed"
-    );
-    assert!(wait_for_title(&servo_test, &tab_b, "tab B"));
-    assert_eq!(delegate_a.crashes.get(), 1);
-    assert_eq!(delegate_b.crashes.get(), 0);
-}
-
 /// Whether the title of the page in `webview` is `title` within 10 seconds. A page that is still
 /// loading, or the crash page that it replaces, has another title.
 fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str) -> bool {
@@ -349,204 +180,26 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
     false
 }
 
-/// The host whose loads [`CancellingDelegate`] cancels. It does not exist.
-const CANCELLED_HOST: &str = "cancelled.invalid";
-
-/// Cancels every load from [`CANCELLED_HOST`], as a content blocker does.
-#[derive(Default)]
-struct CancellingDelegate {
-    /// The paths of the loads that were cancelled.
-    cancelled: RefCell<Vec<String>>,
-}
-
-impl WebViewDelegate for CancellingDelegate {
-    fn notify_new_frame_ready(&self, webview: WebView) {
-        webview.paint();
-    }
-
-    fn load_web_resource(&self, _webview: WebView, load: WebResourceLoad) {
-        let url = load.request.url.clone().into_url();
-        if url.host_str() == Some(CANCELLED_HOST) {
-            self.cancelled.borrow_mut().push(url.path().to_owned());
-            load.intercept(WebResourceResponse::new(url)).cancel();
+/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
+/// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
+fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
+            return true;
         }
+        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
     }
+    false
 }
 
-/// Issue #853: a page with a frame whose load the embedder cancels finishes loading and gets its
-/// `load` event, whoever sent the frame there.
-fn test_frame_with_cancelled_load(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
-
-    for (path, frame) in [
-        // The address that the frame has from the start.
-        (
-            "/from-the-start",
-            "<iframe src='http://cancelled.invalid/from-the-start'></iframe>",
-        ),
-        // The page sends its frame on before it has finished loading.
-        (
-            "/by-the-page",
-            "<iframe srcdoc='<p>a frame</p>'></iframe><script>\
-             const frame = document.querySelector('iframe');\
-             frame.removeAttribute('srcdoc');\
-             frame.src = 'http://cancelled.invalid/by-the-page';</script>",
-        ),
-        // The frame goes on by itself: by a script, and by a link.
-        (
-            "/by-its-script",
-            "<iframe srcdoc=\"<script>\
-             location.href = 'http://cancelled.invalid/by-its-script';</script>\"></iframe>",
-        ),
-        (
-            "/by-its-link",
-            "<iframe srcdoc=\"<a href='http://cancelled.invalid/by-its-link'>a link</a>\
-             <script>document.querySelector('a').click();</script>\"></iframe>",
-        ),
-    ] {
-        let delegate = Rc::new(CancellingDelegate::default());
-        let page = format!(
-            "data:text/html,<!DOCTYPE html><title>loading</title>\
-             <body onload=\"document.title = 'loaded'\">{frame}</body>"
-        );
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(Url::parse(&page).expect("The URL of the page should be valid"))
-            .delegate(delegate.clone())
-            .build();
-        let finished = !spin_for_at_most(&servo_test, Duration::from_secs(10), || {
-            webview.load_status() != LoadStatus::Complete || delegate.cancelled.borrow().is_empty()
-        });
-        assert_eq!(*delegate.cancelled.borrow(), [path]);
-        assert!(
-            finished,
-            "{path}: the page with the frame did not finish loading"
-        );
-        assert!(
-            wait_for_title(&servo_test, &webview, "loaded"),
-            "{path}: the page got no `load` event"
-        );
-
-        // Nothing of the cancelled load is left behind: a picture of the page waits until no load
-        // is on its way in the tab.
-        let taken = Rc::new(Cell::new(false));
-        webview.take_screenshot(None, {
-            let taken = taken.clone();
-            move |result| taken.set(result.is_ok())
-        });
-        let pictured = !spin_for_at_most(&servo_test, Duration::from_secs(10), || !taken.get());
-        assert!(
-            pictured,
-            "{path}: no picture of the page could be taken after its load"
-        );
-    }
+/// The bytes that WebRender holds of `kind`: `fonts` or `images`.
+fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
+    reported_bytes(servo_test, ["webrender", kind])
 }
 
-fn test_frame_with_cancelled_load_in_one_process() {
-    test_frame_with_cancelled_load(false);
-}
-
-fn test_frame_with_cancelled_load_in_several_processes() {
-    test_frame_with_cancelled_load(true);
-}
-
-/// The page of [`a_no_cors_body_keeps_only_a_safelisted_type`]. Each request says in its path
-/// how it was made and with what type of body.
-const NO_CORS_BODIES: &str = r#"<!DOCTYPE html><title>sending</title><script>
-const send = (how, name, type) => {
-    const url = `/${how}-${name}`;
-    const init = { method: 'POST', mode: 'no-cors', body: new Blob(['{}'], { type }) };
-    return how === 'fetch' ? fetch(url, init) : fetch(new Request(url, init));
-};
-Promise.all(['fetch', 'request'].flatMap(how => [
-    send(how, 'json', 'application/json'),
-    send(how, 'text', 'text/plain'),
-])).then(() => document.title = 'sent', error => document.title = `error: ${error}`);
-</script>"#;
-
-/// Issue #1246: a `no-cors` request carries the type of its body only if the type is
-/// safelisted, both from `fetch()` and as a `Request` object. It arrives either way.
-fn a_no_cors_body_keeps_only_a_safelisted_type(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
-    let received = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
-    let seen = received.clone();
-    let (server, url) = make_server(
-        move |request: HyperRequest<Incoming>,
-              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-            let path = request.uri().path().to_owned();
-            if path == "/page" {
-                response
-                    .headers_mut()
-                    .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
-                *response.body_mut() = make_body(NO_CORS_BODIES.as_bytes().to_vec());
-            } else if request.method() == http::Method::POST {
-                let content_type = request
-                    .headers()
-                    .get(CONTENT_TYPE)
-                    .map(|value| value.to_str().unwrap_or("not text").to_owned());
-                seen.lock().unwrap().push((path, content_type));
-            }
-        },
-    );
-
-    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .url(url.join("/page").expect("a URL").into_url())
-        .delegate(Rc::new(WebViewDelegateImpl::default()))
-        .build();
-    let sent = wait_for_title(&servo_test, &webview, "sent");
-    let title = webview.page_title();
-    let _ = server.close();
-
-    let mut received = received.lock().unwrap().clone();
-    received.sort();
-    let expected = [
-        ("/fetch-json", None),
-        ("/fetch-text", Some("text/plain")),
-        ("/request-json", None),
-        ("/request-text", Some("text/plain")),
-    ]
-    .map(|(path, kind)| (path.to_owned(), kind.map(str::to_owned)));
-    assert_eq!(received, expected, "title: {title:?}");
-    assert!(sent, "title: {title:?}");
-}
-
-fn test_a_no_cors_body_keeps_only_a_safelisted_type_in_one_process() {
-    a_no_cors_body_keeps_only_a_safelisted_type(false);
-}
-
-fn test_a_no_cors_body_keeps_only_a_safelisted_type_in_several_processes() {
-    a_no_cors_body_keeps_only_a_safelisted_type(true);
-}
-
-/// A web font, and so one whose bytes WebRender holds and counts.
-const AHEM: &[u8] = include_bytes!("../../../tests/wpt/tests/fonts/Ahem.ttf");
-
-/// The rule that gives the family `name` to [`AHEM`]. `kind` is part of the font's address, so
-/// that two rules with another `kind` name two fonts.
-fn font_face(name: &str, kind: &str) -> String {
-    let font = base64::engine::general_purpose::STANDARD.encode(AHEM);
-    format!("@font-face {{ font-family: {name}; src: url(data:font/{kind};base64,{font}) }}")
-}
-
-/// A page whose title is `title` and whose text is in a web font.
-fn page_with_a_web_font(title: &str) -> Url {
-    let rule = font_face("first", "ttf");
-    Url::parse(&format!(
-        "data:text/html,<!DOCTYPE html><title>{title}</title><style>{rule}</style>\
-         <body style='font: 32px first'>{title}</body>"
-    ))
-    .expect("The URL of the page should be valid")
-}
-
-/// The bytes of the fonts that WebRender holds.
-fn font_bytes(servo_test: &ServoTest) -> usize {
+/// The bytes that the memory reports name under `path`.
+fn reported_bytes(servo_test: &ServoTest, path: [&str; 2]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -564,107 +217,9 @@ fn font_bytes(servo_test: &ServoTest) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", "fonts"])
+        .filter(|report| report.path == path)
         .map(|report| report.size)
         .sum()
-}
-
-/// Wait until WebRender holds as many bytes of fonts as `wanted` accepts: a page tells of its
-/// fonts, and takes them back, in its own time.
-fn wait_for_font_bytes(servo_test: &ServoTest, what: &str, wanted: impl Fn(usize) -> bool) {
-    let start = Instant::now();
-    loop {
-        let bytes = font_bytes(servo_test);
-        if wanted(bytes) {
-            return;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "{what}: WebRender holds {bytes} bytes of fonts"
-        );
-        spin_for_at_most(servo_test, Duration::from_millis(100), || true);
-    }
-}
-
-/// Counts the times that the embedder is told that nothing is drawn any more.
-#[derive(Default)]
-struct DrawingStopped(Cell<usize>);
-
-impl ServoDelegate for DrawingStopped {
-    fn notify_error(&self, error: ServoError) {
-        if matches!(error, ServoError::DrawingStopped) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-}
-
-/// Issue #969: a web font is replaced, a tab goes to another page and tabs are closed. The
-/// drawing goes on, and WebRender does not keep the fonts of what is gone.
-fn test_fonts_of_pages_that_go(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
-    let stopped = Rc::new(DrawingStopped::default());
-    servo_test.servo().set_delegate(stopped.clone());
-    let open = |url: Url, title: &str| {
-        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(url)
-            .delegate(Rc::new(WebViewDelegateImpl::default()))
-            .build();
-        assert!(wait_for_title(&servo_test, &webview, title));
-        webview
-    };
-
-    // A tab that stays: WebRender is not started anew for the tabs that follow.
-    let staying = open(page("staying"), "staying");
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
-    let before = font_bytes(&servo_test);
-    let one_more = |bytes: usize| bytes >= before + AHEM.len() && bytes < before + 2 * AHEM.len();
-
-    let tab = open(page_with_a_web_font("replaced"), "replaced");
-    wait_for_font_bytes(&servo_test, "a page with a web font", one_more);
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-
-    // The web font is replaced by another one.
-    let rule = font_face("second", "otf");
-    let replace = format!(
-        "document.querySelector('style').textContent = '{rule}'; \
-         document.body.style.fontFamily = 'second';"
-    );
-    evaluate_javascript(&servo_test, tab.clone(), replace).expect("the font is replaced");
-    evaluate_javascript(&servo_test, tab.clone(), "document.body.offsetWidth")
-        .expect("the page is laid out");
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-    wait_for_font_bytes(&servo_test, "the web font was replaced", one_more);
-
-    // The tab goes to another page. The one it leaves may be kept for the way back.
-    tab.load(page("elsewhere"));
-    assert!(wait_for_title(&servo_test, &tab, "elsewhere"));
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-    drop(tab);
-    wait_for_font_bytes(&servo_test, "the tab was closed", |bytes| bytes <= before);
-    wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
-
-    for round in 0..5 {
-        let title = format!("page {round}");
-        let tab = open(page_with_a_web_font(&title), &title);
-        wait_for_font_bytes(&servo_test, &title, one_more);
-        wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-        drop(tab);
-        wait_for_font_bytes(&servo_test, &title, |bytes| bytes <= before);
-        wait_for_webview_scene_to_be_up_to_date(&servo_test, &staying);
-    }
-    assert_eq!(stopped.0.get(), 0, "the drawing stopped");
-}
-
-fn test_fonts_of_pages_that_go_in_one_process() {
-    test_fonts_of_pages_that_go(false);
-}
-
-fn test_fonts_of_pages_that_go_in_several_processes() {
-    test_fonts_of_pages_that_go(true);
 }
 
 /// What a content process does first: write its process id into the list that the test program
@@ -674,6 +229,20 @@ fn write_down_content_process() {
         std::fs::write(Path::new(&list).join(std::process::id().to_string()), "")
             .expect("A content process should be able to write down its process id");
     }
+}
+
+/// All tests of all files, in the order of their names.
+fn tests() -> Vec<(&'static str, fn())> {
+    let mut tests: Vec<_> = inventory::iter::<Tests>
+        .into_iter()
+        .flat_map(|file| file.0.iter().copied())
+        .collect();
+    tests.sort_by_key(|(name, _)| *name);
+    assert!(
+        tests.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "Two tests have the same name"
+    );
+    tests
 }
 
 fn main() {
@@ -709,20 +278,21 @@ fn main() {
     // my-test-1: test
     // my-test-2: test
     // ```
+    let tests = tests();
     if args.contains(&String::from("--list")) {
-        for (name, _) in TESTS {
+        for (name, _) in &tests {
             println!("{name}: test");
         }
         return;
     }
 
-    let Some((_, test)) = TESTS
+    let Some((_, test)) = tests
         .iter()
         .find(|(name, _)| args.iter().skip(1).any(|arg| arg == name))
     else {
         // No test is named: run each in a program of its own.
         let program = std::env::current_exe().expect("The test program should know its path");
-        for (name, _) in TESTS {
+        for (name, _) in &tests {
             let status = Command::new(&program)
                 .arg(name)
                 .status()

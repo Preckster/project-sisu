@@ -8,6 +8,7 @@ use embedder_traits::{
 };
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{PipelineId, WebViewId};
+use servo_constellation_traits::NavigationRequestNumber;
 use servo_url::ServoUrl;
 
 /// Messages sent from the `Constellation` to the embedder.
@@ -38,9 +39,18 @@ pub enum ConstellationToEmbedderMsg {
     AllowOpeningWebView(WebViewId, GenericSender<Option<NewWebViewDetails>>),
     /// Whether or not to allow a pipeline to load a url. The flag says whether the pipeline is
     /// the top-level document of the webview (and not one of its inner frames).
-    AllowNavigationRequest(WebViewId, PipelineId, ServoUrl, bool),
+    AllowNavigationRequest(
+        WebViewId,
+        PipelineId,
+        NavigationRequestNumber,
+        ServoUrl,
+        bool,
+    ),
     /// The history state has changed.
     HistoryChanged(WebViewId, Vec<ServoUrl>, usize),
+    /// The address of the page that a `WebView` waits for at the top level, or `None` once it
+    /// waits for none.
+    PendingLoadChanged(WebViewId, Option<ServoUrl>),
     /// A pipeline exited, whether cleanly or because its content process died.
     PipelineExited(PipelineId),
 }

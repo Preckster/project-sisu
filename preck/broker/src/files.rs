@@ -20,13 +20,15 @@ use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
 };
 use net_traits::{BlobTokenRefreshRequest, BlobTokenRevocationRequest, CoreResourceMsg};
+use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_url::ImmutableOrigin;
 use uuid::Uuid;
 
 use crate::Refused;
-use crate::gate::gate_late;
-use crate::record::{ProcessRecord, TokenGates};
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
+use crate::gate::try_gate_direct_then;
+use crate::record::{ProcessRecord, Shown, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
 /// tokens (check 24). The messages that come in on the process's main channel to the network are
@@ -70,10 +72,20 @@ fn token_held(
     if record.holds_token(blob, token) {
         return Ok(());
     }
-    Err(Refused::new(
+    Err(token_not_given(record, message, blob, token))
+}
+
+fn token_not_given(
+    record: &ProcessRecord,
+    message: &'static str,
+    blob: Uuid,
+    token: Uuid,
+) -> Refused {
+    Refused::new(
         message,
         format!("it revoked token {token} of file {blob}, which the first process did not give it"),
-    ))
+    )
+    .asked_by_a_page_if(record.has_forgotten_tokens())
 }
 
 fn blob_with_a_token(
@@ -87,7 +99,8 @@ fn blob_with_a_token(
     Err(Refused::new(
         message,
         format!("it refreshed the tokens of file {blob}, which the first process gave it none of"),
-    ))
+    )
+    .asked_by_a_page_if(record.has_forgotten_tokens()))
 }
 
 /// A message on the channel that carries the revoking and refreshing of file tokens, which the
@@ -120,9 +133,10 @@ pub fn check_token_message(
 /// **The paths.** The request has a flag, `accept_current_paths_for_testing`, that makes the
 /// embedder answer at once with the files at the paths that the request names, without a picker:
 /// WebDriver's "send keys" to a file input, and the test bindings, use it. A process that sets it
-/// is given any file that it names, so it is passed on only when the first process runs a test or
-/// WebDriver session (`ProcessRecord::may_select_files_for_testing`): the first process says so
-/// when it admits the process, from the preference that WebDriver turns on.
+/// is given only the paths that a WebDriver session named for that page, by the first process's
+/// own record (`ProcessRecord::name_files`, written by the constellation as it passes the command
+/// to the page), and only once. A request without the flag names no paths: an honest engine sends
+/// none, and the embedder's picker would offer them as already selected.
 fn picker_of_a_page_of_the_process(
     record: &ProcessRecord,
     control: &EmbedderControlId,
@@ -136,20 +150,53 @@ fn picker_of_a_page_of_the_process(
                  not put in it",
                 control.pipeline_id, control.webview_id
             ),
-        ));
+        )
+        .asked_by_a_page_if(record.has_gone(control.pipeline_id)));
     }
-    blob_of_a_held_origin(record, "SelectFiles", &request.origin)?;
-    if request.accept_current_paths_for_testing && !record.may_select_files_for_testing() {
+    // Check 44: the picker comes up in the window, which may show another site by now.
+    if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
         return Err(Refused::new(
             "SelectFiles",
             format!(
-                "it asked for the files at {:?} to be selected without a picker, and this is not \
-                 a test or WebDriver session",
+                "it asked for a file picker for {:?}, a page that {:?} does not show now (it was \
+                 left, and is in the session history)",
+                control.pipeline_id, control.webview_id
+            ),
+        ));
+    }
+    blob_of_a_held_origin(record, "SelectFiles", &request.origin)?;
+    if !request.accept_current_paths_for_testing && !request.current_paths.is_empty() {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for a file picker with the files at {:?} already selected",
                 request.current_paths
             ),
         ));
     }
+    if !request.current_paths.is_empty() &&
+        !record.names_files(control.pipeline_id, &request.current_paths)
+    {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for the files at {:?} to be selected without a picker, and no WebDriver \
+                 session named them for {:?}",
+                request.current_paths, control.pipeline_id
+            ),
+        )
+        .asked_by_a_page_if(record.may_select_files_for_testing()));
+    }
     Ok(())
+}
+
+/// `message`, which [`check`] let by, is passed on: the paths that it names are used up.
+pub(crate) fn use_up(record: &ProcessRecord, message: &FileManagerThreadMsg) {
+    if let FileManagerThreadMsg::SelectFiles(control, request, _) = message &&
+        !request.current_paths.is_empty()
+    {
+        record.use_up_named_files(control.pipeline_id);
+    }
 }
 
 /// Whether the process that `record` stands for may send `message` to the file manager.
@@ -158,13 +205,13 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::SelectFiles(control, request, _) => {
             picker_of_a_page_of_the_process(record, control, request)
         },
-        FileManagerThreadMsg::ReadFile(_, _, origin) => {
+        FileManagerThreadMsg::ReadFile(_, _, _, origin) => {
             blob_of_a_held_origin(record, "ReadFile", origin)
         },
         FileManagerThreadMsg::PromoteMemory(_, _, _, origin) => {
             blob_of_a_held_origin(record, "PromoteMemory", origin)
         },
-        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, origin) => {
+        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, _, origin) => {
             blob_of_a_held_origin(record, "AddSlicedURLEntry", origin)
         },
         FileManagerThreadMsg::DecRef(_, origin, _) => {
@@ -193,6 +240,25 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
     }
 }
 
+/// Whether `message`, which [`check`] let by, comes too late to be passed on: it asks for a picker
+/// for a page that has just been left, or for a frame that was made in one (check 44). It is
+/// answered as if the person had chosen nothing, and not counted.
+pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -> bool {
+    match message {
+        FileManagerThreadMsg::SelectFiles(control, ..) => {
+            record.shown_page(control.pipeline_id, control.webview_id) != Shown::Now
+        },
+        FileManagerThreadMsg::ReadFile(..) |
+        FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::AddSlicedURLEntry(..) |
+        FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::ActivateBlobURL(..) |
+        FileManagerThreadMsg::RevokeBlobURL(..) |
+        FileManagerThreadMsg::GetTokenForFile(..) |
+        FileManagerThreadMsg::RevokeTokenForFile(..) => false,
+    }
+}
+
 /// Answer a message of the file manager that was not passed on, so that what waits for the answer
 /// does not wait for ever (or panic: some of the senders `expect` a reply).
 pub fn answer_refusal(message: FileManagerThreadMsg) {
@@ -204,7 +270,7 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
         FileManagerThreadMsg::ReadFile(callback, ..) => {
             let _ = callback.send(Err(FileManagerThreadError::BlobURLStoreError(refused())));
         },
-        FileManagerThreadMsg::AddSlicedURLEntry(_, _, reply, _) => {
+        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, reply, _) => {
             let _ = reply.send(Err(refused()));
         },
         FileManagerThreadMsg::DecRef(_, _, reply) |
@@ -221,29 +287,29 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
 
 /// The gates for revoking and refreshing the tokens of this process's files. They are made when the
 /// first token is given, for the two channels that the file manager's reply names, and live as
-/// long as the process's record keeps them.
+/// long as the process's record keeps them. An error if the first process cannot make them.
 fn token_gates(
     record: &Arc<ProcessRecord>,
     revoke: GenericSender<CoreResourceMsg>,
     refresh: GenericSender<CoreResourceMsg>,
-) -> TokenGates {
-    record.token_gates_or_make(|| TokenGates {
-        revoke: gate_late(
+) -> Result<TokenGates, String> {
+    let make = |target| {
+        try_gate_direct_then(
             record,
             TOKEN_CHANNEL,
-            revoke.clone(),
+            target,
             token_rule,
-            late_token,
-        ),
-        refresh: gate_late(
-            record,
-            TOKEN_CHANNEL,
-            refresh.clone(),
-            token_rule,
-            late_token,
-        ),
-        network_revoke: revoke,
-        network_refresh: refresh,
+            |_, _| {},
+            Some(Box::new(late_token)),
+        )
+    };
+    record.token_gates_or_make(|| {
+        Ok(TokenGates {
+            revoke: make(revoke.clone())?,
+            refresh: make(refresh.clone())?,
+            network_revoke: revoke,
+            network_refresh: refresh,
+        })
     })
 }
 
@@ -263,11 +329,13 @@ pub fn hand_over_claim(
     url: &TransferableUrlWithBlobClaim,
 ) -> bool {
     url.with_claim(|claim| {
+        // Taken in one step: a revocation that the page's gate passes on at the same time takes
+        // the same token, and only one of the two gets it.
         let Some(gates) = page
             .token_gates()
-            .filter(|_| page.holds_token(claim.file_id, claim.token))
+            .filter(|_| page.take_token(claim.file_id, claim.token))
         else {
-            page.refuse(
+            page.refuse_as(
                 TOKEN_CHANNEL,
                 "ConnectSharedWorker",
                 format!(
@@ -275,12 +343,20 @@ pub fn hand_over_claim(
                      not give it",
                     claim.token, claim.file_id
                 ),
+                !page.has_forgotten_tokens(),
             );
             return false;
         };
-        page.drop_token(claim.file_id, claim.token);
+        // Without gates of its own the manager gets no claim (#532), and the page keeps it.
+        let gates = match token_gates(manager, gates.network_revoke, gates.network_refresh) {
+            Ok(gates) => gates,
+            Err(reason) => {
+                page.grant_token(claim.file_id, claim.token);
+                manager.refuse_asked(TOKEN_CHANNEL, "ConnectSharedWorker", reason);
+                return false;
+            },
+        };
         manager.grant_token(claim.file_id, claim.token);
-        let gates = token_gates(manager, gates.network_revoke, gates.network_refresh);
         claim.set_channels(gates.revoke, gates.refresh);
         true
     })
@@ -299,26 +375,77 @@ pub(crate) fn interpose(
     record: &Arc<ProcessRecord>,
     blob: Uuid,
     reply: GenericSender<GetTokenForFileReply>,
-) -> GenericSender<GetTokenForFileReply> {
-    let (sender, receiver) = generic_channel::channel::<GetTokenForFileReply>()
-        .expect("a channel for the answer about a file token");
-    let record = Arc::clone(record);
-    thread::Builder::new()
-        .name("Gate:file-token".to_owned())
-        .spawn(move || {
-            let Ok(mut answer) = receiver.recv() else {
-                return;
+) -> Result<GenericSender<GetTokenForFileReply>, Refused> {
+    let thread_record = Arc::clone(record);
+    interpose_answer(
+        record,
+        "GetTokenForFile",
+        move |mut answer: GetTokenForFileReply| {
+            let record = thread_record;
+            // Without its gates the process gets nothing: never the file manager's own senders.
+            let file_manager = answer.revoke_sender.clone();
+            let gates = match token_gates(&record, answer.revoke_sender, answer.refresh_sender) {
+                Ok(gates) => gates,
+                Err(reason) => {
+                    // Nobody else would revoke the token, and the blob would stay in memory.
+                    if let Some(token) = answer.token {
+                        let request = BlobTokenRevocationRequest {
+                            token,
+                            blob_id: blob,
+                        };
+                        let _ = file_manager.send(CoreResourceMsg::RevokeTokenForFile(request));
+                    }
+                    record.refuse_asked(TOKEN_CHANNEL, "GetTokenForFile", reason);
+                    return;
+                },
             };
             if let Some(token) = answer.token {
                 record.grant_token(blob, token);
             }
-            let gates = token_gates(&record, answer.revoke_sender, answer.refresh_sender);
             answer.revoke_sender = gates.revoke;
             answer.refresh_sender = gates.refresh;
             let _ = reply.send(answer);
+        },
+    )
+}
+
+/// A channel of the first process whose one answer is given to `answered`, on a thread of its
+/// own. Its descriptors are in the budget until the thread ends (#532). A first process that has
+/// no descriptor or thread left refuses: the process chooses when this is called.
+fn interpose_answer<T, F>(
+    record: &Arc<ProcessRecord>,
+    message: &'static str,
+    answered: F,
+) -> Result<GenericSender<T>, Refused>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    F: FnOnce(T) + Send + 'static,
+{
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
+        .map_err(|reason| Refused::asked_by_a_page(message, reason))?;
+    let Some((sender, receiver)) = generic_channel::channel::<T>() else {
+        return Err(Refused::asked_by_a_page(
+            message,
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
+    };
+    thread::Builder::new()
+        .name("Gate:file-token".to_owned())
+        .spawn(move || {
+            let _descriptors = descriptors;
+            if let Ok(answer) = receiver.recv() {
+                answered(answer);
+            }
         })
-        .expect("a thread for the answer about a file token");
-    sender
+        .map_err(|error| {
+            Refused::asked_by_a_page(
+                message,
+                format!("the first process could not start a thread for it: {error}"),
+            )
+        })?;
+    Ok(sender)
 }
 
 /// Make the answer to a request to refresh a token go through the first process once more, so
@@ -327,20 +454,12 @@ fn interpose_refresh(
     record: &Arc<ProcessRecord>,
     blob: Uuid,
     reply: GenericSender<Uuid>,
-) -> GenericSender<Uuid> {
-    let (sender, receiver) =
-        generic_channel::channel::<Uuid>().expect("a channel for the answer about a new token");
-    let record = Arc::clone(record);
-    thread::Builder::new()
-        .name("Gate:file-token".to_owned())
-        .spawn(move || {
-            if let Ok(token) = receiver.recv() {
-                record.grant_token(blob, token);
-                let _ = reply.send(token);
-            }
-        })
-        .expect("a thread for the answer about a new token");
-    sender
+) -> Result<GenericSender<Uuid>, Refused> {
+    let thread_record = Arc::clone(record);
+    interpose_answer(record, "RefreshTokenForFile", move |token: Uuid| {
+        thread_record.grant_token(blob, token);
+        let _ = reply.send(token);
+    })
 }
 
 /// The rule of the gates of file tokens, and what the process's main channel does with the same
@@ -350,24 +469,32 @@ pub(crate) fn token_rule(
     record: &Arc<ProcessRecord>,
     message: CoreResourceMsg,
 ) -> Option<CoreResourceMsg> {
-    match check_token_message(record, &message) {
-        Ok(()) => Some(pass_token_message(record, message)),
+    match check_token_message(record, &message).and_then(|()| pass_token_message(record, message)) {
+        Ok(message) => Some(message),
         Err(refused) => {
-            record.refuse(TOKEN_CHANNEL, refused.message, refused.reason);
+            record.turn_away(TOKEN_CHANNEL, &refused);
             None
         },
     }
 }
 
-/// What is done when a message about a token is passed on: a revoked token is forgotten, and the
-/// token that a refresh makes is the process's.
+/// What is done when a message about a token is passed on: a revoked token is taken from the
+/// process, and the token that a refresh makes is the process's. A revocation of a token that has
+/// gone since it was checked (it was handed to a shared worker) is refused.
 pub(crate) fn pass_token_message(
     record: &Arc<ProcessRecord>,
     message: CoreResourceMsg,
-) -> CoreResourceMsg {
-    match message {
+) -> Result<CoreResourceMsg, Refused> {
+    Ok(match message {
         CoreResourceMsg::RevokeTokenForFile(request) => {
-            record.drop_token(request.blob_id, request.token);
+            if !record.take_token(request.blob_id, request.token) {
+                return Err(token_not_given(
+                    record,
+                    "RevokeTokenForFile",
+                    request.blob_id,
+                    request.token,
+                ));
+            }
             CoreResourceMsg::RevokeTokenForFile(request)
         },
         CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
@@ -375,8 +502,8 @@ pub(crate) fn pass_token_message(
             new_token_sender,
         }) => CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
             blob_id,
-            new_token_sender: interpose_refresh(record, blob_id, new_token_sender),
+            new_token_sender: interpose_refresh(record, blob_id, new_token_sender)?,
         }),
         other => other,
-    }
+    })
 }

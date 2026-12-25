@@ -15,6 +15,9 @@
 
 use std::io::Write;
 
+#[path = "support/processes.rs"]
+mod processes;
+
 #[test]
 fn the_systems_service_is_asked_only_after_a_site_is_allowed_under_it_and_a_refusal_is_not_hidden()
 {
@@ -25,6 +28,7 @@ fn the_systems_service_is_asked_only_after_a_site_is_allowed_under_it_and_a_refu
         let _ = writeln!(std::io::stderr(), "{info}");
         std::process::exit(1);
     }));
+    processes::as_asked();
     let steps = preck_shell::check_system_location::run().unwrap_or_else(|error| panic!("{error}"));
     for step in &steps {
         eprintln!("ok: {step}");

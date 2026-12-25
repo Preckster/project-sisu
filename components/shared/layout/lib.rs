@@ -327,6 +327,11 @@ pub trait Layout {
     /// [`Theme`] actually changed or `false` otherwise.
     fn set_theme(&mut self, theme: Theme) -> bool;
 
+    /// Set on this [`Layout`]'s [`Device`] what the preference
+    /// `layout_prefers_reduced_motion` says now. The caller should also trigger a new layout
+    /// when this changes something. Returns `true` if it did.
+    fn refresh_reduced_motion(&mut self) -> bool;
+
     /// Set the [`ViewportDetails`] on this [`Layout`]'s [`Device`]. The caller should also
     /// trigger a new layout when this happens, though it can happen later. Returns `true`
     /// if the [`ViewportDetails`] actually changed or `false` otherwise.
@@ -383,6 +388,14 @@ pub trait Layout {
     /// not exist in the tree.
     fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D>;
 
+    /// The offset that the scroll node would have after a script asked it to go to `to`, or
+    /// `None` if it does not exist in the tree. Nothing is moved.
+    fn reachable_scroll_offset(
+        &self,
+        id: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Option<LayoutVector2D>;
+
     /// Returns true if this layout needs to produce a new display list for rendering updates.
     fn needs_new_display_list(&self) -> bool;
 
@@ -411,6 +424,15 @@ pub trait Layout {
         exclude_transform_and_inline: bool,
     ) -> Option<Rect<Au, CSSPixel>>;
     fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
+    /// Map `rect` between the coordinate space of `node`'s content box, where the page of
+    /// an `iframe` element is drawn, and that of the Document, with all transforms.
+    /// `None` if `node` has no box or the transform cannot be applied in that direction.
+    fn query_content_box_mapping(
+        &self,
+        node: TrustedNodeAddress,
+        rect: Rect<Au, CSSPixel>,
+        direction: ContentBoxMapping,
+    ) -> Option<Rect<Au, CSSPixel>>;
     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
     fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
     fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
@@ -430,6 +452,17 @@ pub trait Layout {
         animations: DocumentAnimationSet,
         animation_timeline_value: f64,
     ) -> String;
+    /// The styles of the SVG elements of a tree that is in no document, as if its root were a child
+    /// of an element with `parent_style`. Selectors see nothing outside of the tree. There is an
+    /// entry for each node in tree order. It is `None` for a node that is no SVG element or that is
+    /// inside of another kind of element.
+    fn query_styles_of_detached_tree(
+        &self,
+        root: TrustedNodeAddress,
+        parent_style: ServoArc<ComputedValues>,
+        animations: DocumentAnimationSet,
+        animation_timeline_value: f64,
+    ) -> Vec<Option<ServoArc<ComputedValues>>>;
 
     fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
 
@@ -539,6 +572,13 @@ pub enum BoxAreaType {
     Content,
     Padding,
     Border,
+}
+
+/// The direction of [`Layout::query_content_box_mapping`].
+#[derive(Clone, Copy)]
+pub enum ContentBoxMapping {
+    ToDocument,
+    FromDocument,
 }
 
 pub type CSSPixelRectVec = Vec<Rect<Au, CSSPixel>>;

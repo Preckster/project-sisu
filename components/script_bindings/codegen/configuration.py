@@ -580,6 +580,18 @@ class Descriptor(DescriptorProvider):
     def supportsNamedProperties(self) -> bool:
         return self.operations["NamedGetter"] is not None
 
+    def overridesBuiltins(self) -> bool:
+        """
+        Whether a named property hides a member of the prototype chain: `[LegacyOverrideBuiltIns]` on the interface
+        or on one that it inherits from, as `Document` has it for `HTMLDocument` and `XMLDocument`.
+        """
+        interface = self.interface
+        while interface:
+            if interface.getExtendedAttribute("LegacyOverrideBuiltIns"):
+                return True
+            interface = interface.parent
+        return False
+
     def getExtendedAttributes(
         self, member: IDLInterfaceMember, methodType: MethodType = MethodType.Normal
     ) -> list[str]:

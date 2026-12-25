@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Answers without end, and documents that go</title>
+<!-- The smoke test's check that a request ends when its document can no longer be shown (issue
+     #795). The frames are of another site (`localhost`) where the parent need not read them, so
+     with several processes their process hears no more than that the pipeline exits. The server
+     says whether it saw each connection close. -->
+<pre id="state">unending: waiting</pre>
+<script>
+  const other = "http://localhost:" + location.port;
+  const ask = (what, name) => fetch("/unending/" + what + "?name=" + name).then((r) => r.text());
+  const pause = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
+
+  function frame(source, where = document) {
+    const element = where.createElement("iframe");
+    element.src = source;
+    where.body.appendChild(element);
+    return element;
+  }
+
+  // The frame stays.
+  async function shown(name) {
+    frame(other + "/unending/" + name);
+    return ask("closed", name);
+  }
+
+  // The frame is removed once its request has arrived, and its document has had time to come.
+  // `unsent` is the result if the server never saw the request.
+  async function removed(name, source, wait, unsent = "none") {
+    const element = frame(source);
+    const started = await ask("started", name);
+    await pause(wait);
+    element.remove();
+    return started === "true" ? ask("closed", name) : unsent;
+  }
+
+  async function closedTab() {
+    const tab = window.open("/unending-tab.html");
+    const started = await ask("started", "tab");
+    await pause(500);
+    tab.close();
+    return started === "true" ? ask("closed", "tab") : "none";
+  }
+
+  async function keepalive() {
+    const element = frame(other + "/unending-keepalive.html");
+    await ask("started", "keepalive");
+    element.remove();
+    return ask("kept", "");
+  }
+
+  async function picture() {
+    const element = frame("/unending/slow.png");
+    await new Promise((done) => (element.onload = done));
+    const image = element.contentDocument.querySelector("img");
+    for (let i = 0; i < 100 && !image.complete; i++) {
+      await pause(50);
+    }
+    return image.naturalWidth;
+  }
+
+  window.addEventListener("load", async function () {
+    const results = await Promise.all([
+      shown("refused"),
+      shown("media-document"),
+      shown("stopped"),
+      removed("late", other + "/unending/late", 0),
+      removed("removed", other + "/unending/removed", 500),
+      removed("quiet", other + "/unending/quiet", 500),
+      // No content process decodes media, so a media element gives up its request at once,
+      // sometimes before it is sent. Then nothing is open, which is what is wanted.
+      removed("sound", other + "/unending-video.html", 500, "true"),
+      closedTab(),
+      picture(),
+      keepalive(),
+    ]);
+    const names = ["refused", "media document", "stopped", "late", "removed", "quiet", "video",
+                   "tab", "picture", "keepalive"];
+    document.getElementById("state").textContent =
+      "unending: " + names.map((name, i) => name + " " + results[i]).join("; ") + ".";
+  });
+</script>

@@ -13,6 +13,11 @@ use std::time::Duration;
 use std::{fmt, io};
 
 use crossbeam_channel::RecvTimeoutError;
+/// Whom an unfinished message of a route counts against (issue #645): the process that writes the
+/// channel. The router keeps a message whose rest has not come and reads its other channels, and
+/// the bounds on what it keeps hold for each group, so that one process cannot push out the
+/// messages of another.
+pub use ipc_channel::ipc::Group as RouterGroup;
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, SerDeError};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -23,8 +28,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
-    LaterScope, StreamOf, answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream,
-    read_answers_through,
+    LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream, measure_answer,
+    note_held_region, note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;
@@ -142,23 +147,18 @@ fn serialize_generic_sender_variants<T: Serialize, S: Serializer>(
     }
 }
 
-impl<T: Serialize> Serialize for GenericSender<T> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serialize_generic_sender_variants(&self.0, s)
+impl<T: Serialize> GenericSender<T> {
+    /// A sender that leads nowhere, for when the channel that was wanted could not be made: a
+    /// send fails, and in several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        let (sender, _) = crossbeam_channel::unbounded();
+        GenericSender(GenericSenderVariants::Crossbeam(sender))
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> GenericSender<T> {
-    /// For a sender that a thread of the first process read **without** a scope (a gate that
-    /// reads through the IPC router, as the paint gate does, whose timing the page depends on):
-    /// the sender that the first process answers into instead, which never waits for the
-    /// process (F31, [`proxy_ipc_sender`]). A sender that is not between processes is itself.
-    pub fn proxied(self, scope: &std::sync::Arc<dyn AnswerScope>) -> Result<Self, String> {
-        match self.0 {
-            GenericSenderVariants::Ipc(sender) => proxy_ipc_sender(scope, sender)
-                .map(|sender| GenericSender(GenericSenderVariants::Ipc(sender))),
-            other @ GenericSenderVariants::Crossbeam(_) => Ok(GenericSender(other)),
-        }
+impl<T: Serialize> Serialize for GenericSender<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serialize_generic_sender_variants(&self.0, s)
     }
 }
 
@@ -462,6 +462,21 @@ impl<T> GenericReceiver<T>
 where
     T: for<'de> Deserialize<'de> + Serialize,
 {
+    /// A receiver for a channel to another process, an IPC one in every mode. A plain
+    /// `IpcReceiver` cannot be in an answer that the first process queues (see `answers`); this
+    /// can.
+    pub fn from_ipc(receiver: ipc_channel::ipc::IpcReceiver<T>) -> Self {
+        GenericReceiver(GenericReceiverVariants::Ipc(receiver))
+    }
+
+    /// The IPC receiver, or `None` if the channel stays within this process.
+    pub fn into_ipc(self) -> Option<ipc_channel::ipc::IpcReceiver<T>> {
+        match self.0 {
+            GenericReceiverVariants::Ipc(receiver) => Some(receiver),
+            GenericReceiverVariants::Crossbeam(_) => None,
+        }
+    }
+
     #[inline]
     pub fn recv(&self) -> ReceiveResult<T> {
         match &self.0 {
@@ -703,6 +718,19 @@ where
     })
 }
 
+/// Sends a message over IPC to nobody, so that the calling thread's storage for sending exists from
+/// now on. A thread that runs Boa does this before anything else (issue #1449).
+///
+/// What Boa's collector has left when a thread ends, it frees from the destructor of a thread-local,
+/// and the `Drop` of a DOM object may send over IPC (a canvas, a WebGL context, a window's layout).
+/// Thread-locals are destroyed in the reverse order of their first use. So `ipc-channel`'s must be
+/// used before the heap is, or the send panics, inside a destructor, and the process aborts.
+pub fn use_ipc_thread_storage() {
+    if let Ok((sender, _receiver)) = ipc_channel::ipc::channel::<()>() {
+        let _ = sender.send(());
+    }
+}
+
 /// Creates a Servo channel that can select different channel implementations based on multiprocess
 /// mode or not. If the scenario doesn't require message to pass process boundary, a simple
 /// crossbeam channel is preferred.
@@ -714,6 +742,54 @@ where
         new_generic_channel_ipc().ok()
     } else {
         Some(new_generic_channel_crossbeam())
+    }
+}
+
+#[cfg(test)]
+mod thread_storage_tests {
+    use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{Arc, Mutex};
+
+    use super::use_ipc_thread_storage;
+
+    /// Sends over IPC when dropped, as the `Drop` of a DOM object may, and notes if it could.
+    struct SendsWhenDropped(Arc<Mutex<Option<bool>>>);
+
+    impl Drop for SendsWhenDropped {
+        fn drop(&mut self) {
+            let sent = catch_unwind(AssertUnwindSafe(|| {
+                let (sender, _receiver) = ipc_channel::ipc::channel::<()>().unwrap();
+                sender.send(()).unwrap();
+            }));
+            *self.0.lock().unwrap() = Some(sent.is_ok());
+        }
+    }
+
+    thread_local! {
+        /// Stands for a Boa heap: what it holds is dropped while the thread ends.
+        static HEAP: RefCell<Option<SendsWhenDropped>> = const { RefCell::new(None) };
+    }
+
+    /// Runs a thread that uses the heap and then sends a message, as a script thread does, and
+    /// says if the send from the heap's destructor worked.
+    fn send_at_thread_end() -> Option<bool> {
+        let result = Arc::new(Mutex::new(None));
+        let in_thread = result.clone();
+        std::thread::spawn(move || {
+            use_ipc_thread_storage();
+            HEAP.with(|heap| *heap.borrow_mut() = Some(SendsWhenDropped(in_thread)));
+            let (sender, _receiver) = ipc_channel::ipc::channel::<()>().unwrap();
+            sender.send(()).unwrap();
+        })
+        .join()
+        .unwrap();
+        *result.lock().unwrap()
+    }
+
+    #[test]
+    fn a_drop_at_thread_end_can_send_after_use_ipc_thread_storage() {
+        assert_eq!(send_at_thread_end(), Some(true));
     }
 }
 

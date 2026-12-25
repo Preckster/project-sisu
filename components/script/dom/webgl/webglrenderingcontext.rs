@@ -726,7 +726,12 @@ impl WebGLRenderingContext {
         match self.webgl_version() {
             WebGLVersion::WebGL1 => self.validate_framebuffer()?,
             WebGLVersion::WebGL2 => {
-                framebuffer.initialize_for_reading(self.bound_draw_framebuffer.get().as_deref())
+                let draw_framebuffer = self.bound_draw_framebuffer.get();
+                if let CompleteForRendering::Incomplete =
+                    framebuffer.initialize_for_reading(draw_framebuffer.as_deref())
+                {
+                    return Err(InvalidFramebufferOperation);
+                }
             },
         }
         if !framebuffer.has_color_attachment() {
@@ -1764,15 +1769,18 @@ impl WebGLRenderingContext {
         }
     }
 
-    pub(crate) fn initialize_framebuffer(&self, clear_bits: u32) {
-        if clear_bits == 0 {
-            return;
-        }
+    /// Clear attachments of the framebuffer that is bound for drawing: the color attachments with
+    /// the indices `colors`, and the depth and the stencil if `depth_stencil` has their bits.
+    /// Whether the thread has cleared all of them.
+    pub(crate) fn initialize_framebuffer(&self, colors: &[u32], depth_stencil: u32) -> bool {
+        let (sender, receiver) = webgl_channel().unwrap();
         self.send_command(WebGLCommand::InitializeFramebuffer {
-            color: clear_bits & constants::COLOR_BUFFER_BIT != 0,
-            depth: clear_bits & constants::DEPTH_BUFFER_BIT != 0,
-            stencil: clear_bits & constants::STENCIL_BUFFER_BIT != 0,
+            colors: colors.to_vec(),
+            depth: depth_stencil & constants::DEPTH_BUFFER_BIT != 0,
+            stencil: depth_stencil & constants::STENCIL_BUFFER_BIT != 0,
+            cleared: sender,
         });
+        receiver.recv().unwrap_or(false)
     }
 
     pub(crate) fn extension_manager(&self) -> &WebGLExtensions {
@@ -1817,8 +1825,7 @@ impl WebGLRenderingContext {
 
         // FIXME: Allocating a buffer based on user-requested size is
         // not great, but we don't have a fallible allocation to try.
-        let data = vec![0u8; size as usize];
-        if let Err(error) = bound_buffer.buffer_data(target, &data, usage) {
+        if let Err(error) = bound_buffer.buffer_data_zeroed(target, size as usize, usage) {
             self.webgl_error(error);
         }
     }
@@ -2655,16 +2662,12 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
     fn DrawingBufferWidth(&self) -> i32 {
-        let (sender, receiver) = webgl_channel().unwrap();
-        self.send_command(WebGLCommand::DrawingBufferWidth(sender));
-        receiver.recv().unwrap()
+        self.size.get().width as i32
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
     fn DrawingBufferHeight(&self) -> i32 {
-        let (sender, receiver) = webgl_channel().unwrap();
-        self.send_command(WebGLCommand::DrawingBufferHeight(sender));
-        receiver.recv().unwrap()
+        self.size.get().height as i32
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
@@ -3785,9 +3788,10 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 return self.webgl_error(error);
             }
             for (target, slot) in self.framebuffer_slots() {
+                // Not by id, which can be that of a framebuffer that was deleted before.
                 if slot
                     .get()
-                    .is_some_and(|bound_object| bound_object.id() == framebuffer.id())
+                    .is_some_and(|bound_object| std::ptr::eq(&*bound_object, framebuffer))
                 {
                     slot.set(None);
                     self.send_command(WebGLCommand::BindFramebuffer(
@@ -3807,7 +3811,8 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 return self.webgl_error(error);
             }
             if let Some(bound_object) = self.bound_renderbuffer.get() &&
-                bound_object.id() == renderbuffer.id()
+                // Not by id, which can be that of a renderbuffer that was deleted before.
+                std::ptr::eq(&*bound_object, renderbuffer)
             {
                 self.bound_renderbuffer.set(None);
                 self.send_command(WebGLCommand::BindRenderbuffer(

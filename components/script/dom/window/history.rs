@@ -116,7 +116,6 @@ impl History {
         }
 
         // Step 11
-        let state_changed = state_id != self.state_id.get();
         self.state_id.set(state_id);
         let serialized_data = match state_id {
             Some(state_id) => {
@@ -158,14 +157,8 @@ impl History {
 
         // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
         // Step 16.1
-        if state_changed {
-            PopStateEvent::dispatch_jsval(
-                cx,
-                self.window.upcast::<EventTarget>(),
-                &self.window,
-                self.state.as_handle_value(),
-            );
-        }
+        // Another entry is shown, also if neither this one nor the last one has a state.
+        self.fire_popstate(cx);
 
         // Step 16.3
         if hash_changed {
@@ -182,6 +175,23 @@ impl History {
                 .upcast::<Event>()
                 .fire(cx, self.window.upcast::<EventTarget>());
         }
+    }
+
+    /// The entry that a fragment navigation makes has no state.
+    /// <https://html.spec.whatwg.org/multipage/#navigate-fragid>
+    pub(crate) fn activate_fragment_entry(&self, cx: &mut JSContext) {
+        self.state_id.set(None);
+        self.state.set(NullValue());
+        self.fire_popstate(cx);
+    }
+
+    fn fire_popstate(&self, cx: &mut JSContext) {
+        PopStateEvent::dispatch_jsval(
+            cx,
+            self.window.upcast::<EventTarget>(),
+            &self.window,
+            self.state.as_handle_value(),
+        );
     }
 
     pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {
@@ -247,7 +257,11 @@ impl History {
             PushOrReplace::Push => {
                 let state_id = HistoryStateId::new();
                 self.state_id.set(Some(state_id));
-                let msg = ScriptToConstellationMessage::PushHistoryState(state_id, new_url.clone());
+                let msg = ScriptToConstellationMessage::PushHistoryState(
+                    state_id,
+                    new_url.clone(),
+                    document.url(),
+                );
                 let _ = self
                     .window
                     .as_global_scope()

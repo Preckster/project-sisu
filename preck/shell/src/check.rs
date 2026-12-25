@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use crate::check_downloads::{self, Facts as DownloadFacts};
 use crate::check_place::{self, Facts as PlaceFacts};
+use crate::check_stop;
 use crate::check_tabs::{self, TabFact};
 use crate::commands::{Command, Key, Shortcut};
 use crate::field::{self, Caret};
@@ -34,6 +35,7 @@ use crate::title_bar::WindowButton;
 mod downloads;
 mod location;
 mod report;
+mod stop;
 mod tabs;
 mod typing;
 
@@ -68,6 +70,10 @@ pub enum Action {
     Back,
     Forward,
     Reload,
+    /// Press the button of the toolbar that sends this command, as a click does.
+    PressButton(Command),
+    /// Press Escape with the keyboard on the page, as a person's key arrives.
+    PageEscape,
     /// Put the focus in the address field, as Ctrl+L does, and show the panel over the page.
     FocusAddress,
     /// Press this key, as if a person had.
@@ -99,6 +105,8 @@ pub enum Action {
     SettingsDown,
     /// Press a mouse button, as far as the ring of the keyboard is concerned.
     Pointer,
+    /// End the engine's drawing, as a fault in it would (issue #1032).
+    EndDrawing,
     /// Save a screenshot of the window here.
     Screenshot(PathBuf),
     /// The script is over: `Ok` if every step did what it should.
@@ -395,6 +403,8 @@ fn describe(focus: Focus) -> String {
         Focus::MenuButton => "the menu button".to_owned(),
         Focus::Menu(Some(_)) => "a control of the menu".to_owned(),
         Focus::Menu(None) => "the menu".to_owned(),
+        Focus::TabMenu(_) => "the menu of a tab".to_owned(),
+        Focus::GroupMenu(_) => "the menu of a group of tabs".to_owned(),
         Focus::Side(_) => "an entry of the sidebar".to_owned(),
     }
 }
@@ -520,6 +530,15 @@ enum Stage {
         step: usize,
         asked_at: Option<u64>,
     },
+    /// The page test of stopping a load (`check_stop.rs`), with the same two states as `Place`.
+    Stop {
+        step: usize,
+        asked_at: Option<u64>,
+    },
+    /// A picture of the window was asked for in the middle of it.
+    StopShot {
+        step: usize,
+    },
 }
 
 /// How many times the window must have been drawn, after the last step, before the screenshot
@@ -556,7 +575,9 @@ pub struct Script {
     /// The addresses of the three pages of the page test of the tabs, and whether this is the run
     /// after the first (`check_tabs.rs`).
     tab_pages: Option<[String; 3]>,
-    tabs_again: bool,
+    tabs_run: check_tabs::Run,
+    /// What the panel over the page says, as the script last saw it.
+    panel: Option<String>,
     /// The page test of typing (`check_typing.rs`), while it runs.
     typing: Option<Box<typing::Run>>,
     /// The page test of downloads (`check_downloads.rs`): where its server is and the folder the
@@ -566,6 +587,10 @@ pub struct Script {
     /// What the window says of the place in Settings, while the page test of it runs
     /// (`check_place.rs`).
     place: Option<PlaceFacts>,
+    /// The page test of stopping a load (`check_stop.rs`): its server, and what the window
+    /// said of the load when it last looked.
+    stop_plan: Option<check_stop::Server>,
+    stop_facts: check_stop::Facts,
     /// What the window says of its tabs, which is shown, and the addresses written for the next
     /// start, as it last saw them.
     tabs: Vec<TabFact>,
@@ -595,11 +620,14 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
+            stop_plan: None,
+            stop_facts: check_stop::Facts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -625,11 +653,14 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
+            stop_plan: None,
+            stop_facts: check_stop::Facts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -658,11 +689,14 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
+            stop_plan: None,
+            stop_facts: check_stop::Facts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -688,11 +722,14 @@ impl Script {
             tree: None,
             report_page: None,
             tab_pages: None,
-            tabs_again: false,
+            tabs_run: check_tabs::Run::First,
+            panel: None,
             typing: None,
             download_plan: None,
             downloads: DownloadFacts::default(),
             place: None,
+            stop_plan: None,
+            stop_facts: check_stop::Facts::default(),
             tabs: Vec::new(),
             active_tab: 0,
             remembered: Vec::new(),
@@ -771,6 +808,7 @@ impl Script {
                 "downloads to show what the last step did to them"
             },
             Stage::Place { .. } => "the place in Settings to show what the last step did to it",
+            Stage::Stop { .. } | Stage::StopShot { .. } => "the load to do what the step asked",
             Stage::Done => "nothing",
         }
     }
@@ -791,12 +829,13 @@ impl Script {
                 (waited, index + 1)
             },
             Stage::TourShot { index } => ("a screenshot", index + 1),
-            Stage::DownloadsShot { step } => ("a screenshot", step + 1),
+            Stage::DownloadsShot { step } | Stage::StopShot { step } => ("a screenshot", step + 1),
             Stage::Report { step } |
             Stage::Tabs { step, .. } |
             Stage::Typing { step, .. } |
             Stage::Downloads { step, .. } |
-            Stage::Place { step, .. } => (waited, step + 1),
+            Stage::Place { step, .. } |
+            Stage::Stop { step, .. } => (waited, step + 1),
             _ => return Some(format!("waiting for {waited}")),
         };
         Some(format!("waiting for {waited} (number {number})"))
@@ -805,6 +844,19 @@ impl Script {
     /// The screenshot was saved (or could not be). Says what to do next, if the script has
     /// something to say: the end, or, at a stop of the tour, nothing, and the next poll goes on.
     pub fn screenshot_taken(&mut self, result: Result<String, String>) -> Option<Action> {
+        if let Stage::StopShot { step } = self.stage {
+            return match result {
+                Ok(note) => {
+                    self.report.push(note);
+                    self.stage = Stage::Stop {
+                        step: step + 1,
+                        asked_at: None,
+                    };
+                    None
+                },
+                Err(error) => Some(self.fail(&error)),
+            };
+        }
         // A picture in the middle of the page test of downloads: it goes on with the next step.
         if let Stage::DownloadsShot { step } = self.stage {
             return match result {
@@ -1133,7 +1185,7 @@ impl Script {
                     },
                 }
             },
-            Stage::TourShot { .. } | Stage::DownloadsShot { .. } => None,
+            Stage::TourShot { .. } | Stage::DownloadsShot { .. } | Stage::StopShot { .. } => None,
             Stage::Ring { index, asked } => {
                 let Some((action, expect, drawn)) = ring_steps().get(index).cloned() else {
                     // The address field has the keyboard, and an assistive tool is to work on
@@ -1358,6 +1410,7 @@ impl Script {
             Stage::Typing { step, asked } => self.typing_step(step, asked, redraws),
             Stage::Downloads { step, asked } => self.downloads_step(step, asked, redraws),
             Stage::Place { step, asked_at } => self.place_step(step, asked_at, redraws),
+            Stage::Stop { step, asked_at } => self.stop_step(step, asked_at, redraws),
         }
     }
 

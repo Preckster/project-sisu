@@ -31,6 +31,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::{Engine, Held, PageButton};
 use preck_shell::permission::location::Place;
@@ -123,7 +126,7 @@ impl Window {
             .engine
             .take_seen()
             .iter()
-            .any(|seen| matches!(seen, Seen::NewDocument));
+            .any(|seen| matches!(seen, Seen::NewDocument(_)));
         let asks = self.engine.take_permission_asks();
         let page = self.engine.page();
         assert!(page.crashed.is_none(), "{:?}", page.crashed);
@@ -136,6 +139,8 @@ impl Window {
             !self.covered,
         );
         self.outcomes.extend(step.outcomes);
+        // What the window does with its pictures: they show the question, if one is open.
+        self.permissions.seen(self.permissions.showing());
         self.permissions.keep(&mut self.loaded);
     }
 
@@ -248,6 +253,7 @@ fn the_question_names_the_place_or_says_there_is_none_and_the_page_is_told_what_
     let third = format!("http://localhost:{port}/ask");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

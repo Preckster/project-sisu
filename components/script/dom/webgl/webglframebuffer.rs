@@ -14,8 +14,7 @@ use script_bindings::reflector::reflect_dom_object;
 use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::{
     TexComponentType, TexFormat, WebGLCommand, WebGLError, WebGLFramebufferBindingRequest,
-    WebGLFramebufferId, WebGLRenderbufferId, WebGLResult, WebGLTextureId, WebGLVersion,
-    webgl_channel,
+    WebGLFramebufferId, WebGLResult, WebGLVersion, webgl_channel,
 };
 #[cfg(feature = "webxr")]
 use webxr_api::Viewport;
@@ -54,25 +53,28 @@ enum WebGLFramebufferAttachment {
 }
 
 impl WebGLFramebufferAttachment {
-    fn needs_initialization(&self) -> bool {
+    /// Whether one of these parts of the image, which are bits of `clear`, was never written.
+    fn needs_initialization(&self, parts: u32) -> bool {
         match *self {
-            WebGLFramebufferAttachment::Renderbuffer(ref r) => !r.is_initialized(),
+            WebGLFramebufferAttachment::Renderbuffer(ref r) => !r.is_initialized(parts),
             WebGLFramebufferAttachment::Texture { .. } => false,
         }
     }
 
-    fn mark_initialized(&self) {
+    fn mark_initialized(&self, parts: u32) {
         match *self {
-            WebGLFramebufferAttachment::Renderbuffer(ref r) => r.mark_initialized(),
+            WebGLFramebufferAttachment::Renderbuffer(ref r) => r.mark_initialized(parts),
             WebGLFramebufferAttachment::Texture { .. } => (),
         }
     }
 
     /// Whether both hold one image: a renderbuffer, or one level, face and layer of a texture.
+    /// The objects are compared and not their ids: GL gives the name of a deleted object to a new
+    /// one, also while a framebuffer still holds the deleted one.
     fn is_same_image(&self, other: &Self) -> bool {
         use WebGLFramebufferAttachment::{Renderbuffer, Texture};
         match (self, other) {
-            (Renderbuffer(a), Renderbuffer(b)) => a.id() == b.id(),
+            (Renderbuffer(a), Renderbuffer(b)) => a == b,
             (
                 Texture {
                     texture: a,
@@ -86,9 +88,7 @@ impl WebGLFramebufferAttachment {
                     target: target_b,
                     layer: layer_b,
                 },
-            ) => {
-                a.id() == b.id() && level_a == level_b && target_a == target_b && layer_a == layer_b
-            },
+            ) => a == b && level_a == level_b && target_a == target_b && layer_a == layer_b,
             _ => false,
         }
     }
@@ -101,6 +101,13 @@ impl WebGLFramebufferAttachment {
             WebGLFramebufferAttachment::Texture { texture, .. } => {
                 WebGLFramebufferAttachmentRoot::Texture(DomRoot::from_ref(texture))
             },
+        }
+    }
+
+    fn is_deleted(&self) -> bool {
+        match self {
+            WebGLFramebufferAttachment::Renderbuffer(rb) => rb.is_deleted(),
+            WebGLFramebufferAttachment::Texture { texture, .. } => texture.is_deleted(),
         }
     }
 
@@ -318,18 +325,27 @@ impl WebGLFramebuffer {
         }
     }
 
+    /// The attachment points for depth and stencil, each with its bits of `clear`.
+    fn depth_stencil_slots(&self) -> [(&DomRefCell<Option<WebGLFramebufferAttachment>>, u32); 3] {
+        [
+            (&self.depth, constants::DEPTH_BUFFER_BIT),
+            (&self.stencil, constants::STENCIL_BUFFER_BIT),
+            (
+                &self.depthstencil,
+                constants::DEPTH_BUFFER_BIT | constants::STENCIL_BUFFER_BIT,
+            ),
+        ]
+    }
+
     /// Whether a renderbuffer of this framebuffer has never been drawn to or cleared since it got
     /// its storage. The renderbuffer knows it, because other framebuffers may hold it as well.
     fn needs_initialization(&self) -> bool {
-        [&self.depth, &self.stencil, &self.depthstencil]
+        self.depth_stencil_slots()
             .into_iter()
-            .chain(&self.colors)
-            .any(|attachment| {
-                attachment
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(WebGLFramebufferAttachment::needs_initialization)
-            })
+            .any(|(slot, parts)| slot_needs_initialization(slot, parts)) ||
+            self.colors
+                .iter()
+                .any(|slot| slot_needs_initialization(slot, constants::COLOR_BUFFER_BIT))
     }
 
     /// Returns whether this framebuffer has a stencil buffer.
@@ -655,35 +671,37 @@ impl WebGLFramebuffer {
         }
 
         if needs_initialization {
-            let attachments = [
-                (&self.depth, constants::DEPTH_BUFFER_BIT),
-                (&self.stencil, constants::STENCIL_BUFFER_BIT),
-                (
-                    &self.depthstencil,
-                    constants::DEPTH_BUFFER_BIT | constants::STENCIL_BUFFER_BIT,
-                ),
-            ];
-            let colors = self
-                .colors
-                .iter()
-                .map(|attachment| (attachment, constants::COLOR_BUFFER_BIT));
-            // Collect every bit before marking: in WebGL 2 one image can fill two slots.
-            let mut clear_bits = 0;
-            for (attachment, bits) in attachments.into_iter().chain(colors.clone()) {
-                if let Some(ref att) = *attachment.borrow() &&
-                    att.needs_initialization()
-                {
-                    clear_bits |= bits;
-                }
-            }
-            for (attachment, _) in attachments.into_iter().chain(colors) {
-                if let Some(ref att) = *attachment.borrow() {
-                    att.mark_initialized();
-                }
+            // Only what was never written is cleared: the other attachments keep their pixels.
+            let colors: Vec<u32> = (0..)
+                .zip(&self.colors)
+                .filter(|(_, slot)| slot_needs_initialization(slot, constants::COLOR_BUFFER_BIT))
+                .map(|(index, _)| index)
+                .collect();
+            let depth_stencil = self
+                .depth_stencil_slots()
+                .into_iter()
+                .filter(|(slot, parts)| slot_needs_initialization(slot, *parts))
+                .fold(0, |bits, (_, parts)| bits | parts);
+
+            let is_cleared = self
+                .upcast()
+                .context()
+                .is_some_and(|context| context.initialize_framebuffer(&colors, depth_stencil));
+            // What was not cleared still holds what was in the memory before, so nothing may read
+            // it, and the next command tries again.
+            if !is_cleared {
+                return CompleteForRendering::Incomplete;
             }
 
-            if let Some(context) = self.upcast().context() {
-                context.initialize_framebuffer(clear_bits);
+            for (slot, parts) in self.depth_stencil_slots() {
+                if let Some(ref att) = *slot.borrow() {
+                    att.mark_initialized(parts);
+                }
+            }
+            for slot in &self.colors {
+                if let Some(ref att) = *slot.borrow() {
+                    att.mark_initialized(constants::COLOR_BUFFER_BIT);
+                }
             }
         }
 
@@ -696,9 +714,13 @@ impl WebGLFramebuffer {
 
     /// Clears the uninitialized attachments of this framebuffer, which is bound for reading only.
     /// Clearing requires a draw binding, so the `draw_framebuffer` binding is restored afterwards.
-    pub(crate) fn initialize_for_reading(&self, draw_framebuffer: Option<&WebGLFramebuffer>) {
+    /// If they could not be cleared, the framebuffer must not be read.
+    pub(crate) fn initialize_for_reading(
+        &self,
+        draw_framebuffer: Option<&WebGLFramebuffer>,
+    ) -> CompleteForRendering {
         if !self.needs_initialization() {
-            return;
+            return CompleteForRendering::Complete;
         }
         let bind_draw = |request| {
             self.upcast().send_command(WebGLCommand::BindFramebuffer(
@@ -707,12 +729,13 @@ impl WebGLFramebuffer {
             ))
         };
         bind_draw(WebGLFramebufferBindingRequest::Explicit(self.id()));
-        self.check_status_for_rendering();
+        let result = self.check_status_for_rendering();
         bind_draw(
             draw_framebuffer.map_or(WebGLFramebufferBindingRequest::Default, |fb| {
                 WebGLFramebufferBindingRequest::Explicit(fb.id())
             }),
         );
+        result
     }
 
     /// Attach `rb`. `fb_target` is where this framebuffer is bound and GL shall look for it: in
@@ -733,7 +756,8 @@ impl WebGLFramebuffer {
 
         let rb_id = match rb {
             Some(rb) => {
-                if !rb.ever_bound() {
+                // GL may have given the name of a deleted one to another renderbuffer.
+                if !rb.ever_bound() || rb.is_deleted() {
                     return Err(WebGLError::InvalidOperation);
                 }
                 *binding.borrow_mut() =
@@ -823,6 +847,35 @@ impl WebGLFramebuffer {
         }
     }
 
+    /// Take the deleted images out of the attachment points for depth and stencil, here and in GL.
+    /// They cannot be attached again: GL may have given their names to new objects.
+    fn drop_deleted_depth_stencil(&self) {
+        let mut dropped = false;
+        for (slot, attachment_point) in [
+            (&self.depth, constants::DEPTH_ATTACHMENT),
+            (&self.stencil, constants::STENCIL_ATTACHMENT),
+            (&self.depthstencil, constants::DEPTH_STENCIL_ATTACHMENT),
+        ] {
+            match &*slot.borrow() {
+                Some(attachment) if attachment.is_deleted() => attachment.detach(),
+                _ => continue,
+            }
+            *slot.borrow_mut() = None;
+            // Without a renderbuffer it empties the point, also of a texture.
+            self.upcast()
+                .send_command(WebGLCommand::FramebufferRenderbuffer(
+                    self.target.get().unwrap(),
+                    attachment_point,
+                    constants::RENDERBUFFER,
+                    None,
+                ));
+            dropped = true;
+        }
+        if dropped {
+            self.update_status();
+        }
+    }
+
     fn reattach_depth_stencil(&self) -> WebGLResult<()> {
         // Opaque framebuffers cannot have their attachments changed
         // https://immersive-web.github.io/webxr/#opaque-framebuffer
@@ -832,6 +885,9 @@ impl WebGLFramebuffer {
         if self.webgl_version == WebGLVersion::WebGL2 {
             return Ok(());
         }
+
+        // First, because it can empty GL's points of what is attached again below.
+        self.drop_deleted_depth_stencil();
 
         let reattach = |attachment: &WebGLFramebufferAttachment, attachment_point| {
             let webgl_object = self.upcast();
@@ -846,13 +902,17 @@ impl WebGLFramebuffer {
                     ));
                 },
                 WebGLFramebufferAttachment::Texture {
-                    ref texture, level, ..
+                    ref texture,
+                    level,
+                    target,
+                    ..
                 } => {
                     texture.attach_to_framebuffer(self);
                     webgl_object.send_command(WebGLCommand::FramebufferTexture2D(
                         self.target.get().unwrap(),
                         attachment_point,
-                        texture.target().expect("missing texture target"),
+                        // The side of a cube map, which the texture itself does not know.
+                        target,
                         Some(texture.id()),
                         level,
                     ));
@@ -948,6 +1008,11 @@ impl WebGLFramebuffer {
         // https://immersive-web.github.io/webxr/#opaque-framebuffer
         self.validate_transparent()?;
         if let Some(texture) = texture {
+            // GL may have given the name of a deleted one to another texture.
+            if texture.is_deleted() {
+                return Err(WebGLError::InvalidOperation);
+            }
+
             //     "If texture is not zero, then texture must either
             //      name an existing texture object with an target of
             //      textarget, or texture must name an existing cube
@@ -1060,6 +1125,11 @@ impl WebGLFramebuffer {
 
         let tex_id = match texture {
             Some(texture) => {
+                // See `texture2d`.
+                if texture.is_deleted() {
+                    return Err(WebGLError::InvalidOperation);
+                }
+
                 let (target, max_level, max_layer) = match texture.target() {
                     Some(target @ constants::TEXTURE_3D) => (
                         target,
@@ -1107,7 +1177,9 @@ impl WebGLFramebuffer {
         Ok(())
     }
 
-    fn with_matching_renderbuffers_id<F>(&self, rb_id: &WebGLRenderbufferId, mut closure: F)
+    /// Call `closure` for each attachment point that holds `rb`: this object, not another one with
+    /// its id ([`WebGLFramebufferAttachment::is_same_image`]).
+    fn with_matching_renderbuffers<F>(&self, rb: &WebGLRenderbuffer, mut closure: F)
     where
         F: FnMut(&DomRefCell<Option<WebGLFramebufferAttachment>>, u32),
     {
@@ -1117,33 +1189,33 @@ impl WebGLFramebuffer {
             (&self.depthstencil, constants::DEPTH_STENCIL_ATTACHMENT),
         ];
 
-        fn has_matching_id(
+        fn holds(
             attachment: &DomRefCell<Option<WebGLFramebufferAttachment>>,
-            target: &WebGLRenderbufferId,
+            target: &WebGLRenderbuffer,
         ) -> bool {
             match *attachment.borrow() {
-                Some(WebGLFramebufferAttachment::Renderbuffer(ref att_rb)) => {
-                    att_rb.id() == *target
-                },
+                Some(WebGLFramebufferAttachment::Renderbuffer(ref att_rb)) => *att_rb == target,
                 _ => false,
             }
         }
 
         for (attachment, name) in &attachments {
-            if has_matching_id(attachment, rb_id) {
+            if holds(attachment, rb) {
                 closure(attachment, *name);
             }
         }
 
         for (idx, attachment) in self.colors.iter().enumerate() {
-            if has_matching_id(attachment, rb_id) {
+            if holds(attachment, rb) {
                 let name = constants::COLOR_ATTACHMENT0 + idx as u32;
                 closure(attachment, name);
             }
         }
     }
 
-    fn with_matching_textures_id<F>(&self, tex_id: WebGLTextureId, mut closure: F)
+    /// Call `closure` for each attachment point that holds an image of `texture`: of this object,
+    /// not of another one with its id ([`WebGLFramebufferAttachment::is_same_image`]).
+    fn with_matching_textures<F>(&self, texture: &WebGLTexture, mut closure: F)
     where
         F: FnMut(&DomRefCell<Option<WebGLFramebufferAttachment>>, u32),
     {
@@ -1153,37 +1225,37 @@ impl WebGLFramebuffer {
             (&self.depthstencil, constants::DEPTH_STENCIL_ATTACHMENT),
         ];
 
-        fn has_matching_id(
+        fn holds(
             attachment: &DomRefCell<Option<WebGLFramebufferAttachment>>,
-            target: &WebGLTextureId,
+            target: &WebGLTexture,
         ) -> bool {
             matches!(*attachment.borrow(), Some(WebGLFramebufferAttachment::Texture {
                                      texture: ref att_texture,
                                      ..
-                                }) if att_texture.id() == *target)
+                                }) if *att_texture == target)
         }
 
         for (attachment, name) in &attachments {
-            if has_matching_id(attachment, &tex_id) {
+            if holds(attachment, texture) {
                 closure(attachment, *name);
             }
         }
 
         for (idx, attachment) in self.colors.iter().enumerate() {
-            if has_matching_id(attachment, &tex_id) {
+            if holds(attachment, texture) {
                 let name = constants::COLOR_ATTACHMENT0 + idx as u32;
                 closure(attachment, name);
             }
         }
     }
 
-    pub(crate) fn detach_renderbuffer_by_id(&self, rb_id: &WebGLRenderbufferId) -> WebGLResult<()> {
+    pub(crate) fn detach_renderbuffer(&self, rb: &WebGLRenderbuffer) -> WebGLResult<()> {
         // Opaque framebuffers cannot have their attachments changed
         // https://immersive-web.github.io/webxr/#opaque-framebuffer
         self.validate_transparent()?;
 
         let mut depth_or_stencil_updated = false;
-        self.with_matching_renderbuffers_id(rb_id, |att, name| {
+        self.with_matching_renderbuffers(rb, |att, name| {
             depth_or_stencil_updated |= INTERESTING_ATTACHMENT_POINTS.contains(&name);
             if let Some(att) = &*att.borrow() {
                 att.detach();
@@ -1198,13 +1270,13 @@ impl WebGLFramebuffer {
         Ok(())
     }
 
-    pub(crate) fn detach_texture(&self, tex_id: WebGLTextureId) -> WebGLResult<()> {
+    pub(crate) fn detach_texture(&self, texture: &WebGLTexture) -> WebGLResult<()> {
         // Opaque framebuffers cannot have their attachments changed
         // https://immersive-web.github.io/webxr/#opaque-framebuffer
         self.validate_transparent()?;
 
         let mut depth_or_stencil_updated = false;
-        self.with_matching_textures_id(tex_id, |att, name| {
+        self.with_matching_textures(texture, |att, name| {
             depth_or_stencil_updated |= INTERESTING_ATTACHMENT_POINTS.contains(&name);
             if let Some(att) = &*att.borrow() {
                 att.detach();
@@ -1220,13 +1292,13 @@ impl WebGLFramebuffer {
     }
 
     pub(crate) fn invalidate_renderbuffer(&self, rb: &WebGLRenderbuffer) {
-        self.with_matching_renderbuffers_id(&rb.id(), |_att, _| {
+        self.with_matching_renderbuffers(rb, |_att, _| {
             self.update_status();
         });
     }
 
     pub(crate) fn invalidate_texture(&self, texture: &WebGLTexture) {
-        self.with_matching_textures_id(texture.id(), |_att, _name| {
+        self.with_matching_textures(texture, |_att, _name| {
             self.update_status();
         });
     }
@@ -1287,6 +1359,17 @@ impl WebGLFramebuffer {
     pub(crate) fn target(&self) -> Option<u32> {
         self.target.get()
     }
+}
+
+/// Whether the image at an attachment point has one of these parts, which are bits of `clear`,
+/// that was never written.
+fn slot_needs_initialization(
+    slot: &DomRefCell<Option<WebGLFramebufferAttachment>>,
+    parts: u32,
+) -> bool {
+    slot.borrow()
+        .as_ref()
+        .is_some_and(|attachment| attachment.needs_initialization(parts))
 }
 
 /// What the script knows of the image that is attached. `target` can be a side of a cube map, and

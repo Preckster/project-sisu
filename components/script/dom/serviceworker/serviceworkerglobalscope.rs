@@ -150,6 +150,7 @@ impl QueuedTaskConversion for ServiceWorkerScriptMsg {
 
 /// Messages sent from the owning registration.
 pub(crate) enum ServiceWorkerControlMsg {
+    ServiceWorkerUpdateFound(ServiceWorkerRegistrationId),
     /// Shutdown.
     Exit,
 }
@@ -193,14 +194,6 @@ pub(crate) struct ServiceWorkerGlobalScope {
     #[ignore_malloc_size_of = "ImageCache"]
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
-
-    /// The browsing context id of the page that registered this service worker
-    #[no_trace]
-    browsing_context_id: BrowsingContextId,
-
-    /// The webview id of the page that registered the service worker
-    #[no_trace]
-    webview_id: WebViewId,
 
     /// A receiver of control messages,
     /// currently only used to signal shutdown.
@@ -285,6 +278,8 @@ impl ServiceWorkerGlobalScope {
         ServiceWorkerGlobalScope {
             workerglobalscope: WorkerGlobalScope::new_inherited(
                 init,
+                webview_id,
+                browsing_context_id,
                 DOMString::new(),
                 WorkerType::Classic, // FIXME(cybai): Should be provided from `Run Service Worker`
                 worker_url,
@@ -303,8 +298,6 @@ impl ServiceWorkerGlobalScope {
             ),
             task_queue: TaskQueue::new(receiver),
             own_sender,
-            browsing_context_id,
-            webview_id,
             time_out_port,
             swmanager_sender,
             scope_url,
@@ -403,6 +396,9 @@ impl ServiceWorkerGlobalScope {
             .name(format!("SW:{}", script_url.debug_compact()))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 // There is no parent event loop to inherit from:
                 // the service worker manager thread has none installed,
@@ -594,6 +590,12 @@ impl ServiceWorkerGlobalScope {
             MixedMessage::Control(ServiceWorkerControlMsg::Exit) => {
                 return false;
             },
+            MixedMessage::Control(ServiceWorkerControlMsg::ServiceWorkerUpdateFound(
+                registration_id,
+            )) => {
+                self.upcast::<GlobalScope>()
+                    .fire_update_found(cx, registration_id);
+            },
             MixedMessage::Timer => {},
         }
         true
@@ -673,14 +675,6 @@ impl ServiceWorkerGlobalScope {
 
     pub(crate) fn image_cache(&self) -> Arc<dyn ImageCache> {
         self.image_cache.clone()
-    }
-
-    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
-        self.browsing_context_id
-    }
-
-    pub(crate) fn webview_id(&self) -> WebViewId {
-        self.webview_id
     }
 }
 

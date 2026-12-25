@@ -23,6 +23,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_blocker::Blocker;
 use preck_blocker::hook::Hook;
@@ -41,6 +44,15 @@ const RED_ICON: &[u8] = &[
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
     0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
     0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// A picture of one blue pixel, the icon of the page on the other site.
+const BLUE_ICON: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x60, 0xf8, 0xff,
+    0x1f, 0x00, 0x03, 0x02, 0x01, 0xff, 0xe6, 0x77, 0x0b, 0xae, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
@@ -69,13 +81,22 @@ fn answer(mut stream: TcpStream) {
     }
     // The second page has a tracker on it, so that what the site button counts can be told to
     // belong to one tab.
-    if path == "/red.png" {
+    let icon = match path.as_str() {
+        "/red.png" => Some(RED_ICON),
+        "/blue.png" => {
+            // A slow icon: the page has loaded before it is there.
+            thread::sleep(Duration::from_secs(1));
+            Some(BLUE_ICON)
+        },
+        _ => None,
+    };
+    if let Some(icon) = icon {
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            RED_ICON.len()
+            icon.len()
         );
-        let _ = stream.write_all(RED_ICON);
+        let _ = stream.write_all(icon);
         return;
     }
     let (status, kind, body) = match path.as_str() {
@@ -90,6 +111,11 @@ fn answer(mut stream: TcpStream) {
             page("tab two", "<script src=\"/tracker.js\"></script>"),
         ),
         "/three" => ("200 OK", "text/html", page("tab three", "")),
+        "/blue" => (
+            "200 OK",
+            "text/html",
+            page("tab blue", "<link rel=\"icon\" href=\"/blue.png\">"),
+        ),
         "/tracker.js" => ("200 OK", "text/javascript", "void 0;".to_owned()),
         _ => ("404 Not Found", "text/plain", String::new()),
     };
@@ -112,6 +138,23 @@ fn titles(engine: &Engine) -> Vec<Option<String>> {
     (0..engine.tab_count())
         .map(|index| engine.page_of(index).and_then(|page| page.title))
         .collect()
+}
+
+/// The pixels of the icon of the tab's page, if it has one.
+fn pixels(engine: &Engine, index: usize) -> Option<Vec<u8>> {
+    let icon = engine.page_of(index).and_then(|page| page.icon);
+    icon.map(|icon| icon.0.rgba.clone())
+}
+
+/// Lets the engine work until the icon of the tab is the wanted one, and says what it is then.
+/// The engine tells the icon apart from the title and the end of the load, so it may come later.
+fn awaited_pixels(engine: &Engine, index: usize, want: &Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    while pixels(engine, index) != *want && started.elapsed() < Duration::from_secs(90) {
+        engine.spin();
+        thread::sleep(Duration::from_millis(10));
+    }
+    pixels(engine, index)
 }
 
 /// Lets the engine work until every page has loaded and has the title that is wanted, handing
@@ -190,12 +233,15 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         first.content = Content::Web;
         first.address = address("one");
     }
+    processes::as_asked();
     let mut engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),
         1.0,
         Url::parse(&address("one")).unwrap(),
         Some(hook),
+        None,
+        false,
     )
     .expect("the engine starts");
     for name in ["two", "three"] {
@@ -222,11 +268,8 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
 
     // Each tab has the icon of its own page and of no other (issue #546), with its colours in
     // the order that the window draws them.
-    let pixels = |engine: &Engine, index| {
-        let icon = engine.page_of(index).and_then(|page| page.icon);
-        icon.map(|icon| icon.0.rgba.clone())
-    };
-    assert_eq!(pixels(&engine, 0), Some(vec![255, 0, 0, 255]));
+    let red = Some(vec![255, 0, 0, 255]);
+    assert_eq!(awaited_pixels(&engine, 0, &red), red);
     assert_eq!(pixels(&engine, 2), None);
 
     // 2. Each tab has the page of its own: switching shows another, and the first is where it was.
@@ -292,6 +335,28 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
     );
     assert_eq!(tabs.active_index(), 0, "the tab that was shown still is");
 
+    // The tab moves to another site (`localhost`, not `127.0.0.1`), whose icon is slow: that
+    // page has its own icon, and the old one still has its own after going back (issue #1627).
+    let blue = Some(vec![0, 0, 255, 255]);
+    engine.load(Url::parse(&format!("http://localhost:{port}/blue")).unwrap());
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab blue", "tab two", "tab three"],
+    );
+    assert_eq!(awaited_pixels(&engine, 0, &blue), blue);
+    engine.go_back();
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab one", "tab two", "tab three"],
+    );
+    assert_eq!(awaited_pixels(&engine, 0, &red), red);
+
     // A new page of the same site that names no icon does not keep the old one.
     engine.load(Url::parse(&address("three")).unwrap());
     load(
@@ -301,7 +366,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &mut parked,
         &["tab three", "tab two", "tab three"],
     );
-    assert_eq!(pixels(&engine, 0), None);
+    assert_eq!(awaited_pixels(&engine, 0, &None), None);
 
     // 6. The addresses of the tabs are written for the next start, in the order of the row, with
     // their groups, and a start that reads the profile again finds all three and the group.

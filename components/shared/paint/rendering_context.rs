@@ -23,6 +23,7 @@ use surfman::chains::{PreserveBuffer, SwapChain};
 use surfman::{
     Adapter, Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi,
     GLVersion, NativeWidget, Surface, SurfaceAccess, SurfaceInfo, SurfaceTexture, SurfaceType,
+    WindowingApiError,
 };
 use webrender_api::units::{DeviceIntRect, DevicePixel};
 
@@ -88,6 +89,16 @@ pub trait RenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         None
     }
+    /// Whether making the context current has said that its graphics device is lost. It stays
+    /// lost until [`Self::renew`]. A loss that only `glGetError` reports is not seen here.
+    fn is_device_lost(&self) -> bool {
+        false
+    }
+    /// Replaces the device, the context and the surface by new ones of the same size. What was
+    /// taken from the context before ([`Self::gleam_gl_api`], textures) is of no use then.
+    fn renew(&self) -> Result<(), Error> {
+        Err(Error::UnsupportedOnThisPlatform)
+    }
 }
 
 /// A rendering context that uses the Surfman library to create and manage
@@ -104,6 +115,7 @@ struct SurfmanRenderingContext {
     device: RefCell<Device>,
     context: RefCell<Context>,
     refresh_driver: Option<Rc<dyn RefreshDriver>>,
+    device_lost: Cell<bool>,
 }
 
 impl Drop for SurfmanRenderingContext {
@@ -171,6 +183,7 @@ impl SurfmanRenderingContext {
             device: RefCell::new(device),
             context: RefCell::new(context),
             refresh_driver,
+            device_lost: Cell::new(false),
         })
     }
 
@@ -241,9 +254,20 @@ impl SurfmanRenderingContext {
     }
 
     fn make_current(&self) -> Result<(), Error> {
+        let lost = WindowingApiError::ContextLost;
+        if self.device_lost.get() {
+            return Err(Error::MakeCurrentFailed(lost));
+        }
         let device = &self.device.borrow();
         let context = &mut self.context.borrow();
-        device.make_context_current(context)
+        let result = device.make_context_current(context);
+        if matches!(
+            result,
+            Err(Error::MakeCurrentFailed(WindowingApiError::ContextLost))
+        ) {
+            self.device_lost.set(true);
+        }
+        result
     }
 
     fn create_texture(
@@ -288,6 +312,63 @@ impl SurfmanRenderingContext {
     }
 }
 
+/// Whether the GL library is Mesa's, as on Linux and FreeBSD. Mesa chooses between a card and
+/// its software renderer when a display is initialised, by what the environment says then.
+const ON_MESA: bool = cfg!(all(
+    unix,
+    not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_env = "ohos"
+    ))
+));
+
+/// Where GLVND lists Mesa's EGL library. Beside another maker's library, naming this file takes
+/// Mesa, the one that has a software renderer to ask for.
+const MESA_EGL_LIST: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
+const EGL_LISTS_VARIABLE: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+
+/// The variables that have the system's GL draw in software. A list of EGL libraries that is
+/// set already is left as it is.
+fn software_variables(
+    on_mesa: bool,
+    mesa_egl_listed: bool,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    if !on_mesa {
+        return Vec::new();
+    }
+    let mut variables = vec![("LIBGL_ALWAYS_SOFTWARE", "1")];
+    if mesa_egl_listed && !is_set(EGL_LISTS_VARIABLE) {
+        variables.push((EGL_LISTS_VARIABLE, MESA_EGL_LIST));
+    }
+    variables
+}
+
+/// Whether `GL_RENDERER` names one of Mesa's renderers that run on the processor.
+fn is_software_renderer(renderer: &str) -> bool {
+    ["llvmpipe", "softpipe", "SWR", "Software Rasterizer"]
+        .iter()
+        .any(|name| renderer.starts_with(name)) ||
+        (renderer.starts_with("zink ") && renderer.contains("(llvmpipe"))
+}
+
+/// On Mesa, refuses a context that was asked for in software and is drawn by something else.
+fn require_software(on_mesa: bool, renderer: &str) -> Result<(), Error> {
+    if !on_mesa || is_software_renderer(renderer) {
+        return Ok(());
+    }
+    // On standard error too: not every program that embeds the engine has a logger.
+    let message = format!(
+        "The software renderer was asked for, but \"{renderer}\" answers. The engine does not \
+         draw with it. On Linux, LIBGL_ALWAYS_SOFTWARE=1 has to be set before the program starts \
+         a thread."
+    );
+    log::error!("{message}");
+    eprintln!("{message}");
+    Err(Error::DeviceOpenFailed)
+}
+
 /// A software rendering context that uses a software OpenGL implementation to render
 /// Servo. This will generally have bad performance, but can be used in situations where
 /// it is more convenient to have consistent, but slower display output.
@@ -295,37 +376,33 @@ impl SurfmanRenderingContext {
 /// The results of the render can be accessed via [`RenderingContext::read_to_image`].
 pub struct SoftwareRenderingContext {
     size: Cell<PhysicalSize<u32>>,
+    /// Replaced as a whole when the device is lost.
+    drawn: RefCell<DrawnWith>,
+    choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+    software: bool,
+}
+
+/// What of a [`SoftwareRenderingContext`] belongs to one graphics device.
+struct DrawnWith {
     surfman_rendering_info: SurfmanRenderingContext,
     swap_chain: SwapChain<Device>,
 }
 
-impl SoftwareRenderingContext {
-    pub fn new(size: PhysicalSize<u32>) -> Result<Self, Error> {
-        Self::new_with_optional_refresh_driver(size, None)
-    }
-
-    pub fn new_with_refresh_driver(
-        size: PhysicalSize<u32>,
-        refresh_driver: Rc<dyn RefreshDriver>,
-    ) -> Result<Self, Error> {
-        Self::new_with_optional_refresh_driver(size, Some(refresh_driver))
-    }
-
-    fn new_with_optional_refresh_driver(
+impl DrawnWith {
+    fn new(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
+        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        software: bool,
     ) -> Result<Self, Error> {
-        if size.width == 0 || size.height == 0 {
-            log::error!(
-                "Unable to create SoftwareRenderingContext with size under 1x1 ({size:?} provided)"
-            );
-            return Err(Error::Failed);
-        }
-
         let connection = Connection::new()?;
-        let adapter = connection.create_software_adapter()?;
+        let adapter = choose_adapter(&connection)?;
         let surfman_rendering_info =
             SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
+        if software {
+            let renderer = surfman_rendering_info.gleam_gl.get_string(gl::RENDERER);
+            require_software(ON_MESA, &renderer)?;
+        }
 
         let surfman_size = Size2D::new(size.width as i32, size.height as i32);
         let surface =
@@ -334,15 +411,128 @@ impl SoftwareRenderingContext {
         surfman_rendering_info.make_current()?;
 
         let swap_chain = surfman_rendering_info.create_attached_swap_chain()?;
-        Ok(SoftwareRenderingContext {
-            size: Cell::new(size),
+        Ok(DrawnWith {
             surfman_rendering_info,
             swap_chain,
         })
     }
 }
 
-impl Drop for SoftwareRenderingContext {
+impl SoftwareRenderingContext {
+    /// Has the system's GL draw in software, on Linux and FreeBSD; elsewhere it does nothing,
+    /// as the software adapter is asked for when the context is made. Call it first of all in a
+    /// program that draws in software: once a display has been initialised it changes nothing
+    /// for that display, and the context is then refused if a card answers.
+    ///
+    /// The choice is for the whole process, also for GL that is not the engine's, and programs
+    /// that it starts inherit it.
+    ///
+    /// # Safety
+    ///
+    /// No other thread may be running: this changes the environment of the process.
+    #[expect(unsafe_code)]
+    pub unsafe fn ask_for_software_rendering() {
+        let mesa_egl_listed = std::path::Path::new(MESA_EGL_LIST).exists();
+        let variables = software_variables(ON_MESA, mesa_egl_listed, |name| {
+            std::env::var_os(name).is_some()
+        });
+        for (name, value) in variables {
+            // SAFETY: the caller says that no other thread is running.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+
+    /// Whether a context can be made on the system's graphics adapter. On Linux this
+    /// initialises the display for the card, after which the same process may not be able to
+    /// draw in software: ask in a process of its own.
+    pub fn try_system_adapter() -> Result<(), Error> {
+        Self::new_with_optional_refresh_driver(
+            PhysicalSize::new(1, 1),
+            None,
+            Connection::create_low_power_adapter,
+            false,
+        )
+        .map(drop)
+    }
+
+    pub fn new(size: PhysicalSize<u32>) -> Result<Self, Error> {
+        Self::new_with_optional_refresh_driver(
+            size,
+            None,
+            Connection::create_software_adapter,
+            true,
+        )
+    }
+
+    pub fn new_with_refresh_driver(
+        size: PhysicalSize<u32>,
+        refresh_driver: Rc<dyn RefreshDriver>,
+    ) -> Result<Self, Error> {
+        Self::new_with_optional_refresh_driver(
+            size,
+            Some(refresh_driver),
+            Connection::create_software_adapter,
+            true,
+        )
+    }
+
+    /// Like [`Self::new`], on the system's graphics adapter and not the software one: the card
+    /// that saves power, or with `high_performance` the fast one. There is still no window.
+    ///
+    /// What is drawn with this context reaches the card's driver. The engine draws no more
+    /// once that device is lost.
+    pub fn new_on_system_adapter(
+        size: PhysicalSize<u32>,
+        high_performance: bool,
+        refresh_driver: Rc<dyn RefreshDriver>,
+    ) -> Result<Self, Error> {
+        let adapter = if high_performance {
+            Connection::create_hardware_adapter
+        } else {
+            Connection::create_low_power_adapter
+        };
+        Self::new_with_optional_refresh_driver(size, Some(refresh_driver), adapter, false)
+    }
+
+    fn new_with_optional_refresh_driver(
+        size: PhysicalSize<u32>,
+        refresh_driver: Option<Rc<dyn RefreshDriver>>,
+        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        software: bool,
+    ) -> Result<Self, Error> {
+        if size.width == 0 || size.height == 0 {
+            log::error!(
+                "Unable to create SoftwareRenderingContext with size under 1x1 ({size:?} provided)"
+            );
+            return Err(Error::Failed);
+        }
+
+        Ok(SoftwareRenderingContext {
+            size: Cell::new(size),
+            drawn: RefCell::new(DrawnWith::new(
+                size,
+                refresh_driver,
+                choose_adapter,
+                software,
+            )?),
+            choose_adapter,
+            software,
+        })
+    }
+
+    /// Makes the context answer as one whose device is lost, until it is renewed. The device
+    /// itself is as before: this is not what a driver does.
+    #[doc(hidden)]
+    pub fn lose_for_testing(&self) {
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .device_lost
+            .set(true);
+    }
+}
+
+impl Drop for DrawnWith {
     fn drop(&mut self) {
         let device = &mut self.surfman_rendering_info.device.borrow_mut();
         let context = &mut self.surfman_rendering_info.context.borrow_mut();
@@ -352,11 +542,17 @@ impl Drop for SoftwareRenderingContext {
 
 impl RenderingContext for SoftwareRenderingContext {
     fn prepare_for_rendering(&self) {
-        self.surfman_rendering_info.prepare_for_rendering();
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .prepare_for_rendering();
     }
 
     fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
-        self.surfman_rendering_info.read_to_image(source_rectangle)
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .read_to_image(source_rectangle)
     }
 
     fn size(&self) -> PhysicalSize<u32> {
@@ -375,54 +571,94 @@ impl RenderingContext for SoftwareRenderingContext {
 
         self.size.set(size);
 
-        let device = &mut self.surfman_rendering_info.device.borrow_mut();
-        let context = &mut self.surfman_rendering_info.context.borrow_mut();
+        let drawn = self.drawn.borrow();
+        let device = &mut drawn.surfman_rendering_info.device.borrow_mut();
+        let context = &mut drawn.surfman_rendering_info.context.borrow_mut();
         let size = Size2D::new(size.width as i32, size.height as i32);
-        let _ = self.swap_chain.resize(device, context, size);
+        let _ = drawn.swap_chain.resize(device, context, size);
     }
 
     #[servo_tracing::instrument(skip_all, name = "SoftwareRenderingContext::present")]
     fn present(&self) {
-        let device = &mut self.surfman_rendering_info.device.borrow_mut();
-        let context = &mut self.surfman_rendering_info.context.borrow_mut();
-        let _ = self
+        let drawn = self.drawn.borrow();
+        let device = &mut drawn.surfman_rendering_info.device.borrow_mut();
+        let context = &mut drawn.surfman_rendering_info.context.borrow_mut();
+        let _ = drawn
             .swap_chain
             .swap_buffers(device, context, PreserveBuffer::No);
     }
 
     fn make_current(&self) -> Result<(), Error> {
-        self.surfman_rendering_info.make_current()
+        self.drawn.borrow().surfman_rendering_info.make_current()
     }
 
     fn gleam_gl_api(&self) -> Rc<dyn gleam::gl::Gl> {
-        self.surfman_rendering_info.gleam_gl.clone()
+        self.drawn.borrow().surfman_rendering_info.gleam_gl.clone()
     }
 
     fn glow_gl_api(&self) -> Arc<glow::Context> {
-        self.surfman_rendering_info.glow_gl.clone()
+        self.drawn.borrow().surfman_rendering_info.glow_gl.clone()
     }
 
     fn create_texture(
         &self,
         surface: Surface,
     ) -> Option<(SurfaceTexture, u32, UntypedSize2D<i32>)> {
-        self.surfman_rendering_info.create_texture(surface)
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .create_texture(surface)
     }
 
     fn destroy_texture(&self, surface_texture: SurfaceTexture) -> Option<Surface> {
-        self.surfman_rendering_info.destroy_texture(surface_texture)
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .destroy_texture(surface_texture)
     }
 
     fn connection(&self) -> Option<Connection> {
-        self.surfman_rendering_info.connection()
+        self.drawn.borrow().surfman_rendering_info.connection()
     }
 
     fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
-        self.surfman_rendering_info.refresh_driver()
+        self.drawn.borrow().surfman_rendering_info.refresh_driver()
     }
 
     fn adapter(&self) -> Option<Adapter> {
-        self.surfman_rendering_info.adapter()
+        self.drawn.borrow().surfman_rendering_info.adapter()
+    }
+
+    fn is_device_lost(&self) -> bool {
+        self.drawn.borrow().surfman_rendering_info.device_lost.get()
+    }
+
+    /// The same kind of device again. On Windows the processor is taken if the card cannot be
+    /// had; Mesa's choice of the card stays with the display, so there is no such way on Linux.
+    fn renew(&self) -> Result<(), Error> {
+        let size = self.size.get();
+        let refresh_driver = self.refresh_driver();
+        let new = DrawnWith::new(
+            size,
+            refresh_driver.clone(),
+            self.choose_adapter,
+            self.software,
+        )
+        .or_else(|error| {
+            if self.software || ON_MESA {
+                return Err(error);
+            }
+            warn!("No new device on the card ({error:?}): drawing in software");
+            DrawnWith::new(
+                size,
+                refresh_driver,
+                Connection::create_software_adapter,
+                true,
+            )
+        })?;
+        drop(self.drawn.replace(new));
+        // Taking the old context down can leave no context current.
+        self.make_current()
     }
 }
 
@@ -990,9 +1226,13 @@ mod test {
     use gleam::gl;
     use image::Rgba;
     use surfman::{Connection, ContextAttributeFlags, ContextAttributes, Error, GLApi, GLVersion};
+    use webrender_api::units::DeviceIntRect;
 
     use super::Framebuffer;
-    use crate::rendering_context::SoftwareRenderingContext;
+    use crate::rendering_context::{
+        EGL_LISTS_VARIABLE, MESA_EGL_LIST, RenderingContext, SoftwareRenderingContext,
+        require_software, software_variables,
+    };
 
     #[test]
     #[expect(unsafe_code)]
@@ -1050,5 +1290,86 @@ mod test {
             Err(surfman::Error::Failed) => (),
             _ => panic!("Expected {:?}", surfman::Error::Failed),
         }
+    }
+
+    /// The pixel in the corner after the context was cleared to `red`.
+    fn draw(context: &SoftwareRenderingContext, red: f32) -> Rgba<u8> {
+        context.make_current().expect("a current context");
+        context.prepare_for_rendering();
+        let gl = context.gleam_gl_api();
+        gl.clear_color(red, 0.0, 0.0, 1.0);
+        gl.clear(gl::COLOR_BUFFER_BIT);
+        let image = context
+            .read_to_image(DeviceIntRect::from_size(Size2D::new(4, 4)))
+            .expect("a picture");
+        *image.get_pixel(0, 0)
+    }
+
+    #[test]
+    fn a_lost_context_stays_lost_until_it_is_renewed() {
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(8, 8)).expect("a context");
+        assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+        context.resize(PhysicalSize::new(16, 16));
+        assert!(!context.is_device_lost());
+
+        context.lose_for_testing();
+        for _ in 0..2 {
+            assert!(matches!(
+                context.make_current(),
+                Err(surfman::Error::MakeCurrentFailed(
+                    surfman::WindowingApiError::ContextLost
+                ))
+            ));
+            assert!(context.is_device_lost());
+        }
+
+        context.renew().expect("a new device");
+        assert!(!context.is_device_lost());
+        assert_eq!(context.size(), PhysicalSize::new(16, 16));
+        let whole = context
+            .read_to_image(DeviceIntRect::from_size(Size2D::new(16, 16)))
+            .expect("a picture");
+        assert_eq!(whole.dimensions(), (16, 16));
+        assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn mesa_is_asked_for_software_and_for_its_own_egl_library() {
+        let none_set = |_: &str| false;
+        assert_eq!(
+            software_variables(true, true, none_set),
+            [
+                ("LIBGL_ALWAYS_SOFTWARE", "1"),
+                (EGL_LISTS_VARIABLE, MESA_EGL_LIST),
+            ]
+        );
+        let always = [("LIBGL_ALWAYS_SOFTWARE", "1")];
+        assert_eq!(software_variables(true, false, none_set), always);
+        assert_eq!(software_variables(true, true, |_| true), always);
+        assert!(software_variables(false, true, none_set).is_empty());
+    }
+
+    #[test]
+    fn a_card_that_answers_instead_of_the_software_renderer_is_refused() {
+        for software in [
+            "llvmpipe (LLVM 19.1.7, 256 bits)",
+            "softpipe",
+            "Software Rasterizer",
+            "zink Vulkan 1.3(llvmpipe (LLVM 19.1.7, 256 bits) (MESA_LLVMPIPE))",
+        ] {
+            assert!(require_software(true, software).is_ok(), "{software}");
+        }
+        for card in [
+            "Mesa Intel(R) UHD Graphics 620 (KBL GT2)",
+            "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 19.1.7)",
+            "NVIDIA GeForce RTX 3060/PCIe/SSE2",
+            "zink Vulkan 1.3(NVIDIA GeForce RTX 3060 (NVIDIA_PROPRIETARY))",
+            "virgl (llvmpipe)",
+            "",
+        ] {
+            assert!(require_software(true, card).is_err(), "{card}");
+        }
+        // Windows and macOS ask for the software adapter by name.
+        assert!(require_software(false, "ANGLE (Microsoft Basic Render Driver)").is_ok());
     }
 }

@@ -26,6 +26,9 @@ default = ["aws-lc-rs", "bundled", "clipboard", "default_tooling", "js_jit", "mu
 spidermonkey = ["layout/spidermonkey", "script/spidermonkey"]
 boa = ["layout/boa", "script/boa"]
 
+# Conformance checks of the storage SQL implementation, for development.
+storage-sql-conformance = ["dep:vedro-sql", "dep:vedro-sqlite", "storage/storage-sql-conformance"]
+
 ## Convenience feature groups, to select multiple related features for a sensible
 #  configuration with `--no-default-features` build
 #
@@ -94,7 +97,7 @@ js_jit = ["spidermonkey", "script/js_jit", "preck-process?/engine-makes-machine-
 media-gstreamer = ["dep:servo-media-gstreamer", "dep:gstreamer"]
 
 # Allows multiprocess and ipc mode. If enabled this still needs the correct preference flags to use multi process mode.
-multiprocess = ["dep:preck-process", "servo-base/multiprocess", "servo-constellation/multiprocess"]
+multiprocess = ["dep:preck-process", "dep:preck-media", "servo-base/multiprocess", "servo-constellation/multiprocess"]
 
 native-bluetooth = ["servo-bluetooth/native-bluetooth"]
 no-wgl = ["dep:mozangle", "mozangle/egl", "mozangle/build_dlls", "surfman/sm-angle-default", "paint_api/no-wgl"]
@@ -171,6 +174,7 @@ paint = { workspace = true }
 paint_api = { workspace = true }
 parking_lot = { workspace = true }
 pixels = { workspace = true }
+preck-media = { workspace = true, optional = true }
 preck-process = { workspace = true, optional = true }
 profile = { workspace = true }
 profile_traits = { workspace = true }
@@ -200,8 +204,8 @@ surfman = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true, optional = true }
 url = { workspace = true }
-vedro-sql = { workspace = true }
-vedro-sqlite = { workspace = true }
+vedro-sql = { workspace = true, optional = true }
+vedro-sqlite = { workspace = true, optional = true }
 webgl = { workspace = true, default-features = false, optional = true }
 webgpu = { workspace = true, optional = true }
 webrender = { workspace = true }
@@ -244,8 +248,12 @@ glow = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
+inventory = { workspace = true }
 itertools = { workspace = true }
 net = { workspace = true, features = ["test-util"] }
+preck-broker = { workspace = true }
+# The tests of IndexedDB damage a stored record.
+rusqlite = { workspace = true }
 rustls = { workspace = true, default-features = false }
 # This must always be a path dependency, we don't want to add a dependency on a
 # crates.io version of ourselves - we want to enable a feature of ourselves.
@@ -254,6 +262,10 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 tungstenite = { workspace = true }
 winit = { workspace = true }
+
+# The tests of the media process read how its pipe is open (issue #460).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
 
 [lints]
 workspace = true

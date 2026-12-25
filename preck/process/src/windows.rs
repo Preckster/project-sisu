@@ -31,8 +31,9 @@
 //!
 //! How it is put on, in the launcher, from outside the child:
 //!
-//! 1. [`Lockdown::prepare`]: the first process labels itself, and the child is started
-//!    suspended, so that not one instruction of it runs under the token of the first process.
+//! 1. [`Lockdown::prepare`]: the first process labels itself. [`Lockdown::start`]: the child is
+//!    made with the written list of handles (issue #1066) and suspended, so that not one
+//!    instruction of it runs under the token of the first process.
 //! 2. [`Lockdown::adopt`]: the level of the child's token is lowered, read back, and only then is
 //!    the child's first thread resumed. A level that cannot be set or does not read back as low
 //!    fails the start, and the child is ended without having run.
@@ -60,16 +61,12 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, DETACHED_PROCESS, GetCurrentProcess, OpenProcessToken, OpenThread,
-    ResumeThread, THREAD_SUSPEND_RESUME,
+    DETACHED_PROCESS, GetCurrentProcess, OpenProcessToken,
 };
 
 use crate::kind::ChildKind;
-use crate::lockdown::Lockdown;
+use crate::lockdown::{Inherited, Lockdown};
 use crate::process::ChildProcess;
 
 /// The attribute that marks a group of a token as its integrity level (`SE_GROUP_INTEGRITY`).
@@ -95,7 +92,7 @@ impl WindowsTestToken {
 }
 
 impl Lockdown for WindowsTestToken {
-    fn prepare(&self, _kind: ChildKind, command: &mut Command) -> io::Result<()> {
+    fn prepare(&self, _kind: ChildKind, _command: &mut Command) -> io::Result<()> {
         // This runs in the first process, before the child exists.
         let level = WindowsTestToken::level_of_this_process()?;
         if level <= WindowsTestToken::LEVEL {
@@ -105,10 +102,16 @@ impl Lockdown for WindowsTestToken {
                 WindowsTestToken::LEVEL
             )));
         }
-        refuse_lower_levels(level)?;
-        // These take the place of the flags that the launcher set, so the second is given again.
-        command.creation_flags(CREATE_SUSPENDED | DETACHED_PROCESS);
-        Ok(())
+        refuse_lower_levels(level)
+    }
+
+    fn start(
+        &self,
+        kind: ChildKind,
+        command: &mut Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        ChildProcess::listed_suspended(kind, command, inherited)
     }
 
     fn adopt(&self, _kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
@@ -122,7 +125,7 @@ impl Lockdown for WindowsTestToken {
                 WindowsTestToken::LEVEL
             )));
         }
-        resume(child)
+        child.resume()
     }
 
     fn enter(&self, _kind: ChildKind) -> io::Result<()> {
@@ -330,55 +333,4 @@ pub(crate) fn integrity_level(token: &OwnedHandle) -> io::Result<u32> {
         *GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1)
     };
     Ok(level)
-}
-
-/// Resume the threads of a child that was started suspended. It has one, and Rust's `Child`
-/// does not keep its handle, so the thread is looked up in a list of the system's threads.
-fn resume(child: &ChildProcess) -> io::Result<()> {
-    // SAFETY: a plain call; the result is checked.
-    #[allow(unsafe_code)]
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    let snapshot = owned(snapshot);
-
-    // SAFETY: the structure is plain numbers, and all zero is a valid value of it.
-    #[allow(unsafe_code)]
-    let mut entry: THREADENTRY32 = unsafe { mem::zeroed() };
-    entry.dwSize = mem::size_of::<THREADENTRY32>() as u32;
-    let mut resumed = 0;
-    // SAFETY: `snapshot` is a valid snapshot, and `entry` has its size set.
-    #[allow(unsafe_code)]
-    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
-    while more != 0 {
-        if entry.th32OwnerProcessID == child.pid() {
-            // SAFETY: a plain call; the result is checked.
-            #[allow(unsafe_code)]
-            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-            if thread.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let thread = owned(thread);
-            // SAFETY: `thread` is a valid thread handle with the right to resume.
-            #[allow(unsafe_code)]
-            let before = unsafe { ResumeThread(thread.as_raw_handle()) };
-            if before == u32::MAX {
-                return Err(io::Error::last_os_error());
-            }
-            resumed += 1;
-        }
-        // SAFETY: as for `Thread32First`.
-        #[allow(unsafe_code)]
-        {
-            more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
-        }
-    }
-    if resumed == 0 {
-        return Err(io::Error::other(format!(
-            "process {} was started suspended, and no thread of it was found to resume",
-            child.pid()
-        )));
-    }
-    Ok(())
 }

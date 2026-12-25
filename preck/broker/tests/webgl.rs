@@ -901,6 +901,36 @@ fn check_34_the_answer_carries_the_gate_of_the_process_and_not_the_threads_sende
     assert!(mine.record.refused() >= 1);
 }
 
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+#[test]
+fn check_50_a_page_that_asks_for_too_many_contexts_does_not_end_its_process() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    never_ends::never_ends(&mine.record, || {
+        assert!(mine.ask(mine.painter, 8193, 8192).is_err());
+    });
+    let area = process(&gl, 5);
+    let contexts = MOST_WEBGL_PIXELS / (8192 * 8192);
+    for _ in 0..contexts {
+        area.ask(area.painter, 8192, 8192)
+            .expect("a context within the bound");
+    }
+    never_ends::never_ends(&area.record, || {
+        assert!(area.ask(area.painter, 1, 1).is_err());
+    });
+    let number = process(&gl, 7);
+    for _ in 0..MOST_WEBGL_CONTEXTS {
+        number
+            .ask(number.painter, 1, 1)
+            .expect("a context within the bound");
+    }
+    never_ends::never_ends(&number.record, || {
+        assert!(number.ask(number.painter, 1, 1).is_err());
+    });
+}
+
 #[test]
 fn check_34_the_size_and_the_number_of_contexts_are_bounded() {
     let gl = Gl::new();

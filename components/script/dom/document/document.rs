@@ -26,8 +26,7 @@ use data_url::mime::Mime;
 use devtools_traits::ScriptToDevtoolsControlMsg;
 use dom_struct::dom_struct;
 use embedder_traits::{
-    AllowOrDeny, AnimationState, CustomHandlersAutomationMode, EmbedderMsg, Image, LoadStatus,
-    Theme,
+    AllowOrDeny, AnimationState, CustomHandlersAutomationMode, EmbedderMsg, Image, Theme,
 };
 use encoding_rs::{Encoding, UTF_8};
 use html5ever::{LocalName, QualName, local_name, ns};
@@ -69,7 +68,7 @@ use script_bindings::interfaces::DocumentHelpers;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::tasks::NonSendTaskBox;
 use script_bindings::trace::CustomTraceable;
-use script_traits::{DocumentActivity, ProgressiveWebMetricType};
+use script_traits::{DocumentActivity, LeftPage, ProgressiveWebMetricType};
 use servo_arc::Arc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSend;
@@ -121,13 +120,16 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::NodeFilterBinding::NodeFilter;
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
 use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::PermissionName;
-use crate::dom::bindings::codegen::Bindings::SanitizerBinding::SetHTMLOptions;
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
+    SetHTMLOptions, SetHTMLUnsafeOptions,
+};
 use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 use crate::dom::bindings::codegen::Bindings::XPathEvaluatorBinding::XPathEvaluatorMethods;
 use crate::dom::bindings::codegen::Bindings::XPathNSResolverBinding::XPathNSResolver;
 use crate::dom::bindings::codegen::UnionTypes::{
     BooleanOrImportNodeOptions, NodeOrString, ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
-    StringOrElementCreationOptions, TrustedHTMLOrString,
+    SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions, StringOrElementCreationOptions,
+    TrustedHTMLOrString,
 };
 use crate::dom::bindings::domname::{
     self, is_valid_attribute_local_name, is_valid_element_local_name, namespace_from_domstring,
@@ -156,6 +158,9 @@ use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
+use crate::dom::document::name_filter::NameFilter;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::document::named_access::NamedAccessCache;
 use crate::dom::document::script_animations::ScriptAnimations;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
 use crate::dom::document::websocket::WebSocket;
@@ -191,6 +196,7 @@ use crate::dom::html::htmlhtmlelement::HTMLHtmlElement;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
+use crate::dom::html::htmlobjectelement::HTMLObjectElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
@@ -219,15 +225,17 @@ use crate::dom::selection::Selection;
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::storageevent::StorageEvent;
+use crate::dom::svg::inline_svg_pictures::InlineSvgPictures;
 use crate::dom::svg::svg_file::SvgFileEntry;
-use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::text::Text;
 use crate::dom::textevent::TextEvent;
 use crate::dom::touchevent::TouchEvent as DomTouchEvent;
 use crate::dom::touchlist::TouchList;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
+use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
 use crate::dom::types::{HTMLCanvasElement, VisibilityStateEntry};
 use crate::dom::uievent::UIEvent;
+use crate::dom::wakelock::wakelocksentinel::WakeLockSentinel;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBox};
 use crate::dom::window::{PerformReflow, Window};
 use crate::dom::windowproxy::WindowProxy;
@@ -350,9 +358,10 @@ impl RefreshRedirectDue {
             return;
         }
         let load_data = window.load_data_for_document(self.url, window.pipeline_id());
-        navigate(
+        let _ = navigate(
             cx,
             window,
+            Some(&*window.Document()),
             NavigationHistoryBehavior::Replace,
             false,
             load_data,
@@ -397,6 +406,8 @@ struct PendingScrollEvent {
     /// The kind of event.
     #[no_trace]
     event: Atom,
+    /// Whether this is a `scroll` of a box that is still on its way.
+    unfinished: bool,
 }
 
 impl PendingScrollEvent {
@@ -491,6 +502,12 @@ pub(crate) struct Document {
     embedder_controls: DocumentEmbedderControls,
     id_map: TreeOrderedIndexMap,
     name_map: TreeOrderedIndexMap,
+    /// The keys that `id_map` and `name_map` may hold, asked without making an atom.
+    #[no_trace]
+    name_filter: NameFilter,
+    /// Lets compiled code cache members of `document` although an element's name could hide them.
+    #[cfg(feature = "spidermonkey")]
+    named_access: NamedAccessCache,
     tag_map: DomRefCell<HashMapTracedValues<LocalName, Dom<HTMLCollection>, FxBuildHasher>>,
     tagns_map: DomRefCell<HashMapTracedValues<QualName, Dom<HTMLCollection>, FxBuildHasher>>,
     classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>, FxBuildHasher>>,
@@ -636,9 +653,7 @@ pub(crate) struct Document {
     /// Whether any of the shadow roots need the stylesheets flushed.
     shadow_roots_styles_changed: Cell<bool>,
     /// The `<svg>` elements in this document that are drawn from a picture of their own.
-    inline_svg_pictures: DomRefCell<FxHashSet<Dom<SVGSVGElement>>>,
-    /// The version of this document when `inline_svg_pictures` were last looked through.
-    inline_svg_pictures_version: Cell<u64>,
+    inline_svg_pictures: InlineSvgPictures,
     /// The other files that `<use>` elements in this document refer to, by address.
     #[no_trace]
     svg_files: DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>>,
@@ -675,6 +690,9 @@ pub(crate) struct Document {
     /// - <https://bugzilla.mozilla.org/show_bug.cgi?id=1596992>
     /// - <https://github.com/w3c/csswg-drafts/issues/4518>
     resize_observers: DomRefCell<Vec<Dom<ResizeObserver>>>,
+    /// The screen wake locks that are not released yet, oldest first.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-activelocks>
+    wake_locks: DomRefCell<Vec<Dom<WakeLockSentinel>>>,
     /// The set of all fonts loaded by this document.
     /// <https://drafts.csswg.org/css-font-loading/#font-face-source>
     fonts: MutNullableDom<FontFaceSet>,
@@ -684,6 +702,10 @@ pub(crate) struct Document {
     status_code: Option<u16>,
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>
     is_initial_about_blank: Cell<bool>,
+    /// Set if this is our page that says that a form has to be sent again (issue #926): since
+    /// when it has been shown.
+    #[no_trace]
+    resubmission_notice: Cell<Option<CrossProcessInstant>>,
     /// <https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>
     allow_declarative_shadow_roots: Cell<bool>,
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#insecure-requests-policy>
@@ -1230,11 +1252,19 @@ impl Document {
 
         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
         self.activity.set(activity);
+        // Coming back from the history also hides and shows the document, which restarts the
+        // wait. A notice that was left before its `pageshow` was never hidden: this is for it.
+        if activity == DocumentActivity::FullyActive {
+            self.show_resubmission_notice_anew();
+        }
         let pipeline_id = self.window().pipeline_id();
         let client_context_id =
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
 
         if activity != DocumentActivity::FullyActive {
+            // A frame of a page that is left is not unloaded, so it learns it only here.
+            self.release_all_wake_locks(cx);
+
             if !self.window_detached() {
                 self.window().suspend(cx);
             }
@@ -1252,14 +1282,22 @@ impl Document {
         self.title_changed();
         self.notify_embedder_favicon();
         self.dirty_all_nodes(cx.no_gc());
+        // What was sent to be painted while the page was being left may not have been taken
+        // (docs/design/process-broker/802-what-a-tab-shows.md), and then nobody says that the
+        // pictures of its canvases are there: the page would wait for that and never be painted
+        // again.
+        self.waiting_on_canvas_image_updates.set(false);
+        // The same for a stop of a smooth scroll: until its answer comes, the page takes in
+        // no offset of that node.
+        self.window().forget_scroll_stops();
         self.window().resume(cx);
         if let Some(media) = ServoMedia::try_get() {
             media.resume(&client_context_id);
         }
 
         // Step 4.6.3 of "reactivate a document": update the visibility state to the system
-        // visibility state. This comes before the checks below: a frame is not told that
-        // its page is left, so it is still "showing", and it may not have finished loading.
+        // visibility state. This comes before the checks below: a document may not have
+        // finished loading.
         self.system_visibility_state_changed(cx);
 
         if self.ready_state.get() != DocumentReadyState::Complete {
@@ -1495,28 +1533,36 @@ impl Document {
     /// Remove any existing association between the provided id and any elements in this document.
     pub(crate) fn unregister_element_id(&self, cx: &mut JSContext, id: &Atom) {
         self.id_map.remove(id);
+        self.name_filter.remove(id);
         self.reset_form_owner_for_listeners(cx, id);
     }
 
     /// Associate an element present in this document with the provided id.
     pub(crate) fn register_element_id(&self, cx: &mut JSContext, element: &Element, id: &Atom) {
         self.id_map.add(id, element);
+        self.name_filter.add(id);
+        #[cfg(feature = "spidermonkey")]
+        self.named_access.name_added(id);
         self.reset_form_owner_for_listeners(cx, id);
     }
 
     /// Remove any existing association between the provided name and any elements in this document.
     pub(crate) fn unregister_element_name(&self, name: &Atom) {
         self.name_map.remove(name);
+        self.name_filter.remove(name);
     }
 
     /// Associate an element present in this document with the provided name.
     pub(crate) fn register_element_name(&self, element: &Element, name: &Atom) {
         self.name_map.add(name, element);
+        self.name_filter.add(name);
+        #[cfg(feature = "spidermonkey")]
+        self.named_access.name_added(name);
     }
 
     pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
         &self,
-        id: DOMString,
+        id: &str,
         listener: &T,
     ) {
         let mut map = self.form_id_listener_map.borrow_mut();
@@ -1527,7 +1573,7 @@ impl Document {
 
     pub(crate) fn unregister_form_id_listener<T: ?Sized + FormControl>(
         &self,
-        id: DOMString,
+        id: &str,
         listener: &T,
     ) {
         let mut map = self.form_id_listener_map.borrow_mut();
@@ -1664,16 +1710,6 @@ impl Document {
             .map(|element| DomRoot::from_ref(&**element))
     }
 
-    pub(crate) fn notify_embedder_of_load_completion(&self) {
-        if self.window().is_top_level() && !self.loader().aborted() {
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                self.webview_id(),
-                LoadStatus::Complete,
-            ));
-            self.maybe_fetch_fallback_favicon();
-        }
-    }
-
     /// Set the `readyState` of this [`Document`] to `loading` for the purposes of the
     /// "initialize a document object" part of the specification.
     ///
@@ -1693,10 +1729,6 @@ impl Document {
 
         if self.window.is_top_level() {
             let webview_id = self.webview_id();
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                webview_id,
-                LoadStatus::Started,
-            ));
             self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
             self.send_to_embedder(EmbedderMsg::SetFavicon(webview_id, None));
         }
@@ -1725,10 +1757,6 @@ impl Document {
         match state {
             DocumentReadyState::Loading => {},
             DocumentReadyState::Complete => {
-                // This isn't part of the specification, but it's useful to have it here to
-                // avoid code duplication.
-                self.notify_embedder_of_load_completion();
-
                 // Step 3.2: If readinessValue is "complete", and document's load timing info's
                 // DOM complete time is 0, then set document's load timing info's DOM complete
                 // time to now.
@@ -1852,7 +1880,8 @@ impl Document {
             .borrow()
             .iter()
             .filter_map(|pending_event| {
-                if &*pending_event.event == "scroll" {
+                // A box that is still on its way has not ended its scroll.
+                if &*pending_event.event == "scroll" && !pending_event.unfinished {
                     Some(pending_event.target.as_rooted())
                 } else {
                     None
@@ -1890,6 +1919,7 @@ impl Document {
             pending_scroll_events.push(PendingScrollEvent {
                 target: target.as_traced(),
                 event: "scrollend".into(),
+                unfinished: false,
             });
         }
 
@@ -1947,12 +1977,14 @@ impl Document {
         // Step 3.
         // > If the element is already in doc’s pending scroll event targets, abort these steps.
         let event = "scroll".into();
-        if self
+        if let Some(existing) = self
             .pending_scroll_events
-            .borrow()
-            .iter()
-            .any(|existing| existing.equivalent(event_target, &event))
+            .borrow_mut()
+            .iter_mut()
+            .find(|existing| existing.equivalent(event_target, &event))
         {
+            // The newest report says whether the box has arrived.
+            existing.unfinished = false;
             return;
         }
 
@@ -1963,7 +1995,22 @@ impl Document {
             .push(PendingScrollEvent {
                 target: Dom::from_ref(event_target),
                 event: "scroll".into(),
+                unfinished: false,
             });
+    }
+
+    /// The box of this pending `scroll` event is still on its way: `scrollend` waits for
+    /// the report that it arrived.
+    pub(crate) fn expect_more_scrolling(&self, event_target: &EventTarget) {
+        let event = "scroll".into();
+        if let Some(pending) = self
+            .pending_scroll_events
+            .borrow_mut()
+            .iter_mut()
+            .find(|pending| pending.equivalent(event_target, &event))
+        {
+            pending.unfinished = true;
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
@@ -2375,7 +2422,7 @@ impl Document {
         // Step 6.2. Set document's latest entry to entry.
         // TODO
         // Step 6.3. Restore the history object state given document and entry.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4. If documentIsNew is false, then:
         // TODO
         // Step 6.4.1. Assert: navigationType is not null.
@@ -2385,7 +2432,7 @@ impl Document {
         // Step 6.4.3. Fire an event named popstate at document's relevant global object, using PopStateEvent,
         // with the state attribute initialized to document's history object's state and hasUAVisualTransition
         // initialized to true if a visual transition, to display a cached rendered state of the latest entry, was done by the user agent.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4.4. Restore persisted state given entry.
         // TODO
 
@@ -2473,14 +2520,61 @@ impl Document {
             }));
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>
-    pub(crate) fn check_if_unloading_is_cancelled(
-        &self,
-        cx: &mut JSContext,
-        recursive_flag: bool,
-    ) -> bool {
+    /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>, for this
+    /// document and then its frames, each once. The frames that another script thread runs are
+    /// told by way of the constellation: nothing waits for them, and they cannot cancel.
+    pub(crate) fn check_if_unloading_is_cancelled(&self, cx: &mut JSContext) -> bool {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
+        self.incr_ignore_opens_during_unload_counter();
+        // Step 3-7.
+        let mut can_unload = true;
+        let mut asked = false;
+        if self.fire_beforeunload(cx) {
+            asked = true;
+            can_unload = self.ask_to_unload();
+        }
+        // Step 9. Also when one has cancelled, every document gets the event, and the user is
+        // asked once.
+        let frames = self.local_descendant_documents();
+        for document in &frames {
+            if document.fire_beforeunload(cx) && !asked {
+                asked = true;
+                can_unload = document.ask_to_unload();
+            }
+            if !document.salvageable() {
+                self.salvageable.set(false);
+            }
+        }
+        if self.iframes().iter().next().is_some() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
+        }
+        // Step 10
+        self.decr_ignore_opens_during_unload_counter();
+        can_unload
+    }
+
+    /// The documents of the frames of this document that this script thread runs, and of their
+    /// frames, in tree order. A frame below one of another thread is not among them.
+    fn local_descendant_documents(&self) -> Vec<DomRoot<Document>> {
+        let mut documents = Vec::new();
+        for iframe in self.iframes().iter() {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                let below = document.local_descendant_documents();
+                documents.push(document);
+                documents.extend(below);
+            }
+        }
+        documents
+    }
+
+    /// Fires `beforeunload` at this document alone, and says whether it asks to stay.
+    pub(crate) fn fire_beforeunload(&self, cx: &mut JSContext) -> bool {
+        // A handler that ran before this one may have removed the frame.
+        if self.window_detached() {
+            return false;
+        }
         self.incr_ignore_opens_during_unload_counter();
         // Step 3-5.
         let beforeunload_event = BeforeUnloadEvent::new(
@@ -2500,48 +2594,113 @@ impl Document {
         if has_listeners {
             self.salvageable.set(false);
         }
-        let mut can_unload = true;
+        self.decr_ignore_opens_during_unload_counter();
         // TODO: Step 8, also check sandboxing modals flag.
-        let default_prevented = event.DefaultPrevented();
-        let return_value_not_empty = !event
-            .downcast::<BeforeUnloadEvent>()
-            .unwrap()
-            .ReturnValue()
-            .is_empty();
-        if default_prevented || return_value_not_empty {
-            let (chan, port) = generic_channel::channel().expect("Failed to create IPC channel!");
-            let msg = EmbedderMsg::AllowUnload(self.webview_id(), chan);
-            self.send_to_embedder(msg);
-            // This can be Err when the window is closing as a result of exiting a pipeline.
-            can_unload = port
-                .recv()
-                .ok()
-                .is_none_or(|allowed| allowed == AllowOrDeny::Allow);
+        event.DefaultPrevented() || !beforeunload_event.ReturnValue().is_empty()
+    }
+
+    /// Asks the user whether the page may be left.
+    fn ask_to_unload(&self) -> bool {
+        let (chan, port) = generic_channel::channel().expect("Failed to create IPC channel!");
+        let msg = EmbedderMsg::AllowUnload(self.webview_id(), chan);
+        self.send_to_embedder(msg);
+        // This can be Err when the window is closing as a result of exiting a pipeline.
+        port.recv()
+            .ok()
+            .is_none_or(|allowed| allowed == AllowOrDeny::Allow)
+    }
+
+    /// Tells a frame that the page around it is left or closed: steps 10.1 to 10.3 of
+    /// <https://html.spec.whatwg.org/multipage/#unload-a-document>, for this document and,
+    /// before it, for its frames. The frame stays as it is otherwise, it may come back from the
+    /// history with its page: no `unload` event is fired and nothing is cleaned up.
+    pub(crate) fn hide_page(&self, cx: &mut JSContext, left: LeftPage) {
+        if self.window_detached() {
+            return;
         }
-        // Step 9
-        if !recursive_flag {
-            // `check_if_unloading_is_cancelled` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                can_unload = document.check_if_unloading_is_cancelled(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-                if !can_unload {
-                    break;
-                }
+        self.incr_ignore_opens_during_unload_counter();
+        self.hide_frames(cx, left);
+        Self::while_left(cx, left, |cx| self.fire_pagehide(cx));
+        self.decr_ignore_opens_during_unload_counter();
+    }
+
+    /// Calls `tell`, which tells a frame of `left`, so that what the frame does to that page
+    /// through `parent` or `top` reaches it, and not the page that comes after it. The
+    /// `WindowProxy` of the two is one, and may show the new page by now: it is turned back for
+    /// the call, or made that of another origin where this script thread does not have the left
+    /// page. Opening and navigating the left page are ignored meanwhile.
+    fn while_left(cx: &mut JSContext, left: LeftPage, tell: impl FnOnce(&mut JSContext)) {
+        let left_document = ScriptThread::find_document(left.pipeline_id);
+        let window_proxy =
+            ScriptThread::window_proxies().find_window_proxy(left.browsing_context_id);
+        let next = window_proxy.as_ref().and_then(|window_proxy| {
+            let shown = window_proxy.currently_active()?;
+            (shown != left.pipeline_id).then_some(shown)
+        });
+
+        if let Some(document) = &left_document {
+            document.incr_ignore_opens_during_unload_counter();
+        }
+        if next.is_some() &&
+            let Some(window_proxy) = &window_proxy
+        {
+            match &left_document {
+                Some(document) => window_proxy.set_currently_active(cx, document.window()),
+                None => window_proxy.unset_currently_active(cx),
             }
         }
-        // Step 10
-        self.decr_ignore_opens_during_unload_counter();
-        can_unload
+
+        tell(cx);
+
+        if let Some(window_proxy) = &window_proxy &&
+            let Some(document) = next.and_then(ScriptThread::find_document)
+        {
+            window_proxy.set_currently_active(cx, document.window());
+        }
+        if let Some(document) = &left_document {
+            document.decr_ignore_opens_during_unload_counter();
+        }
+    }
+
+    /// [`Self::hide_page`] for the frames whose documents this script thread has. The
+    /// constellation tells the others.
+    fn hide_frames(&self, cx: &mut JSContext, left: LeftPage) {
+        // A handler can change the frames of the page, so they are collected first.
+        let iframes: Vec<_> = self.iframes().iter().collect();
+        for iframe in &iframes {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                document.hide_page(cx, left);
+            }
+        }
+    }
+
+    /// If the page is showing: fire `pagehide` and make the document hidden.
+    fn fire_pagehide(&self, cx: &mut JSContext) {
+        // Step 3-6 If oldDocument's page showing is true:
+        if !self.page_showing.get() {
+            return;
+        }
+        // Set oldDocument's page showing to false.
+        self.page_showing.set(false);
+        // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
+        // salvageable state.
+        let event = PageTransitionEvent::new(
+            cx,
+            &self.window,
+            atom!("pagehide"),
+            false,                  // bubbles
+            false,                  // cancelable
+            self.salvageable.get(), // persisted
+        );
+        let event = event.upcast::<Event>();
+        event.set_trusted(true);
+        self.window.dispatch_event_with_target_override(cx, event);
+        // Step 6 Update the visibility state of oldDocument to "hidden".
+        self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>
-    pub(crate) fn unload(&self, cx: &mut JSContext, recursive_flag: bool) {
+    pub(crate) fn unload(&self, cx: &mut JSContext) {
         if self.window_detached() {
             return;
         }
@@ -2549,26 +2708,14 @@ impl Document {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
         self.incr_ignore_opens_during_unload_counter();
-        // Step 3-6 If oldDocument's page showing is true:
-        if self.page_showing.get() {
-            // Set oldDocument's page showing to false.
-            self.page_showing.set(false);
-            // Fire a page transition event named pagehide at oldDocument's relevant global object with oldDocument's
-            // salvageable state.
-            let event = PageTransitionEvent::new(
-                cx,
-                &self.window,
-                atom!("pagehide"),
-                false,                  // bubbles
-                false,                  // cancelable
-                self.salvageable.get(), // persisted
-            );
-            let event = event.upcast::<Event>();
-            event.set_trusted(true);
-            self.window.dispatch_event_with_target_override(cx, event);
-            // Step 6 Update the visibility state of oldDocument to "hidden".
-            self.update_visibility_state(cx, DocumentVisibilityState::Hidden);
-        }
+        // The frames are told first:
+        // <https://html.spec.whatwg.org/multipage/#unload-a-document-and-its-descendants>
+        let left = LeftPage {
+            browsing_context_id: self.window.window_proxy().browsing_context_id(),
+            pipeline_id: self.window.pipeline_id(),
+        };
+        self.hide_frames(cx, left);
+        self.fire_pagehide(cx);
         // Step 7
         if !self.fired_unload.get() {
             let event = Event::new(
@@ -2589,21 +2736,6 @@ impl Document {
             }
         }
         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
-
-        // Step 13
-        if !recursive_flag {
-            // `unload` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                document.unload(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-            }
-        }
 
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
@@ -3127,6 +3259,7 @@ impl Document {
         // Step 6. Run any unloading document cleanup steps for document that
         // are defined by this specification and other applicable specifications.
         self.unloading_cleanup_steps(cx);
+        self.release_wake_locks_of_destroyed_document();
 
         // Step 7. Remove any tasks whose document is document from any task queue
         // (without running those tasks).
@@ -3278,6 +3411,10 @@ impl Document {
                 aborted,
                 initial_about_blank: self.is_initial_about_blank.get(),
             });
+
+        if !aborted {
+            self.maybe_fetch_fallback_favicon();
+        }
     }
 
     pub(crate) fn set_current_parser(&self, script: Option<&ServoParser>, reason: SetParserReason) {
@@ -3321,6 +3458,24 @@ impl Document {
     ) {
         *self.internal_ancestor_origin_objects_list.borrow_mut() =
             Some(internal_ancestor_origin_objects_list);
+        self.tell_constellation_origin_details();
+    }
+
+    /// Tell the constellation what pages below this one need to know of it. It answers them from
+    /// this, so that their script threads do not wait for this one (#1260). Only for the
+    /// document of a pipeline, not for one that a script makes.
+    pub(crate) fn tell_constellation_origin_details(&self) {
+        let ancestor_origins = self
+            .internal_ancestor_origin_objects_list
+            .borrow()
+            .clone()
+            .unwrap_or_default();
+        self.window().send_to_constellation(
+            ScriptToConstellationMessage::SetDocumentOriginDetails(
+                self.origin().snapshot(),
+                ancestor_origins,
+            ),
+        );
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-document-internal-ancestor-origin-objects-list>
@@ -3570,7 +3725,6 @@ impl Document {
 
         // The renderer should wait to display the frame until all canvas images are
         // uploaded. This allows canvas image uploading to happen asynchronously.
-        let pipeline_id = self.window().pipeline_id();
         if !image_keys.is_empty() {
             phases.insert(ReflowPhasesRun::UpdatedImageData);
             self.waiting_on_canvas_image_updates.set(true);
@@ -3585,13 +3739,19 @@ impl Document {
         let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
         let phases = phases.union(reflow_phases);
 
+        (phases, statistics)
+    }
+
+    /// Tells painting the epoch of the last [`Self::update_the_rendering`]. A caller that asks
+    /// for a frame does that first: painting takes a screenshot once it has the epoch and no
+    /// frame is on its way, so an epoch that arrived before its `GenerateFrame` gave a picture of
+    /// the frame before (issue #1169).
+    pub(crate) fn send_rendering_epoch(&self) {
         self.window().paint_api().update_epoch(
             self.webview_id(),
-            pipeline_id,
-            current_rendering_epoch,
+            self.window().pipeline_id(),
+            self.current_rendering_epoch(),
         );
-
-        (phases, statistics)
     }
 
     pub(crate) fn handle_no_longer_waiting_on_asynchronous_image_updates(&self) {
@@ -3645,8 +3805,93 @@ impl Document {
         result
     }
 
+    #[cfg(feature = "spidermonkey")]
+    pub(crate) fn named_access(&self) -> &NamedAccessCache {
+        &self.named_access
+    }
+
+    /// Whether any element of the document has `name` as its `id` or `name`.
+    pub(crate) fn has_element_with_id_or_name(&self, name: &Atom) -> bool {
+        self.id_map.contains(name) || self.name_map.contains(name)
+    }
+
     pub(crate) fn id_map(&self) -> &TreeOrderedIndexMap {
         &self.id_map
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
+    pub(crate) fn add_wake_lock(&self, lock: &WakeLockSentinel) {
+        let mut locks = self.wake_locks.borrow_mut();
+        // The constellation counts pages that hold a lock, not locks.
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::AcquireWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        locks.push(Dom::from_ref(lock));
+    }
+
+    /// Releases the wake lock at `index` of the list, without telling the page.
+    fn take_wake_lock(&self, index: usize) -> Option<DomRoot<WakeLockSentinel>> {
+        let mut locks = self.wake_locks.borrow_mut();
+        if index >= locks.len() {
+            return None;
+        }
+        let lock = DomRoot::from_ref(&*locks[index]);
+        locks.remove(index);
+        if locks.is_empty() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
+                    embedder_traits::WakeLockType::Screen,
+                ));
+        }
+        lock.set_released();
+        Some(lock)
+    }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
+        while let Some(lock) = self.take_wake_lock(0) {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Releases one lock, for the page's own `release()`.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_wake_lock(&self, cx: &mut JSContext, lock: &WakeLockSentinel) {
+        let index = self
+            .wake_locks
+            .borrow()
+            .iter()
+            .position(|held| &**held == lock);
+        if let Some(lock) = index.and_then(|index| self.take_wake_lock(index)) {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Like [`Self::release_all_wake_locks`], for a frame that is being destroyed. No script
+    /// may run while its element is taken out of the tree, and the frame runs no task any more,
+    /// so the page around it, which may hold the lock object, fires the events.
+    fn release_wake_locks_of_destroyed_document(&self) {
+        let parent = self
+            .window
+            .undiscarded_window_proxy()
+            .and_then(|proxy| proxy.parent()?.document());
+        while let Some(lock) = self.take_wake_lock(0) {
+            let Some(parent) = parent.as_ref() else {
+                continue;
+            };
+            let lock = Trusted::new(&*lock);
+            parent
+                .window()
+                .as_global_scope()
+                .task_manager()
+                .dom_manipulation_task_source()
+                .queue(task!(fire_wake_lock_release_event: move |cx| {
+                    lock.root().fire_release_event(cx);
+                }));
+        }
     }
 
     /// <https://drafts.csswg.org/resize-observer/#lifetime>
@@ -4596,6 +4841,9 @@ impl Document {
             embedder_controls: DocumentEmbedderControls::new(window),
             id_map: TreeOrderedIndexMap::id(),
             name_map: TreeOrderedIndexMap::name(),
+            name_filter: Default::default(),
+            #[cfg(feature = "spidermonkey")]
+            named_access: Default::default(),
             // https://dom.spec.whatwg.org/#concept-document-encoding
             encoding: Cell::new(encoding),
             is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
@@ -4664,7 +4912,6 @@ impl Document {
             shadow_roots: Default::default(),
             shadow_roots_styles_changed: Cell::new(false),
             inline_svg_pictures: Default::default(),
-            inline_svg_pictures_version: Default::default(),
             svg_files: Default::default(),
             media_controls: DomRefCell::new(HashMap::new()),
             dirty_canvases: DomRefCell::new(Default::default()),
@@ -4676,6 +4923,7 @@ impl Document {
             dirty_root: Default::default(),
             declarative_refresh: Default::default(),
             resize_observers: Default::default(),
+            wake_locks: Default::default(),
             fonts: Default::default(),
             // TODO: This is intended to workaround the issue where `visibilityState`
             // is always hidden. This should really be hooked with system visibility
@@ -4683,6 +4931,7 @@ impl Document {
             visibility_state: Cell::new(DocumentVisibilityState::Visible),
             status_code,
             is_initial_about_blank: Cell::new(is_initial_about_blank),
+            resubmission_notice: Default::default(),
             allow_declarative_shadow_roots: Cell::new(allow_declarative_shadow_roots),
             inherited_insecure_requests_policy: Cell::new(inherited_insecure_requests_policy),
             has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
@@ -5317,48 +5566,12 @@ impl Document {
         shadow_roots.remove(&Dom::from_ref(shadow_root));
     }
 
-    pub(crate) fn register_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .insert(Dom::from_ref(svg));
-    }
-
-    pub(crate) fn unregister_inline_svg_picture(&self, svg: &SVGSVGElement) {
-        self.inline_svg_pictures
-            .borrow_mut()
-            .remove(&Dom::from_ref(svg));
+    pub(crate) fn inline_svg_pictures(&self) -> &InlineSvgPictures {
+        &self.inline_svg_pictures
     }
 
     pub(crate) fn svg_files(&self) -> &DomRefCell<FxHashMap<ServoUrl, SvgFileEntry>> {
         &self.svg_files
-    }
-
-    /// Have each `<svg>` whose picture needs this other file laid out, and so drawn, again.
-    pub(crate) fn dirty_inline_svg_pictures_with_file(&self, no_gc: &NoGC, url: &ServoUrl) {
-        for svg in self.inline_svg_pictures.borrow().iter() {
-            if svg.has_picture_with_file(url) {
-                svg.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
-            }
-        }
-    }
-
-    /// The `<svg>` elements whose picture was made from something that has changed since. The
-    /// inline SVGs that the last reflow has styled anew are in `restyled`.
-    pub(crate) fn take_outdated_inline_svg_pictures(
-        &self,
-        no_gc: &NoGC,
-        restyled: &FxHashSet<OpaqueNode>,
-    ) -> Vec<DomRoot<SVGSVGElement>> {
-        let version = self.upcast::<Node>().inclusive_descendants_version();
-        if self.inline_svg_pictures_version.replace(version) == version && restyled.is_empty() {
-            return Vec::new();
-        }
-        self.inline_svg_pictures
-            .borrow()
-            .iter()
-            .filter(|svg| svg.has_outdated_picture(no_gc, restyled))
-            .map(|svg| DomRoot::from_ref(&**svg))
-            .collect()
     }
 
     pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
@@ -5784,6 +5997,9 @@ impl Document {
         }
         // Step 2 Set document's visibility state to visibilityState.
         self.visibility_state.set(visibility_state);
+        if visibility_state == DocumentVisibilityState::Visible {
+            self.show_resubmission_notice_anew();
+        }
         // Step 3 Queue a new VisibilityStateEntry whose visibility state is visibilityState and whose timestamp is
         // the current high resolution time given document's relevant global object.
         let entry = VisibilityStateEntry::new(
@@ -5804,6 +6020,11 @@ impl Document {
 
         // Step 6 Run any page visibility change steps which may be defined in other specifications, with visibility
         // state and document. Any other specs' visibility steps will go here.
+
+        // <https://w3c.github.io/screen-wake-lock/#handling-document-loss-of-visibility>
+        if visibility_state == DocumentVisibilityState::Hidden {
+            self.release_all_wake_locks(cx);
+        }
 
         // <https://www.w3.org/TR/geolocation/#dfn-request-a-position>
         // Position requests made while the document was hidden resume once it becomes visible.
@@ -5829,6 +6050,31 @@ impl Document {
         // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
         self.upcast::<EventTarget>()
             .fire_bubbling_event(cx, atom!("visibilitychange"));
+    }
+
+    pub(crate) fn set_resubmission_notice(&self) {
+        self.resubmission_notice
+            .set(Some(CrossProcessInstant::now()));
+    }
+
+    pub(crate) fn is_resubmission_notice(&self) -> bool {
+        self.resubmission_notice.get().is_some()
+    }
+
+    /// Whether the notice has been shown long enough for a press to count. A page that brought
+    /// the person here could otherwise time it so that a press meant for that page lands on
+    /// the button.
+    pub(crate) fn resubmission_notice_takes_a_press(&self) -> bool {
+        self.resubmission_notice
+            .get()
+            .is_some_and(|shown| CrossProcessInstant::now() - shown >= TimeDuration::seconds(1))
+    }
+
+    /// The notice is seen anew: the wait for a press starts again.
+    fn show_resubmission_notice_anew(&self) {
+        if self.is_resubmission_notice() {
+            self.set_resubmission_notice();
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>
@@ -5966,9 +6212,10 @@ impl Document {
         if !self.window.is_top_level() {
             return;
         }
+        let favicon = self.favicon.borrow().clone();
         self.send_to_embedder(EmbedderMsg::SetFavicon(
             self.webview_id(),
-            self.favicon.borrow().clone(),
+            favicon.map(|image| (self.url().into_url(), image)),
         ));
     }
 
@@ -6161,15 +6408,33 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         s: TrustedHTMLOrString,
         options: ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
     ) -> Fallible<DomRoot<Self>> {
-        // Step 1. Let compliantHTML be the result of invoking the
-        // Get Trusted Type compliant string algorithm with TrustedHTML, the current global object,
-        // html, "Document parseHTMLUnsafe", and "script".
-        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
-            cx,
-            window.as_global_scope(),
-            s,
-            "Document parseHTMLUnsafe",
-        )?;
+        // Step 1. Let (compliantHTML, compliantOptions) be the result of invoking the get trusted
+        // type compliant input algorithm with the current global object, html, options, and
+        // "Document parseHTMLUnsafe".
+        let (compliant_html, compliant_options) =
+            TrustedTypePolicyFactory::get_trusted_type_compliant_input(
+                cx,
+                window.as_global_scope(),
+                s,
+                match options {
+                    ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions::ParseHTMLUnsafeOptions(
+                        options,
+                    ) => SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions::SetHTMLUnsafeOptions(
+                        SetHTMLUnsafeOptions {
+                            sanitizer: options.sanitizer,
+                            runScripts: false,
+                        },
+                    ),
+                    ParseHTMLUnsafeOptionsOrTrustedHTMLParserOptions::TrustedHTMLParserOptions(
+                        options,
+                    ) => SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions::TrustedHTMLParserOptions(
+                        options,
+                    ),
+                },
+                "Document parseHTMLUnsafe",
+                None,
+                None,
+            )?;
 
         let url = window.get_url();
         let doc = window.Document();
@@ -6210,7 +6475,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         // Step 5. Let sanitizer be the result of calling get a sanitizer instance from options with
         // options and false.
         let sanitizer =
-            Sanitizer::get_sanitizer_instance_from_options(cx, window, &options, false)?;
+            Sanitizer::get_sanitizer_instance_from_options(cx, window, &compliant_options, false)?;
 
         // Step 6. Call sanitize on document with sanitizer and false.
         if let Some(sanitizer) = sanitizer {
@@ -7345,10 +7610,18 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-tree-accessors:dom-document-nameditem-filter>
     fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
-        if name.is_empty() {
+        // A read of a member of the document that no compiled code has cached comes here, mostly with a name that no
+        // element has: answer that first, and mostly without making the atom.
+        if name.is_empty() ||
+            (self.id_map.is_empty() && self.name_map.is_empty()) ||
+            !self.name_filter.may_contain(&name.str())
+        {
             return None;
         }
         let name = Atom::from(name);
+        if !self.has_element_with_id_or_name(&name) {
+            return None;
+        }
 
         // Step 1. Let elements be the list of named elements with the name name that are in a document tree
         // with the Document as their root.
@@ -7390,23 +7663,10 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
         }
         impl CollectionFilter for DocumentNamedGetter {
             fn filter(&self, elem: &Element, _root: &Node) -> bool {
-                let type_ = match elem.upcast::<Node>().type_id() {
-                    NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
-                    _ => return false,
-                };
-                match type_ {
-                    HTMLElementTypeId::HTMLFormElement | HTMLElementTypeId::HTMLIFrameElement => {
-                        elem.get_name().as_ref() == Some(&self.name)
-                    },
-                    HTMLElementTypeId::HTMLImageElement => elem.get_name().is_some_and(|name| {
-                        name == *self.name ||
-                            !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
-                    }),
-                    // TODO handle <embed> and <object>; these depend on whether the element is
-                    // “exposed”, a concept that doesn’t fully make sense until embed/object
-                    // behaviour is actually implemented
-                    _ => false,
-                }
+                (is_named_element_with_name_attribute(elem) &&
+                    elem.get_name().as_ref() == Some(&self.name)) ||
+                    (is_named_element_with_id_attribute(elem) &&
+                        elem.get_id().as_ref() == Some(&self.name))
             }
         }
         let collection = HTMLCollection::create(
@@ -8098,22 +8358,20 @@ fn is_named_element_with_name_attribute(elem: &Element) -> bool {
         NodeTypeId::Element(ElementTypeId::HTMLElement(type_)) => type_,
         _ => return false,
     };
-    match type_ {
-        HTMLElementTypeId::HTMLFormElement |
-        HTMLElementTypeId::HTMLIFrameElement |
-        HTMLElementTypeId::HTMLImageElement => true,
-        // TODO handle <embed> and <object>; these depend on whether the element is
-        // “exposed”, a concept that doesn’t fully make sense until embed/object
-        // behaviour is actually implemented
-        _ => false,
-    }
+    matches!(
+        type_,
+        HTMLElementTypeId::HTMLEmbedElement |
+            HTMLElementTypeId::HTMLFormElement |
+            HTMLElementTypeId::HTMLIFrameElement |
+            HTMLElementTypeId::HTMLImageElement |
+            HTMLElementTypeId::HTMLObjectElement
+    )
 }
 
+/// An `object` is named by its `id` too, and so is an `img` that also has a `name`.
 fn is_named_element_with_id_attribute(elem: &Element) -> bool {
-    // TODO handle <embed> and <object>; these depend on whether the element is
-    // “exposed”, a concept that doesn’t fully make sense until embed/object
-    // behaviour is actually implemented
-    elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
+    elem.is::<HTMLObjectElement>() ||
+        elem.is::<HTMLImageElement>() && elem.get_name().is_some_and(|name| !name.is_empty())
 }
 
 impl DocumentHelpers for Document {

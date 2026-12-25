@@ -23,7 +23,7 @@ use style::servo::selector_parser::PseudoElement;
 use style::values::computed::{AlignmentBaseline, BaselineShift};
 use style::values::generics::box_::BaselineShiftKeyword;
 use style::values::specified::align::AlignFlags;
-use style::values::specified::{Display, TextAlignKeyword};
+use style::values::specified::{Display, FieldSizing, TextAlignKeyword};
 
 use crate::cell::ArcRefCell;
 use crate::containing_block::{
@@ -343,9 +343,19 @@ impl BlockLevelBox {
             // TODO: support preferred aspect ratios on non-replaced boxes
             let preferred_aspect_ratio = None;
             let constraint_space = if has_quirky_block_size {
-                ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
+                ConstraintSpace::new_quirky(
+                    tentative_block_size,
+                    style,
+                    preferred_aspect_ratio,
+                    containing_block.style.writing_mode,
+                )
             } else {
-                ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
+                ConstraintSpace::new(
+                    tentative_block_size,
+                    style,
+                    preferred_aspect_ratio,
+                    containing_block.style.writing_mode,
+                )
             };
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
@@ -415,9 +425,16 @@ impl OutsideMarker {
         positioning_context: &mut PositioningContext,
     ) -> FragmentAndLogicalRect {
         let style = &self.context.base.style;
-        let preferred_aspect_ratio = self.context.preferred_aspect_ratio(&LogicalVec2::zero());
-        let constraint_space =
-            ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
+        let containing_block_writing_mode = containing_block.style.writing_mode;
+        let preferred_aspect_ratio = self
+            .context
+            .preferred_aspect_ratio(&LogicalVec2::zero(), containing_block_writing_mode);
+        let constraint_space = ConstraintSpace::new(
+            SizeConstraint::default(),
+            style,
+            preferred_aspect_ratio,
+            containing_block_writing_mode,
+        );
         let content_sizes = self
             .context
             .inline_content_sizes(layout_context, &constraint_space);
@@ -584,18 +601,29 @@ impl BlockFormattingContext {
                     .is_some_and(LineClamp::has_too_many_lines)
             })
         {
-            let float_clearance = sequential_layout_state
+            let lines_block_size = flow_layout.content_block_size +
+                flow_layout.collapsible_margins_in_children.end.solve();
+            // A float on a hidden line counts where it is when nothing is hidden.
+            let inline_floats_end = sequential_layout_state
                 .as_ref()
-                .and_then(|state| state.calculate_clearance(Clear::Both, &CollapsedMargin::zero()));
-            unclamped_block_size = Some(
-                flow_layout.content_block_size +
-                    flow_layout.collapsible_margins_in_children.end.solve() +
-                    float_clearance.unwrap_or_default(),
-            );
+                .and_then(|state| state.line_clamp.as_ref())
+                .map(LineClamp::inline_floats_end)
+                .unwrap_or_default();
             positioning_context.truncate(&previous_positioning_context_len);
             let mut state = SequentialLayoutState::new(containing_block.inline_size());
             state.line_clamp = Some(LineClamp::clamping(max_lines));
             flow_layout = layout_contents(positioning_context, Some(&mut state));
+            // A float box after the clamp point starts there, and not after the hidden lines.
+            let floats_block_size = flow_layout.content_block_size +
+                flow_layout.collapsible_margins_in_children.end.solve() +
+                state
+                    .calculate_clearance(Clear::Both, &CollapsedMargin::zero())
+                    .unwrap_or_default();
+            unclamped_block_size = Some(
+                lines_block_size
+                    .max(floats_block_size)
+                    .max(inline_floats_end),
+            );
             sequential_layout_state = Some(state);
         }
         debug_assert!(
@@ -619,7 +647,10 @@ impl BlockFormattingContext {
             clearance.unwrap_or_default();
 
         let intrinsic_block_size = (|| match &self.kind.0 {
-            BlockFormattingContextKindInner::TextArea(textarea_size) => {
+            BlockFormattingContextKindInner::TextArea(textarea_size)
+                if base
+                    .is_some_and(|base| *base.style.get_field_sizing() == FieldSizing::Fixed) =>
+            {
                 // Use the "textarea effective height" as the intrinsic block size.
                 //
                 // <https://html.spec.whatwg.org/multipage/#textarea-effective-height>
@@ -852,13 +883,19 @@ impl ComputeInlineContentSizes for BlockFormattingContext {
             }
         };
         match self.kind.0 {
-            BlockFormattingContextKindInner::SizableInput(size) => from_input_size(size),
+            BlockFormattingContextKindInner::SizableInput(size)
+                if *constraint_space.style.get_field_sizing() == FieldSizing::Fixed =>
+            {
+                from_input_size(size)
+            },
             // TODO(mttr) ServoCharacterWidth uses the size math for <input type="text">, but
             // the math for <textarea> is a little different since we need to take
             // scrollbar size into consideration (but we don't have a scrollbar yet!)
             //
             // <https://html.spec.whatwg.org/multipage/#textarea-effective-width>
-            BlockFormattingContextKindInner::TextArea(ref textarea_size) => {
+            BlockFormattingContextKindInner::TextArea(ref textarea_size)
+                if *constraint_space.style.get_field_sizing() == FieldSizing::Fixed =>
+            {
                 from_input_size(textarea_size.columns)
             },
             _ => self
@@ -1302,6 +1339,11 @@ fn layout_block_level_child(
         if let Some(state) = sequential_layout_state {
             state.bfc_relative_block_position = block_position;
             state.current_margin = margin;
+            // A float box is still placed among the floats, so that several of them stack
+            // as they would if they showed. It counts in the scrollable height.
+            if matches!(fragment.fragment, Fragment::Float(_)) {
+                placement_state.place_fragment_and_update_baseline(&mut fragment, Some(state));
+            }
         }
         // The absolutely positioned boxes in it (or the box itself, if it is one) whose
         // containing block is further out are still shown, as in Firefox. Their
@@ -1636,7 +1678,8 @@ impl IndependentFormattingContext {
         let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block);
         let automatic_block_size = automatic_block_size(layout_context, &self.base);
         let is_table = self.is_table();
-        let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
+        let preferred_aspect_ratio =
+            self.preferred_aspect_ratio(&pbm.padding_border_sums, containing_block_writing_mode);
         let skippable_for_block_percentage_quirk =
             skippable_for_block_percentage_quirk(layout_context, &context.base, Some(context));
 
@@ -1654,8 +1697,11 @@ impl IndependentFormattingContext {
         };
 
         let update_cache = |cache: &mut Cache, stretch_size| {
-            let tentative_block_content_size = self
-                .tentative_block_content_size_with_dependency(preferred_aspect_ratio, stretch_size);
+            let tentative_block_content_size = self.tentative_block_content_size_with_dependency(
+                preferred_aspect_ratio,
+                stretch_size,
+                containing_block_writing_mode,
+            );
             let (preferred_block_size, min_block_size, max_block_size, depends_on_stretch_size) =
                 if let Some(result) = tentative_block_content_size {
                     let (block_content_size, depends_on_stretch_size) = result;
@@ -1696,9 +1742,15 @@ impl IndependentFormattingContext {
                     cache.tentative_block_size,
                     style,
                     preferred_aspect_ratio,
+                    containing_block_writing_mode,
                 )
             } else {
-                ConstraintSpace::new(cache.tentative_block_size, style, preferred_aspect_ratio)
+                ConstraintSpace::new(
+                    cache.tentative_block_size,
+                    style,
+                    preferred_aspect_ratio,
+                    containing_block_writing_mode,
+                )
             };
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
@@ -2044,18 +2096,28 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block);
     let automatic_block_size = automatic_block_size(layout_context, base);
 
+    let containing_block_writing_mode = containing_block.style.writing_mode;
     let preferred_aspect_ratio = match context {
-        Some(context) => context.preferred_aspect_ratio(&pbm.padding_border_sums),
+        Some(context) => {
+            context.preferred_aspect_ratio(&pbm.padding_border_sums, containing_block_writing_mode)
+        },
         // `SameFormattingContextBlock` has no `IndependentFormattingContext`,
         // so resolve the ratio directly from its style.
-        None => style.preferred_aspect_ratio_for_non_replaced(&pbm.padding_border_sums),
+        None => style.preferred_aspect_ratio_for_non_replaced(
+            &pbm.padding_border_sums,
+            containing_block_writing_mode,
+        ),
     };
     let is_table = layout_style.is_table();
 
     // https://drafts.csswg.org/css2/#the-height-property
     // https://drafts.csswg.org/css2/visudet.html#min-max-heights
     let tentative_block_content_size = context.and_then(|context| {
-        context.tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size)
+        context.tentative_block_content_size(
+            preferred_aspect_ratio,
+            inline_stretch_size,
+            containing_block_writing_mode,
+        )
     });
     let mut tentative_block_size = if let Some(block_content_size) = tentative_block_content_size {
         SizeConstraint::Definite(content_box_sizes.block.resolve(
@@ -2086,9 +2148,19 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     // https://drafts.csswg.org/css2/visudet.html#min-max-widths
     let get_inline_content_sizes = || {
         get_inline_content_sizes(&if has_quirky_block_size {
-            ConstraintSpace::new_quirky(block_size_for_children, style, preferred_aspect_ratio)
+            ConstraintSpace::new_quirky(
+                block_size_for_children,
+                style,
+                preferred_aspect_ratio,
+                containing_block_writing_mode,
+            )
         } else {
-            ConstraintSpace::new(block_size_for_children, style, preferred_aspect_ratio)
+            ConstraintSpace::new(
+                block_size_for_children,
+                style,
+                preferred_aspect_ratio,
+                containing_block_writing_mode,
+            )
         })
     };
     let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
@@ -2643,15 +2715,19 @@ impl IndependentFormattingContext {
         let pbm = &content_box_sizes_and_pbm.pbm;
         let margin = pbm.margin.auto_is(Au::zero);
         let pbm_sums = pbm.padding + pbm.border + margin;
-        let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
+        let preferred_aspect_ratio =
+            self.preferred_aspect_ratio(&pbm.padding_border_sums, container_writing_mode);
         let is_table = self.is_table();
 
         let inline_stretch_size = containing_block.inline_stretch_size(pbm_sums.inline_sum());
         let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block_sum());
 
         let automatic_block_size = Size::FitContent;
-        let tentative_block_content_size =
-            self.tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size);
+        let tentative_block_content_size = self.tentative_block_content_size(
+            preferred_aspect_ratio,
+            inline_stretch_size,
+            container_writing_mode,
+        );
         let mut tentative_block_size =
             if let Some(block_content_size) = tentative_block_content_size {
                 SizeConstraint::Definite(content_box_sizes_and_pbm.content_box_sizes.block.resolve(
@@ -2680,9 +2756,19 @@ impl IndependentFormattingContext {
 
         let get_content_size = || {
             let constraint_space = if has_quirky_block_size {
-                ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
+                ConstraintSpace::new_quirky(
+                    tentative_block_size,
+                    style,
+                    preferred_aspect_ratio,
+                    container_writing_mode,
+                )
             } else {
-                ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
+                ConstraintSpace::new(
+                    tentative_block_size,
+                    style,
+                    preferred_aspect_ratio,
+                    container_writing_mode,
+                )
             };
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes

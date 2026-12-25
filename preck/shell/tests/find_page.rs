@@ -23,6 +23,9 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
 use preck_shell::find::Answer;
@@ -187,6 +190,7 @@ fn a_word_is_found_three_times_stepped_through_and_the_zoom_of_the_site_is_kept_
     thread::spawn(move || serve(listener));
     let address = format!("http://127.0.0.1:{port}/guide");
 
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

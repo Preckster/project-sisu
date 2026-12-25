@@ -1,0 +1,72 @@
+opcodes 1,069,026,643
+over      0: 100.0% of the opcodes, middle site 100.0%; blocks 256,011, bytes 242,959,428, opcodes in them 30,955,746
+over      1:  98.1% of the opcodes, middle site  96.0%; blocks  93,320, bytes  97,197,473, opcodes in them 12,423,758
+over     10:  96.9% of the opcodes, middle site  92.9%; blocks  38,274, bytes  76,044,817, opcodes in them  9,493,668
+over     30:  95.5% of the opcodes, middle site  89.1%; blocks  22,856, bytes  60,631,111, opcodes in them  7,492,432
+over    100:  92.8% of the opcodes, middle site  82.9%; blocks  12,639, bytes  15,882,258, opcodes in them  2,017,813
+over    300:  88.8% of the opcodes, middle site  70.3%; blocks   6,709, bytes  10,460,927, opcodes in them  1,315,811
+over   1000:  82.0% of the opcodes, middle site  52.5%; blocks   3,169, bytes   6,502,752, opcodes in them    815,889
+over   3000:  73.1% of the opcodes, middle site  34.2%; blocks   1,637, bytes   4,230,630, opcodes in them    513,317
+over  10000:  59.1% of the opcodes, middle site  17.5%; blocks     847, bytes   1,483,137, opcodes in them    179,033
+over 100000:  26.1% of the opcodes, middle site   0.0%; blocks     220, bytes      88,456, opcodes in them     11,200
+opcode: how often, share of all, share of it over 100, 1000 and 10000
+  173,695,995 16.25%  94.7  84.1  61.2 Move
+  100,674,878  9.42%  91.7  80.2  59.3 PushTemporary
+   73,505,394  6.88%  92.8  82.5  55.8 GetName
+   56,709,217  5.30%  93.3  82.2  61.8 PopIntoRegister
+   44,671,176  4.18%  90.2  73.8  46.2 PushFromRegister
+   40,022,227  3.74%  91.6  79.6  57.6 Call
+   35,914,290  3.36%  95.2  88.8  66.4 StoreInt8
+   35,721,697  3.34%  96.5  88.7  66.6 GetPropertyByValue
+   31,991,852  2.99%  91.1  75.8  50.8 GetArgument
+   30,920,136  2.89%  88.7  72.1  44.8 GetPropertyByName
+   26,796,747  2.51%  93.2  81.5  59.6 Return
+   26,796,062  2.51%  93.2  81.5  59.6 CheckReturn
+   25,113,148  2.35%  96.7  89.7  73.2 Jump
+   21,616,320  2.02%  93.9  82.2  62.3 SetAccumulator
+   19,925,908  1.86%  97.6  91.2  73.1 Add
+   18,870,460  1.77%  93.4  79.8  51.4 JumpIfFalse
+   17,197,253  1.61%  85.3  78.7  56.8 StoreLiteral
+   16,017,939  1.50%  97.5  93.0  79.1 StoreOne
+   15,306,386  1.43%  97.9  92.1  76.3 IncrementLoopIteration
+   14,178,875  1.33%  94.2  84.5  52.9 This
+   13,039,706  1.22%  98.4  93.5  75.4 Inc
+   12,582,117  1.18%  97.0  91.1  73.6 SetPropertyByValue
+   12,303,399  1.15%  98.2  90.9  65.2 BitAnd
+   12,101,985  1.13%  98.5  94.5  51.7 Case
+   10,999,943  1.03%  95.1  82.1  55.3 StoreZero
+   10,573,399  0.99%  92.9  86.6  76.2 PutLexicalValue
+   10,212,034  0.96%  97.9  92.1  75.8 JumpIfNotLessThan
+    9,424,058  0.88%  98.3  94.5  85.5 Sub
+    9,407,572  0.88%  90.4  71.6  37.5 LogicalAnd
+    8,276,613  0.77%  95.1  89.8  74.6 StoreInt16
+    8,162,468  0.76%  88.0  77.7  47.6 SetPropertyByName
+    6,192,809  0.58%  86.6  74.5  55.4 SetNameByLocator
+    5,957,416  0.56%  96.8  81.8  53.4 BitOr
+    5,556,550  0.52%  88.7  69.9  46.7 GetNameGlobal
+    5,525,554  0.52%  98.8  92.8  66.2 ShiftLeft
+    5,368,202  0.50%  99.8  98.9  96.7 JumpIfNotLessThanOrEqual
+    5,256,230  0.49%  94.5  90.0  67.6 StoreInt32
+    5,232,763  0.49%  93.9  79.5  58.9 LogicalNot
+    5,207,486  0.49%  51.9  46.2  29.6 PushValueToArray
+    5,045,457  0.47%  99.6  97.6  89.7 Mod
+    4,837,368  0.45%  97.4  92.9  72.8 Mul
+    4,467,437  0.42%  91.2  73.8  38.4 StrictEq
+    4,230,240  0.40%  88.7  68.8  38.9 LogicalOr
+    3,899,907  0.36%  98.6  90.9  60.7 UnsignedShiftRight
+    3,451,727  0.32%  64.7  54.5  34.0 DefInitVar
+    3,284,543  0.31%  76.1  58.5  32.3 GetLocator
+    3,199,964  0.30%  92.8  78.2  51.7 GetLengthProperty
+    2,909,298  0.27%  98.4  92.5  81.6 GetNameAndLocator
+    2,864,011  0.27%  43.7  18.1   0.1 DefineOwnPropertyByName
+    2,804,675  0.26%  97.7  88.0  51.1 BitXor
+    2,667,011  0.25%  97.6  91.4  65.4 ShiftRight
+    2,510,670  0.23%  43.3  19.8   3.0 GetFunction
+    2,439,385  0.23%  99.3  94.9  69.5 GetPropertyByValuePush
+    2,252,742  0.21%  86.6  65.6  21.3 StoreNull
+    2,152,038  0.20%  59.0  47.2  25.2 StoreNewArray
+    1,912,597  0.18%  84.1  60.1  20.8 StoreUndefined
+    1,871,995  0.18%  90.8  69.5  24.9 StrictNotEq
+    1,763,087  0.16%  88.5  68.4  36.4 Eq
+    1,744,862  0.16%  96.3  89.2  57.0 LessThan
+    1,727,300  0.16%  92.3  77.7  43.6 NotEq

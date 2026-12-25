@@ -9,6 +9,7 @@ use std::convert::TryFrom;
 use std::error::Error;
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use std::{fmt, io, iter};
 
 use futures::Future;
@@ -22,18 +23,22 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::TokioTimer;
 use log::warn;
+use net_traits::ConnectionTimingInfo;
 use parking_lot::Mutex;
 use rustls::client::danger::ServerCertVerifier;
 use rustls::client::{ClientConnection, EchStatus};
 use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, ClientConfig, NamedGroup, ProtocolVersion};
 use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
+use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_config::pref;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use tokio::sync::Notify;
 use tower::Service;
 
 use crate::async_runtime::spawn_task;
+use crate::connections::{ASKER, Asker, ConnectionLimits};
 use crate::door::{Door, Gate, ProxyConfig};
 
 pub const BUF_SIZE: usize = 32768;
@@ -48,23 +53,41 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone)]
 pub struct InstrumentedConnector<T> {
     inner: HyperRustlsHttpsConnector<T>,
+    /// How long setting up one connection may take, from when it has its place.
+    setup_limit: Duration,
 }
 
 impl<T> InstrumentedConnector<T> {
-    fn new(inner: HyperRustlsHttpsConnector<T>) -> Self {
-        Self { inner }
+    fn new(inner: HyperRustlsHttpsConnector<T>, setup_limit: Duration) -> Self {
+        Self { inner, setup_limit }
     }
 }
 
-impl<T> From<HyperRustlsHttpsConnector<T>> for InstrumentedConnector<T> {
-    fn from(inner: HyperRustlsHttpsConnector<T>) -> Self {
-        Self::new(inner)
+/// `connecting`, which fails when it is not done `limit` after `admitted` says that the
+/// connection has its place. A server that says nothing would keep that place for good.
+pub(crate) async fn within_setup_limit<T, E: From<io::Error>>(
+    limit: Duration,
+    admitted: Arc<Notify>,
+    connecting: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let too_long = async {
+        admitted.notified().await;
+        tokio::time::sleep(limit).await;
+    };
+    tokio::select! {
+        result = connecting => result,
+        () = too_long => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "setting up the connection took too long",
+        )
+        .into()),
     }
 }
 
 pub struct InstrumentedStream<T> {
     inner: MaybeHttpsStream<T>,
     tls_info: RefCell<Option<TlsHandshakeInfo>>,
+    connection_timing_info: ConnectionTimingInfo,
 }
 
 impl<T: Unpin> Unpin for InstrumentedStream<T> {}
@@ -120,11 +143,15 @@ impl<T> InstrumentedStream<T>
 where
     T: Connection + hyper::rt::Read + hyper::rt::Write + Unpin,
 {
-    fn from_maybe_https_stream(stream: MaybeHttpsStream<T>) -> Self {
+    fn from_maybe_https_stream(
+        stream: MaybeHttpsStream<T>,
+        connection_timing_info: ConnectionTimingInfo,
+    ) -> Self {
         match stream {
             MaybeHttpsStream::Http(inner) => Self {
                 inner: MaybeHttpsStream::Http(inner),
                 tls_info: RefCell::new(None),
+                connection_timing_info,
             },
             MaybeHttpsStream::Https(tls_stream) => {
                 let (_tcp, tls) = tls_stream.inner().get_ref();
@@ -133,6 +160,7 @@ where
                 Self {
                     inner: MaybeHttpsStream::Https(tls_stream),
                     tls_info: RefCell::new(Some(tls_info)),
+                    connection_timing_info,
                 }
             },
         }
@@ -155,6 +183,7 @@ where
                 }
             },
         };
+        let connected = connected.extra(self.connection_timing_info.clone());
         if let Some(info) = self.tls_info.borrow_mut().take() {
             connected.extra(info)
         } else {
@@ -235,8 +264,27 @@ where
 
     fn call(&mut self, dst: Destination) -> Self::Future {
         let mut again = self.inner.clone();
-        let future = self.inner.call(dst.clone());
-        Box::pin(async move {
+        // From: <https://fetch.spec.whatwg.org/#concept-connection-obtain>
+        // Step 3. Let timingInfo be a new connection timing info.
+
+        // From: <https://fetch.spec.whatwg.org/#create-a-connection>
+        // Step 1. Set timingInfo's connection start time to the unsafe shared current time.
+        //
+        // TODO: Revisit when domain lookup start and end are implemented. Fetch
+        // performs domain lookup before setting the connection start time, but the
+        // inner connector performs DNS here, so this timestamp currently includes it.
+        let connection_timing_info = ConnectionTimingInfo {
+            // Fetch defaults these to 0 until their steps run.
+            domain_lookup_start_time: None,
+            connection_start_time: Some(CrossProcessInstant::now()),
+            connection_end_time: None,
+            secure_connection_start_time: None,
+        };
+        let admitted = Arc::new(Notify::new());
+        let mut asker = Asker::current();
+        asker.admitted = Some(admitted.clone());
+        let future = ASKER.sync_scope(asker.clone(), || self.inner.call(dst.clone()));
+        let connecting = ASKER.scope(asker, async move {
             let stream = match future.await {
                 // One more try, on a new connection, when the first one was cut off during the
                 // TLS handshake. No byte of any request has been sent yet, so this is safe for
@@ -253,8 +301,12 @@ where
                 },
                 result => result,
             }?;
-            Ok(InstrumentedStream::from_maybe_https_stream(stream))
-        })
+            Ok(InstrumentedStream::from_maybe_https_stream(
+                stream,
+                connection_timing_info,
+            ))
+        });
+        Box::pin(within_setup_limit(self.setup_limit, admitted, connecting))
     }
 }
 
@@ -386,7 +438,7 @@ pub fn verifier_for(proxy: &ProxyConfig) -> VerifierChoice {
         proxy.is_direct(),
         cfg!(any(windows, target_os = "macos")),
         // Android's verifier needs a setup that we cannot count on embedders to do (see
-        // `CertificateVerificationOverrideVerifier::new`).
+        // [`tls_config_with`]).
         cfg!(target_os = "android") || pref!(network_use_webpki_roots),
     )
 }
@@ -1078,6 +1130,9 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
 }
 
 pub type BoxedBody = BoxBody<Bytes, hyper::Error>;
+/// The body of a request. Its error is ours: hyper lets nobody else make one of its own, and a
+/// request body that breaks off has to end in an error.
+pub type RequestBoxedBody = BoxBody<Bytes, std::io::Error>;
 
 #[derive(Debug)]
 /// The error type of the door (`door.rs`).
@@ -1102,7 +1157,7 @@ impl std::error::Error for ConnectionError {
     }
 }
 
-pub type ServoClient = Client<InstrumentedConnector<Door>, BoxedBody>;
+pub type ServoClient = Client<InstrumentedConnector<Door>, RequestBoxedBody>;
 
 /// What connects under one proxy configuration: the configuration, the HTTP client that was made
 /// for it and the connections that were opened with it. A change of the configuration closes all
@@ -1114,6 +1169,7 @@ pub struct Road {
     pub verifier: VerifierChoice,
     pub(crate) client: ServoClient,
     pub(crate) gate: Gate,
+    pub(crate) limits: Arc<ConnectionLimits>,
 }
 
 impl Road {
@@ -1124,13 +1180,32 @@ impl Road {
         ignore_certificate_errors: bool,
         override_manager: CertificateErrorOverrideManager,
     ) -> Self {
+        Self::with_limits(
+            proxy,
+            verifier,
+            ca_certificates,
+            ignore_certificate_errors,
+            override_manager,
+            ConnectionLimits::of_the_process(),
+        )
+    }
+
+    /// [`Road::new`] with bounds of its own on the open connections of its client, for tests.
+    pub fn with_limits(
+        proxy: Arc<ProxyConfig>,
+        verifier: VerifierChoice,
+        ca_certificates: CACertificates<'static>,
+        ignore_certificate_errors: bool,
+        override_manager: CertificateErrorOverrideManager,
+        limits: Arc<ConnectionLimits>,
+    ) -> Self {
         let tls_config = tls_config_with(
             verifier,
             ca_certificates,
             ignore_certificate_errors,
             override_manager,
         );
-        Self::with_tls_config(proxy, verifier, tls_config)
+        Self::with_tls_config(proxy, verifier, tls_config, limits)
     }
 
     /// A road whose client checks certificates with `main_verifier`, for tests that need one that
@@ -1142,17 +1217,24 @@ impl Road {
     ) -> Self {
         let verifier = verifier_for(&proxy);
         let checked = with_exceptions(main_verifier, false, override_manager);
-        Self::with_tls_config(proxy, verifier, tls_config_checked_by(checked))
+        Self::with_tls_config(
+            proxy,
+            verifier,
+            tls_config_checked_by(checked),
+            ConnectionLimits::of_the_process(),
+        )
     }
 
     fn with_tls_config(
         proxy: Arc<ProxyConfig>,
         verifier: VerifierChoice,
         tls_config: TlsConfig,
+        limits: Arc<ConnectionLimits>,
     ) -> Self {
         let gate = Gate::default();
         Self {
-            client: create_http_client(tls_config, proxy.clone(), gate.clone()),
+            client: create_http_client(tls_config, proxy.clone(), gate.clone(), limits.clone()),
+            limits,
             proxy,
             verifier,
             gate,
@@ -1160,13 +1242,18 @@ impl Road {
     }
 }
 
-fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>, gate: Gate) -> ServoClient {
+fn create_http_client(
+    tls_config: TlsConfig,
+    proxy: Arc<ProxyConfig>,
+    gate: Gate,
+    limits: Arc<ConnectionLimits>,
+) -> ServoClient {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(tls_config)
         .https_or_http()
         .enable_http1()
         .enable_http2()
-        .wrap_connector(Door::new(proxy, gate));
+        .wrap_connector(Door::with_limits(proxy.clone(), gate, limits));
 
     Client::builder(TokioExecutor {})
         .http1_title_case_headers(true)
@@ -1181,5 +1268,5 @@ fn create_http_client(tls_config: TlsConfig, proxy: Arc<ProxyConfig>, gate: Gate
         // limit controls the maximum idle connections per host, which we still don't want to grow
         // without bound.
         .pool_max_idle_per_host(6)
-        .build(InstrumentedConnector::from(connector))
+        .build(InstrumentedConnector::new(connector, proxy.setup_limit()))
 }

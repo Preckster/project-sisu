@@ -212,8 +212,10 @@ pub mod rust {
     /// worker that is being closed and the service worker manager ask it to interrupt the script that runs on the
     /// runtime's thread. `request_interrupt_callback` is the one thing it can do.
     ///
-    /// **On Boa it records the request and nothing interrupts yet.** Interrupting script is milestone 7's (the fork's
-    /// topic `interrupt`); the flag is what that milestone's interrupt check will read.
+    /// **On Boa the request ends the script** (issue 855): the engine reads the flag on loops, calls and in long
+    /// built-ins, and no `catch` or `finally` runs. It asks nobody whether to go on, as SpiderMonkey asks the
+    /// interrupt callback: every request of the browser means stop. The flag stays set until it is taken, so
+    /// script that is run later on the thread ends at once too.
     #[derive(Clone, Debug)]
     pub struct ThreadSafeJSContext {
         interrupt: Arc<AtomicBool>,
@@ -294,15 +296,15 @@ pub mod heap {
 pub mod limits {
     use super::super::super::context::JSContext;
 
-    /// The value stack of one script: Boa's `stack_size_limit`, in values. SpiderMonkey's quota for script on the
-    /// stack of the script thread is 6 MiB of native stack, which Boa has no counterpart for (its calls from
-    /// script to script run in one loop of the machine and keep their frames in a vector of values); a value of Boa
-    /// is 16 bytes, so 6 MiB is this many.
+    /// The value stack of one script: Boa's `stack_size_limit`, in values. Calls from script to script run in one
+    /// loop of the machine and keep their frames in a vector of values, not on the native stack, so SpiderMonkey's
+    /// quota of native stack (1 MiB in `mozjs` 0.29.2) has no counterpart here. This many values take 6 MiB if a
+    /// value has 16 bytes.
     pub const STACK_SIZE_LIMIT: usize = 6 * 1024 * 1024 / 16;
 
     /// How deep calls may nest before Boa throws a `RangeError` ("Maximum call stack size exceeded", which script
     /// can catch, as it can SpiderMonkey's): Boa's own default, which the test of this module shows holds for a
-    /// thread of 2 MiB (less than the script thread's 8 MiB) with native functions in the chain.
+    /// thread of 2 MiB (less than the 8 MiB of the threads that run scripts) with native functions in the chain.
     pub const RECURSION_LIMIT: usize = 512;
 
     /// Applies the limits to the runtime of `cx`. Called by `Runtime::new` of `script`.
@@ -316,6 +318,11 @@ pub mod limits {
 thread_local! {
     /// Whether another thread has asked for this thread's script to be interrupted.
     static INTERRUPT: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+}
+
+/// This thread's flag, which `Runtime::new` gives to the engine.
+pub(crate) fn interrupt_flag() -> Arc<AtomicBool> {
+    INTERRUPT.with(Arc::clone)
 }
 
 fn this_threads_interrupt_context() -> rust::ThreadSafeJSContext {
@@ -453,6 +460,7 @@ mod tests {
 
     use super::super::super::context::{JSContext, RawJSContext};
     use super::super::super::dom::testing;
+    use super::super::super::jobs;
     use super::super::super::jsapi::{JSObject, OnNewGlobalHookOption};
     use super::super::super::jsval::{JSVal, UndefinedValue};
     use super::super::super::realm::{AutoRealm, CurrentRealm};
@@ -772,8 +780,8 @@ mod tests {
 
     /// The limits are what keep a script from using up the stack of a thread: recursion in script and recursion
     /// through native functions both end in a `RangeError`, which script can catch, and the runtime goes on. The
-    /// thread of a test has the smallest stack that a thread of ours has (2 MiB; the script thread's is 8 MiB), so
-    /// a run that passes here passes there.
+    /// thread of a test has 2 MiB, and the threads that run scripts have 8 MiB, so a run that passes here passes
+    /// there.
     #[test]
     fn deep_recursion_stops_the_script_and_is_not_a_crash() {
         with_runtime(|cx| {
@@ -823,6 +831,42 @@ mod tests {
         });
     }
 
+    /// Functions are parsed when they are first called (`docs/design/boa-speed.md`, section 8). A page must not
+    /// notice: an error of the syntax in a function that nobody calls still stops the script before it runs, a
+    /// function keeps its text and sees the variables around it, and recursion still ends in a `RangeError`.
+    #[test]
+    fn functions_wait_for_their_first_call_and_a_page_does_not_notice() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            assert!(cx.state().ctx.late_functions());
+            assert!(
+                run(
+                    cx,
+                    global.handle(),
+                    "globalThis.ran = true; function never() { let a; let a; }"
+                )
+                .is_err()
+            );
+            for code in [
+                "typeof ran === 'undefined'",
+                "function f(a) { /* kept */ return a + 1; } f.toString() === 'function f(a) { /* kept */ return a + 1; }' && f(1) === 2",
+                "(function () { let n = 1; function add() { n += 1; } add(); add(); return n; })() === 3",
+                "function r() { return r() + 1; } let kind; try { r(); } catch (e) { kind = e instanceof RangeError; } kind",
+                // `using` in the head of a `for` loop (issue #885), where the check has to tell it from a name.
+                "function u() { const log = [], r = n => ({ [Symbol.dispose]() { log.push('-' + n); } }); for (using x of [r(1), r(2)]) log.push('body'); for (using y = r(3); ; ) break; return log.join(' '); } u() === 'body -1 body -2 -3'",
+                "function o() { var using, n = 0; for (using of [1, 2]) n += using; return n; } o() === 3",
+                "function w() { const log = []; async function a() { for (await using x = { [Symbol.asyncDispose]() { log.push('-1'); } }; ; ) { log.push('body'); break; } } return a() instanceof Promise && log.join(' '); } w() === 'body -1'",
+                // A variable of a direct `eval` (issue #725): a closure made before sees it, and the next call has none.
+                "function e(d) { const g = () => typeof c; if (d) eval('var c = 1'); return g(); } e(1) === 'number' && e(0) === 'undefined'",
+                "function m() { let c = 'let'; return d => { if (d) eval('var c = 1'); return eval('c'); }; } const q = m(); q(1) === 1 && q(0) === 'let'",
+            ] {
+                check(cx, global.handle(), code);
+            }
+        });
+    }
+
     #[test]
     fn the_global_of_an_object_is_the_global_of_its_realm() {
         with_runtime(|cx| {
@@ -849,7 +893,86 @@ mod tests {
     }
 
     #[test]
-    fn the_interrupt_that_another_thread_asks_for_is_recorded_for_milestone_7() {
+    fn a_request_from_another_thread_ends_the_script_that_runs() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let context = rust::ThreadSafeJSContext::current();
+            let sent = context.clone();
+            let asking = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                sent.request_interrupt_callback();
+            });
+            // Without the request this never ends; `catch` and `finally` do not see it.
+            let ended = run(
+                cx,
+                global.handle(),
+                "var seen = false; try { for (;;) {} } catch (e) { seen = true; } finally { seen = true; }",
+            );
+            assert!(ended.is_err());
+            asking.join().expect("the thread ends");
+            assert!(context.take_interrupt_request());
+            // The runtime goes on.
+            check(cx, global.handle(), "seen === false");
+        });
+    }
+
+    #[test]
+    fn a_request_from_another_thread_ends_a_checkpoint_of_native_jobs() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            // Each job makes the next one, and none of them runs a line of script.
+            check(
+                cx,
+                global.handle(),
+                "var v = {}; var p = Promise.resolve(v); v.then = Promise.prototype.then.bind(p); \
+                 Promise.resolve(v); true",
+            );
+            let context = rust::ThreadSafeJSContext::current();
+            let sent = context.clone();
+            let asking = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                sent.request_interrupt_callback();
+            });
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            asking.join().expect("the thread ends");
+            assert!(
+                context.take_interrupt_request(),
+                "the checkpoint ended by itself"
+            );
+            assert_eq!(microtasks::pending(cx), 0);
+        });
+    }
+
+    #[test]
+    fn an_interrupt_for_an_overdue_script_keeps_the_hosts_microtasks() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            check(
+                cx,
+                global.handle(),
+                "var log = []; Promise.resolve().then(() => log.push('job')); true",
+            );
+            microtasks::enqueue(cx, task_that_logs("task"));
+            let context = rust::ThreadSafeJSContext::current();
+            context.request_interrupt_callback();
+            jobs::interrupt_ends_only_what_runs_while(Some(|| true));
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            jobs::interrupt_ends_only_what_runs_while(None);
+            assert!(
+                !context.take_interrupt_request(),
+                "the task took the request"
+            );
+            assert_eq!(microtasks::pending(cx), 0);
+            check(cx, global.handle(), "log.join() === 'task'");
+        });
+    }
+
+    #[test]
+    fn the_interrupt_that_another_thread_asks_for_is_recorded() {
         with_runtime(|_| {
             let context = rust::ThreadSafeJSContext::current();
             assert!(!context.interrupt_requested());

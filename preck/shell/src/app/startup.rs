@@ -7,6 +7,24 @@
 //! How the window starts: its fields, the page it opens with, and the tree of the start page.
 
 use super::*;
+use crate::data_folder;
+
+/// The physical pixels of the engine's first page, for a window opened at `window` with the text
+/// size `text_scale`: what the window's first layout will give it. A page that runs before that
+/// layout reads the same size as after it (issue #1310). Iced makes the window `text_scale` times
+/// as large, so the room for the page in logical pixels does not change with the text size. The
+/// layout rounds each edge of the page to a whole physical pixel by itself, so the page's top and
+/// bottom are rounded here before one is taken from the other. The system's own scale is not known
+/// before the window is open: where it is not a whole number, the height can be one pixel off.
+fn first_page_size((width, height): (u32, u32), text_scale: f32) -> PhysicalSize<u32> {
+    let physical = |logical: u32| (logical as f32 * text_scale).round() as u32;
+    PhysicalSize::new(
+        physical(width).max(1),
+        physical(height)
+            .saturating_sub(physical(look::CHROME_HEIGHT))
+            .max(1),
+    )
+}
 
 impl App {
     pub(super) fn boot(options: Options) -> (App, Task<Message>) {
@@ -22,14 +40,101 @@ impl App {
             dark: false,
             contrast: appearance::contrast(),
         };
+        let (mut app, hook) = App::without_engine(options, system);
+
+        let start = app.choose_start_page();
+        let size = first_page_size(app.options.size, app.text_scale);
+        limit::step("starting the engine");
+        // The engine starts with the proxy of the settings, so that nothing leaves before it is
+        // told of them.
+        let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
+        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
+        let storage = app
+            .options
+            .profile
+            .as_ref()
+            .map(|folder| folder.join(data_folder::WEBSITES));
+        // "Delete cookies and site data on close": also here, before the first page, for what a
+        // window that was killed has left.
+        if let Some(folder) = &storage &&
+            app.deletes_site_data_on_close()
+        {
+            forget_websites(folder);
+        }
+        match Engine::with_storage(
+            wake,
+            size,
+            app.text_scale,
+            start,
+            hook,
+            Some(&proxy),
+            less_motion,
+            storage,
+        ) {
+            Ok(engine) => {
+                limit::step("opening the window");
+                engine.set_system_less_motion(app.less_motion);
+                app.engine = Some(engine);
+                app.apply_zoom();
+                app.apply_source();
+                app.apply_place();
+                app.restore_tabs();
+                if app.options.takes_second_starts &&
+                    let Some(folder) = app.options.profile.clone()
+                {
+                    watch_for_second_starts(folder);
+                }
+            },
+            Err(error) => {
+                eprintln!("preck-shell: {error}");
+                app.problem = Some(error.to_string());
+                if app.script.is_some() {
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                    return (app, exit());
+                }
+            },
+        }
+        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
+        // page does not take the keyboard: the first Tab goes to its first choice.
+        let focus = match app.tabs.active().content {
+            Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
+            Content::Settings => app.set_focus(Focus::Page),
+            Content::Bookmarks => app.set_focus(Focus::Page),
+            Content::History => app.set_focus(Focus::Page),
+            // The report page has the keyboard on its first stop (rule NK2).
+            Content::Report => app.set_focus(Focus::Stop(0)),
+            Content::Downloads => app.set_focus(Focus::Page),
+            _ => Task::none(),
+        };
+        // The address that waited for the first-run screen opens in front of the welcome page.
+        let given = match app.options.then_open.take() {
+            Some(address) if app.engine.is_some() => app.open_in_front(address),
+            _ => Task::none(),
+        };
+        (
+            app,
+            Task::batch([focus, given, system::theme().map(Message::SystemMode)]),
+        )
+    }
+
+    /// The window as it is before its engine starts, and what the engine is to be given of the
+    /// content blocker. The tests of the window's wiring start here.
+    pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
         limit::step("reading the profile");
         let (hook, site, blocker_failed) = start_blocker(&options);
-        let context = settings_window::context();
-        let loaded = settings_window::load(
+        let mut context = settings_window::context();
+        context.system.named = crate::engine::system_proxy();
+        let mut loaded = settings_window::load(
             options.profile.as_deref(),
             settings_window::fixed_file_beside_the_program().as_deref(),
             site.off_sites(),
         );
+        // A run that keeps nothing has the mode of the first-run screen for itself alone.
+        if options.profile.is_none() &&
+            let Some(mode) = options.mode
+        {
+            loaded.profile = loaded.profile.in_mode(mode);
+        }
         let text_scale = settings_window::text_scale(&loaded.profile, &context);
         let downloads_folder = options
             .downloads_folder
@@ -41,6 +146,7 @@ impl App {
         let history_store = options.profile.as_deref().map(HistoryStore::new);
         let mut history = history::open(history_store.as_ref());
         history.keeping = settings_window::keeps_history(&loaded.profile, &context);
+        let counts_blocked = settings_window::counts_blocked(&loaded.profile, &context);
         let mut app = App {
             bookmarks,
             bookmarks_items: Vec::new(),
@@ -71,9 +177,10 @@ impl App {
             notice_shown: None,
             report_text: text_editor::Content::new(),
             load: Load::default(),
-            load_phase: 0.0,
+            load_began_at: 0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
+            surfaces: Default::default(),
             blocker_failed,
             panel_closed_by_page: false,
             focus: Focus::default(),
@@ -87,6 +194,7 @@ impl App {
                 &system,
             )),
             script: None,
+            smooth: options.check_smooth.then(|| Box::new(smooth::Run::new())),
             screenshot_path: None,
             bench: None,
             started: Instant::now(),
@@ -104,20 +212,25 @@ impl App {
             notifications: Notifications::new(),
             new_document: false,
             question_from: Focus::Page,
+            question_shown: None,
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
+            middle: Default::default(),
             parked: HashMap::new(),
             tabs_pointer: None,
             label_pressed: None,
             tabs_said: None,
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
+            drag: Default::default(),
             tab_scroll: 0.0,
             restore: None,
+            after_restart: None,
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
             zoom: zoom::ZoomState::open(options.profile.as_deref()),
+            blocked_days: BlockedDays::open(options.profile.as_deref(), counts_blocked),
             downloads: Downloads::new(
                 options.profile.as_deref(),
                 downloads_folder,
@@ -125,66 +238,39 @@ impl App {
                 Arc::new(wake),
             ),
             downloads_open: false,
+            downloads_menu: None,
+            downloads_search: String::new(),
             menu: menu::MenuState::default(),
+            tab_menu: None,
             downloads_said: None,
+            kept_said: options
+                .keeps_nothing
+                .as_ref()
+                .and_then(data_folder::Nothing::said),
             options,
         };
         app.show_rings();
         app.apply_permission_settings();
+        app.apply_proxy();
         app.apply_blocking();
         app.restyle();
-
-        let start = app.choose_start_page();
-        let size = PhysicalSize::new(
-            app.options.size.0,
-            app.options
-                .size
-                .1
-                .saturating_sub(look::CHROME_HEIGHT)
-                .max(1),
-        );
-        limit::step("starting the engine");
-        match Engine::with_blocker(wake, size, 1.0, start, hook) {
-            Ok(engine) => {
-                limit::step("opening the window");
-                app.engine = Some(engine);
-                app.apply_zoom();
-                app.apply_source();
-                app.apply_place();
-                app.restore_tabs();
-            },
-            Err(error) => {
-                eprintln!("preck-shell: {error}");
-                app.problem = Some(error.to_string());
-                if app.script.is_some() {
-                    EXIT_CODE.store(1, Ordering::Relaxed);
-                    return (app, exit());
-                }
-            },
-        }
-        // The new tab page opens with the cursor in the address field (section 5.5). The welcome
-        // page does not take the keyboard: the first Tab goes to its first choice.
-        let focus = match app.tabs.active().content {
-            Content::Start(StartPage::NewTab) => app.set_focus(Focus::Address),
-            Content::Settings => app.set_focus(Focus::Page),
-            Content::Bookmarks => app.set_focus(Focus::Page),
-            Content::History => app.set_focus(Focus::Page),
-            // The report page has the keyboard on its first stop (rule NK2).
-            Content::Report => app.set_focus(Focus::Stop(0)),
-            Content::Downloads => app.set_focus(Focus::Page),
-            _ => Task::none(),
-        };
-        (
-            app,
-            Task::batch([focus, system::theme().map(Message::SystemMode)]),
-        )
+        (app, hook)
     }
 
     /// Decides which page to open, and sets up the script if there is one.
     pub(super) fn choose_start_page(&mut self) -> Url {
-        // The page test of the tabs, or its second half (`check_tabs.rs`).
-        if (self.options.check_tabs || self.options.check_tabs_again) &&
-            let Err(error) = self.start_tabs_check(self.options.check_tabs_again)
+        // The page test of the tabs, or one of the runs after it (`check_tabs.rs`).
+        let tabs_run = if self.options.check_tabs {
+            Some(check_tabs::Run::First)
+        } else if self.options.check_tabs_again {
+            Some(check_tabs::Run::Again)
+        } else if self.options.check_tabs_restarted {
+            Some(check_tabs::Run::Restarted)
+        } else {
+            None
+        };
+        if let Some(run) = tabs_run &&
+            let Err(error) = self.start_tabs_check(run)
         {
             self.problem = Some(error);
             eprintln!(
@@ -207,6 +293,17 @@ impl App {
         // The page test of downloads (`check_downloads.rs`).
         if self.options.check_downloads &&
             let Err(error) = self.start_downloads_check()
+        {
+            self.problem = Some(error);
+            eprintln!(
+                "preck-shell: {}",
+                self.problem.as_deref().unwrap_or_default()
+            );
+            EXIT_CODE.store(1, Ordering::Relaxed);
+        }
+        // The page test of stopping a load (`check_stop.rs`).
+        if self.options.check_stop &&
+            let Err(error) = self.start_stop_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -246,6 +343,23 @@ impl App {
                         "preck-shell: {}",
                         self.problem.as_deref().unwrap_or_default()
                     );
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                },
+            }
+        }
+
+        // `--check-smooth` with no address scrolls a page of the program's own.
+        if self.options.check_smooth && self.options.address.is_none() {
+            match write_smooth_page() {
+                Ok((directory, page)) => {
+                    self._pages = Some(directory);
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Web;
+                    tab.address = page.to_string();
+                    return page;
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: the test page could not be written: {error}");
                     EXIT_CODE.store(1, Ordering::Relaxed);
                 },
             }
@@ -310,10 +424,12 @@ impl App {
         }
         // The tabs of last time, when the person asked for them (the setting `startup.open`): one
         // of them is this window's first tab, and the others are opened round it (rules TB11 and
-        // GR11).
+        // GR11). Not after a restart that the window asked for: then the tabs that were open are
+        // opened beside the first tab, unloaded (`restore_tabs`).
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
+            !self.loaded.restarts_with_tabs() &&
             settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
             let Some(store) = &self.loaded.store
         {
@@ -416,5 +532,97 @@ impl App {
                 None => eprintln!("preck-shell: the engine would not build the page's tree"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, clipboard, layout};
+    use iced::time::Instant;
+    use iced::{Event, Font, Pixels, Rectangle, mouse, window};
+
+    use super::*;
+    use crate::page_view::PageEvent;
+
+    /// The size the window's first layout gives the page, in logical pixels.
+    fn laid_out(app: &App) -> Size {
+        let size = Size::new(app.options.size.0 as f32, app.options.size.1 as f32);
+        let mut view = app.view();
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
+        let mut tree = Tree::new(&view);
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut said = Vec::new();
+        view.as_widget_mut().update(
+            &mut tree,
+            &Event::Window(window::Event::RedrawRequested(Instant::now())),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut said),
+            &Rectangle::with_size(size),
+        );
+        said.into_iter()
+            .find_map(|message| match message {
+                Message::Page(PageEvent::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .expect("the page says its size")
+    }
+
+    /// Issues #550 and #1310: in every palette and variant, with either title bar and at larger
+    /// text sizes, the page gets the size the engine was started with.
+    #[test]
+    fn the_first_page_has_the_size_the_window_will_give_it() {
+        let system = look::System {
+            dark: false,
+            contrast: None,
+        };
+        for system_title_bar in [false, true] {
+            let options = Options {
+                system_title_bar,
+                ..Options::default()
+            };
+            let (mut app, _) = App::without_engine(options, system);
+            app.tabs.active_mut().content = Content::Web;
+            for text_scale in [1.0, 1.25, 1.5, 2.0] {
+                app.text_scale = text_scale;
+                let guess = first_page_size(app.options.size, text_scale);
+                for scheme in [
+                    look::Scheme::Fjord,
+                    look::Scheme::Birch,
+                    look::Scheme::Aurora,
+                    look::Scheme::Kaamos,
+                ] {
+                    for variant in [
+                        look::Variant::Light,
+                        look::Variant::Dark,
+                        look::Variant::HighContrast,
+                    ] {
+                        app.paint = Paint::new(look::Colours::new(scheme, variant, &system));
+                        let size = laid_out(&app);
+                        // In physical pixels, as `apply_size` gives it to the engine.
+                        let physical = |logical: f32| (logical * app.pixel_scale()).round() as u32;
+                        assert_eq!(
+                            (physical(size.width), physical(size.height)),
+                            (guess.width, guess.height),
+                            "{scheme:?} {variant:?} {system_title_bar} {text_scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_page_grows_with_the_text_size() {
+        let chrome = look::CHROME_HEIGHT;
+        assert_eq!(
+            first_page_size((1000, chrome + 400), 1.5),
+            PhysicalSize::new(1500, 600)
+        );
+        assert_eq!(first_page_size((0, 0), 1.0), PhysicalSize::new(1, 1));
     }
 }

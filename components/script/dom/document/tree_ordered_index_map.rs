@@ -187,6 +187,16 @@ impl TreeOrderedIndexMap {
         }
     }
 
+    /// Whether no element is in the map.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.borrow().is_empty()
+    }
+
+    /// Whether an element has this `key`.
+    pub(crate) fn contains(&self, key: &Atom) -> bool {
+        self.map.borrow().contains_key(key)
+    }
+
     /// Add an entry to this map from the `key` (an `id` or `name` attribute value) to
     /// `Element`. If this is the first time this key is used, then the map will be able to map
     /// to the entry without having to resolve ordering.

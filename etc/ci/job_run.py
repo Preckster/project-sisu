@@ -36,12 +36,14 @@ import tempfile
 import time
 import urllib.request
 
-SYSTEMS = {"linux": "ubuntu-24.04", "windows": "windows-2022"}
+SYSTEMS = {"linux": "ubuntu-24.04", "linux-arm": "ubuntu-24.04-arm", "windows": "windows-2022"}
 MAX_MINUTES = 300
 # A matrix has at most 256 entries, and a concurrency group holds at most 100 waiting jobs.
 MAX_PARTS = 100
 # The jobs of all runs share this many concurrency groups, and a group runs one job at a time.
 SLOTS = 16
+# The one group of the jobs on Linux arm64, beside the others: they are not counted among them.
+ARM_SLOT = SLOTS
 # The places of a branch whose job.yml is older and names no place: its job_run.py took the run number in these.
 OLD_SLOTS = 10
 # What the job takes besides the script (tools, system packages, cache, upload). GitHub ends a job after 360.
@@ -158,12 +160,15 @@ def plan(
     if not SCRIPT.fullmatch(script) or ".." in script.split("/"):
         raise ValueError("the script must be a relative path in the repository that ends in .sh, .py or .ps1")
     if system not in SYSTEMS:
-        raise ValueError("the system must be `linux` or `windows`")
+        raise ValueError("the system must be `linux`, `linux-arm` or `windows`")
     for what, text, highest in (("minutes", minutes, MAX_MINUTES), ("parts", parts, MAX_PARTS)):
         if not NUMBER.fullmatch(text) or not 1 <= int(text) <= highest:
             raise ValueError(f"{what} must be a whole number from 1 to {highest}")
     job_minutes = int(minutes) + SETUP_MINUTES
-    chosen = places(int(parts), int(run_number), job_minutes, queue())
+    if system == "linux-arm":
+        chosen = [ARM_SLOT] * int(parts)
+    else:
+        chosen = places(int(parts), int(run_number), job_minutes, queue())
     matrix = [{"part": part, "slot": slot} for part, slot in enumerate(chosen, 1)]
     return {
         "matrix": json.dumps({"include": matrix}, separators=(",", ":")),
@@ -330,6 +335,9 @@ def self_test() -> int:
     expect("runner", outputs["runner"], "ubuntu-24.04")
     expect("minutes of the job", outputs["job_minutes"], "105")
     expect("Windows", plan(**{**good, "system": "windows"})["runner"], "windows-2022")
+    arm = plan(**{**good, "system": "linux-arm", "parts": "2"}, queue=lambda: [0] * SLOTS)
+    expect("Linux arm64", arm["runner"], "ubuntu-24.04-arm")
+    expect("its one place", [entry["slot"] for entry in json.loads(arm["matrix"])["include"]], [16, 16])
     longest = plan(**{**good, "minutes": "300"})["job_minutes"]
     expect("the longest job is under GitHub's limit", int(longest) < 360, True)
     bad = {

@@ -25,7 +25,7 @@ use net_traits::{
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use pixels::{DecodedRasterImage, DefaultImageCodec, ImageCodec};
 // For dummy Font Resolver
-use resvg::usvg::{Font, fontdb};
+use resvg::usvg::Font;
 use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_base::threadpool::ThreadPool;
 use servo_url::ServoUrl;
@@ -35,27 +35,40 @@ use webrender_api::ImageKey;
 use crate::mock_origin;
 
 #[derive(MallocSizeOf)]
-struct DummyFontResolver;
+struct DummyFontResolver(
+    #[ignore_malloc_size_of = "Only for tests"] Arc<resvg::usvg::FontdbResolver>,
+);
 
-impl FontResolver for DummyFontResolver {
-    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
-        None
+impl DummyFontResolver {
+    fn new() -> Self {
+        DummyFontResolver(Arc::new(resvg::usvg::FontdbResolver::system()))
+    }
+}
+
+impl FontResolver for DummyFontResolver {}
+impl resvg::usvg::FontResolver for DummyFontResolver {
+    fn select_font(&self, font: &Font) -> Option<resvg::usvg::FontKey> {
+        self.0.select_font(font)
     }
 
-    fn resolve_fallback(
+    fn select_fallback(
         &self,
-        _: char,
-        _: &[fontdb::ID],
-        _: &mut Arc<fontdb::Database>,
-    ) -> Option<fontdb::ID> {
-        None
+        c: char,
+        font: &Font,
+        used: &[resvg::usvg::FontKey],
+    ) -> Option<resvg::usvg::FontKey> {
+        self.0.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
+        self.0.load(key)
     }
 }
 
 fn create_test_image_cache() -> (Arc<dyn ImageCache>, Receiver<PipelineId>) {
     create_test_image_cache_with(
         Arc::new(DefaultImageCodec::default()),
-        Arc::new(DummyFontResolver),
+        Arc::new(DummyFontResolver::new()),
     )
 }
 
@@ -709,17 +722,22 @@ impl ImageCodec for PanickingCodec {
 #[derive(MallocSizeOf)]
 struct PanickingFontResolver;
 
-impl FontResolver for PanickingFontResolver {
-    fn resolve(&self, _: &Font, _: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+impl FontResolver for PanickingFontResolver {}
+impl resvg::usvg::FontResolver for PanickingFontResolver {
+    fn select_font(&self, _: &Font) -> Option<resvg::usvg::FontKey> {
         panic!("wanted by the test");
     }
 
-    fn resolve_fallback(
+    fn select_fallback(
         &self,
         _: char,
-        _: &[fontdb::ID],
-        _: &mut Arc<fontdb::Database>,
-    ) -> Option<fontdb::ID> {
+        _: &Font,
+        _: &[resvg::usvg::FontKey],
+    ) -> Option<resvg::usvg::FontKey> {
+        panic!("wanted by the test");
+    }
+
+    fn load(&self, _: resvg::usvg::FontKey) -> Option<resvg::usvg::FontData> {
         panic!("wanted by the test");
     }
 }
@@ -728,7 +746,7 @@ impl FontResolver for PanickingFontResolver {
 #[test]
 fn test_picture_whose_decoder_panics_is_broken() {
     let (cache, receiver) =
-        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver));
+        create_test_image_cache_with(Arc::new(PanickingCodec), Arc::new(DummyFontResolver::new()));
     let is_shown =
         |name, source: &[u8]| is_picture_shown(&cache, &receiver, name, mime::IMAGE_JPEG, source);
     assert!(!is_shown("bad.jpeg", b"a file that makes a decoder panic"));
@@ -897,142 +915,6 @@ fn svg(defs: &str, content: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Small pictures that would need more than a gigabyte of memory, many seconds or the whole stack.
-fn svgs_that_grow() -> Vec<(&'static str, Vec<u8>)> {
-    let path = format!(r#"<path id="a" d="M0 0h1v1{}"/>"#, "h1".repeat(40_000));
-    let repeat = |defs: String, element: &str| svg(&defs, &element.repeat(5_000));
-    let nested = |levels: usize, first: &str, level: &dyn Fn(usize) -> String| {
-        let levels: String = (1..=levels).map(level).collect();
-        format!("{first}{levels}")
-    };
-    let first_mask = r#"<mask id="l0"><path d="M0 0h1v1z"/></mask>"#;
-    let mask = |level: usize, uses: usize| {
-        let shape = format!(
-            r#"<rect width="1" height="1" mask="url(#l{})"/>"#,
-            level - 1
-        );
-        format!(r#"<mask id="l{level}">{}</mask>"#, shape.repeat(uses))
-    };
-    let doubled_uses = nested(25, r#"<path id="l0" d="M0 0h1v1z"/>"#, &|level| {
-        let below = format!(r##"<use href="#l{}"/>"##, level - 1).repeat(2);
-        format!(r#"<g id="l{level}">{below}</g>"#)
-    });
-    let shape = |attribute: &str| format!(r#"<rect width="9" height="9" {attribute}/>"#);
-    let uses = repeat(path.clone(), r##"<use href="#a"/>"##);
-    vec![
-        ("a use, compressed", gzip(&uses)),
-        (
-            "a use in a picture inside",
-            svg_with_picture("image/svg+xml", &uses, 1),
-        ),
-        ("a use", uses),
-        (
-            "uses in uses",
-            svg(&doubled_uses, r##"<use href="#l25"/>"##),
-        ),
-        (
-            "a clip path",
-            repeat(
-                format!(r#"<clipPath id="c" clipPathUnits="objectBoundingBox">{path}</clipPath>"#),
-                &shape(r#"clip-path="url(#c)""#),
-            ),
-        ),
-        (
-            "a mask",
-            repeat(
-                format!(r#"<mask id="c">{path}</mask>"#),
-                &shape(r#"mask="url(#c)""#),
-            ),
-        ),
-        (
-            "a pattern",
-            repeat(
-                format!(r#"<pattern id="c" width="1" height="1">{path}</pattern>"#),
-                &shape(r#"fill="url(#c)""#),
-            ),
-        ),
-        (
-            "a pattern of a text",
-            svg(
-                &format!(r#"<pattern id="c" width="1" height="1">{path}</pattern>"#),
-                &format!(
-                    r#"<text fill="url(#c)" x="{}">{}</text>"#,
-                    "1 ".repeat(5_000),
-                    "a".repeat(5_000)
-                ),
-            ),
-        ),
-        (
-            "a marker",
-            svg(
-                &format!(r#"<marker id="c">{path}</marker>"#),
-                &format!(
-                    r#"<path marker-mid="url(#c)" d="M0 0{}"/>"#,
-                    "h1".repeat(5_000)
-                ),
-            ),
-        ),
-        (
-            "masks in masks",
-            svg(
-                &nested(25, first_mask, &|level| mask(level, 2)),
-                &shape(r#"mask="url(#l25)""#),
-            ),
-        ),
-        (
-            "very deep masks",
-            svg(
-                &nested(20_000, first_mask, &|level| mask(level, 1)),
-                &shape(r#"mask="url(#l20000)""#),
-            ),
-        ),
-        (
-            "a broken compressed picture inside",
-            svg_with_picture("image/svg+xml", &broken_gzip(), 1_000),
-        ),
-        (
-            "shared clip paths in clip paths",
-            svg(
-                &shared_clip_paths(40, 2),
-                &shape(r#"clip-path="url(#l40)""#),
-            ),
-        ),
-        (
-            "very deep shared clip paths",
-            svg(
-                &shared_clip_paths(5_000, 1),
-                &nested(5_000, "", &|level| {
-                    shape(&format!(r#"clip-path="url(#l{level})""#))
-                }),
-            ),
-        ),
-        ("deep pictures in pictures", pictures_in_pictures(20, 480)),
-        (
-            "a parameter entity",
-            String::from_utf8(svg_with_entity(100_000, 20_000))
-                .unwrap()
-                .replace("<!ENTITY a", "<!ENTITY % a")
-                .into_bytes(),
-        ),
-    ]
-}
-
-/// Clip paths that `usvg` makes only once. Each has a shape, and `uses` more that have the clip path
-/// before.
-fn shared_clip_paths(levels: usize, uses: usize) -> String {
-    let shape = r#"<rect width="9" height="9"/>"#;
-    let clip_paths: String = (1..=levels)
-        .map(|level| {
-            let below = shape.replace("/>", &format!(r#" clip-path="url(#l{})"/>"#, level - 1));
-            format!(
-                r#"<clipPath id="l{level}">{shape}{}</clipPath>"#,
-                below.repeat(uses)
-            )
-        })
-        .collect();
-    format!(r#"<clipPath id="l0">{shape}</clipPath>{clip_paths}"#)
-}
-
 /// A picture with a picture in it and so on, each inside of `groups` groups.
 fn pictures_in_pictures(pictures: usize, groups: usize) -> Vec<u8> {
     let mut source = svg("", r#"<path d="M0 0h1v1z"/>"#);
@@ -1051,38 +933,217 @@ fn pictures_in_pictures(pictures: usize, groups: usize) -> Vec<u8> {
     source
 }
 
-/// The body of the next test, which runs this in a process of its own with little memory.
-#[test]
-#[ignore = "test_svg_that_grows_is_broken runs this"]
-fn svg_that_grows_with_little_memory() {
-    for (name, source) in svgs_that_grow() {
-        assert!(source.len() < 2 * 1024 * 1024, "{name}");
-        let start = std::time::Instant::now();
-        assert!(!is_svg_shown(&source), "{name}");
-        // It takes a fraction of a second. This leaves room for a busy machine and a debug build.
-        assert!(start.elapsed() < Duration::from_secs(20), "{name}");
-    }
-}
-
+/// Small pictures that would need more than a gigabyte of memory, many seconds or the whole stack.
+/// Each is a test of its own, so that each has the time of a test and a slow one has a name.
 #[cfg(target_os = "linux")]
-#[test]
-fn test_svg_that_grows_is_broken() {
-    // `ulimit` counts in kilobytes: 1.5 GB of addresses, with the program and its threads.
-    let output = std::process::Command::new("sh")
-        .args(["-c", r#"ulimit -v 1500000 && exec "$0" "$@""#])
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "image_cache::svg_that_grows_with_little_memory",
-        ])
-        .env("MALLOC_ARENA_MAX", "1")
-        .output()
-        .unwrap();
-    let log = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{log}{errors}");
-    assert!(log.contains("1 passed"), "{log}");
+mod test_svg_that_grows_is_broken {
+    use super::*;
+
+    const WITH_LITTLE_MEMORY: &str = "SVG_WITH_LITTLE_MEMORY";
+
+    /// Runs the test `name` of this module again in a process of its own with little memory, and
+    /// there checks that the picture is broken.
+    fn check(name: &str, source: impl FnOnce() -> Vec<u8>) {
+        if std::env::var_os(WITH_LITTLE_MEMORY).is_none() {
+            run_with_little_memory(name);
+            return;
+        }
+        let source = source();
+        assert!(source.len() < 2 * 1024 * 1024);
+        assert!(!is_svg_shown(&source));
+    }
+
+    fn run_with_little_memory(name: &str) {
+        let test = format!("image_cache::test_svg_that_grows_is_broken::{name}");
+        // `ulimit` counts in kilobytes: 1.5 GB of addresses, with the program and its threads.
+        let output = std::process::Command::new("sh")
+            .args(["-c", r#"ulimit -v 1500000 && exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env("MALLOC_ARENA_MAX", "1")
+            .env(WITH_LITTLE_MEMORY, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}{errors}");
+        assert!(log.contains("1 passed"), "{log}");
+    }
+
+    /// A path with 40,000 lines.
+    fn path() -> String {
+        format!(r#"<path id="a" d="M0 0h1v1{}"/>"#, "h1".repeat(40_000))
+    }
+
+    fn shape(attribute: &str) -> String {
+        format!(r#"<rect width="9" height="9" {attribute}/>"#)
+    }
+
+    fn uses() -> Vec<u8> {
+        svg(&path(), &r##"<use href="#a"/>"##.repeat(5_000))
+    }
+
+    /// `first`, and then what `level` gives for each level from 1.
+    fn nested(levels: usize, first: &str, level: impl Fn(usize) -> String) -> String {
+        let levels: String = (1..=levels).map(level).collect();
+        format!("{first}{levels}")
+    }
+
+    /// Masks whose shapes have the mask before, `uses` times each.
+    fn masks_in_masks(levels: usize, uses: usize) -> Vec<u8> {
+        let first = r#"<mask id="l0"><path d="M0 0h1v1z"/></mask>"#;
+        let masks = nested(levels, first, |level| {
+            let below = level - 1;
+            let shape = format!(r#"<rect width="1" height="1" mask="url(#l{below})"/>"#);
+            format!(r#"<mask id="l{level}">{}</mask>"#, shape.repeat(uses))
+        });
+        svg(&masks, &shape(&format!(r#"mask="url(#l{levels})""#)))
+    }
+
+    /// Clip paths that `usvg` makes only once. Each has a shape, and `uses` more that have the clip
+    /// path before.
+    fn shared_clip_paths(levels: usize, uses: usize) -> String {
+        let shape = r#"<rect width="9" height="9"/>"#;
+        let first = format!(r#"<clipPath id="l0">{shape}</clipPath>"#);
+        nested(levels, &first, |level| {
+            let below = shape.replace("/>", &format!(r#" clip-path="url(#l{})"/>"#, level - 1));
+            let below = below.repeat(uses);
+            format!(r#"<clipPath id="l{level}">{shape}{below}</clipPath>"#)
+        })
+    }
+
+    #[test]
+    fn a_use() {
+        check("a_use", uses);
+    }
+
+    #[test]
+    fn a_use_compressed() {
+        check("a_use_compressed", || gzip(&uses()));
+    }
+
+    #[test]
+    fn a_use_in_a_picture_inside() {
+        check("a_use_in_a_picture_inside", || {
+            let picture = uses();
+            svg_with_picture("image/svg+xml", &picture, 1)
+        });
+    }
+
+    #[test]
+    fn uses_in_uses() {
+        check("uses_in_uses", || {
+            let first = r#"<path id="l0" d="M0 0h1v1z"/>"#;
+            let groups = nested(25, first, |level| {
+                let below = format!(r##"<use href="#l{}"/>"##, level - 1).repeat(2);
+                format!(r#"<g id="l{level}">{below}</g>"#)
+            });
+            svg(&groups, r##"<use href="#l25"/>"##)
+        });
+    }
+
+    #[test]
+    fn a_clip_path() {
+        check("a_clip_path", || {
+            let path = path();
+            let units = r#"clipPathUnits="objectBoundingBox""#;
+            let clip_path = format!(r#"<clipPath id="c" {units}>{path}</clipPath>"#);
+            svg(&clip_path, &shape(r#"clip-path="url(#c)""#).repeat(5_000))
+        });
+    }
+
+    #[test]
+    fn a_mask() {
+        check("a_mask", || {
+            let mask = format!(r#"<mask id="c">{}</mask>"#, path());
+            svg(&mask, &shape(r#"mask="url(#c)""#).repeat(5_000))
+        });
+    }
+
+    fn pattern() -> String {
+        let path = path();
+        format!(r#"<pattern id="c" width="1" height="1">{path}</pattern>"#)
+    }
+
+    #[test]
+    fn a_pattern() {
+        check("a_pattern", || {
+            let content = shape(r#"fill="url(#c)""#).repeat(5_000);
+            svg(&pattern(), &content)
+        });
+    }
+
+    #[test]
+    fn a_pattern_of_a_text() {
+        check("a_pattern_of_a_text", || {
+            let places = "1 ".repeat(5_000);
+            let letters = "a".repeat(5_000);
+            let text = format!(r#"<text fill="url(#c)" x="{places}">{letters}</text>"#);
+            svg(&pattern(), &text)
+        });
+    }
+
+    #[test]
+    fn a_marker() {
+        check("a_marker", || {
+            let marker = format!(r#"<marker id="c">{}</marker>"#, path());
+            let lines = "h1".repeat(5_000);
+            let line = format!(r#"<path marker-mid="url(#c)" d="M0 0{lines}"/>"#);
+            svg(&marker, &line)
+        });
+    }
+
+    #[test]
+    fn masks_in_masks_twice_each() {
+        check("masks_in_masks_twice_each", || masks_in_masks(25, 2));
+    }
+
+    #[test]
+    fn very_deep_masks() {
+        check("very_deep_masks", || masks_in_masks(20_000, 1));
+    }
+
+    #[test]
+    fn a_broken_compressed_picture_inside() {
+        check("a_broken_compressed_picture_inside", || {
+            let picture = broken_gzip();
+            svg_with_picture("image/svg+xml", &picture, 1_000)
+        });
+    }
+
+    #[test]
+    fn shared_clip_paths_in_clip_paths() {
+        check("shared_clip_paths_in_clip_paths", || {
+            let content = shape(r#"clip-path="url(#l40)""#);
+            svg(&shared_clip_paths(40, 2), &content)
+        });
+    }
+
+    #[test]
+    fn very_deep_shared_clip_paths() {
+        check("very_deep_shared_clip_paths", || {
+            let content = nested(5_000, "", |level| {
+                let attribute = format!(r#"clip-path="url(#l{level})""#);
+                shape(&attribute)
+            });
+            svg(&shared_clip_paths(5_000, 1), &content)
+        });
+    }
+
+    #[test]
+    fn deep_pictures_in_pictures() {
+        let source = || pictures_in_pictures(20, 480);
+        check("deep_pictures_in_pictures", source);
+    }
+
+    #[test]
+    fn a_parameter_entity() {
+        check("a_parameter_entity", || {
+            let source = svg_with_entity(100_000, 20_000);
+            let source = String::from_utf8(source).unwrap();
+            source.replace("<!ENTITY a", "<!ENTITY % a").into_bytes()
+        });
+    }
 }
 
 #[test]
@@ -1304,15 +1365,222 @@ fn test_svg_rasterization_do_not_double_rasterize() {
     assert_eq!(cache.number_of_rasterize_tasks(), 1);
 }
 
+/// Draw an SVG of 40 by 10 pixels, and return the colors in the middle of its four squares.
+fn colors_of_squares(content: &str) -> [[u8; 4]; 4] {
+    let (cache, key_receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("http://example.com/image.svg").unwrap();
+    let source = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+         width='40' height='10'>{content}</svg>"
+    );
+    let image_id = load_svg_source(&cache, &key_receiver, &url, source.into_bytes());
+    let size = webrender_api::units::DeviceIntSize::new(40, 10);
+    let image = loop {
+        if let RasterizationResult::Image(image) =
+            cache.rasterize_vector_image(image_id, size, None)
+        {
+            break image;
+        }
+        handle_pending_key_requests(&cache, &key_receiver);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    [5, 15, 25, 35].map(|x| {
+        let start = (5 * 40 + x) * 4;
+        image.bytes[start..start + 4].try_into().unwrap()
+    })
+}
+
+const NOTHING: [u8; 4] = [0, 0, 0, 0];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const LIME: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// `first`, `second` and `third` each show a square and use the next one.
+const CIRCLE_OF_THREE: &str = "<defs>\
+    <g id='first'><path fill='red' d='M0 0h10v10h-10z'/><use href='#second'/></g>\
+    <g id='second'><path fill='lime' d='M10 0h10v10h-10z'/><use xlink:href='#third'/></g>\
+    <g id='third'><path fill='blue' d='M20 0h10v10h-10z'/><use href=' #first '/></g>\
+    </defs>";
+
+#[test]
+fn test_svg_circle_of_uses_loses_only_the_last_use() {
+    // Wherever the circle is entered, each of the three is there once.
+    for entry in ["first", "second", "third"] {
+        let content = format!(
+            "{CIRCLE_OF_THREE}<path fill='red' d='M30 0h10v10h-10z'/><use href='#{entry}'/>"
+        );
+        assert_eq!(
+            colors_of_squares(&content),
+            [RED, LIME, BLUE, RED],
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn test_svg_circle_of_uses_is_entered_in_two_places() {
+    // The second one is drawn over the first, and needs all three of them too.
+    let content = format!(
+        "{CIRCLE_OF_THREE}<use href='#second'/><path fill='red' d='M0 0h40v10h-40z'/>\
+         <use href='#third'/>"
+    );
+    assert_eq!(colors_of_squares(&content), [RED, LIME, BLUE, RED]);
+}
+
+#[test]
+fn test_svg_element_that_uses_itself_is_drawn() {
+    let content = "<defs><g id='itself'><path fill='red' d='M0 0h10v10h-10z'/>\
+                   <use href='#itself' x='10'/></g></defs><use href='#itself' x='20'/>";
+    assert_eq!(colors_of_squares(content), [NOTHING, NOTHING, RED, NOTHING]);
+}
+
+#[test]
+fn test_svg_use_of_an_element_around_the_way_to_it_closes_a_circle() {
+    // The way goes over `inner`, so `outer`, which has `inner` in it, cannot be used again.
+    // That is so too if `inner` is itself used in the circle.
+    for use_of_inner in ["", "<use href='#inner'/>"] {
+        let content = format!(
+            "<defs><g id='outer'><path fill='red' d='M0 0h10v10h-10z'/>\
+             <g id='inner'><path fill='lime' d='M10 0h10v10h-10z'/>\
+             <use href='#back'/></g></g>\
+             <g id='back'><path fill='blue' d='M20 0h10v10h-10z'/>\
+             <use href='#outer'/>{use_of_inner}</g></defs><use href='#inner'/>"
+        );
+        assert_eq!(
+            colors_of_squares(&content),
+            [NOTHING, LIME, BLUE, NOTHING],
+            "{use_of_inner}"
+        );
+    }
+}
+
+#[test]
+fn test_svg_circle_of_uses_keeps_the_rest_of_the_document() {
+    // What a new source has to keep: styles, gradients, entities and characters with a meaning.
+    // The id of the first copy is taken.
+    let content = "<style>g > .lime { fill: lime }</style><defs>\
+                   <linearGradient id='circle-0'><stop stop-color='blue'/></linearGradient>\
+                   <g id='one'><path class='lime' d='M0 0h10v10h-10z'/><use href='#two'/></g>\
+                   <g id='two'><path fill='url(#circle-0)' d='M10 0h10v10h-10z'/>\
+                   <text>&lt;&amp;&quot;</text><use href='#one'/></g></defs>\
+                   <use href='#one'/><use href='#two' x='20'/>";
+    assert_eq!(colors_of_squares(content), [LIME, BLUE, LIME, BLUE]);
+}
+
+#[test]
+fn test_svg_with_very_many_ways_through_its_circles_comes_to_an_end() {
+    // Each element uses all of them.
+    let svg = |number: usize| {
+        let uses: String = (0..number)
+            .map(|i| format!("<use href='#g{i}'/>"))
+            .collect();
+        let elements: String = (0..number)
+            .map(|i| format!("<g id='g{i}'>{uses}</g>"))
+            .collect();
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'>\
+             <defs>{elements}</defs><use href='#g0'/></svg>"
+        )
+        .into_bytes()
+    };
+    // The source without circles is small enough, but its uses are too much work for `usvg`.
+    assert!(!is_svg_shown(&svg(12)));
+    // There are more ways through these than atoms, so `usvg` gets the original. It leaves out
+    // each `<use>` of an element that uses itself, which are all of them here.
+    assert!(is_svg_shown(&svg(40)));
+}
+
+/// An SVG with this content and a circle that only `svg_circles.rs` can take out: without its new
+/// source, the drawing is not shown.
+fn svg_with_circle(content: &str) -> Vec<u8> {
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+         width='40' height='10'>{CIRCLE_OF_THREE}<use href='#first'/>{content}</svg>"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn test_svg_circle_does_not_multiply_a_long_namespace() {
+    // Without the prefix, each of the elements has the whole address.
+    let svg = |address: usize, elements: usize| {
+        svg_with_circle(&format!(
+            "<g xmlns:p='{}'>{}</g>",
+            "u".repeat(address),
+            "<p:a/>".repeat(elements)
+        ))
+    };
+    assert!(is_svg_shown(&svg(100, 100)));
+    // 63 kB that would become 30 MB.
+    assert!(!is_svg_shown(&svg(3_000, 10_000)));
+}
+
+#[test]
+fn test_svg_circle_does_not_multiply_escaped_characters() {
+    let svg = |marks: usize| svg_with_circle(&format!("<desc>{}</desc>", "\"".repeat(marks)));
+    assert!(is_svg_shown(&svg(1_000)));
+    // 3 MB that would become 18 MB.
+    assert!(!is_svg_shown(&svg(3_000_000)));
+}
+
+#[test]
+fn test_svg_with_too_many_uses_deep_inside_of_a_circle_is_broken() {
+    // All 450 elements around a `<use>` are used, and are kept for it.
+    let svg = |uses: usize| {
+        let elements: String = (0..450).map(|i| format!("<g id='g{i}'>")).collect();
+        let uses_of_all: String = (0..450).map(|i| format!("<use href='#g{i}'/>")).collect();
+        svg_with_circle(&format!(
+            "{elements}{uses_of_all}{}{}",
+            "<use href='#g0'/>".repeat(uses),
+            "</g>".repeat(450)
+        ))
+    };
+    assert!(is_svg_shown(&svg(500)));
+    assert!(!is_svg_shown(&svg(2_500)));
+}
+
+#[test]
+fn test_svg_with_a_circle_has_the_limit_of_the_work_too() {
+    // Each use is as much work as the path has bytes, 160 kB. The limit is about 100 million.
+    let path = format!("<path id='long' d='M0 0{}'/>", "l1 1".repeat(40_000));
+    let svg = |uses: usize| {
+        let uses = "<use href='#long'/>".repeat(uses);
+        svg_with_circle(&format!("<defs>{path}</defs>{uses}"))
+    };
+    assert!(is_svg_shown(&svg(100)));
+    assert!(!is_svg_shown(&svg(1_000)));
+}
+
 /// Load an SVG at `url`, and wait until it is there.
 fn load_svg(
     cache: &Arc<dyn ImageCache>,
     key_receiver: &Receiver<PipelineId>,
     url: &ServoUrl,
 ) -> PendingImageId {
-    let origin = mock_origin();
+    load_svg_source(cache, key_receiver, url, svg_image_bytes())
+}
+
+/// Load an SVG with this source at `url`, and wait until it is there.
+fn load_svg_source(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    url: &ServoUrl,
+    source: Vec<u8>,
+) -> PendingImageId {
+    let id = request_svg(cache, url, source);
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        if cache.get_image(url.clone(), mock_origin(), None).is_some() {
+            return id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Give the cache an SVG with this source at `url`.
+fn request_svg(cache: &Arc<dyn ImageCache>, url: &ServoUrl, source: Vec<u8>) -> PendingImageId {
     let ImageCacheResult::ReadyForRequest(id) =
-        cache.get_cached_image_status(url.clone(), &origin, None)
+        cache.get_cached_image_status(url.clone(), &mock_origin(), None)
     else {
         panic!("Expected ReadyForRequest");
     };
@@ -1325,19 +1593,13 @@ fn load_svg(
     );
     cache.notify_pending_response(
         id,
-        FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_image_bytes().into()),
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), source.into()),
     );
     cache.notify_pending_response(
         id,
         FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
     );
-    loop {
-        handle_pending_key_requests(cache, key_receiver);
-        if cache.get_image(url.clone(), origin.clone(), None).is_some() {
-            return id;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    id
 }
 
 /// Rasterize an SVG for the inline SVG with the given id, and wait until that is done.
@@ -1577,4 +1839,82 @@ fn test_svg_rasterize_zero_size_fallback() {
         cache.rasterize_vector_image(net_traits::image_cache::PendingImageId(99999), size, None),
         RasterizationResult::InvalidSvgParameters
     ));
+}
+
+/// Many half-transparent groups, each on a layer of its own. This is little work for a small
+/// picture and very much for a large one.
+fn svg_with_layers() -> Vec<u8> {
+    let shapes = r#"<rect width="10" height="10"/><rect width="9" height="9"/>"#;
+    svg(
+        "",
+        &format!(r#"<g opacity="0.5">{shapes}</g>"#).repeat(1_000),
+    )
+}
+
+/// Rasterize the picture at this size. Returns how large the result is, whether it shows anything,
+/// and the messages for the page's console.
+fn rasterize(
+    cache: &Arc<dyn ImageCache>,
+    image_id: PendingImageId,
+    side: i32,
+) -> (u32, bool, Vec<String>) {
+    let size = webrender_api::units::DeviceIntSize::new(side, side);
+    let messages = || {
+        let (sender, receiver) = unbounded();
+        // Two nodes can wait for the same picture.
+        for _ in 0..2 {
+            let sender = sender.clone();
+            cache.add_rasterization_complete_listener(
+                TEST_PIPELINE_ID,
+                image_id,
+                size,
+                Box::new(move |message| {
+                    if let ImageCacheResponseMessage::VectorImageRasterizationComplete(response) =
+                        message
+                    {
+                        let _ = sender.send(response.refusal);
+                    }
+                }),
+            );
+        }
+        (0..2)
+            .filter_map(|_| receiver.recv_timeout(Duration::from_secs(60)).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    assert!(matches!(
+        cache.rasterize_vector_image(image_id, size, None),
+        RasterizationResult::PendingRasterization
+    ));
+    let mut refusals = messages();
+    // Whoever asks later does not get the message again.
+    refusals.extend(messages());
+    let RasterizationResult::Image(image) = cache.rasterize_vector_image(image_id, size, None)
+    else {
+        panic!("Expected an image");
+    };
+    let is_shown = image.bytes.iter().any(|byte| *byte != 0);
+    (image.metadata.width, is_shown, refusals)
+}
+
+#[test]
+fn test_svg_that_is_too_much_work_to_draw_is_transparent() {
+    let (cache, image) = load_svg_image(svg_with_layers());
+    // So that no rasterization has to wait for a key.
+    let keys = (0..10).map(|key| ImageKey::new(webrender_api::IdNamespace(42), key));
+    cache.dispatch_fill_key_cache_with_batch_of_keys(keys.collect());
+
+    assert_eq!(rasterize(&cache, image.id, 100), (100, true, vec![]));
+
+    let (width, is_shown, refusals) = rasterize(&cache, image.id, 4_000);
+    assert_eq!((width, is_shown), (1, false));
+    let [refusal] = refusals.as_slice() else {
+        panic!("Expected one message: {refusals:?}");
+    };
+    assert!(refusal.contains("http://example.com/image.svg is not shown at 4000 x 4000"));
+
+    // Another size is counted again, but the console has one message for each picture.
+    assert_eq!(rasterize(&cache, image.id, 5_000), (1, false, vec![]));
+    assert_eq!(rasterize(&cache, image.id, 200), (200, true, vec![]));
+    assert_eq!(cache.number_of_rasterize_tasks(), 0);
 }

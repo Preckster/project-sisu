@@ -34,8 +34,8 @@ use servo::{
     EmbedderControl, EmbedderControlId, EventLoopWaker, GenericSender, InputEvent, InputEventId,
     InputEventResult, JSValue, LoadStatus, PermissionRequest, PrefValue, Preferences,
     ScreenshotCaptureError, Servo, ServoDelegate, ServoError, UserContentManager,
-    WebDriverCommandMsg, WebDriverJSResult, WebDriverLoadStatus, WebDriverLoadStatusMessage,
-    WebDriverScriptCommand, WebDriverSenders, WebView, WebViewDelegate, WebViewId,
+    WebDriverCommandMsg, WebDriverJSResult, WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    WebDriverSenders, WebView, WebViewDelegate, WebViewId,
 };
 use url::Url;
 
@@ -179,6 +179,7 @@ pub(crate) enum UserInterfaceCommand {
     Forward,
     Reload,
     ReloadAll,
+    Stop,
     NewWebView,
     CloseWebView(WebViewId),
     NewWindow(TopLevelWebViewCreationRequest),
@@ -227,6 +228,10 @@ pub(crate) struct RunningAppState {
     /// will be destroyed and shutdown will start at the end of the current event loop.
     exit_scheduled: Cell<bool>,
 
+    /// The running storage SQL conformance check, joined before exiting.
+    #[cfg(feature = "storage-sql-conformance")]
+    storage_sql_check: Cell<Option<std::thread::JoinHandle<()>>>,
+
     /// Whether the user has enabled experimental preferences.
     experimental_preferences_enabled: Cell<bool>,
 
@@ -264,6 +269,12 @@ impl RunningAppState {
     ) -> Self {
         servo.set_delegate(Rc::new(ServoShellServoDelegate));
 
+        // Logging is set up by now on all platforms.
+        #[cfg(feature = "storage-sql-conformance")]
+        let storage_sql_check = servoshell_preferences
+            .check_storage_sql_conformance
+            .then(|| servo.check_storage_sql_conformance());
+
         let webdriver_receiver = servoshell_preferences.webdriver_port.get().map(|port| {
             let (embedder_sender, embedder_receiver) = unbounded();
             webdriver_server::start_server(
@@ -294,6 +305,8 @@ impl RunningAppState {
             servo,
             achieved_stable_image: Default::default(),
             exit_scheduled: Default::default(),
+            #[cfg(feature = "storage-sql-conformance")]
+            storage_sql_check: Cell::new(storage_sql_check),
             user_content_manager,
             experimental_preferences_enabled,
             accessibility_active: Cell::new(false),
@@ -497,6 +510,15 @@ impl RunningAppState {
             self.windows.borrow().is_empty()
         {
             self.schedule_exit()
+        }
+
+        // Wait for the check, so that `-x` does not cut it off.
+        #[cfg(feature = "storage-sql-conformance")]
+        if self.exit_scheduled.get() &&
+            let Some(check) = self.storage_sql_check.take() &&
+            check.join().is_err()
+        {
+            error!("The storage SQL conformance check panicked");
         }
 
         !self.exit_scheduled.get()
@@ -853,7 +875,7 @@ impl WebViewDelegate for RunningAppState {
                 {
                     let _ = sender.send(WebDriverLoadStatusMessage {
                         webview_id: webview.id(),
-                        status: WebDriverLoadStatus::Blocked,
+                        status: LoadStatus::Stopped,
                     });
                 };
             }
@@ -893,6 +915,10 @@ impl WebViewDelegate for RunningAppState {
             error!("The page could not be shown: {reason}");
             std::process::exit(1);
         }
+
+        // The lost page will not answer WebDriver's running script. The channel of the answer
+        // closes only when this clone of its sender is dropped too.
+        self.set_script_command_interrupt_sender(None);
 
         self.platform_window_for_webview(&webview)
             .notify_crashed(webview, reason, backtrace);

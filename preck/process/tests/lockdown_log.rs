@@ -70,8 +70,9 @@ impl Lockdown for ToFiles {
     }
 }
 
-/// Start the child, have it make the probe's calls and wait for it to end.
-fn run(lockdown: ToFiles) {
+/// Start the child, have it make the probe's calls and wait for it to end. With `written_down`
+/// the calls that are not on the list go on; without it the list is enforced (issue #937).
+fn run(lockdown: ToFiles, written_down: bool) {
     let (reply, replies) = ipc::channel().unwrap();
     let mut child = Launcher::new()
         .program(Some(CHILD.into()))
@@ -85,21 +86,33 @@ fn run(lockdown: ToFiles) {
                 program: "/bin/true".to_owned(),
                 look: None,
                 unlisted: true,
+                signals_blocked: written_down,
+                allow_list: false,
+                reach: None,
             },
         )
         .expect("the child starts");
     let report = replies.recv().expect("the child reports");
-    assert_eq!(
-        report,
-        [
-            "getpgid: ran",
-            "prctl get dumpable: ran",
-            "getpgid with signals blocked: ran",
-            "open: error PermissionDenied (os error 1)",
-            "a thread: ok",
-            "a process: true",
+    let refused = "returned -1 (Operation not permitted (os error 1))";
+    let expected = if written_down {
+        vec![
+            "getpgid: ran".to_owned(),
+            "prctl get dumpable: ran".to_owned(),
+            "getpgid with signals blocked: ran".to_owned(),
+            "open: error PermissionDenied (os error 1)".to_owned(),
+            "a thread: ok".to_owned(),
+            "a process: true".to_owned(),
         ]
-    );
+    } else {
+        vec![
+            format!("getpgid: {refused}"),
+            format!("prctl get dumpable: {refused}"),
+            "open: error PermissionDenied (os error 1)".to_owned(),
+            "a thread: ok".to_owned(),
+            "a process: false".to_owned(),
+        ]
+    };
+    assert_eq!(report, expected);
     assert!(child.wait().expect("it ends").success());
 }
 
@@ -109,11 +122,14 @@ fn logged(calls: LogCalls) -> (String, String) {
     let directory = tempfile::tempdir().unwrap();
     let child = directory.path().join("child");
     let log = directory.path().join("calls");
-    run(ToFiles {
-        child: child.clone(),
-        calls: Some((calls, log.clone())),
-        second_thread: false,
-    });
+    run(
+        ToFiles {
+            child: child.clone(),
+            calls: Some((calls, log.clone())),
+            second_thread: false,
+        },
+        true,
+    );
     // The thread that writes ends when the child has; it has written each line before it let the
     // call go on, so what the child did is there.
     (
@@ -159,6 +175,12 @@ fn a_call_that_is_not_listed_is_written_once_and_goes_on() {
             "{listed}: {log}"
         );
     }
+    // The open to read is on the list; its file is not, so its path is written.
+    assert_eq!(
+        count("opened a file that is not listed: \"/etc/passwd\""),
+        1,
+        "{log}"
+    );
     // What the lockdown refuses is refused as before, and in the child's log.
     assert!(
         child.contains("openat(\"/etc/passwd\") was refused (EPERM)"),
@@ -193,6 +215,34 @@ fn the_second_setting_writes_every_call() {
     );
 }
 
+/// Issue #938: the mode `files` writes the files that the rule over paths keeps from the child,
+/// which nothing in the child sees, and the list of calls stays enforced.
+#[cfg(debug_assertions)]
+#[test]
+fn the_mode_of_files_writes_their_paths_and_enforces_the_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("child");
+    let log = directory.path().join("calls");
+    // `false`: what is not on the list is refused, as without the mode.
+    run(
+        ToFiles {
+            child,
+            calls: Some((LogCalls::Files, log.clone())),
+            second_thread: false,
+        },
+        false,
+    );
+    let log = fs::read_to_string(log).unwrap();
+    assert_eq!(
+        calls_in(&log),
+        [
+            "opens of files that are not listed are written",
+            "opened a file that is not listed: \"/etc/passwd\""
+        ],
+        "{log}"
+    );
+}
+
 /// The filter of the mode is put on one thread. A process that has a second one does not start.
 #[cfg(debug_assertions)]
 #[test]
@@ -216,6 +266,9 @@ fn a_child_with_a_second_thread_is_not_started() {
                 program: "/bin/true".to_owned(),
                 look: None,
                 unlisted: true,
+                signals_blocked: false,
+                allow_list: false,
+                reach: None,
             },
         );
     let Err(error) = started else {
@@ -230,11 +283,14 @@ fn a_child_with_a_second_thread_is_not_started() {
 fn without_the_setting_nothing_is_written() {
     let directory = tempfile::tempdir().unwrap();
     let child = directory.path().join("child");
-    run(ToFiles {
-        child: child.clone(),
-        calls: None,
-        second_thread: false,
-    });
+    run(
+        ToFiles {
+            child: child.clone(),
+            calls: None,
+            second_thread: false,
+        },
+        false,
+    );
     let log = fs::read_to_string(child).unwrap();
     assert!(!log.contains(MARKERS[0]), "{log}");
 }
@@ -259,9 +315,12 @@ fn only_a_developer_build_contains_the_mode() {
 fn a_release_build_ignores_what_would_switch_it_on() {
     let directory = tempfile::tempdir().unwrap();
     let child = directory.path().join("child");
-    run(ToFiles {
-        child: child.clone(),
-    });
+    run(
+        ToFiles {
+            child: child.clone(),
+        },
+        false,
+    );
     let log = fs::read_to_string(child).unwrap();
     assert!(!log.contains(MARKERS[0]), "{log}");
 }

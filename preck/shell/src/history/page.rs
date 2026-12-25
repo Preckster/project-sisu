@@ -66,6 +66,43 @@ pub enum Key {
     Down,
 }
 
+fn local(zone: &TimeZone, seconds: u64) -> ZonedDateTime {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .to_zoned_datetime(zone.clone())
+}
+
+/// The day of `seconds` as the lists head it, seen at `now` in `zone` (the history and the
+/// downloads).
+pub fn day_at(zone: &TimeZone, now: u64, seconds: u64) -> Day {
+    let day = local(zone, seconds).date();
+    let today = local(zone, now).date();
+    let date = if day.year() == today.year() {
+        day.strftime("%A %-d %B").to_string()
+    } else {
+        day.strftime("%A %-d %B %Y").to_string()
+    };
+    let word = if day == today {
+        Some(words::TODAY)
+    } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
+        Some(words::YESTERDAY)
+    } else {
+        None
+    };
+    match word {
+        Some(word) => Day {
+            heading: word.to_owned(),
+            date: Some(date),
+        },
+        None => Day {
+            heading: date,
+            date: None,
+        },
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Page {
     pub history: History,
@@ -215,38 +252,11 @@ impl Page {
     /// The day of the latest visit, as the heading over its rows: "Today" and "Yesterday" with
     /// the date beside them, and any other day by its date alone.
     pub fn day_of(&self, entry: &Entry) -> Day {
-        let day = self.local(entry.last()).date();
-        let today = self.local(self.now).date();
-        let date = if day.year() == today.year() {
-            day.strftime("%A %-d %B").to_string()
-        } else {
-            day.strftime("%A %-d %B %Y").to_string()
-        };
-        let word = if day == today {
-            Some(words::TODAY)
-        } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
-            Some(words::YESTERDAY)
-        } else {
-            None
-        };
-        match word {
-            Some(word) => Day {
-                heading: word.to_owned(),
-                date: Some(date),
-            },
-            None => Day {
-                heading: date,
-                date: None,
-            },
-        }
+        day_at(&self.zone, self.now, entry.last())
     }
 
     fn local(&self, seconds: u64) -> ZonedDateTime {
-        i64::try_from(seconds)
-            .ok()
-            .and_then(|seconds| Timestamp::from_second(seconds).ok())
-            .unwrap_or(Timestamp::UNIX_EPOCH)
-            .to_zoned_datetime(self.zone.clone())
+        local(&self.zone, seconds)
     }
 
     /// Every stop of the keyboard, in the order of Tab.
@@ -452,7 +462,7 @@ impl Page {
                 } else {
                     self.form = Some(Form::default());
                     self.menu = None;
-                    self.line = None;
+                    self.say(None);
                     self.focus = Stop::Range(Range::LastHour);
                 }
             },
@@ -464,7 +474,7 @@ impl Page {
             Stop::Box(data) => {
                 if let Some(form) = &mut self.form {
                     form.toggle(data);
-                    self.line = None;
+                    self.say(None);
                 }
             },
             Stop::ClearYes => self.clear_now(),
@@ -521,6 +531,13 @@ impl Page {
         }
     }
 
+    /// Puts other words in the line under the page, or takes it away. "Undo" stands beside
+    /// the line of a deletion and is drawn only with it, so it goes too.
+    fn say(&mut self, line: Option<String>) {
+        self.line = line;
+        self.removed = None;
+    }
+
     /// Closes the form with nothing cleared, and the keyboard goes to the button that opened it.
     fn close_form(&mut self) {
         self.form = None;
@@ -536,7 +553,7 @@ impl Page {
         };
         let data = form.chosen();
         if data.is_empty() {
-            self.line = Some(words::CLEAR_NONE.to_owned());
+            self.say(Some(words::CLEAR_NONE.to_owned()));
             return;
         }
         let range = form.range;
@@ -548,9 +565,8 @@ impl Page {
         }
         let names: Vec<&str> = data.iter().map(|data| data.label()).collect();
         let pages_keep = data.iter().any(|data| data.held_by_pages());
-        self.line = Some(words::cleared(&names, pages_keep));
         // What was deleted a moment ago must not come back after this.
-        self.removed = None;
+        self.say(Some(words::cleared(&names, pages_keep)));
         self.clear = Some(Request { range, since, data });
         self.close_form();
     }
@@ -956,6 +972,16 @@ mod tests {
         tick(&mut page, Data::Cache);
         page.click(Stop::ClearYes);
         assert!(page.removed.is_none());
+        assert!(!page.stops().contains(&Stop::Undo));
+    }
+
+    #[test]
+    fn opening_the_form_takes_away_the_line_and_its_undo() {
+        let mut page = page();
+        page.click(Stop::Delete("https://example.org/a".to_owned()));
+        page.click(Stop::ClearOpen);
+        page.click(Stop::ClearCancel);
+        assert_eq!(page.line, None);
         assert!(!page.stops().contains(&Stop::Undo));
     }
 

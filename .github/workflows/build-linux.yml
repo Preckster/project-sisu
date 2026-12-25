@@ -6,15 +6,17 @@
 
 # Linux build and test: a debug build of servoshell with Servo's own `mach`,
 # then the smoke test, the script tests and the unit tests. The work is split into five
-# parts that run at the same time (the job `parts`, one run for each row of its matrix), and
-# the job `linux`, which waits for the five and is the check that the rulesets require. See
-# docs/checks.md.
+# parts that run at the same time, each a job of its own. The rulesets require each
+# part and the first job by name. See docs/checks.md, "The required checks".
 
 name: Linux build and test
 
 on:
+  # A draft runs only the quick part (docs/checks.md, "Drafts"): `ready_for_review` runs the whole on the same
+  # head, and so does adding the label `full-checks` (`labeled`).
   pull_request:
     branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   push:
     branches: [main, dev]
 
@@ -30,17 +32,23 @@ concurrency:
   group: build-linux-${{ github.event.pull_request.number || github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   # Whether the builds are needed: not for a pull request into dev that changes only documents that no
   # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
-  # job fails or is cancelled, the check that the rulesets require fails.
+  # job fails or is cancelled, it fails as a required check itself.
   changes:
-    name: Linux changed files
+    # A draft's short run reports under another name, so it never counts for the required check.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.base_ref == 'dev' && !contains(github.event.pull_request.labels.*.name, 'full-checks') && 'Linux changed files (draft)' || 'Linux changed files' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       build: ${{ steps.decide.outputs.build }}
-      reason: ${{ steps.decide.outputs.reason }}
+      short: ${{ steps.decide.outputs.short }}
+      parts: ${{ steps.decide.outputs.parts }}
     steps:
       # The merge commit of a pull request and its first parent, the base branch, are all that the
       # list of changed files needs.
@@ -56,41 +64,38 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SYSTEM: linux
         run: python3 etc/ci/builds_needed.py decide
 
-  # Five parts at the same time. Each runs the same set-up, build cache and report steps, and each
-  # test step names the part that runs it in its `if:`. A new test step goes in the place its
-  # command takes in the alphabetical order (etc/ci/check_checks_doc.py) and names one part.
-  # Three parts restore the same build cache (the Linux Boa and build parts only when a pull request
-  # finds no store). None of them saves it: after a push to dev the unit, engines and pages parts hand
-  # on what they added, and the job `linux-cache` below puts that together and saves the one cache.
-  # The Boa part and the build part each have a store of their own instead, which a push to dev
-  # uploads as an artifact (docs/checks.md, "The build cache").
-  parts:
-    name: Linux part ${{ matrix.title }}
+      # The parts show only as skipped, so the reason is said here.
+      - name: Say that nothing is built
+        if: ${{ steps.decide.outputs.build == 'false' || steps.decide.outputs.parts == '[]' }}
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          echo "::notice title=Nothing was built::$REASON"
+          echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
+
+  # Five parts at the same time, each a job of its own, so that the rulesets can require each by its
+  # name (docs/checks.md, "The required checks"). All run the one list of steps (the anchor
+  # `part-steps`), and each test step names the part that runs it in its `if:` by the job's id. A new
+  # test step goes in the place its command takes in the alphabetical order
+  # (etc/ci/check_checks_doc.py) and names one part. Each part has a store of compiled crates of its
+  # own, which a push to dev uploads as an artifact (docs/checks.md, "The build cache"). A draft
+  # leaves parts out (etc/ci/builds_needed.py); a skipped job keeps its name and counts as passed.
+  build:
+    name: Linux part (build, smoke tests, window)
     needs: [changes]
-    if: ${{ needs.changes.outputs.build != 'false' }}
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"build"') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # To read a part's own store, an artifact of an earlier run. Nothing here can write.
-    permissions:
+    permissions: &part-permissions
       actions: read
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: build
-            title: (build, smoke tests, window)
-          - group: unit
-            title: (unit tests)
-          - group: engines
-            title: (engine tests)
-          - group: pages
-            title: (page tests)
-          - group: boa
-            title: (servoshell on Boa)
-    env:
+    env: &part-env
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
       UV_SHA256: 74947fe2c03315cf07e82ab3acc703eddef01aba4d5232a98e4c6825ec116131
@@ -115,7 +120,10 @@ jobs:
       # each start unless the seed is fixed.
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
-    steps:
+      # The runners have no graphics card. Asked for by name, wgpu draws with the system's
+      # stand-in for one, so that the window checks go on trying it (issue #1221).
+      ICED_BACKEND: wgpu
+    steps: &part-steps
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,9 +176,9 @@ jobs:
 
           echo "$bin" >> "$GITHUB_PATH"
 
-      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate, and each
-      # file of SpiderMonkey, under a hash of its inputs, in a folder; the folder is kept between
-      # runs with GitHub's own `actions/cache`. No secret and no token is given to sccache.
+      # The build cache (issue #403, docs/checks.md). sccache keeps each compiled crate under a hash of
+      # everything that the compile reads, in a folder that the part's store carries from one run to the
+      # next. No secret and no token is given to sccache.
       - name: Install sccache and switch it on
         run: |
           set -euo pipefail
@@ -187,51 +195,21 @@ jobs:
             # SpiderMonkey's own build (the crate mozjs_sys, when the tests build it from source).
             echo "CCACHE=sccache"
             echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
-            # The Boa and the build part on a push upload what is in the folder, so it is kept smaller.
-            echo "SCCACHE_CACHE_SIZE=${{ (matrix.group == 'boa' || matrix.group == 'build') && github.event_name == 'push' && github.ref == 'refs/heads/dev' && '2G' || '5G' }}"
+            # A push to dev uploads what is in the folder, so it is kept near what one build writes.
+            echo "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '5G' || github.job == 'unit' && '2500M' || github.job == 'engines' && '3500M' || github.job == 'pages' && '1500M' || '2G' }}"
           } >> "$GITHUB_ENV"
           sccache --version
 
-      # The own store of the Boa part and of the build part (issue #592): the folder of sccache as the
-      # last push to dev left it, from an artifact that only a push run of this workflow on dev is asked
-      # for, never a pull request's (etc/ci/build_store.py). Without one the part goes on.
+      # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an
+      # artifact that only a push run of this workflow on dev is asked for, never a pull request's
+      # (etc/ci/build_store.py, docs/checks.md). Without one the part compiles everything.
       - name: Fetch the part's own store (etc/ci/build_store.py)
-        id: store
-        if: ${{ matrix.group == 'boa' || matrix.group == 'build' }}
         continue-on-error: true
-        # The backstop: the script gives up a call of `gh` itself, after 5 minutes, and cleans up.
-        timeout-minutes: 8
+        # The backstop: the script tries the download twice and gives up each call of `gh` after 5 minutes.
+        timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/build_store.py fetch linux-${{ matrix.group }}
-
-      # Only a push to dev writes the cache (the job `linux-cache`), so that a pull request cannot
-      # put anything into the cache that dev and its pull requests read. A part with a store of its own
-      # reads it only in a pull request that found no store: on dev its store holds what the part
-      # itself compiled.
-      - name: Restore the build cache
-        if: ${{ matrix.group != 'boa' && matrix.group != 'build' || steps.store.outputs.found != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      # What the cache holds now is older than this file; what sccache writes from here on is newer.
-      - name: Note when the build cache was restored
-        run: touch "$RUNNER_TEMP/cache-restored"
-
-      # For a push to dev, also which files the cache holds, so that what the part adds can be told
-      # from what it only reads again (sccache sets the time of a file that it reads, too).
-      - name: Note which files the build cache holds
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          (cd "$SCCACHE_DIR" && find . -type f | LC_ALL=C sort > "$RUNNER_TEMP/cache-before.txt")
-          echo "Files in the restored cache: $(wc -l < "$RUNNER_TEMP/cache-before.txt")"
+        run: python3 etc/ci/build_store.py fetch linux-${{ github.job }}
 
       # Step 6 of docs/building.md, less the lint tools (the Style job has
       # them) and nextest (installed above, at a version and sum we pin).
@@ -251,6 +229,9 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        run: python3 etc/ci/cargo_fetch.py --target x86_64-unknown-linux-gnu
+
       - name: Wait until the room is made
         run: |
           for _ in $(seq 1 120); do
@@ -262,26 +243,37 @@ jobs:
 
       # Only the build part runs `./mach build --use-crown`.
       - name: Install crown, Servo's own lints for its Rust code
-        if: ${{ matrix.group == 'build' }}
+        if: ${{ github.job == 'build' }}
         run: cargo install --path support/crown --locked
 
       - name: Build (./mach build)
         id: build
-        if: ${{ matrix.group == 'build' }}
+        if: ${{ github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: ./mach build --use-crown --locked
 
       - name: Smoke test (./mach smoketest)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: xvfb-run ./mach smoketest
 
-      # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
+      # Closing a tab ends its endless script, and no other tab's (issue #855). It takes a few seconds and writes
+      # nothing to the build cache.
+      - name: A tab with an endless script is closed (tests/boa/tab-close)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
+
+      # Named access on window and document (issue #1012) on SpiderMonkey; the Boa part runs the same page.
+      - name: Named access on window and document (tests/boa/window-proxy/run.py)
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html open.html
+
+      # The build-check page of docs/building.md, rendered to a PNG by this build, for the part "boa" to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
       # so that what the Boa part expects of it is what SpiderMonkey does.
       - name: The build-check pages, rendered on SpiderMonkey (check-page.sh)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/build-check"
@@ -304,8 +296,8 @@ jobs:
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
 
-      - name: Hand the SpiderMonkey build's picture to the last job
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+      - name: Hand the SpiderMonkey build's picture to the Boa part
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-check-spidermonkey
@@ -317,66 +309,88 @@ jobs:
       # Issue #569, docs/media/gstreamer-plugins.md: a video element is given an HLS playlist that
       # names another one, and only the engine may fetch. It writes nothing to the build cache.
       - name: GStreamer fetches nothing by itself (check_media_network.py)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: python3 etc/ci/check_media_network.py target/debug/servoshell
-
-      # Issue #587, docs/design/proxy.md, XT1 to XT4: the program runs under `strace` with a fake
-      # proxy, and nothing may connect anywhere else or ask a resolver. A control run without a proxy
-      # shows that each thing the page does would be seen. It takes about 4 minutes and writes nothing
-      # to the build cache.
-      - name: Nothing leaves past a proxy (check_proxy_leaks.py, strace)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends strace
-          python3 etc/ci/check_proxy_leaks.py --self-test
-          python3 etc/ci/check_proxy_leaks.py target/debug/servoshell
 
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: ./mach build --use-crown --locked -p preck-headless
+
+      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
+      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
+      # fails on that second build, so it is built without crown. It is built before the smoke
+      # test, because the typing check runs beside it.
+      - name: Build the browser window (./mach build -p preck-shell)
+        id: build-shell
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --locked -p preck-shell
 
       # The headless smoke test of issue #5 (docs/headless.md): it loads
       # pages in servoshell with no window and checks what they show. Page
       # content runs in content processes by default (issue #85,
       # docs/design/process-split.md), and the test also checks that a page
       # really ran in a content process and that none is left behind.
-      - name: Headless smoke test (preck-headless smoke)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke
+      # `--sandbox` is the same test with the test lockdown of issue #92 on: a content process
+      # that opens a file or makes a socket gets an error (docs/design/process-lockdown-linux.md).
+      # Fonts reach it through the first process (issue #93), so every page must render as without.
+      # `--single-process` is the same test with every page in the servoshell process.
+      #
+      # Beside the three runs (issue #592), each with its output printed as one block:
+      # - `proxy` (issue #587, docs/design/proxy.md, XT1 to XT4): servoshell runs under `strace`
+      #   with a fake proxy, and nothing may connect anywhere else or ask a resolver. A control run
+      #   without a proxy shows that each thing the page does would be seen. About 3 minutes.
+      # - `typing` (issue #551, etc/ci/check_typing.sh): typing in the address field of the
+      #   window sends nothing. About a minute.
+      # Neither writes to the build cache.
+      - name: Headless smoke test, the proxy check and the typing check side by side
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/smoke_runs.py target/debug/preck-headless default sandbox single-process \
+            --beside proxy 'python3 etc/ci/check_proxy_leaks.py --self-test && python3 etc/ci/check_proxy_leaks.py target/debug/servoshell' \
+            --beside typing 'bash etc/ci/check_typing.sh target/debug/preck-shell'
 
-      # The same test with the test lockdown of issue #92 on: a content process that opens a
-      # file or makes a socket gets an error (docs/design/process-lockdown-linux.md). Fonts reach
-      # it through the first process (issue #93), so every page must render as without.
-      - name: Headless smoke test, test lockdown (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke --sandbox
-
-      # The same test with every page in the servoshell process.
-      - name: Headless smoke test, single process (preck-headless smoke --single-process)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
-        run: target/debug/preck-headless smoke --single-process
-
-      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
-      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
-      # fails on that second build, so it is built without crown. The self-check opens the
-      # window in a virtual display, types an address, goes back, goes forward and reloads,
-      # and saves a screenshot.
-      - name: Build the browser window (./mach build -p preck-shell)
-        id: build-shell
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: ./mach build --locked -p preck-shell
-
+      # The self-check opens the window in a virtual display, types an address, goes back, goes
+      # forward and reloads, and saves a screenshot.
       - name: Self-check of the browser window (preck-shell --check)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png"
+        run: |
+          set -o pipefail
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check --screenshot "$RUNNER_TEMP/preck-shell-check.png" 2>&1 | tee "$RUNNER_TEMP/preck-shell-check.log"
+          # The runner has no graphics card: Mesa's software adapter stands in (issue #1221).
+          grep -q 'the window is drawn with wgpu' "$RUNNER_TEMP/preck-shell-check.log"
+
+      # Issue #1221: the graphics card draws the window, and the processor where it cannot.
+      # Without a card and unasked, the window takes the processor. No adapter of Metal exists on
+      # Linux, so with it the GPU renderer cannot start.
+      - name: The window falls back to the processor, and --software chooses it
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: |
+          log="$RUNNER_TEMP/preck-shell-drawer.log"
+          check() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check "$@" > "$log" 2>&1 || { cat "$log"; return 1; }; cat "$log"; }
+          unset ICED_BACKEND
+          check
+          grep -q 'the window is drawn by the processor' "$log"
+          grep -q 'the only adapter is the system' "$log"
+          WGPU_BACKEND=metal check
+          grep -q 'the window is drawn by the processor' "$log"
+          check --software
+          grep -q 'the window is drawn by the processor' "$log"
+          # The device is taken away under the window, which must go on with a new one.
+          ICED_BACKEND=wgpu check --lose-card
+          grep -q 'a new one draws the window' "$log"
+          # The engine on the system's adapter: Mesa's software renderer stands in.
+          check --card-for-pages
+          grep -q "pages are drawn on the system's graphics adapter" "$log"
 
       # The test of issue #78 that opening the new tab page and the welcome page causes no
       # network request (docs/shell.md). Both steps run the program as built, with its window, and
@@ -385,24 +399,44 @@ jobs:
       # Tab (three times) and Space to reach and press Continue, which opens the new tab page, and fails
       # if the engine is asked to load anything but about:blank or reports any other address.
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
+
+      # The first-run screen (issue #553, docs/design/first-run.md): a server of the script's own
+      # on the loopback address counts the connections. While the screen is open, and until it is
+      # finished, there must be none, and no profile folder; the control is the same start on a
+      # folder with a record of the screen, which does ask for the page.
+      - name: Nothing is sent before the first-run screen is finished (check_first_run.py)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_first_run.py target/debug/preck-shell
 
       # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
       # window, three tabs are opened on three pages with the keys that Firefox and Chrome share
       # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
       # one is closed (Ctrl+W) and opened again in its place (Ctrl+Shift+T), and one is moved
       # (Ctrl+Shift+Page Down). The program is then started again on the same profile folder, with
-      # "the tabs from last time" on, and must find all three, in the order they were left. The
+      # "the tabs from last time" on, and must find all three, in the order they were left; that
+      # run ends the engine's drawing, and the window must say that the tabs will open again
+      # (issue #1032). A third start must have the three tabs beside a new tab, none
+      # loaded until it is gone to. The
       # pages are files, and nothing is fetched.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           profile="$RUNNER_TEMP/preck-tabs-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs.png"
+          # The window wrote what websites keep when it closed (issue #1126).
+          test -s "$profile/websites/cookie_jar.json"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-again --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-again.png"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-tabs-restarted --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-tabs-restarted.png"
+          # The same folder as the account's: the tabs come back without --profile (issue #1126).
+          export XDG_DATA_HOME="$RUNNER_TEMP/preck-account"
+          mkdir -p "$XDG_DATA_HOME"
+          cp -r "$profile" "$XDG_DATA_HOME/web-browser"
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash etc/ci/check-tabs-without-profile.sh target/debug/preck-shell
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes
@@ -410,12 +444,30 @@ jobs:
       # (a picture), Escape closes it, Ctrl+J opens the page (a picture), Tab reaches "Clear the
       # list", and Back leaves the page. The file must have the bytes the server sent.
       - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           profile="$RUNNER_TEMP/preck-downloads-profile"
           files="$RUNNER_TEMP/preck-downloads-files"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-downloads --profile "$profile" --downloads-folder "$files" --screenshot "$RUNNER_TEMP/preck-shell-check-downloads.png"
+
+      # Issue #934: the same three checks with the pages in content processes.
+      - name: The window with pages in content processes (preck-shell --multiprocess)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
+          shell --check
+          profile="$RUNNER_TEMP/preck-split-profile"
+          shell --check-tabs --profile "$profile"
+          shell --check-tabs-again --profile "$profile"
+          shell --check-downloads --profile "$RUNNER_TEMP/preck-split-downloads-profile" --downloads-folder "$RUNNER_TEMP/preck-split-downloads"
+          # Issue #945: the window's own option for the lockdown. A locked-down content process
+          # says so on standard error, so a run whose option did nothing fails here.
+          log="$RUNNER_TEMP/preck-split-sandbox.log"
+          shell --sandbox --check 2>&1 | tee "$log"
+          grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
 
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
@@ -429,17 +481,37 @@ jobs:
       # --check-location, under `strace` and read the trace, which is the proof that answering a
       # position and choosing a town send nothing).
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
 
+      # The window's own cases of the leak test of the proxy (issue #588, XT3 and XT4 of
+      # docs/design/proxy.md): a settings file that cannot be read sends nothing, also where the
+      # environment names a proxy, and a proxy that is set and not there gets the page that says
+      # so. A control without a proxy shows the lookup. Under a minute; it writes nothing to the
+      # build cache.
+      - name: The browser window sends nothing past a proxy (check_proxy_leaks.py --window)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_proxy_leaks.py --window target/debug/preck-shell
+
+      # A load is stopped in the window, with the button and with Escape, by pointer and by keys,
+      # on a server of the program's own that never answers one of its addresses (issue #826).
+      - name: A load is stopped with the button and with Escape (preck-shell --check-stop)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-stop
+
       # A page must not learn which palette the window has (issue #550): the window is started
       # with each palette, light and dark, on a page of a server on the loopback address, which
       # must be told the same each time. About a minute (eight starts).
       - name: A page is not told which palette is on (check_pages_not_told_palette.py)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_pages_not_told_palette.py target/debug/preck-shell
 
@@ -453,7 +525,8 @@ jobs:
       # The page of settings (issue #285, test ET2 of docs/design/ux/settings.md) is opened by its
       # address with a profile folder of its own, so that opening it, with its settings read from
       # the folder, must not need the network either.
-      # The page test of the tabs (issue #344) is run twice, the second time as the start after it,
+      # The page test of the tabs (issue #344) is run three times, the second and third as the
+      # starts after it,
       # with its pages as files: three tabs opened, switched, closed, opened again and restored
       # must not need the network either.
       # The page of downloads (issue #348) is opened by its address, `about:downloads`, in the same
@@ -463,14 +536,14 @@ jobs:
       # The page of history (issue #358) is opened in the same way, with a profile folder that
       # already holds two pages that were visited, so that its list is read from the folder.
       - name: No network call while the window's own pages open (strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends strace
           mkdir -p "$RUNNER_TEMP/preck-history-profile"
           printf '{"form":1,"pages":[{"url":"https://example.org/a","title":"A page","visits":[1800000000]},{"url":"https://example.org/b","title":"Another","visits":[1800000100,1800000200]}]}' > "$RUNNER_TEMP/preck-history-profile/history.json"
-          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again downloads; do
+          for run in new-tab welcome continue report licences settings bookmarks history tabs tabs-again tabs-restarted downloads; do
             case "$run" in
               new-tab) args="--screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               welcome) args="--welcome --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
@@ -482,6 +555,7 @@ jobs:
               history) args="--profile $RUNNER_TEMP/preck-history-profile about:history --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
               tabs) args="--check-tabs --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               tabs-again) args="--check-tabs-again --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
+              tabs-restarted) args="--check-tabs-restarted --profile $RUNNER_TEMP/preck-tabs-strace-profile" ;;
               downloads) args="--profile $RUNNER_TEMP/preck-downloads-strace-profile about:downloads --screenshot $RUNNER_TEMP/preck-shell-$run.png" ;;
             esac
             trace="$RUNNER_TEMP/preck-shell-$run.strace"
@@ -494,42 +568,6 @@ jobs:
             fi
           done
 
-      # Typing in the address field sends nothing (issue #551, test T1 of
-      # docs/design/ux/address-field.md). The window opens two pages of its own in tabs, keeps a
-      # bookmark, and types eight texts one character at a time, among them names that would be
-      # looked up and a number that would be connected to in advance. The kernel is asked, and no
-      # internet socket and no socket of a service that looks names up may appear. Two controls,
-      # which show that the trace would have seen them: the same run that then presses Enter on an
-      # address of a server on the loopback address, and one that presses Enter on a name that
-      # does not exist, which must show the name lookup. About 2 minutes.
-      - name: Typing in the address field sends nothing (preck-shell --check-typing, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends strace
-          typing() {
-            local run="$1"
-            shift
-            trace="$RUNNER_TEMP/preck-shell-typing-$run.strace"
-            xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-typing --profile "$RUNNER_TEMP/preck-typing-$run" "$@"
-            echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
-          }
-          lookup='htons\(53\)|systemd/resolve|avahi-daemon'
-          typing quiet
-          if grep -E "AF_INET|$lookup" "$RUNNER_TEMP/preck-shell-typing-quiet.strace"; then
-            echo "::error::typing in the address field used the network"
-            exit 1
-          fi
-          python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/typing-server.log" 2>&1 &
-          server=$!
-          trap 'kill "$server"' EXIT
-          sleep 2
-          typing enter --check-typing-enter 127.0.0.1:8732/one.html
-          grep -q 'htons(8732)' "$RUNNER_TEMP/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
-          typing lookup --check-typing-enter tripwire.invalid/
-          grep -qE "$lookup" "$RUNNER_TEMP/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
-
       # The same question for a notification (issue #333): a page of a small server on the loopback
       # address, allowed to show notifications by the profile's file, shows one; the program waits
       # until its window shows the card and takes a picture (`--after-notification`). The kernel
@@ -538,7 +576,7 @@ jobs:
       # to that server must be there, so that the run is known to have looked. Showing the
       # notification sends nothing anywhere else.
       - name: No network call but the page's own while a notification is shown (strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         env:
           # preck-shell says on standard error why a page could not be loaded (issue #833).
@@ -570,10 +608,11 @@ jobs:
       # program fails unless each page is told what the place says and nothing else, and unless
       # the engine's own source (its test position is switched on to show it) is never reached.
       # `strace` then shows what the program did on the network: it reached the loopback server,
-      # no internet address other than the loopback address was used, and no unix socket of D-Bus,
-      # where the engine's own source asks GeoClue, was connected to.
+      # no internet address other than the loopback address was used, and the unix socket of the D-Bus
+      # system bus, where the engine's own source asks GeoClue, was not connected to. (The window
+      # itself asks the session bus for the screen saver, issue #1152.)
       - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           sudo apt-get install -y --no-install-recommends strace
@@ -586,7 +625,7 @@ jobs:
             echo "::error::answering a position made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
             exit 1
           fi
@@ -594,11 +633,12 @@ jobs:
       # Test LT2 of docs/design/location.md for the system's service (issue #376): the same
       # under `strace` for `--check-system-location`, which chooses the system's service with a
       # stand-in for it. Nothing may leave the computer but the pages of the loopback server, and
-      # no unix socket of D-Bus may be connected to: GeoClue is reached only through the engine's
+      # the unix socket of the D-Bus
+      # system bus may not be connected to: GeoClue is reached only through the engine's
       # delegate, and the run arms the engine's own source with its test position so that it
       # answers without asking GeoClue.
       - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           trace="$RUNNER_TEMP/preck-shell-system-location.strace"
@@ -609,7 +649,7 @@ jobs:
             echo "::error::choosing the system's service made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::choosing the system's service connected to D-Bus: GeoClue was reached"
             exit 1
           fi
@@ -620,9 +660,9 @@ jobs:
       # asks is then told its point. Here the same run is put under `strace`, from the start to the
       # end, so that the first key typed in the field and every key after it are in the trace. The
       # trace must hold the loopback server (the page itself) and no other internet address, and no
-      # connection to D-Bus.
+      # connection to the D-Bus system bus.
       - name: Choosing a town sends nothing (preck-shell --check-place, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           sudo apt-get install -y --no-install-recommends strace
@@ -636,17 +676,17 @@ jobs:
             echo "::error::choosing a town made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::choosing a town connected to D-Bus"
             exit 1
           fi
 
       - name: Script tests (./mach test-scripts)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         run: ./mach test-scripts
 
       - name: Unit tests (./mach test-unit)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 2
@@ -655,7 +695,7 @@ jobs:
 
       # A retry keeps a run green, so the tests that needed one are named (issue #879).
       - name: Name the tests that passed only on a retry (etc/ci/flaky_tests.py)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         run: python3 etc/ci/flaky_tests.py target/nextest/ci/junit.xml
 
       # One step for each `cargo test` command, in alphabetical order of the command (the
@@ -669,7 +709,7 @@ jobs:
       # and an old reader of a new file. It builds the matching library (`adblock`), which the
       # build above does not. No list is real: the tests use the model's made-up lists.
       - name: Unit tests of preck-blocker (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-blocker
@@ -678,7 +718,7 @@ jobs:
       # docs/design/process-broker.md). Its tests start a real content process that asks for
       # what it was not given.
       - name: Unit tests of preck-broker (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-broker
@@ -687,7 +727,7 @@ jobs:
       # model of the DOM written with the real macros, run in a Boa context. It builds Boa and
       # Wasmtime, which the build above does not: the feature `boa` is off by default.
       - name: The trial's checks on Boa (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-dom-trial --features boa
@@ -695,23 +735,28 @@ jobs:
       # Holds the Skrifa font backend to what FreeType said about the test fonts
       # (docs/design/fonts-skrifa.md). `./mach test-unit` does not cover preck/.
       - name: Unit tests of preck-fonts-check (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-fonts-check
 
       - name: Unit tests of preck-headless (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
-        run: cargo test --locked -p preck-headless
+        # The second command is for what `smoke --sandbox` expects of an engine that writes no
+        # machine code (Boa, docs/design/process-lockdown-windows.md, 5.15): no other check
+        # builds that feature.
+        run: |
+          cargo test --locked -p preck-headless
+          cargo test --locked -p preck-headless --features engine-makes-no-machine-code
 
       # The check that nothing in a content process maps executable memory (issue #40,
       # docs/design/boa-swap.md, section 3). It builds Boa and Wasmtime, which the build above
       # does not: the feature `boa` is off by default. The test skips itself on a kernel older
       # than 6.3; the runner's is newer.
       - name: No new machine code (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -719,7 +764,7 @@ jobs:
           cargo test --locked -p preck-js --no-default-features --features boa -- --nocapture
 
       - name: JavaScript engine tests with Boa (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa
@@ -730,7 +775,7 @@ jobs:
       # The tests of `preck-dom-check` that must not compile are not
       # part of it (their file is empty with the feature).
       - name: JavaScript engine tests with Boa, collecting at every allocation (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress
@@ -740,7 +785,7 @@ jobs:
       # The packages and features of both steps are repeated in `OUTER` of
       # preck/dom-check/tests/compile_fail.rs; change them together.
       - name: JavaScript engine tests with SpiderMonkey (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-check -p preck-dom-check
@@ -749,22 +794,22 @@ jobs:
       # docs/measurements/boa-vs-spidermonkey.md): it runs files on one engine and prints the
       # time of each. Built once with each engine; the tests run the program on small files.
       - name: Unit tests of preck-js-measure with SpiderMonkey (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-measure
 
       - name: Unit tests of preck-js-measure with Boa (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-js-measure --no-default-features --features boa
 
       # The protocol between a content process and its media process (issue #460, section 8.4 of
-      # docs/design/process-broker.md). Its tests run both ends with a pretended player; they need
-      # no media library. About a minute on top of what preck-broker builds.
+      # docs/design/process-broker/454-media-process.md). Its tests run both ends with a pretended
+      # player; they need no media library. About a minute on top of what preck-broker builds.
       - name: Unit tests of preck-media (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-media
@@ -776,7 +821,7 @@ jobs:
       # #621) as on such a system, under Landlock. The second lifts that restriction for its own
       # length and requires the mount namespace too.
       - name: Unit tests of preck-process (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -788,7 +833,7 @@ jobs:
       # Issue #935: the mode that logs what an allow list would refuse is not in a release build.
       # Without sccache, so that nothing of a release build goes into the build cache.
       - name: A release build has no lockdown log (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           RUSTC_WRAPPER: ""
@@ -797,7 +842,7 @@ jobs:
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shaping-check
@@ -807,14 +852,14 @@ jobs:
       # page tests of this part need too; this is the first step of the part that compiles it, so it
       # has longer.
       - name: Unit tests of preck-shell with the window (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 60
         run: cargo test --locked -p preck-shell --lib
 
       - name: Unit tests of preck-shell (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p preck-shell --no-default-features
@@ -824,7 +869,7 @@ jobs:
       # removed are let go. It needs no display. The engine is built by the step that built the
       # window above.
       - name: Script animations on a page where nothing moves (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         # A step of a page test has a limit of its own, so that a page that hangs does not hold the
@@ -836,7 +881,7 @@ jobs:
       # reports, notification pictures, `keepalive` requests and requests of workers, some after
       # their tab has been closed.
       - name: Content blocker on beacons, reports, notification pictures and workers (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -847,7 +892,7 @@ jobs:
       # loopback address, and the server says what reached it. It needs no display: the engine
       # draws in software. The engine is built by the step that built the window above.
       - name: Content blocker on a page with a tracker, an icon and a redirect (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -856,7 +901,7 @@ jobs:
       # A check box at the lower edge of a scrolling area leaves no tick below the edge (issue
       # #500). The box is drawn by the software renderer into memory; no display and no engine.
       - name: The tick of a check box stays in its scrolling area (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -866,7 +911,7 @@ jobs:
       # run for a picture prints its steps from the start on. It needs no display, and the
       # program is built by the step that built the window above.
       - name: The time limit of a run for a picture (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -877,7 +922,7 @@ jobs:
       # of them after they are cleared, and a cached resource is asked for again after the cache
       # is cleared. It needs no display.
       - name: Clearing cookies, site data and the cache (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -891,7 +936,7 @@ jobs:
       # one fails in the middle and is started again with the right bytes; each ends in the
       # chosen folder; and a page that is not a file is still a page. It needs no display.
       - name: Downloads from a server on the loopback address (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -902,7 +947,7 @@ jobs:
       # (a TLS server on the loopback address) are each read from the engine's own page, and a
       # `mailto:` address that a page's link leads to is refused. It needs no display.
       - name: Failed loads and refused addresses on pages of loopback servers (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -913,18 +958,48 @@ jobs:
       # is zoomed to 150%, the zoom is read again from the profile folder as at a start, the word
       # is found at 150%, and the zoom is reset. It needs no display.
       - name: Find in the page and zoom (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
+
+      # What the window asks of the desktop while a page holds a screen wake lock (issue #1152,
+      # docs/checks.md), against a screen saver that stands in, on a message bus of the test's own
+      # (`dbus-daemon`). It needs no display.
+      - name: The screen saver is held off while a lock is held (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test keep_awake
+
+      # What websites keep from one run of the window to the next (issue #1126, docs/checks.md):
+      # a cookie with an expiry date and `localStorage` are there, a session cookie is not, and
+      # clearing reaches what an earlier run left. It needs no display.
+      - name: What websites keep for the next run (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test kept_page
+
+      # The page test of the setting that asks websites for less motion (issue #852,
+      # docs/checks.md): what a page and its frames are told, with the setting on and off and
+      # changed while they are open. It needs no display.
+      - name: What pages are told of less motion (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test less_motion_page
 
       # The page test of the location (issue #372, docs/design/location.md, docs/checks.md): a
       # page that asks for the position once and a page that watches are told, by the engine
       # with no window, the place that it is given and nothing else; a page that watches is told
       # only while it is on screen; the engine's own source is never reached. It needs no display.
       - name: The location on pages that ask for it and watch it (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -936,7 +1011,7 @@ jobs:
       # the question names it and "Allow this time" gives the page that place; Settings in front of
       # the page does not end "Allow this time". It needs no display.
       - name: The question for the location and what the page is told (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -951,11 +1026,21 @@ jobs:
       # asked. On Linux it also shows what the window does with an answer of the engine's own
       # source (armed with its test position, so that GeoClue is not asked). It needs no display.
       - name: The system's location service is a choice (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test location_system_page
+
+      # The page test of a minimised window (issue #990, docs/checks.md): the page is told that it
+      # is hidden and keeps its size, no tab is shown meanwhile, and it is shown again. It needs
+      # no display.
+      - name: A page in a minimised window (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test minimised_page
 
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
@@ -963,28 +1048,47 @@ jobs:
       # the same profile folder). The engine hands the window nothing for the refused page, and the
       # notification of the allowed page with the origin of the page. It needs no display.
       - name: Notifications on a page that asks for them and makes one (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test notification_page
+
+      # The page test of the picture clock (issue #1224, docs/checks.md): what waits of the pointer
+      # goes to the page before a button or another tab, and a hidden window is given no picture.
+      # It needs no display.
+      - name: A page on the window's picture clock (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test pace_page
 
       # The page test of permission questions (issue #322, docs/checks.md): a page asks for
       # notifications from a server on the loopback address, with no click first and refused, then
       # after a click and with the question; each of the three answers is kept as it should be,
       # also after the window is started again from the same profile folder. It needs no display.
       - name: Permission questions on a page that asks for notifications (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test permission_page
 
+      # A second start on a folder that a window holds hands its address over and ends (issue
+      # #1126, docs/checks.md). The test stands for the first window; no display is needed.
+      - name: A second start hands over its address (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test second_start
+
       # The search field of the settings page holds a long text in one line, inside the field, with
       # its end in view (issue #548). The field is laid out as the window lays it out; no display
       # and no engine are needed.
       - name: A long text in the search field of Settings (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -995,7 +1099,7 @@ jobs:
       # switch turns blocking off and the tracker loads, the site is in the list, and the switch
       # turns blocking on again and the tracker is stopped. It needs no display.
       - name: Site button on a page with a tracker (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -1007,7 +1111,7 @@ jobs:
       # it was counted in; and the addresses of the tabs are written for the next start and read
       # again. It needs no display.
       - name: Three tabs on three pages (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
@@ -1017,11 +1121,30 @@ jobs:
       # into with the window's own code for key presses, and a key that the table of commands owns
       # does not reach the page. It needs no display.
       - name: Typing into a page with a text field (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'pages' }}
+        if: ${{ !cancelled() && github.job == 'pages' }}
         env:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
+
+      # Issue #1251: the program exports none of zlib's names (etc/zlib-names-local.ver), so that the
+      # system's libraries keep to the system's zlib.
+      - name: The window exports no name of zlib (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test zlib_names
+
+      # Issue #934: every page test of the window once more, with the pages in content processes
+      # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
+      - name: The page tests of preck-shell with pages in content processes (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+          PRECK_SHELL_TEST_MULTIPROCESS: '1'
+        timeout-minutes: 30
+        run: cargo test --locked -p preck-shell --tests --no-fail-fast
 
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
@@ -1040,7 +1163,7 @@ jobs:
       # Its compiles go through sccache into the Boa part's own store (issue #592), and never into the
       # build cache: this part hands nothing on to it (docs/checks.md, "The build cache").
       - name: The generated glue of the real interfaces runs on Boa (cargo test, collecting at every allocation)
-        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && github.job == 'boa' }}
         run: |
           set -euo pipefail
           started=$SECONDS
@@ -1054,19 +1177,19 @@ jobs:
       # and with Boa also in the mode that collects at every allocation. Each step builds the
       # crate again, with the features it names.
       - name: Tests of generated glue with SpiderMonkey (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --features generator-tests
 
       - name: Tests of generated glue with Boa (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests
 
       - name: Tests of generated glue with Boa, collecting at every allocation (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'engines' }}
+        if: ${{ !cancelled() && github.job == 'engines' }}
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --locked -p servo-script-bindings --no-default-features --features boa,generator-tests,gc-stress
@@ -1085,10 +1208,11 @@ jobs:
       # that is reached does (D3), and on no PNG; the second also fails if no content process logged the ban.
       # Since issue #614 the page's script runs, and a page of classic scripts is loaded the same two ways; each
       # picture must be the one of the page that shows the expected text without a script.
-      # The last job of the workflow compares both PNGs with the one that the part "build" made with SpiderMonkey.
+      # Whichever part is later compares both PNGs with the one that the part "build" made with SpiderMonkey.
       # The step prints the seconds that these runs take.
       - name: Build servoshell on Boa (./mach build --features boa), and the build-check page on it
-        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        id: boa
+        if: ${{ !cancelled() && github.job == 'boa' }}
         run: |
           set -euo pipefail
           df -h / | tail -n 1
@@ -1099,42 +1223,95 @@ jobs:
           check=docs/design/boa-swap/pictures/check-page.sh
           pictures="$RUNNER_TEMP/build-check"
           mkdir -p "$pictures"
+          # A check that fails does not end the step (issue #1169): the pages after it are loaded too, and the step is
+          # red at its end. check-page.sh keeps pictures that differ, with servoshell's logs, for the next step.
+          export CHECK_PAGE_KEEP="$RUNNER_TEMP/differing-pictures"
+          failed=()
+          page() {
+            bash "$check" "$@" || failed+=("$*")
+          }
           started=$SECONDS
-          bash "$check" plain target/debug/servoshell "$pictures/boa.png"
-          bash "$check" ban target/debug/servoshell "$pictures/boa-banned.png"
-          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
-          bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
-          bash "$check" same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
+          page plain target/debug/servoshell "$pictures/boa.png"
+          page ban target/debug/servoshell "$pictures/boa-banned.png"
+          page plain target/debug/servoshell "$RUNNER_TEMP/expected.png" build-check-expected.html
+          page same "$RUNNER_TEMP/expected.png" "$pictures/boa.png"
+          page same "$RUNNER_TEMP/expected.png" "$pictures/boa-banned.png"
           for page in scripts handlers handler-order handler-onerror eval trusted-eval muted; do
-            bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
+            page plain target/debug/servoshell "$RUNNER_TEMP/$page-expected.png" \
               "build-check-$page-expected.html"
             for mode in plain ban; do
-              bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
-              bash "$check" same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
+              page "$mode" target/debug/servoshell "$RUNNER_TEMP/$page-$mode.png" "build-check-$page.html"
+              page same "$RUNNER_TEMP/$page-expected.png" "$RUNNER_TEMP/$page-$mode.png"
             done
           done
           # The stubs that script can reach throw, and the page goes on (issue 631).
-          bash "$check" plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
+          page plain target/debug/servoshell "$RUNNER_TEMP/stubs-expected.png" \
             build-check-stubs-expected.html
           for mode in plain ban; do
-            bash "$check" "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
+            page "$mode" target/debug/servoshell "$RUNNER_TEMP/stubs-$mode.png" \
               http:build-check-stubs.html --pref dom_indexeddb_enabled=true --pref dom_serviceworker_enabled=true \
               --pref dom_worklet_enabled=true
-            bash "$check" same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
+            page same "$RUNNER_TEMP/stubs-expected.png" "$RUNNER_TEMP/stubs-$mode.png"
           done
-          bash "$check" plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
-          bash "$check" ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
+          page plain target/debug/servoshell "$pictures/boa-slots.png" build-check-slots.html
+          page ban target/debug/servoshell "$pictures/boa-slots-banned.png" build-check-slots.html
           echo "The page loads on Boa took $((SECONDS - started)) s"
           echo "Peak memory in use, MiB: $(sort -n "$RUNNER_TEMP/memory-used-mib.txt" | tail -n 1)"
+          if (( ${#failed[@]} )); then
+            printf 'Failed: check-page.sh %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+      - name: Keep the pictures that differed on the Boa build, with servoshell's logs (kept for 7 days)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: differing-pictures-boa
+          path: ${{ runner.temp }}/differing-pictures/
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ignore
 
       # The window proxy, the wall between origins (issue #625): pages of two origins and a navigation, in the program
       # that the step above built. It takes a few seconds.
       - name: The pages of two origins on the Boa build (tests/boa/window-proxy)
-        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && github.job == 'boa' }}
         run: python3 tests/boa/window-proxy/run.py target/debug/servoshell
 
-      - name: Hand the Boa build's pictures to the last job
-        if: ${{ !cancelled() && matrix.group == 'boa' }}
+      # Closing a tab ends its endless script (issue #855). It takes a few seconds.
+      - name: A tab with an endless script is closed on the Boa build (tests/boa/tab-close)
+        if: ${{ !cancelled() && github.job == 'boa' }}
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
+
+      # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
+      # through WebDriver by the program that the build step made. tests/boa/wpt/failures.txt lists what fails; the
+      # step fails on a new failure, a new crash, a listed line that passes and a run that did not end (docs/checks.md,
+      # "Web platform tests on Boa"). It writes nothing to the build cache.
+      - name: Web platform tests on the Boa build, against the list of failures (etc/ci/boa_wpt.py)
+        if: ${{ !cancelled() && github.job == 'boa' && steps.boa.outcome == 'success' }}
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          python3 etc/ci/boa_wpt.py --self-test
+          started=$SECONDS
+          result=0
+          python3 etc/ci/boa_wpt.py run --logs "$RUNNER_TEMP/boa-wpt" || result=$?
+          echo "The web platform tests on Boa took $((SECONDS - started)) s"
+          exit "$result"
+
+      # The raw logs: from them the list is written again (python3 etc/ci/boa_wpt.py update).
+      - name: Keep the logs of the web platform tests on Boa
+        if: ${{ !cancelled() && github.job == 'boa' && steps.boa.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boa-wpt-logs
+          path: ${{ runner.temp }}/boa-wpt/*.raw.log
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: warn
+
+      - name: Hand the Boa build's pictures to the build part
+        if: ${{ !cancelled() && github.job == 'boa' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-check-boa
@@ -1142,6 +1319,32 @@ jobs:
           retention-days: 1
           overwrite: true
           if-no-files-found: error
+
+      # Each of the two parts that renders the build-check page uploads its pictures first and then looks for
+      # the other's, so the one that is later compares (docs/checks.md, "The required checks"). A draft's
+      # short run makes no Boa build.
+      - name: Fetch the other build's build-check pictures
+        if: ${{ !cancelled() && ((github.job == 'build' && steps.build.conclusion == 'success') || github.job == 'boa') && needs.changes.outputs.short != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-check-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/build-check-both
+
+      - name: The two builds render the build-check page alike (check-page.sh)
+        if: ${{ !cancelled() && ((github.job == 'build' && steps.build.conclusion == 'success') || github.job == 'boa') && needs.changes.outputs.short != 'true' }}
+        run: |
+          set -euo pipefail
+          check=docs/design/boa-swap/pictures/check-page.sh
+          pictures="$RUNNER_TEMP/build-check-both"
+          if [ ! -f "$pictures/spidermonkey.png" ] || [ ! -f "$pictures/boa.png" ]; then
+            echo "The other build has handed on no pictures yet. Its part compares them."
+            exit 0
+          fi
+          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa.png"
+          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
+          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots.png"
+          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots-banned.png"
 
       - name: Report the build cache
         if: ${{ always() }}
@@ -1164,7 +1367,7 @@ jobs:
       # ("Report the build cache"). Its entries are compressed already, so nothing is compressed here.
       - name: Pack the part's own store
         id: pack
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && (matrix.group == 'boa' || matrix.group == 'build') }}
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
         continue-on-error: true
         run: |
           tar -C "$SCCACHE_DIR" -cf "$RUNNER_TEMP/store.tar" .
@@ -1175,127 +1378,60 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sccache-store-linux-${{ matrix.group }}
+          name: sccache-store-linux-${{ github.job }}
           path: ${{ runner.temp }}/store.tar
           retention-days: 14
           compression-level: 0
           overwrite: true
           if-no-files-found: error
 
-      # Only a push to dev hands anything on to the cache (the cache itself is saved by the job
-      # `linux-cache`, which no pull request runs). Two lists are made of the files that are newer
-      # than the marker made after the restore: the files that the cache did not hold before (new
-      # ones, which go into a tar file) and the files that it held (sccache sets the time of each
-      # file that it reads, so a hit looks new; only their names are handed on, and the saving job
-      # sets their times again, so that the oldest-first trim is the least-recently-used trim that
-      # sccache's own limit was). The step and the one after it do not fail the run: the cache only
-      # makes it quicker.
-      - name: Collect what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          export LC_ALL=C
-          out="$RUNNER_TEMP/cache-handover"
-          mkdir -p "$out"
-          [ -f "$RUNNER_TEMP/cache-before.txt" ] || : > "$RUNNER_TEMP/cache-before.txt"
-          cd "$SCCACHE_DIR"
-          find . -type f -newer "$RUNNER_TEMP/cache-restored" | sort > "$RUNNER_TEMP/cache-changed.txt"
-          comm -23 "$RUNNER_TEMP/cache-changed.txt" "$RUNNER_TEMP/cache-before.txt" > "$RUNNER_TEMP/cache-added.txt"
-          comm -12 "$RUNNER_TEMP/cache-changed.txt" "$RUNNER_TEMP/cache-before.txt" > "$out/cache-touched.txt"
-          echo "Files added: $(wc -l < "$RUNNER_TEMP/cache-added.txt"); files that were only read again: $(wc -l < "$out/cache-touched.txt")"
-          if [ -s "$RUNNER_TEMP/cache-added.txt" ]; then
-            tar -T "$RUNNER_TEMP/cache-added.txt" -cf "$out/cache-added.tar"
-          fi
-          ls -l "$out"
-
-      - name: Hand on what this part added to the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && matrix.group != 'boa' && matrix.group != 'build' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sccache-added-linux-${{ matrix.group }}
-          path: ${{ runner.temp }}/cache-handover
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
-          if-no-files-found: ignore
-
-  # Saves the build cache after a push to dev (and only then): the cache that the parts restored,
-  # and what each of them added to it, less the oldest files so that it stays within 5 GB, as
-  # sccache's own limit kept it. A pull request does not run this job, so a pull request cannot
-  # write the cache (docs/checks.md, "The build cache").
-  linux-cache:
-    name: Linux build cache
-    needs: [parts]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+  unit:
+    name: Linux part (unit tests)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"unit"') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+    timeout-minutes: 120
+    permissions: *part-permissions
+    env: *part-env
+    steps: *part-steps
 
-      - name: Restore the build cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
+  engines:
+    name: Linux part (engine tests)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"engines"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions: *part-permissions
+    env: *part-env
+    steps: *part-steps
 
-      - name: Fetch what the parts added
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: sccache-added-linux-*
-          path: ${{ runner.temp }}/added
+  pages:
+    name: Linux part (page tests)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"pages"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions: *part-permissions
+    env: *part-env
+    steps: *part-steps
 
-      - name: Put the cache together
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/sccache"
-          mkdir -p "$dir"
-          du -sh "$dir"
-          find "$RUNNER_TEMP/added" -type f -printf '%s %p\n' || true
-          # What the parts added.
-          for archive in "$RUNNER_TEMP"/added/*/cache-added.tar; do
-            [ -f "$archive" ] || continue
-            echo "$archive: $(tar -tf "$archive" | wc -l) files"
-            tar -xf "$archive" -C "$dir"
-          done
-          # What the parts only read again gets the time of now, as a hit does in sccache's own cache.
-          for list in "$RUNNER_TEMP"/added/*/cache-touched.txt; do
-            [ -f "$list" ] || continue
-            echo "$list: $(wc -l < "$list") files touched"
-            (cd "$dir" && xargs -r -a "$list" -d '\n' touch -c --)
-          done
-          du -sh "$dir"
-          # Over the limit, the oldest files go first.
-          limit=$((5 * 1024 * 1024 * 1024))
-          total=$(find "$dir" -type f -printf '%s\n' | awk '{ s += $1 } END { print s + 0 }')
-          echo "$total bytes, limit $limit"
-          if [ "$total" -gt "$limit" ]; then
-            find "$dir" -type f -printf '%T@ %s %p\n' | sort -n | awk -v total="$total" -v limit="$limit" '{ if (total > limit) { print $3; total -= $2 } }' | xargs -r rm -f --
-          fi
-          du -sh "$dir"
+  boa:
+    name: Linux part (servoshell on Boa)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"boa"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions: *part-permissions
+    env: *part-env
+    steps: *part-steps
 
-      - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-
-  # Keeps only the newest Linux cache of dev, so that the caches stay within GitHub's 10 GB (issue #571,
-  # docs/checks.md, "The build cache"). It runs after the job that saves, only for a push to dev, and deletes
-  # nothing unless the cache of this commit is there. It is a job of its own so that no other job, and no
-  # step that compiles, has the permission to delete.
-  linux-cache-prune:
-    name: Linux build cache, older ones deleted
-    needs: [linux-cache]
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.linux-cache.result == 'success' }}
+  # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
+  # push to dev and deletes nothing of a part that has no newer store. It is a job of its own so that no other
+  # job, and no step that compiles, has the permission to delete.
+  linux-store-prune:
+    name: Linux stores, older ones deleted
+    needs: [build, unit, engines, pages, boa]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1307,76 +1443,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Delete the older build caches
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/prune_build_caches.py linux
-
       - name: Delete the older stores of the parts
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune linux
-
-      # What each part added to the cache is in the cache now (docs/checks.md, "What is stored").
-      - name: Delete what the parts handed on (etc/ci/build_store.py)
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 etc/ci/build_store.py handed-on linux
-
-  # The check that the rulesets of `dev` and `main` require, under the name it has always had.
-  # It passes when all five parts passed and the two builds render the same picture, or when the first
-  # job said that the builds are not needed. It runs (and fails) also when a job before it has failed or
-  # was cancelled, so that the check is never left waiting and a skipped part never passes for it.
-  linux:
-    name: Linux build and test
-    needs: [changes, parts]
-    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
-    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
-    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: All the parts passed, or none was needed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          BUILD: ${{ needs.changes.outputs.build }}
-          REASON: ${{ needs.changes.outputs.reason }}
-          PARTS: ${{ needs.parts.result }}
-        run: |
-          echo "The first job: $CHANGES, the builds needed: $BUILD. The result of the parts: $PARTS"
-          test "$CHANGES" = success
-          if [ "$BUILD" = false ] && [ "$PARTS" = skipped ]; then
-            echo "::notice title=Nothing was built::$REASON"
-            echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
-          else
-            test "$PARTS" = success
-          fi
-
-      # The steps below run only when the builds were needed and every part passed.
-      - name: Check out the code
-        if: ${{ needs.changes.outputs.build != 'false' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fetch the build-check pictures of the two builds
-        if: ${{ needs.changes.outputs.build != 'false' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: build-check-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/build-check
-
-      - name: The Boa build renders the build-check page as the SpiderMonkey build does (check-page.sh)
-        if: ${{ needs.changes.outputs.build != 'false' }}
-        run: |
-          set -euo pipefail
-          check=docs/design/boa-swap/pictures/check-page.sh
-          pictures="$RUNNER_TEMP/build-check"
-          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa.png"
-          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
-          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots.png"
-          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots-banned.png"

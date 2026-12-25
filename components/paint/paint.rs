@@ -50,12 +50,13 @@ use webgl::webgl_thread::WebGLContextBusyMap;
 #[cfg(feature = "webgpu")]
 use webgpu::canvas_context::WebGpuExternalImageMap;
 use webrender::{CaptureBits, MemoryReport};
-use webrender_api::units::{DevicePixel, DevicePoint, DeviceRect};
+use webrender_api::units::{DevicePixel, DevicePoint, DeviceRect, DeviceVector2D};
 use webrender_api::{FontInstanceKey, FontKey, ImageKey};
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
 
 use crate::InitialPaintState;
+use crate::font_resources::new_font_keys;
 use crate::painter::Painter;
 use crate::webview_renderer::UnknownWebView;
 
@@ -488,9 +489,24 @@ impl Paint {
                     );
                 }
             },
-            PaintMessage::ScrollViewportByDelta(webview_id, delta) => {
+            PaintMessage::ScrollNodeByKey(webview_id, pipeline_id, scroll_id, delta, repeat) => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
-                    painter.scroll_viewport_by_delta(webview_id, delta);
+                    painter.scroll_node_by_key(webview_id, pipeline_id, scroll_id, delta, repeat);
+                }
+            },
+            PaintMessage::SmoothScrollNode(webview_id, pipeline_id, scroll_id, offset) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.smooth_scroll_node(webview_id, pipeline_id, scroll_id, offset);
+                }
+            },
+            PaintMessage::StopScrollGlide(webview_id, pipeline_id, scroll_id, offset) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.stop_scroll_glide(webview_id, pipeline_id, scroll_id, offset);
+                }
+            },
+            PaintMessage::ScrollViewportByKey(webview_id, delta, repeat) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.scroll_viewport_by_key(webview_id, delta, repeat);
                 }
             },
             PaintMessage::UpdateEpoch {
@@ -522,6 +538,7 @@ impl Paint {
                 display_list_descriptor,
                 display_list_info,
                 display_list_data,
+                display_list_depth,
             } => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
                     painter.install_display_list(
@@ -529,6 +546,7 @@ impl Paint {
                         display_list_descriptor,
                         *display_list_info,
                         display_list_data,
+                        display_list_depth,
                     );
                 }
             },
@@ -602,6 +620,11 @@ impl Paint {
                     painter.remove_fonts(keys, instance_keys);
                 }
             },
+            PaintMessage::FontsOfEndedProcess(painter_id, pipelines, keys, instance_keys) => {
+                if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
+                    painter.fonts_of_an_ended_process(pipelines, keys, instance_keys);
+                }
+            },
             PaintMessage::GenerateFontKeys(
                 number_of_font_keys,
                 number_of_font_instance_keys,
@@ -672,6 +695,12 @@ impl Paint {
             },
         ];
 
+        let font_key_numbers: usize = self
+            .painters
+            .iter()
+            .map(|painter| painter.borrow().font_key_numbers_held())
+            .sum();
+
         perform_memory_report(|ops| {
             let scroll_trees_memory_usage = self
                 .painters
@@ -682,6 +711,11 @@ impl Paint {
                 path: path!["paint", "scroll-tree"],
                 kind: ReportKind::ExplicitJemallocHeapSize,
                 size: scroll_trees_memory_usage,
+            });
+            reports.push(Report {
+                path: path!["paint", "font-keys"],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size: font_key_numbers * size_of::<u32>(),
             });
         });
 
@@ -915,6 +949,35 @@ impl Paint {
             .notify_scroll_event(webview_id, scroll, point);
     }
 
+    /// See `WebView::start_autoscroll`.
+    pub fn start_autoscroll(
+        &self,
+        webview_id: WebViewId,
+        point: DevicePoint,
+    ) -> Option<(bool, bool)> {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return None;
+        }
+        self.painter_mut(webview_id.into())
+            .start_autoscroll(webview_id, point)
+    }
+
+    pub fn set_autoscroll_speed(&self, webview_id: WebViewId, speed: DeviceVector2D) {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return;
+        }
+        self.painter_mut(webview_id.into())
+            .set_autoscroll_speed(webview_id, speed);
+    }
+
+    pub fn stop_autoscroll(&self, webview_id: WebViewId) {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return;
+        }
+        self.painter_mut(webview_id.into())
+            .stop_autoscroll(webview_id);
+    }
+
     pub fn adjust_pinch_zoom(
         &self,
         webview_id: WebViewId,
@@ -1007,10 +1070,9 @@ impl Paint {
         );
     }
 
-    /// Generate font keys from the appropriate [`Painter`] or, if it is unknown, generate
-    /// dummy font keys. The unknown case needs to be handled because requests for keys
-    /// could theoretically come after a [`Painter`] has been released. A dummy key is okay
-    /// in this case because we will never render again in that case.
+    /// Generate font keys from the appropriate [`Painter`] or, if it is unknown, keys that
+    /// nothing is drawn with ([`new_font_keys`]). The unknown case needs to be handled because
+    /// requests for keys could theoretically come after a [`Painter`] has been released.
     fn handle_generate_font_keys(
         &self,
         number_of_font_keys: usize,
@@ -1018,25 +1080,17 @@ impl Paint {
         result_sender: GenericSender<(Vec<FontKey>, Vec<FontInstanceKey>)>,
         painter_id: PainterId,
     ) {
-        let painter = self.maybe_painter(painter_id);
-        let font_keys = (0..number_of_font_keys)
-            .map(|_| {
-                painter.as_ref().map_or_else(
-                    || FontKey::new(painter_id.into(), 0),
-                    |painter| painter.webrender_api.generate_font_key(),
-                )
-            })
-            .collect();
-        let font_instance_keys = (0..number_of_font_instance_keys)
-            .map(|_| {
-                painter.as_ref().map_or_else(
-                    || FontInstanceKey::new(painter_id.into(), 0),
-                    |painter| painter.webrender_api.generate_font_instance_key(),
-                )
-            })
-            .collect();
+        let mut painter = self.maybe_painter_mut(painter_id);
+        let keys = new_font_keys(
+            painter
+                .as_mut()
+                .map(|painter| painter.fonts_of_the_window()),
+            painter_id,
+            number_of_font_keys,
+            number_of_font_instance_keys,
+        );
 
-        let _ = result_sender.send((font_keys, font_instance_keys));
+        let _ = result_sender.send(keys);
     }
 
     /// Map the given [`PipelineRect`] into the device coordinates relative to the WebView origin,

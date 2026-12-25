@@ -70,8 +70,13 @@ pub fn band<'a, M: 'a>(paint: Paint, colour: Colour, width: f32) -> Element<'a, 
         .into()
 }
 
-/// A label in its cell, with the ring when it has the keyboard. A press is read by the row.
-pub fn label<'a, M: 'a>(paint: Paint, label: &Label, keyboard: bool) -> Element<'a, M> {
+/// A label in its cell, with the ring when it has the keyboard or a dragged tab is marked on it. A press is read by the row.
+pub fn label<'a, M: 'a>(
+    paint: Paint,
+    label: &Label,
+    keyboard: bool,
+    hints: bool,
+) -> Element<'a, M> {
     let height = if label.folded {
         look::TAB_HEIGHT
     } else {
@@ -88,7 +93,7 @@ pub fn label<'a, M: 'a>(paint: Paint, label: &Label, keyboard: bool) -> Element<
     .center_y(height)
     .clip(true)
     .style(paint.group_label(label.colour, label.folded));
-    let face: Element<'a, M> = match &label.whole {
+    let face: Element<'a, M> = match label.whole.as_ref().filter(|_| hints) {
         Some(whole) => tooltip(
             face,
             container(text(whole.clone()).size(look::SMALL_TEXT))
@@ -107,4 +112,42 @@ pub fn label<'a, M: 'a>(paint: Paint, label: &Label, keyboard: bool) -> Element<
     .width(Fill)
     .center_y(look::TAB_HEIGHT + 2.0 * look::RING_WIDTH)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::{Tree, tree};
+
+    use super::*;
+    use crate::look::{Colours, Scheme, System, Variant};
+
+    /// What the widget in the cell of a label is, with this whole name behind a cut one.
+    fn kind(whole: Option<&str>, hints: bool) -> tree::Tag {
+        let paint = Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ));
+        let cut = Label {
+            group: 1,
+            colour: Colour::ALL[0],
+            folded: false,
+            words: "A name".to_owned(),
+            whole: whole.map(str::to_owned),
+            width: look::TAB_MAX_WIDTH,
+        };
+        let element: Element<'_, ()> = label(paint, &cut, false, hints);
+        // A container has the tag of what is in it.
+        Tree::new(&element).tag
+    }
+
+    #[test]
+    fn a_cut_name_has_no_tooltip_over_an_open_menu() {
+        assert_ne!(
+            kind(Some("A long name"), true),
+            kind(None, true),
+            "a tooltip"
+        );
+        assert_eq!(kind(Some("A long name"), false), kind(None, false), "none");
+    }
 }

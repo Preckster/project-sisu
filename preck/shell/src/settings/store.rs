@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::profile::{Answer, Context, Lists, Made, Profile, TakenBackNote};
+use super::proxy;
 use super::tree::Mode;
 use crate::tab::saved::SavedTabs;
 
@@ -33,6 +34,10 @@ pub const SETTINGS_FILE: &str = "settings.json";
 
 /// The name of the file that holds the address of the tab of last time.
 pub const LAST_TABS_FILE: &str = "last-tabs.txt";
+
+/// The tabs that the next start opens, once, because the window asked to be started again
+/// (issue #1032). In the form of [`LAST_TABS_FILE`].
+pub const AFTER_RESTART_FILE: &str = "tabs-after-restart.txt";
 
 /// The version of the form of the file. A file with another number is not read.
 const FORM: u64 = 1;
@@ -115,18 +120,49 @@ impl Store {
     /// Takes the file of the tabs of last time away: while the setting `startup.open` does not
     /// ask for them, nothing of the tabs is kept on disk.
     pub fn clear_last_tabs(&self) -> io::Result<()> {
-        match std::fs::remove_file(self.directory.join(LAST_TABS_FILE)) {
+        self.remove(LAST_TABS_FILE)
+    }
+
+    pub fn write_last_tabs(&self, tabs: &SavedTabs) -> io::Result<()> {
+        self.write_tabs(LAST_TABS_FILE, tabs)
+    }
+
+    /// Whether the next start has tabs to open because the window asked for it.
+    pub fn has_tabs_after_restart(&self) -> bool {
+        self.directory.join(AFTER_RESTART_FILE).is_file()
+    }
+
+    pub fn write_tabs_after_restart(&self, tabs: &SavedTabs) -> io::Result<()> {
+        self.write_tabs(AFTER_RESTART_FILE, tabs)
+    }
+
+    pub fn clear_tabs_after_restart(&self) -> io::Result<()> {
+        self.remove(AFTER_RESTART_FILE)
+    }
+
+    /// The tabs to open after a restart, which are given once: the file is removed first, and
+    /// if that fails nothing is given, so that no later start opens them again.
+    pub fn take_tabs_after_restart(&self) -> Option<SavedTabs> {
+        let text = std::fs::read_to_string(self.directory.join(AFTER_RESTART_FILE)).ok()?;
+        if let Err(error) = self.clear_tabs_after_restart() {
+            eprintln!("preck-shell: the file of the tabs could not be removed: {error}");
+            return None;
+        }
+        Some(SavedTabs::read(&text))
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        match std::fs::remove_file(self.directory.join(name)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
     }
 
-    pub fn write_last_tabs(&self, tabs: &SavedTabs) -> io::Result<()> {
+    fn write_tabs(&self, name: &str, tabs: &SavedTabs) -> io::Result<()> {
         std::fs::create_dir_all(&self.directory)?;
-        let text = tabs.text();
-        let temporary = self.directory.join(format!("{LAST_TABS_FILE}.new"));
-        std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, self.directory.join(LAST_TABS_FILE))
+        let temporary = self.directory.join(format!("{name}.new"));
+        std::fs::write(&temporary, tabs.text())?;
+        std::fs::rename(&temporary, self.directory.join(name))
     }
 }
 
@@ -161,6 +197,7 @@ fn text_of(profile: &Profile) -> String {
             "site_data.keep_for_sites": profile.lists.keep,
             "the answers": answers,
             "taken back": taken_back,
+            "network.proxy_bypass": profile.lists.bypass,
         },
         "made": {
             "updates.automatic": profile.made.checks.0,
@@ -217,6 +254,13 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
                 continue;
             }
             let value = value.as_str().ok_or("a value is not text")?;
+            // Rule XP3 of `docs/design/proxy.md`: a choice of the proxy that is not known is
+            // a file that cannot be read, never a direct connection.
+            if name == proxy::CHOICE &&
+                ![proxy::NONE, proxy::SYSTEM, proxy::MANUAL].contains(&value)
+            {
+                return Err("the proxy setting is not one that this version knows".to_owned());
+            }
             own.insert(name.clone(), value.to_owned());
         }
     }
@@ -286,6 +330,10 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
             off_sites: Vec::new(),
             answers,
             taken_back,
+            bypass: strings_of(
+                lists.get("network.proxy_bypass"),
+                "the sites that do not use the proxy",
+            )?,
         },
         keys,
         fixed: BTreeMap::new(),
@@ -435,6 +483,21 @@ mod tests {
             "https://example.org/\nhttps://example.net/\n"
         );
         assert_eq!(store.last_tabs(), tabs);
+    }
+
+    #[test]
+    fn the_tabs_for_after_a_restart_are_given_once() {
+        let (_directory, store) = store();
+        assert!(!store.has_tabs_after_restart());
+        assert_eq!(store.take_tabs_after_restart(), None);
+        let tabs = SavedTabs::read("https://example.org/\n");
+        store.write_tabs_after_restart(&tabs).expect("written");
+        assert!(store.has_tabs_after_restart());
+        // The file of the setting `startup.open` is another one.
+        assert!(store.last_tabs().is_empty());
+        assert_eq!(store.take_tabs_after_restart(), Some(tabs));
+        assert!(!store.has_tabs_after_restart());
+        assert_eq!(store.take_tabs_after_restart(), None);
     }
 
     #[test]

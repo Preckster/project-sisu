@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,8 +26,9 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{
-    CookieSource, CreateNewWebViewRequest, DownloadEvent, DownloadFetch, JSValue, LoadStatus, Opts,
-    PageKind, RenderingContext, StorageType, WebView, WebViewBuilder, WebViewDelegate,
+    CookieSource, CreateNewWebViewRequest, DownloadEvent, DownloadFetch, FetchedDownload, JSValue,
+    LoadStatus, Opts, PageKind, RenderingContext, SiteDataManager, StorageType, WebView,
+    WebViewBuilder, WebViewDelegate,
 };
 use url::Url;
 
@@ -703,9 +704,14 @@ struct OpenerDelegate {
     opened: RefCell<Vec<(WebView, Rc<WebViewDelegateImpl>)>>,
     rendering_context: RefCell<Option<Rc<dyn RenderingContext>>>,
     private: Cell<bool>,
+    crashes: Cell<u32>,
 }
 
 impl WebViewDelegate for OpenerDelegate {
+    fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {
+        self.crashes.set(self.crashes.get() + 1);
+    }
+
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Complete {
             self.loaded.set(true);
@@ -777,13 +783,13 @@ fn test_opened_pages() {
     }
 }
 
-/// The page that replaces a crashed one has its kind, and so has what is loaded after it.
-#[test]
-fn test_crashed_page() {
-    let servo_test = ServoTest::new_with_builder(|builder| {
+/// A browser in which a page can crash itself with `ServoTestUtils.panic()`.
+fn crashing_servo_test(change: fn(&mut servo::Preferences)) -> ServoTest {
+    let servo_test = ServoTest::new_with_builder(move |builder| {
         let mut preferences = servo::Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_servo_helpers_enabled = true;
+        change(&mut preferences);
         let opts = Opts {
             hard_fail: false,
             ..Default::default()
@@ -793,6 +799,13 @@ fn test_crashed_page() {
     servo_test.servo().setup_logging();
     // The panic reaches the constellation through the log.
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
+    servo_test
+}
+
+/// The page that replaces a crashed one has its kind, and so has what is loaded after it.
+#[test]
+fn test_crashed_page() {
+    let servo_test = crashing_servo_test(|_| ());
 
     for (from, to) in BOTH_WAYS {
         let (_server, url, seen) = counting_server();
@@ -844,6 +857,88 @@ fn test_crashed_page() {
     }
 }
 
+/// The page that replaces a crashed one is sandboxed, and so it runs apart from the other pages
+/// of its site, also when history brings it back.
+#[test]
+fn test_crashed_page_from_history() {
+    // One step of history is kept, so that going back two makes the page anew.
+    let servo_test = crashing_servo_test(|preferences| preferences.session_history_max_length = 1);
+    let (_server, url) = server();
+    let delegate = Rc::new(OpenerDelegate::default());
+    *delegate.rendering_context.borrow_mut() = Some(servo_test.rendering_context.clone());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.clone())
+        .build();
+    let loaded = |what: &str| {
+        spin(&servo_test, what, || delegate.loaded.get());
+        delegate.loaded.set(false);
+    };
+    loaded("the first page");
+
+    webview.evaluate_javascript("ServoTestUtils.panic()", |_| {});
+    spin(&servo_test, "the crash", || delegate.crashes.get() == 1);
+    loaded("the crash page");
+
+    for path in ["second", "third"] {
+        webview.load(url.join(path).unwrap());
+        loaded(path);
+    }
+    webview.go_back(1);
+    spin(&servo_test, "the second page again", || {
+        webview.url() == url.join("second").ok()
+    });
+
+    // A window that this page opens runs beside it.
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.open(location.href); null",
+    )
+    .unwrap();
+    spin(&servo_test, "the opened page", || {
+        !delegate.opened.borrow().is_empty()
+    });
+    let (opened, _) = delegate.opened.borrow()[0].clone();
+    // A new window first holds `about:blank`, which has loaded too. A script that runs there
+    // is gone with it, so this waits for the page itself.
+    spin(&servo_test, "the opened page to load", || {
+        matches!(
+            evaluate_javascript(
+                &servo_test,
+                opened.clone(),
+                "location.href !== 'about:blank' && document.readyState === 'complete'",
+            ),
+            Ok(JSValue::Boolean(true))
+        )
+    });
+    // How long the tab takes to answer while the opened page is busy.
+    let answer_time = || {
+        evaluate_javascript(
+            &servo_test,
+            opened.clone(),
+            "setTimeout(() => {
+                 const end = Date.now() + 5000;
+                 while (Date.now() < end) {}
+             }, 0); null",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        evaluate_javascript(&servo_test, webview.clone(), "null").unwrap();
+        start.elapsed()
+    };
+    let waited = answer_time();
+    assert!(waited > Duration::from_secs(3), "waited {waited:?}");
+
+    delegate.loaded.set(false);
+    webview.go_back(1);
+    loaded("the crash page from the history");
+    assert_eq!(webview.url(), Some(url.clone()));
+    let waited = answer_time();
+    assert!(waited < Duration::from_secs(3), "waited {waited:?}");
+}
+
 /// A new service worker is activated when the pages of its origin and its kind have heard of
 /// it. A page of the other kind is not told, so one that is busy does not hold it back.
 ///
@@ -879,6 +974,68 @@ fn service_worker_install_waits_for_its_kind_only(from: bool, busy_kind: bool) {
     );
     // Let the busy page finish before the test ends.
     assert_eq!(busy.string("'done'"), "done");
+}
+
+/// A page of the origin that is still loading has no global yet. It answers all the same, so the
+/// new service worker is activated while it loads.
+#[test]
+fn test_service_worker_install_beside_a_page_that_is_loading() {
+    let servo_test = servo_test();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("A listener");
+    let port = listener
+        .local_addr()
+        .expect("The listener's address")
+        .port();
+    let (asked, slow_page_asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Never answered, and open until the test ends.
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let length = stream.read(&mut request).unwrap_or(0);
+            let request = &request[..length];
+            if request.starts_with(b"GET /slow ") {
+                held.push(stream);
+                let _ = asked.send(());
+                continue;
+            }
+            let (content_type, body) = if request.starts_with(b"GET /worker.js ") {
+                (
+                    "text/javascript",
+                    "self.addEventListener('install', () => {});",
+                )
+            } else {
+                ("text/html", "<!DOCTYPE html><title>page</title>")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let url = Url::parse(&format!("http://localhost:{port}/")).expect("A URL");
+    let registrant = Page::open(&servo_test, &url, ORDINARY);
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let _loading = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.join("/slow").expect("A URL"))
+        .build();
+    spin(&servo_test, "the slow page to be asked for", || {
+        slow_page_asked.try_recv().is_ok()
+    });
+
+    assert_eq!(
+        registrant.await_string(
+            "const reg = await navigator.serviceWorker.register('/worker.js');
+             window.worker = reg.installing || reg.waiting || reg.active;
+             return 'registered'"
+        ),
+        "registered"
+    );
+    registrant.wait_for("worker.state === 'activated'");
+    delegate.reset();
 }
 
 #[test]
@@ -1077,6 +1234,64 @@ fn test_clearing_one_kind_leaves_the_other() {
     }
 }
 
+/// Listing and clearing site data as a private session ends: every call returns, every
+/// callback is called, and the ordinary data stays.
+#[test]
+fn test_site_data_listed_and_cleared_as_a_private_session_ends() {
+    let servo_test = servo_test();
+    let (_server, url, _) = counting_server();
+    let ordinary = Page::open(&servo_test, &url, ORDINARY);
+    keep_for_the_embedder(&ordinary, false);
+    let site_data = servo_test.servo().site_data_manager();
+    let network = servo_test.servo().network_manager();
+    let done = Rc::new(Cell::new(0));
+    let mut asked = 0;
+
+    for _ in 0..3 {
+        let private = Page::open(&servo_test, &url, PRIVATE);
+        keep_for_the_embedder(&private, true);
+        let session = network.private_session();
+        drop(private);
+        // The constellation ends the session on its own thread, while these calls are made.
+        let start = Instant::now();
+        let mut ended = None;
+        let after = Duration::from_millis(200);
+        while ended.is_none_or(|ended: Instant| ended.elapsed() < after) {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the session did not end"
+            );
+            listed(&servo_test, &url, PageKind::Private);
+            site_data.clear_site_data(PageKind::Private, &["localhost"], StorageType::all());
+            network.clear_cache(PageKind::Private);
+            site_data.clear_cookies(PageKind::Private, None);
+            site_data.clear_session_cookies(PageKind::Private, None);
+            for clear in [
+                SiteDataManager::clear_cookies,
+                SiteDataManager::clear_session_cookies,
+            ] {
+                let noted = done.clone();
+                clear(
+                    site_data,
+                    PageKind::Private,
+                    Some(Box::new(move || noted.set(noted.get() + 1))),
+                );
+                asked += 1;
+            }
+            servo_test.servo().spin_event_loop();
+            if ended.is_none() && network.private_session() != session {
+                ended = Some(Instant::now());
+            }
+        }
+    }
+    spin(&servo_test, "every callback", || done.get() == asked);
+
+    let (types, cached, cookies) = listed(&servo_test, &url, PageKind::Ordinary);
+    assert_eq!(types, StorageType::all());
+    assert!(cached > 0);
+    assert_eq!(cookies, ["ordinary"]);
+}
+
 /// A private page that is busy when its session ends runs on, and then writes and asks. Nothing
 /// of it reaches the next private session or ordinary pages, and no request reaches the server.
 #[test]
@@ -1266,18 +1481,20 @@ fn test_web_socket_of_an_ended_private_session() {
 }
 
 /// The next event of a download, or `None` if it ended without saying how.
-fn next_event(servo_test: &ServoTest, events: &Receiver<DownloadEvent>) -> Option<DownloadEvent> {
+fn next_event(servo_test: &ServoTest, download: &FetchedDownload) -> Option<DownloadEvent> {
     let received = RefCell::new(None);
-    spin(servo_test, "the download", || match events.try_recv() {
-        Ok(event) => {
-            *received.borrow_mut() = Some(Some(event));
-            true
-        },
-        Err(TryRecvError::Disconnected) => {
-            *received.borrow_mut() = Some(None);
-            true
-        },
-        Err(TryRecvError::Empty) => false,
+    spin(servo_test, "the download", || {
+        match download.events.try_recv() {
+            Ok(event) => {
+                *received.borrow_mut() = Some(Some(event));
+                true
+            },
+            Err(TryRecvError::Disconnected) => {
+                *received.borrow_mut() = Some(None);
+                true
+            },
+            Err(TryRecvError::Empty) => false,
+        }
     });
     received.into_inner().unwrap()
 }
@@ -1344,7 +1561,7 @@ fn test_downloads_of_a_private_session() {
     );
     wait_for_line(&servo_test, &noted, "closed /stall-body");
     assert!(matches!(
-        ordinary_events.try_recv(),
+        ordinary_events.events.try_recv(),
         Err(TryRecvError::Empty)
     ));
 }

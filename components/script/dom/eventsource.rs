@@ -493,7 +493,8 @@ impl FetchResponseListener for EventSourceContext {
         if matches!(result, encoding_rs::DecoderResult::Malformed(_, _)) {
             self.parse(cx, "\u{FFFD}".chars());
         }
-        if response.is_ok() {
+        // A stream that broke off is asked for again, like one that ended.
+        if matches!(response, Ok(()) | Err(NetworkError::BrokenOff)) {
             self.reestablish_the_connection();
         }
 

@@ -97,8 +97,13 @@ impl HeadersMethods<crate::DomTypeHolder> for Headers {
 
         // Step 2 If this’s guard is "request-no-cors", name is not a no-CORS-safelisted request-header name,
         // and name is not a privileged no-CORS request-header name, then return.
+        // Only the name counts here, whatever values these names may have. `range` is the one
+        // privileged name.
         if self.guard.get() == Guard::RequestNoCors &&
-            !is_cors_safelisted_request_header(&valid_name, &b"invalid".to_vec())
+            !matches!(
+                valid_name.as_str(),
+                "accept" | "accept-language" | "content-language" | "content-type" | "range"
+            )
         {
             return Ok(());
         }

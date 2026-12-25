@@ -215,3 +215,43 @@ fn an_undeclared_name_alone_has_its_place() {
         assert_eq!((info.filename.as_str(), info.line), ("a.js", 2), "{info:?}");
     });
 }
+
+/// Issue #726: the functions of a page's first script see the `let`, `const` and `class` names of the scripts
+/// after it, from the moment those run, also when all of them are compiled first (as with `defer`).
+#[test]
+fn a_function_sees_the_let_of_a_later_script() {
+    for compiled_first in [false, true] {
+        in_a_realm(move |cx| {
+            let texts = [
+                "function kinds() { return (typeof a === 'number') + 2 * (typeof b === 'number') + 4 * (typeof C === 'function'); }\n\
+                 function sum() { return a + b + new C().c; }\n\
+                 function set() { a = 10; }",
+                "let a = 1; const b = 2;",
+                "class C { c = 3; }",
+            ];
+            let compile = |cx: &mut JSContext, text| compile_script(cx, text, "a.js", 1);
+            let mut early = Vec::new();
+            if compiled_first {
+                early.extend(texts.map(|text| compile(cx, text)));
+            }
+            for (at, kinds) in [0, 3, 7].into_iter().enumerate() {
+                if compiled_first {
+                    execute_script(cx, &early[at], None).expect("the script runs");
+                } else {
+                    let script = compile(cx, texts[at]);
+                    execute_script(cx, &script, None).expect("the script runs");
+                }
+                assert_eq!(number(cx, "kinds()"), kinds, "after script {at}");
+                assert_eq!(
+                    number(
+                        cx,
+                        "new Function('return kinds() + (typeof a === \"number\")')()"
+                    ),
+                    kinds + kinds % 2
+                );
+            }
+            assert_eq!(number(cx, "sum()"), 6);
+            assert_eq!(number(cx, "set(); sum()"), 15);
+        });
+    }
+}

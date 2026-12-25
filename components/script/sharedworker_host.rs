@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
 use devtools_traits::{DevtoolsPageInfo, ScriptToDevtoolsControlMsg};
 use fonts::FontContext;
 use net_traits::image_cache::ImageCache;
-use servo_base::id::{ScriptEventLoopId, WorkerId};
+use servo_base::id::{ScriptEventLoopId, ServiceWorkerRegistrationId, WorkerId};
 use servo_constellation_traits::SharedWorkerCreationData;
 
 use crate::dom::sharedworkerglobalscope::{
@@ -268,6 +268,9 @@ impl SharedWorkerThread {
             .name(format!("SWW:{}", start.creation.url.debug_compact()))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 let _finished = ThreadFinished {
                     worker_id,
                     events,
@@ -324,6 +327,21 @@ impl SharedWorkerThread {
             .control
             .sender
             .send(SharedWorkerControlMsg::SetNetworkOnlineState(online));
+    }
+
+    pub(crate) fn service_worker_update_found(&self, registration_id: ServiceWorkerRegistrationId) {
+        if self
+            .control
+            .sender
+            .send(SharedWorkerControlMsg::ServiceWorkerUpdateFound(
+                registration_id,
+            ))
+            .is_err()
+        {
+            warn!(
+                "Failed to forward service worker update found from sharedworker host to sharedworker."
+            );
+        }
     }
 }
 

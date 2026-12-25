@@ -73,7 +73,15 @@ use crate::fetch::network_listener::{
 };
 
 pub(crate) fn hardware_concurrency() -> u64 {
-    static CPUS: LazyLock<u64> = LazyLock::new(|| num_cpus::get().try_into().unwrap_or(1));
+    // A content process has the first process's count: it may not be able to read the limit of
+    // its control group. The method counts where nothing was sent, so that the number is the
+    // same with and without content processes.
+    static CPUS: LazyLock<u64> = LazyLock::new(|| {
+        servo_config::opts::get()
+            .parallelism()
+            .and_then(|count| count.try_into().ok())
+            .unwrap_or(1)
+    });
 
     *CPUS
 }
@@ -413,7 +421,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
-    fn ServiceWorker(&self, cx: &mut js::context::JSContext) -> DomRoot<ServiceWorkerContainer> {
+    fn ServiceWorker(&self, cx: &mut JSContext) -> DomRoot<ServiceWorkerContainer> {
         self.service_worker
             .or_init(|| ServiceWorkerContainer::new(cx, &self.global()))
     }
@@ -595,7 +603,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
                     headers.insert(header::CONTENT_TYPE, content_type_header_value);
                 }
             }
-            request_body = Some(extracted_body.into_net_request_body(cx).0);
+            request_body = Some(extracted_body.into_net_request_body(cx, true).0);
         }
         // Step 7.1. Let req be a new request, initialized as follows:
         let request = RequestBuilder::new(

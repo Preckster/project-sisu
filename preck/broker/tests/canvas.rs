@@ -960,6 +960,42 @@ fn check_33_the_keys_that_are_recorded_are_bounded_and_not_kept_when_the_process
     );
 }
 
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+#[test]
+fn check_50_a_page_that_asks_for_too_many_canvases_does_not_end_its_process() {
+    let thread = Canvas::new();
+    let mine = process(3);
+    never_ends::never_ends(&mine.record, || {
+        assert!(mine.ask(&thread, 65_536, 1).is_none());
+    });
+    let other = process(5);
+    let mut held = Vec::new();
+    for _ in 0..MOST_CANVASES {
+        held.push(other.ask(&thread, 1, 1).expect("a canvas within the bound"));
+    }
+    never_ends::never_ends(&other.record, || {
+        assert!(other.ask(&thread, 1, 1).is_none());
+    });
+
+    // Nor for answers that are still on their way.
+    let waiting = process(7);
+    let ask = || {
+        let (reply, answers) =
+            channel::<Option<(GenericSender<CanvasMsg>, CanvasId)>>().expect("a channel");
+        let message = (
+            waiting.webview,
+            waiting.pipeline,
+            ScriptToConstellationMessage::CreateCanvasPaintThread(Size2D::new(1, 1), reply),
+        );
+        (rule(&waiting.record, message), answers)
+    };
+    let unanswered: Vec<_> = (0..MOST_PENDING_REPLIES).map(|_| ask()).collect();
+    never_ends::never_ends(&waiting.record, || assert!(ask().0.is_none()));
+    drop(unanswered);
+}
+
 #[test]
 fn check_33_the_size_and_the_number_of_canvases_are_bounded() {
     let thread = Canvas::new();

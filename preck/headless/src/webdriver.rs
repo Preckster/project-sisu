@@ -171,6 +171,13 @@ impl Client {
             .ok_or_else(|| Error::new("the answer to Find Element has no element"))
     }
 
+    /// Clicks an element as a person does: the page gets a user activation from it.
+    pub fn click_element(&mut self, element: &str) -> Result<()> {
+        let path = self.session_path(&format!("/element/{element}/click"))?;
+        self.command("POST", &path, Some(json!({})))?;
+        Ok(())
+    }
+
     /// The rendered text of an element.
     pub fn element_text(&mut self, element: &str) -> Result<String> {
         let path = self.session_path(&format!("/element/{element}/text"))?;

@@ -22,7 +22,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -120,6 +120,24 @@ pub fn broker_refusals_in(log: &str) -> Vec<String> {
         .collect()
 }
 
+/// The variable that makes the engine say where its WebDriver server listens, and how the line
+/// that says it starts (`components/webdriver_server`).
+const ANNOUNCE_WEBDRIVER_VARIABLE: &str = "PRECK_WEBDRIVER_ANNOUNCE";
+const WEBDRIVER_LISTENING: &str = "preck-webdriver: listening on ";
+/// What the engine logs when it cannot have the port of its WebDriver server.
+const WEBDRIVER_NOT_STARTED: &str = "Unable to start WebDriver HTTP server";
+
+/// The port in the line of `log` with which the engine says where its WebDriver server listens.
+/// Only a whole line counts: the engine may be in the middle of writing it. What content
+/// processes write is passed on behind a mark, so it does not begin like this.
+fn announced_port(log: &str) -> Option<u16> {
+    log.split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n'))
+        .filter_map(|line| line.trim_end().strip_prefix(WEBDRIVER_LISTENING))
+        .find_map(|address| address.parse::<SocketAddr>().ok())
+        .map(|address| address.port())
+}
+
 /// How the shell is started.
 #[derive(Clone, Debug)]
 pub struct ShellOptions {
@@ -132,7 +150,7 @@ pub struct ShellOptions {
     /// off: the state of one run is then seen by the next run that uses the same directory. It
     /// exists to check that the isolation tests can see a leak.
     pub profile_dir: Option<PathBuf>,
-    /// The port of the WebDriver server. When `None`, a free one is chosen.
+    /// The port of the WebDriver server. When `None`, the engine takes a free one itself.
     pub port: Option<u16>,
     /// The address the WebDriver server listens on. The loopback address by default. Any other
     /// address makes the server, which has no password, reachable from other machines.
@@ -216,10 +234,9 @@ impl Shell {
                 .unwrap_or_default()
         };
 
-        let port = match options.port {
-            Some(port) => port,
-            None => free_port()?,
-        };
+        // 0: the engine asks the system for a port while it binds. A port that this program
+        // looked for first could be taken before the engine has it (issue #1371).
+        let port = options.port.unwrap_or(0);
         let log_path = scratch.path().join("servoshell.log");
         let log = fs::File::create(&log_path)?;
 
@@ -253,12 +270,19 @@ impl Shell {
         }
         if options.sandbox {
             command.arg("--sandbox");
+            // Only the developer builds' mode that writes the calls down sees a file that the
+            // lockdown's rule over paths keeps from a content process (issue #938).
+            #[cfg(target_os = "linux")]
+            if std::env::var_os(LOG_VARIABLE).is_none() {
+                command.env(LOG_VARIABLE, FILES_MODE);
+            }
         }
         command
             .arg("about:blank")
             // The first process says which channel of each content process passed a message
             // (`preck_broker::ANNOUNCE_PASSES_VARIABLE`); the smoke test looks for the lines.
             .env("PRECK_BROKER_ANNOUNCE", "1")
+            .env(ANNOUNCE_WEBDRIVER_VARIABLE, "1")
             .env("HOME", dir_of("home"))
             .env("USERPROFILE", dir_of("home"))
             .env("XDG_CONFIG_HOME", dir_of("config"))
@@ -352,6 +376,22 @@ impl Shell {
         lockdown_started_in(&fs::read_to_string(&self.log_path).unwrap_or_default())
     }
 
+    /// The content processes that have no line in the log to say that their refused files are
+    /// written down, or nothing if another mode than that one was asked for in the environment.
+    /// A release build has no such mode, so there each process is named.
+    #[cfg(target_os = "linux")]
+    pub fn without_the_log_of_files(&self, content: &[u32]) -> Vec<u32> {
+        if std::env::var_os(LOG_VARIABLE).is_some_and(|mode| mode != FILES_MODE) {
+            return Vec::new();
+        }
+        let written = files_written_for(&fs::read_to_string(&self.log_path).unwrap_or_default());
+        content
+            .iter()
+            .copied()
+            .filter(|pid| !written.contains(pid))
+            .collect()
+    }
+
     /// What servoshell has written to its output so far (the last 4000 characters).
     pub fn log_tail(&self) -> String {
         let text = fs::read_to_string(&self.log_path).unwrap_or_default();
@@ -388,12 +428,22 @@ impl Shell {
                     self.log_tail()
                 )));
             }
-            if TcpStream::connect(self.address()).is_ok() {
-                // The port is open. Ask for the status to be sure the server answers.
+            // Nothing is asked of a port before this engine has said that it listens there:
+            // on a port that is taken, another engine would answer (issue #1371).
+            let log = fs::read_to_string(&self.log_path).unwrap_or_default();
+            if let Some(port) = announced_port(&log) {
+                self.port = port;
                 let mut client = Client::new(self.address(), false);
                 if client.ready().is_ok() {
                     return Ok(());
                 }
+            }
+            if log.contains(WEBDRIVER_NOT_STARTED) {
+                return Err(Error::new(format!(
+                    "servoshell could not start its WebDriver server on port {}. Its output:\n{}",
+                    self.port,
+                    self.log_tail()
+                )));
             }
             if Instant::now() >= deadline {
                 return Err(Error::new(format!(
@@ -493,14 +543,42 @@ impl Shell {
                 (stacks && line.contains(" [0x"))
         }) {
             eprintln!("servoshell log: {line}");
-            if of_a_lockdown(line) &&
-                (line.contains("was refused") || line.contains("that is enough")) &&
+            if is_a_refusal(line) &&
                 let Ok(mut refusals) = REFUSALS.lock()
             {
                 refusals.push(line.to_owned());
             }
         }
     }
+}
+
+/// The variable of the mode that writes down the calls of a locked-down child, and its value for
+/// the files alone (`preck/process/src/lockdown_log.rs`).
+#[cfg(target_os = "linux")]
+const LOG_VARIABLE: &str = "PRECK_LOCKDOWN_LOG";
+#[cfg(target_os = "linux")]
+const FILES_MODE: &str = "files";
+
+/// Whether `line` says that a content process was refused something: a lockdown's own line, or
+/// the first process's line about a file that is not on the list of the rule over paths.
+fn is_a_refusal(line: &str) -> bool {
+    (of_a_lockdown(line) && (line.contains("was refused") || line.contains("that is enough"))) ||
+        (line.starts_with("preck-lockdown-log: ") &&
+            line.contains(": opened a file that is not listed: "))
+}
+
+/// The process ids of the content processes whose files the first process writes down, from
+/// the lines of `log`.
+#[cfg(target_os = "linux")]
+fn files_written_for(log: &str) -> Vec<u32> {
+    log.lines()
+        .filter_map(|line| {
+            line.strip_prefix("preck-lockdown-log: content process ")?
+                .strip_suffix(": opens of files that are not listed are written")?
+                .parse()
+                .ok()
+        })
+        .collect()
 }
 
 /// Whether `line` is one that a lockdown wrote in a child. The first process passes a child's
@@ -696,19 +774,21 @@ fn end_process(pid: u32) {
 #[cfg(not(any(unix, windows)))]
 fn end_process(_pid: u32) {}
 
-/// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
-/// environment names nothing else (issue #270, `docs/design/process-lockdown-windows.md`).
+/// The pieces of the Windows lockdown that `--sandbox` puts on a content process
+/// (`docs/design/process-lockdown-windows.md`, section 5.15).
 ///
-/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke test
-/// is no part of the engine, and says for itself what it expects to find on a content process; a
-/// piece that is turned on or off in the engine is changed here in the same pull request, or
-/// `smoke --sandbox` fails on Windows.
-pub const WINDOWS_PIECES_TURNED_ON: &str =
-    "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
-
-/// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
-/// inherits it from this program, so what the smoke test expects follows it.
-pub const WINDOWS_PIECES_VARIABLE: &str = "PRECK_WINDOWS_LOCKDOWN";
+/// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke
+/// test is no part of the engine, and says for itself what it expects to find on a content
+/// process; a piece that is turned on or off in the engine is changed here in the same pull
+/// request, or `smoke --sandbox` fails on Windows. To test a build whose engine makes no machine
+/// code (Boa), this program is built with the feature `engine-makes-no-machine-code`, and the
+/// copy then has `no-new-code`.
+pub const WINDOWS_PIECES_TURNED_ON: &str = if cfg!(feature = "engine-makes-no-machine-code") {
+    "lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,\
+     strict-handles,desktop"
+} else {
+    "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
+};
 
 /// The integrity level of a content process under the pieces at low integrity, which are all
 /// but `untrusted`. Medium, a user's programs, is `0x2000`, and high, an administrator's, is
@@ -890,6 +970,98 @@ pub fn policies_that_are_on(pid: u32) -> Result<Vec<&'static str>> {
     Ok(on)
 }
 
+/// Every handle that content process `pid` holds, each with whether it is of an object that the
+/// engine's first process, `first`, holds too.
+///
+/// Both are opened with the right to copy their handles, which this program may do: it is never
+/// a content process.
+#[cfg(windows)]
+pub(crate) fn handles_held(pid: u32, first: u32) -> Result<Vec<crate::windows_handles::Held>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
+    };
+
+    let open = |pid: u32| -> Result<OwnedHandle> {
+        // SAFETY: the result is checked, and the handle is owned as soon as it exists.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, 0, pid);
+            if process.is_null() {
+                return Err(Error::new(format!(
+                    "cannot open a handle of process {pid}: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Ok(OwnedHandle::from_raw_handle(process))
+        }
+    };
+    let (process, first) = (open(pid)?, open(first)?);
+    crate::windows_handles::held_by_compared_with(
+        process.as_raw_handle(),
+        pid,
+        first.as_raw_handle(),
+    )
+    .map_err(|error| Error::new(format!("cannot list the handles of process {pid}: {error}")))
+}
+
+/// The file names of the libraries that a running process has loaded, in lower case.
+///
+/// The smoke test asks for them from outside, to see that a content process has not loaded the
+/// window system.
+#[cfg(windows)]
+pub fn loaded_libraries(pid: u32) -> Result<Vec<String>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+    };
+
+    // SAFETY: the handle is checked before it is used and owned as soon as it exists. `entry` is
+    // a structure of the size that it says, and is read only after a call that filled it.
+    unsafe {
+        let snapshot = loop {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+            if snapshot != INVALID_HANDLE_VALUE {
+                break OwnedHandle::from_raw_handle(snapshot);
+            }
+            // What Windows says while the process is loading a library: ask again.
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_BAD_LENGTH as i32) {
+                return Err(Error::new(format!(
+                    "cannot list the libraries of process {pid}: {error}"
+                )));
+            }
+        };
+        let mut entry: MODULEENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
+        let mut names = Vec::new();
+        let mut more = Module32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while more != 0 {
+            let length = entry
+                .szModule
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(entry.szModule.len());
+            names.push(String::from_utf16_lossy(&entry.szModule[..length]).to_lowercase());
+            more = Module32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+        if names.is_empty() {
+            return Err(Error::new(format!("process {pid} has no libraries")));
+        }
+        Ok(names)
+    }
+}
+
+/// What is wrong if `libraries`, those of content process `pid`, hold the window system.
+pub fn window_system_in(pid: u32, libraries: &[String]) -> Option<String> {
+    libraries
+        .iter()
+        .any(|name| name == "user32.dll")
+        .then(|| format!("content process {pid} has loaded the window system (user32.dll)"))
+}
+
 /// The addresses on which something listens on TCP port `port`, from the kernel's table
 /// (`/proc/net/tcp` and `/proc/net/tcp6`). Empty where that table does not exist.
 fn listening_addresses(port: u16) -> Vec<SocketAddr> {
@@ -1025,16 +1197,27 @@ fn check_program(path: PathBuf) -> Result<PathBuf> {
     }
 }
 
-/// A TCP port on the local machine that nothing is listening on right now.
-fn free_port() -> Result<u16> {
-    let listener =
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("cannot find a free port")?;
-    Ok(listener.local_addr()?.port())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_port_is_read_from_a_whole_line_of_the_engine() {
+        let line = "preck-webdriver: listening on 127.0.0.1:4321\n";
+        assert_eq!(announced_port(line), Some(4321));
+        assert_eq!(announced_port(&format!("other\n{line}more\n")), Some(4321));
+        assert_eq!(
+            announced_port("preck-webdriver: listening on [::1]:80\r\n"),
+            Some(80)
+        );
+        // Not all of it has been written yet.
+        assert_eq!(
+            announced_port("preck-webdriver: listening on 127.0.0.1:43"),
+            None
+        );
+        // Said by a content process, not by the engine.
+        assert_eq!(announced_port(&format!("[content 7] {line}")), None);
+    }
 
     const TABLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:115C 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0
@@ -1099,6 +1282,32 @@ mod tests {
         assert!(parse_process_list("").is_empty());
     }
 
+    #[test]
+    fn a_file_that_is_not_listed_counts_as_a_refusal() {
+        assert!(is_a_refusal(
+            "preck-lockdown-log: content process 7: opened a file that is not listed: \"/etc/passwd\""
+        ));
+        assert!(is_a_refusal(
+            "[content 7] preck-lockdown: content process 7: openat(\"/x\") was refused (EPERM)"
+        ));
+        // A content process cannot write the first process's line: its own have a mark.
+        assert!(!is_a_refusal(
+            "[content 7] preck-lockdown-log: content process 7: opened a file that is not listed: \"/x\""
+        ));
+        assert!(!is_a_refusal(
+            "preck-lockdown-log: content process 7: opens of files that are not listed are written"
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_processes_whose_files_are_written_down_are_read_from_the_log() {
+        let log = "preck-lockdown-log: content process 7: opens of files that are not listed are written\n\
+            preck-lockdown-log: worker process 8: opens of files that are not listed are written\n\
+            [content 9] preck-lockdown-log: content process 9: opens of files that are not listed are written\n";
+        assert_eq!(files_written_for(log), [7]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_start_lines_of_the_lockdown_give_the_content_processes_that_it_covers() {
@@ -1138,23 +1347,37 @@ mod tests {
         assert!(running_content_processes(&[]).expect("no error").is_empty());
     }
 
+    #[test]
+    fn a_content_process_with_the_window_system_is_named() {
+        let without = ["kernel32.dll".to_owned(), "gdi32.dll".to_owned()];
+        assert_eq!(window_system_in(7, &without), None);
+        let with = ["kernel32.dll".to_owned(), "user32.dll".to_owned()];
+        assert!(window_system_in(7, &with).is_some_and(|said| said.contains("process 7")));
+    }
+
     /// What `smoke --sandbox` expects Windows to report for a content process follows the
-    /// pieces: those that are turned on, or the ones that the environment names.
+    /// pieces that are named.
     #[test]
     fn the_level_and_the_policies_follow_the_pieces() {
-        assert_eq!(windows_level_under(WINDOWS_PIECES_TURNED_ON), LOW_INTEGRITY);
         assert_eq!(
-            windows_policies_under(WINDOWS_PIECES_TURNED_ON),
-            [
-                "images are always moved",
-                "no extension points",
-                "no images from other machines",
-                "no images with a low label",
-                "system fonts only",
-                "no child processes",
-                "strict handle checks",
-            ]
+            windows_level_under(WINDOWS_PIECES_TURNED_ON),
+            UNTRUSTED_INTEGRITY
         );
+        let mut expected = vec![
+            "images are always moved",
+            "no extension points",
+            "no images from other machines",
+            "no images with a low label",
+            "no Win32k calls",
+            "system fonts only",
+            "no child processes",
+            "strict handle checks",
+        ];
+        // The ban on new machine code is asked for exactly where the engine writes none.
+        if cfg!(feature = "engine-makes-no-machine-code") {
+            expected.insert(4, "no new machine code");
+        }
+        assert_eq!(windows_policies_under(WINDOWS_PIECES_TURNED_ON), expected);
         // A piece that is not named asks for nothing, and `job-ui` is not `job`.
         assert_eq!(windows_level_under("low"), LOW_INTEGRITY);
         assert!(windows_policies_under("low,job,job-ui").is_empty());

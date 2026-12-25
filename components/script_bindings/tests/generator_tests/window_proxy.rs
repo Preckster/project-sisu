@@ -18,6 +18,7 @@
 //! - **Navigation replaces the `Window`**, and the proxy keeps its identity.
 //! - **A realm that is not a window's has none**: the global of a worker is its own `this`, as Boa has it.
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
@@ -37,10 +38,11 @@ use script_bindings::conversions::{
 };
 use script_bindings::js::{JS_ClearPendingException, JS_GetPendingException};
 use script_bindings::principals::{ServoJSPrincipals, set_realm_principals};
+use script_bindings::reflector::reflect_dom_object;
 use servo_url::{ImmutableOrigin, MutableOrigin};
 
 use crate::DomTypeHolder;
-use crate::dom::types::{TestWorkerGlobalScope, Window, WindowProxy};
+use crate::dom::types::{Location, TestWorkerGlobalScope, Window, WindowProxy};
 use crate::globals::worker;
 use crate::harness::{Page, new_window_in, with_page, with_window_page_in};
 
@@ -225,6 +227,60 @@ fn other_window(page: &mut Page, origin: &MutableOrigin) -> DomRoot<Window> {
     other
 }
 
+thread_local! {
+    /// What the host was told around promise jobs: whether a job began or ended, and the address of the global
+    /// object of its realm.
+    static SURROUNDED: RefCell<Vec<(bool, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn no_incumbent(_: &mut JSContext) -> *mut JSObject {
+    std::ptr::null_mut()
+}
+
+fn surround(cx: &mut JSContext, global: *mut JSObject, run: &mut dyn FnMut(&mut JSContext)) {
+    SURROUNDED.with_borrow_mut(|seen| seen.push((true, global as usize)));
+    run(cx);
+    SURROUNDED.with_borrow_mut(|seen| seen.push((false, global as usize)));
+}
+
+#[test]
+fn each_promise_job_runs_as_the_host_prepares_it_with_the_global_of_its_realm() {
+    with_window_page_in(|page, window, origin| {
+        set_origin(page, window, origin);
+        js::jobs::settings_with(
+            page.cx(),
+            js::jobs::Settings {
+                incumbent: no_incumbent,
+                run_a_script: surround,
+                run_a_callback: surround,
+            },
+        );
+        let other = other_window(page, origin);
+        let first = global_of(window).as_ptr() as usize;
+        let second = global_of(&other).as_ptr() as usize;
+
+        page.check("Promise.resolve().then(() => 1); return true;");
+        rooted!(&in(page.cx()) let global = global_of(&other).as_ptr());
+        Page::in_global(page.cx(), global.handle())
+            .check("Promise.resolve().then(() => 1); return true;");
+        // A task is not a promise job: the host is not told of it.
+        js::rust::microtasks::enqueue(page.cx(), Box::new(|_| {}));
+        page.run_jobs();
+
+        SURROUNDED.with_borrow(|seen| {
+            assert_eq!(
+                *seen,
+                [
+                    (true, first),
+                    (false, first),
+                    (true, second),
+                    (false, second)
+                ]
+            );
+        });
+    });
+}
+
 #[test]
 fn a_window_of_another_origin_is_refused_every_operation() {
     with_window_page_in(|page, window, origin| {
@@ -367,11 +423,11 @@ fn a_conversion_does_not_follow_the_proxy_of_a_window_of_another_origin() {
     });
 }
 
-/// A known difference (`js::dom`'s window proxy, issue #912): in a realm that was left, a DOM attribute that is
-/// read by a name alone reaches the window that the proxy points at now, not the old one. This test is pinned to
-/// that answer and changes when the fork gives a DOM member the global object again.
+/// In a realm that was left, a DOM attribute that is read by a name alone is read on that realm's own window,
+/// not on the one that the proxy points at now (issue #912). The next window is of another origin, so reading the
+/// attribute on it would throw.
 #[test]
-fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reaches_the_next_window() {
+fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reads_its_own_window() {
     with_window_page_in(|page, first, origin| {
         set_origin(page, first, origin);
         let proxy = make_window_proxy(page.cx(), first);
@@ -383,9 +439,8 @@ fn a_dom_attribute_read_by_a_name_alone_in_a_realm_that_was_left_reaches_the_nex
         rooted!(&in(page.cx()) let new_target = global_of(&second).as_ptr());
         set_window_proxy_target(proxy.reflector().get_jsobject(), new_target.handle());
 
-        page.check(
-            "try { window; } catch (error) { return error === 'SecurityError'; } return false;",
-        );
+        // The window's proxy is the same object, whatever it points at.
+        page.check("return window === this && typeof window === 'object';");
     });
 }
 
@@ -574,6 +629,43 @@ fn the_proxy_of_a_window_elsewhere_is_empty_and_is_in_that_windows_realm() {
         page.in_the_realm(|cx| {
             let realm = AutoRealm::new(cx, NonNull::new(proxy.get()).unwrap());
             assert_eq!(realm.global().get(), first_global.as_ptr());
+        });
+    });
+}
+
+#[test]
+fn a_locations_realm_is_entered_only_from_a_realm_that_may_reach_its_window() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let second = new_window_in(page.cx(), origin);
+        set_origin(page, &second, origin);
+        let first_global = global_of(first);
+        let second_global = global_of(&second);
+        let location: DomRoot<Location> = {
+            let mut realm = AutoRealm::new(page.cx(), second_global);
+            reflect_dom_object::<DomTypeHolder, _, _>(
+                &mut realm,
+                Box::new(Location::for_a_test()),
+                &*second,
+            )
+        };
+        let object = location.reflector().get_jsobject().get();
+
+        page.in_the_realm(|cx| {
+            let realm = AutoRealm::new(cx, NonNull::new(object).unwrap());
+            assert_eq!(realm.global().get(), second_global.as_ptr());
+        });
+
+        // Its window goes to another origin: entering its realm would pass the check that this one fails.
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        set_origin(page, &second, &stranger);
+        page.in_the_realm(|cx| {
+            {
+                let realm = AutoRealm::new(cx, NonNull::new(object).unwrap());
+                assert_eq!(realm.global().get(), first_global.as_ptr());
+            }
+            // SAFETY: the object is rooted by `location`.
+            assert!(unsafe { root_from_object::<Location>(cx, object) }.is_err());
         });
     });
 }

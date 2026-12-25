@@ -6,6 +6,9 @@
 
 //! The lifeline of a child process, and the end of the process (issue #771).
 //!
+//! The same thread ends a child that was told to end and runs on, and one that breaks the rules
+//! too often (issue #844).
+//!
 //! A lifeline is a channel whose sending end a child holds and never writes to. It closes when the
 //! child ends. A child that has been taken over can close it and run on, send into it, or begin a
 //! message and never finish it. None of these may hold up the first process's own thread or the
@@ -20,7 +23,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use log::{error, warn};
+use log::{debug, error, warn};
 use preck_process::ChildProcess;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, ReceiveError, TryReceiveError};
@@ -41,6 +44,9 @@ pub struct LifelineTimes {
     pub silence: Duration,
     /// How long a child may go on running after its lifeline has closed.
     pub grace: Duration,
+    /// How long a child may go on running after it was told to end
+    /// ([`ProcessRecord::why_to_end`]). The pages of an honest one have to unload in it.
+    pub end_grace: Duration,
 }
 
 impl Default for LifelineTimes {
@@ -49,6 +55,7 @@ impl Default for LifelineTimes {
             tick: Duration::from_secs(5),
             silence: Duration::from_secs(10),
             grace: Duration::from_secs(10),
+            end_grace: Duration::from_secs(30),
         }
     }
 }
@@ -86,8 +93,10 @@ pub fn what_was_read<T>(read: Result<T, TryReceiveError>) -> LifelineRead {
 /// number; then the child is collected, and `ended` is called.
 ///
 /// The child is ended if it sends anything into its lifeline (a refusal, kept in `record`), if it
-/// is still running [`grace`](LifelineTimes::grace) after its lifeline closed, or if it cannot be
-/// watched.
+/// has more threads than it may have (looked at each [`tick`](LifelineTimes::tick)), if it
+/// is still running [`grace`](LifelineTimes::grace) after its lifeline closed, if `record` says
+/// that it has to be ([`ProcessRecord::why_to_end`], looked at about once a
+/// [`tick`](LifelineTimes::tick)), or if it cannot be watched.
 pub fn watch<T, R, F>(
     process: ChildProcess,
     lifeline: GenericReceiver<T>,
@@ -122,6 +131,7 @@ pub fn watch_reading<L, R, F>(
     // The process is handed over only once the thread is there, so that it is still here to be
     // ended if there is none.
     let (hand_over, handed_over) = mpsc::channel::<(ChildProcess, R, F)>();
+    let unwatched = record.clone();
     let spawned = thread::Builder::new()
         .name(format!("Lifeline:{pid}"))
         .spawn(move || {
@@ -129,6 +139,10 @@ pub fn watch_reading<L, R, F>(
                 return;
             };
             end_with_lifeline(process, read, record.as_deref(), times, release);
+            // Before `ended`, which tells the constellation.
+            if let Some(record) = &record {
+                record.process_ended();
+            }
             ended();
         });
     match spawned {
@@ -140,8 +154,39 @@ pub fn watch_reading<L, R, F>(
             let mut process = process;
             release();
             process.kill();
+            if let Some(record) = &unwatched {
+                record.process_ended();
+            }
             ended();
         },
+    }
+}
+
+/// Whether the child has more threads than its lockdown lets it have, which is said in the log.
+fn has_too_many_threads(process: &ChildProcess) -> bool {
+    let Some((threads, limit)) = process.threads_over_limit() else {
+        return false;
+    };
+    warn!(
+        "Process {} has {threads} threads, more than the {limit} that it may have; it is ended",
+        process.pid()
+    );
+    true
+}
+
+/// Wait until `done` says that the wait is over, or until the child has more threads than it may
+/// have (issue #1236). `done` is given `tick` to wait in, after which the threads are counted.
+/// The caller ends the child. This is the watch over the threads of a child that has no
+/// lifeline, as a media process has none.
+pub fn wait_within_thread_limit(
+    process: &ChildProcess,
+    tick: Duration,
+    mut done: impl FnMut(Duration) -> bool,
+) {
+    while !done(tick) {
+        if has_too_many_threads(process) {
+            return;
+        }
     }
 }
 
@@ -181,8 +226,22 @@ fn end_with_lifeline<L, R>(
 
     let mut silent = 0;
     let refusal = loop {
+        if let Some(why) = record.and_then(|record| record.why_to_end(times.end_grace)) {
+            warn!("Process {pid} is ended: {why}");
+            release();
+            process.kill();
+            return;
+        }
         match heard.recv_timeout(times.silence) {
-            Ok(LifelineRead::Waiting) => silent = 0,
+            Ok(LifelineRead::Waiting) => {
+                silent = 0;
+                // Once a tick: a lifeline of an honest process says nothing else.
+                if has_too_many_threads(&process) {
+                    release();
+                    process.kill();
+                    return;
+                }
+            },
             Ok(LifelineRead::Closed) => break None,
             Ok(LifelineRead::Broken(reason)) => break Some(reason),
             // The reading thread has gone without a word: it panicked.
@@ -223,6 +282,13 @@ fn end_with_lifeline<L, R>(
                     return;
                 }
                 thread::sleep(Duration::from_millis(10));
+            }
+            // What an honest process takes (the measurement of issue #844 reads this line).
+            if let Some(since) = record.and_then(ProcessRecord::told_to_end) {
+                debug!(
+                    "Process {pid} ended {:?} after it was told to",
+                    since.elapsed()
+                );
             }
             release();
             process.wait();

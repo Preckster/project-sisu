@@ -4,15 +4,17 @@
 
 #![deny(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::fmt::{self, Debug, Display};
 use std::sync::{LazyLock, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use bytes::Bytes;
 use content_security_policy::{self as csp};
 use cookie::Cookie;
-use crossbeam_channel::{Receiver, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use headers::{ContentType, HeaderMapExt, ReferrerPolicy as ReferrerPolicyHeader};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use hyper_serde::Serde;
@@ -24,6 +26,10 @@ use parking_lot::RwLock;
 use pixels::CorsStatus;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use profile_traits::mem::ReportsChan;
+use profile_traits::time::ProfilerChan;
+use profile_traits::{
+    generic_callback as profile_generic_callback, generic_channel as profile_generic_channel,
+};
 use rand::{Rng, rng};
 use request::RequestId;
 use rustc_hash::FxHashMap;
@@ -33,24 +39,28 @@ use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
     self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
-    GenericSender, SendResult,
+    GenericSender, RouterGroup, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use uuid::Uuid;
 
 use crate::response::RedirectTaint;
+pub use crate::turns::{MOST_FETCHES_AHEAD, MOST_FETCHES_AT_ONCE};
+use crate::turns::{Turns, goes_ahead};
 
 /// Identifies a pending asynchronous cookie operation initiated by the embedder.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct CookieOperationId(pub u64);
 
 use crate::fetch::headers::determine_nosniff;
-use crate::filemanager_thread::FileManagerThreadMsg;
+use crate::filemanager_thread::{FileManagerThreadMsg, ReadFileProgress, RelativePos};
 use crate::http_status::HttpStatus;
 use crate::mime_classifier::{ApacheBugFlag, MimeClassifier};
 use crate::request::{Request, RequestBuilder};
-use crate::response::{Response, ResponseInit};
+use crate::response::{
+    OpaqueResponseBody, OpaqueResponseBodySender, Response, ResponseInit, opaque_response_body,
+};
 
 pub mod blob_url_store;
 pub mod fetch;
@@ -64,6 +74,8 @@ pub mod quality;
 pub mod request;
 pub(crate) mod resource_fetch_timing;
 pub mod response;
+#[doc(hidden)]
+pub mod turns;
 pub use resource_fetch_timing::{
     ConnectionTimingInfo, RedirectEndValue, RedirectStartValue, ResourceAttribute,
     ResourceFetchTiming, ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType,
@@ -265,6 +277,10 @@ impl From<ReferrerPolicy> for ReferrerPolicyHeader {
 #[expect(clippy::large_enum_variant)]
 #[derive(Debug, Deserialize, Serialize)]
 pub enum FetchResponseMsg {
+    /// The first process of a browser with content processes has read the request and passed it
+    /// on. Only a request with [`RequestBuilder::wants_acceptance`] is answered so, and the
+    /// [`FetchThread`] keeps it to itself.
+    Accepted(RequestId),
     // todo: should have fields for transmitted/total bytes
     ProcessRequestBody(RequestId),
     // todo: send more info about the response (or perhaps the entire Response)
@@ -278,6 +294,7 @@ pub enum FetchResponseMsg {
 impl FetchResponseMsg {
     pub fn request_id(&self) -> RequestId {
         match self {
+            FetchResponseMsg::Accepted(id) |
             FetchResponseMsg::ProcessRequestBody(id) |
             FetchResponseMsg::ProcessResponse(id, ..) |
             FetchResponseMsg::ProcessResponseChunk(id, ..) |
@@ -397,6 +414,28 @@ impl FetchMetadata {
 pub struct ChannelFetchTaskTarget {
     pub sender: GenericCallback<FetchResponseMsg>,
     pub expect_backpressure: bool,
+    retain_response_for_cache: bool,
+    opaque_body: Option<OpaqueResponseBodySender>,
+    /// The group of the router of the process that asked (issue #1450).
+    group: RouterGroup,
+}
+
+impl ChannelFetchTaskTarget {
+    /// <https://fetch.spec.whatwg.org/#concept-fetch>
+    pub fn new(
+        sender: GenericCallback<FetchResponseMsg>,
+        expect_backpressure: bool,
+        retain_response_for_cache: bool,
+        group: RouterGroup,
+    ) -> Self {
+        Self {
+            sender,
+            expect_backpressure,
+            retain_response_for_cache,
+            opaque_body: None,
+            group,
+        }
+    }
 }
 
 impl FetchTaskTarget for ChannelFetchTaskTarget {
@@ -406,11 +445,50 @@ impl FetchTaskTarget for ChannelFetchTaskTarget {
             .send(FetchResponseMsg::ProcessRequestBody(request.id));
     }
 
+    /// <https://fetch.spec.whatwg.org/#fetch-finale>
     fn process_response(&mut self, request: &Request, response: &Response) {
-        let _ = self.sender.send(FetchResponseMsg::ProcessResponse(
-            request.id,
-            response.metadata(),
-        ));
+        let metadata = response.metadata().and_then(|mut metadata| {
+            if !self.retain_response_for_cache {
+                return Ok(metadata);
+            }
+            // Step 6: Let internalResponse be response, if response is a network error; otherwise
+            // response’s internal response.
+            let internal = response.actual_response();
+            let mut cached = CacheResponseMetadata {
+                url_list: internal.url_list.clone(),
+                cors_exposed_header_name_list: internal.cors_exposed_header_name_list.clone(),
+                range_requested: internal.range_requested,
+                request_includes_credentials: internal.request_includes_credentials,
+                cache_state: internal.cache_state,
+                opaque_body: None,
+            };
+            let internal_metadata = match &mut metadata {
+                FetchMetadata::Unfiltered(metadata) => metadata,
+                FetchMetadata::Filtered { filtered, unsafe_ } => {
+                    if matches!(
+                        filtered,
+                        FilteredMetadata::Opaque | FilteredMetadata::OpaqueRedirect(_)
+                    ) {
+                        let (body, completion) =
+                            opaque_response_body(self.group).map_err(|error| {
+                                NetworkError::ResourceLoadError(format!(
+                                    "Could not create opaque response body channel: {error:?}"
+                                ))
+                            })?;
+                        cached.opaque_body = Some(body);
+                        self.opaque_body = Some(completion);
+                    }
+                    unsafe_
+                },
+            };
+            internal_metadata.cache_response = Some(Box::new(cached));
+            Ok(metadata)
+        });
+        // Step 5: If fetchParams’s process response is non-null, then queue a fetch task given
+        // fetchParams’s task destination to run fetchParams’s process response given response.
+        let _ = self
+            .sender
+            .send(FetchResponseMsg::ProcessResponse(request.id, metadata));
     }
 
     fn process_response_chunk(&mut self, request: &Request, chunk: bytes::Bytes) {
@@ -419,12 +497,25 @@ impl FetchTaskTarget for ChannelFetchTaskTarget {
             .send(FetchResponseMsg::ProcessResponseChunk(request.id, chunk));
     }
 
+    /// <https://fetch.spec.whatwg.org/#fetch-finale>
     fn process_response_eof(&mut self, request: &Request, response: &Response) {
         let result = response
             .get_network_error()
             .map_or_else(|| Ok(()), |network_error| Err(network_error.clone()));
         let timing = response.get_resource_timing().inner().clone();
 
+        if let Some(completion) = self.opaque_body.take() {
+            let body = if response.aborted.load(std::sync::atomic::Ordering::Acquire) {
+                Err(NetworkError::LoadCancelled)
+            } else {
+                result
+                    .clone()
+                    .map(|()| response.actual_response().body.clone())
+            };
+            let _ = completion.send(Some(body));
+        }
+        // Step 4.3.2: If fetchParams’s process response end-of-body is non-null, then run
+        // fetchParams’s process response end-of-body given response.
         let _ = self.sender.send(FetchResponseMsg::ProcessResponseEOF(
             request.id, result, timing,
         ));
@@ -621,12 +712,78 @@ impl ResourceThreads {
         ResourceThreads { core_thread }
     }
 
+    // A private session's thread leaves when the session is over, maybe while it is asked. Then
+    // no answer comes: each call here that waits for one returns, with nothing.
+
+    /// A blob URL entry for a slice of the file `parent`. `None` if the file manager refuses,
+    /// or does not answer.
+    pub fn add_sliced_blob_url_entry(
+        &self,
+        parent: Uuid,
+        rel_pos: RelativePos,
+        type_string: String,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) -> Option<Uuid> {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::AddSlicedURLEntry(parent, rel_pos, type_string, sender, origin),
+        ));
+        receiver.recv().ok()?.ok()
+    }
+
+    /// Make the blob URL of the file `id` valid. `false` if that fails or is not answered.
+    pub fn activate_blob_url(
+        &self,
+        id: Uuid,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) -> bool {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::ActivateBlobURL(id, sender, origin),
+        ));
+        matches!(receiver.recv(), Ok(Ok(())))
+    }
+
+    pub fn revoke_blob_url(&self, id: Uuid, origin: ImmutableOrigin, time_profiler: ProfilerChan) {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::RevokeBlobURL(id, origin, sender),
+        ));
+        let _ = receiver.recv();
+    }
+
+    /// The bytes of the file `id`. An error if it cannot be read, or if no answer comes.
+    #[expect(clippy::result_unit_err)]
+    pub fn read_blob_file(
+        &self,
+        id: Uuid,
+        origin: ImmutableOrigin,
+        time_profiler: ProfilerChan,
+    ) -> Result<Vec<u8>, ()> {
+        let (callback, receiver) =
+            profile_generic_callback::GenericCallback::new_blocking(time_profiler)
+                .map_err(|_| ())?;
+        let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::ReadFile(callback, id, RelativePos::full_range(), origin),
+        ));
+        let mut bytes = Vec::new();
+        loop {
+            match receiver.recv().map_err(|_| ())?.map_err(|_| ())? {
+                ReadFileProgress::Meta(blob_buf) => bytes.extend_from_slice(&blob_buf.bytes),
+                ReadFileProgress::Partial(bytes_in) => bytes.extend_from_slice(&bytes_in),
+                ReadFileProgress::EOF => return Ok(bytes),
+            }
+        }
+    }
+
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self
             .core_thread
             .send(CoreResourceMsg::GetCacheEntries(sender));
-        receiver.recv().unwrap()
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cache(&self) {
@@ -646,7 +803,7 @@ impl ResourceThreads {
     pub fn cookies(&self) -> Vec<SiteDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self.core_thread.send(CoreResourceMsg::ListCookies(sender));
-        receiver.recv().unwrap()
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
@@ -673,7 +830,7 @@ impl ResourceThreads {
             .send(CoreResourceMsg::GetCookiesForUrl(url, sender, source));
         receiver
             .recv()
-            .unwrap()
+            .unwrap_or_default()
             .into_iter()
             .map(|cookie| cookie.into_inner())
             .collect()
@@ -819,7 +976,9 @@ pub enum CoreResourceMsg {
     Fetch(RequestBuilder, FetchChannels),
     Cancel(Vec<RequestId>),
     /// The page is gone: forget the answers that are kept for its preloads and that no request
-    /// has used. Only the constellation sends this.
+    /// has used, and start the time limit of its `keepalive` requests. The page's navigations,
+    /// what its parser read ahead and its web fonts that still run are cancelled (#743). Only the
+    /// constellation sends this.
     ForgetPreloadsOfPage(PipelineId),
     /// The last private page is closed: cancel every request of private pages and drop all
     /// that is kept for them. Only the constellation sends this.
@@ -964,11 +1123,31 @@ enum ToFetchThreadMessage {
         /* core resource thread channel */ CoreResourceThread,
     ),
     FetchResponse(FetchResponseMsg),
+    /// A thread waits for a turn for a request that it sends itself.
+    WaitForTurn(RequestId, Sender<()>),
+    /// The request of that thread is over.
+    EndTurn(RequestId),
     /// Stop the background thread.
     Exit,
 }
 
 pub type BoxedFetchCallback = Box<dyn FnMut(FetchResponseMsg) + Send + 'static>;
+
+/// What waits for a turn.
+enum Waiting {
+    /// What [`FetchThread::start`] sends.
+    Fetch(Box<WaitingFetch>),
+    /// A thread that stands still until it may send its request itself
+    /// ([`send_blocking_fetch`]).
+    Blocked(RequestId, Sender<()>),
+}
+
+struct WaitingFetch {
+    request_builder: RequestBuilder,
+    response_init: Option<ResponseInit>,
+    callback: BoxedFetchCallback,
+    core_resource_thread: CoreResourceThread,
+}
 
 /// A thread to handle fetches in a Servo process. This thread is responsible for
 /// listening for new fetch requests as well as updates on those operations and forwarding
@@ -984,6 +1163,9 @@ pub struct FetchThread {
     /// An [`IpcSender`] that's sent with every fetch request and leads back to our
     /// router proxy.
     to_fetch_sender: GenericCallback<FetchResponseMsg>,
+    /// In a process whose requests go to another process: how many are under way, and those
+    /// that wait for their turn (see [`MOST_FETCHES_AT_ONCE`]).
+    turns: Turns<Waiting>,
 }
 
 impl FetchThread {
@@ -1003,6 +1185,11 @@ impl FetchThread {
                     active_fetches: FxHashMap::default(),
                     receiver,
                     to_fetch_sender,
+                    turns: Turns::new(if generic_channel::use_ipc() {
+                        MOST_FETCHES_AT_ONCE
+                    } else {
+                        usize::MAX
+                    }),
                 };
                 fetch_thread.run();
             })
@@ -1015,46 +1202,60 @@ impl FetchThread {
 
     fn run(&mut self) {
         loop {
-            match self.receiver.recv() {
+            // Wake up for a request that has had no answer for too long, while others wait.
+            let received = match self.turns.next_expiry() {
+                Some(deadline) => self.receiver.recv_deadline(deadline),
+                None => self
+                    .receiver
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            // Looked at on every round: a stream of other answers must not put it off.
+            let expired = self.turns.expire(Instant::now());
+            self.start_all(expired);
+            match received {
+                Err(RecvTimeoutError::Timeout) => {},
                 Ok(ToFetchThreadMessage::StartFetch(
                     request_builder,
                     response_init,
                     callback,
                     core_resource_thread,
                 )) => {
-                    let request_builder_id = request_builder.id;
-
-                    // Only redirects have a `response_init` field.
-                    let message = match response_init {
-                        Some(response_init) => CoreResourceMsg::FetchRedirect(
-                            request_builder,
-                            response_init,
-                            self.to_fetch_sender.clone(),
-                        ),
-                        None => CoreResourceMsg::Fetch(
-                            request_builder,
-                            FetchChannels::ResponseMsg(self.to_fetch_sender.clone()),
-                        ),
-                    };
-
-                    if core_resource_thread.send(message).is_err() {
-                        // The network thread of this request has ended: that of a private
-                        // session ends while the browser runs. Only this request fails.
-                        Self::fail(request_builder_id, callback);
-                        continue;
+                    let id = request_builder.id;
+                    let ahead = goes_ahead(&request_builder);
+                    let fetch = Waiting::Fetch(Box::new(WaitingFetch {
+                        request_builder,
+                        response_init,
+                        callback,
+                        core_resource_thread,
+                    }));
+                    let now = self.turns.arrive(id, fetch, ahead, Instant::now());
+                    if let Some(fetch) = now {
+                        self.start_all(vec![fetch]);
                     }
-
-                    let preexisting_fetch =
-                        self.active_fetches.insert(request_builder_id, callback);
-                    // When we terminate a fetch group, all deferred fetches are processed.
-                    // In case we were already processing a deferred fetch, we should not
-                    // process the second call. This should be handled by [`DeferredFetchRecord::process`]
-                    assert!(preexisting_fetch.is_none());
+                },
+                // A thread that stands still goes ahead, as a navigation does.
+                Ok(ToFetchThreadMessage::WaitForTurn(id, go)) => {
+                    let blocked = Waiting::Blocked(id, go);
+                    let now = self.turns.arrive(id, blocked, true, Instant::now());
+                    if let Some(blocked) = now {
+                        self.start_all(vec![blocked]);
+                    }
+                },
+                Ok(ToFetchThreadMessage::EndTurn(id)) => {
+                    self.end_turns(&[id]);
                 },
                 Ok(ToFetchThreadMessage::FetchResponse(fetch_response_msg)) => {
                     let request_id = fetch_response_msg.request_id();
                     let fetch_finished =
                         matches!(fetch_response_msg, FetchResponseMsg::ProcessResponseEOF(..));
+                    if fetch_finished {
+                        self.end_turns(&[request_id]);
+                    }
+                    self.turns.answered(request_id);
+                    if matches!(fetch_response_msg, FetchResponseMsg::Accepted(..)) {
+                        continue;
+                    }
                     let mut active_fetch = match self.active_fetches.entry(request_id) {
                         Entry::Occupied(occupied_entry) => occupied_entry,
                         Entry::Vacant(..) => {
@@ -1080,12 +1281,115 @@ impl FetchThread {
                         }
                     }
 
+                    // A request that still waited for its turn is never sent: its caller, unless
+                    // it has forgotten it, is told that it was cancelled.
+                    for (request_id, waiting) in self.turns.leave(&request_ids) {
+                        // A thread that waited sees its channel close.
+                        let Waiting::Fetch(mut fetch) = waiting else {
+                            continue;
+                        };
+                        if forget {
+                            continue;
+                        }
+                        (fetch.callback)(FetchResponseMsg::ProcessResponse(
+                            request_id,
+                            Err(NetworkError::LoadCancelled),
+                        ));
+                        (fetch.callback)(FetchResponseMsg::ProcessResponseEOF(
+                            request_id,
+                            Err(NetworkError::LoadCancelled),
+                            ResourceFetchTiming::new(ResourceTimingType::Resource),
+                        ));
+                    }
+
                     // Errors are ignored here, because Servo sends many cancellation requests when shutting down.
                     // At this point the networking task might be shut down completely, so just ignore errors
                     // during this time.
-                    let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids));
+                    let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids.clone()));
+                    self.end_turns(&request_ids);
                 },
-                Ok(ToFetchThreadMessage::Exit) | Err(_) => break,
+                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => {
+                    self.hand_on_keep_alive();
+                    break;
+                },
+            }
+        }
+    }
+
+    /// Send the `keepalive` requests that still wait for a turn, as this thread ends and its
+    /// process with it: they outlive their page (issue #1509). They go without a turn, for
+    /// there is no later one. The first process holds them to the 64 KiB of the standard and
+    /// to its budgets, as it does any request.
+    fn hand_on_keep_alive(&mut self) {
+        for waiting in self.turns.take_waiting() {
+            if matches!(&waiting, Waiting::Fetch(fetch) if fetch.request_builder.keep_alive) {
+                self.start(waiting);
+            }
+        }
+    }
+
+    /// Send a request to the network, or let the thread that waits send its own. The request
+    /// that no network thread took is given back: it has been answered and is over.
+    fn start(&mut self, waiting: Waiting) -> Option<RequestId> {
+        let fetch = match waiting {
+            Waiting::Fetch(fetch) => *fetch,
+            Waiting::Blocked(id, go) => {
+                // Its answers do not pass through here: it holds the turn until it says so.
+                self.turns.answered(id);
+                let _ = go.send(());
+                return None;
+            },
+        };
+        let WaitingFetch {
+            mut request_builder,
+            response_init,
+            callback,
+            core_resource_thread,
+        } = fetch;
+        let request_builder_id = request_builder.id;
+        request_builder.wants_acceptance = generic_channel::use_ipc();
+
+        // Only redirects have a `response_init` field.
+        let message = match response_init {
+            Some(response_init) => CoreResourceMsg::FetchRedirect(
+                request_builder,
+                response_init,
+                self.to_fetch_sender.clone(),
+            ),
+            None => CoreResourceMsg::Fetch(
+                request_builder,
+                FetchChannels::ResponseMsg(self.to_fetch_sender.clone()),
+            ),
+        };
+
+        if core_resource_thread.send(message).is_err() {
+            // The network thread of this request has ended: that of a private session ends
+            // while the browser runs. Only this request fails.
+            Self::fail(request_builder_id, callback);
+            return Some(request_builder_id);
+        }
+
+        let preexisting_fetch = self.active_fetches.insert(request_builder_id, callback);
+        // When we terminate a fetch group, all deferred fetches are processed.
+        // In case we were already processing a deferred fetch, we should not
+        // process the second call. This should be handled by [`DeferredFetchRecord::process`]
+        assert!(preexisting_fetch.is_none());
+        None
+    }
+
+    /// The requests `ended` are over: start those that now have a turn.
+    fn end_turns(&mut self, ended: &[RequestId]) {
+        let next = self.turns.end(ended, Instant::now());
+        self.start_all(next);
+    }
+
+    /// Start those whose turn it now is. One that no network thread takes gives its turn to
+    /// the next.
+    fn start_all(&mut self, waiting: Vec<Waiting>) {
+        let mut waiting = VecDeque::from(waiting);
+        while let Some(next) = waiting.pop_front() {
+            if let Some(failed) = self.start(next) {
+                waiting.extend(self.turns.end(&[failed], Instant::now()));
             }
         }
     }
@@ -1170,10 +1474,22 @@ pub fn fetch_async(
 ///
 /// The resource thread ends while the engine shuts down, and a worker's thread may still be running
 /// then. A request that cannot be sent is a network error.
+///
+/// The thread waits for a turn first, ahead of the requests that wait ([`MOST_FETCHES_AT_ONCE`]),
+/// and holds it until the [`Turn`] that is given back is dropped.
 pub fn send_blocking_fetch(
     core_resource_thread: &CoreResourceThread,
     request: RequestBuilder,
-) -> Result<GenericReceiver<FetchResponseMsg>, NetworkError> {
+) -> Result<(GenericReceiver<FetchResponseMsg>, Turn), NetworkError> {
+    let fetch_thread = FETCH_THREAD.get_or_init(FetchThread::spawn);
+    let (go, turn_has_come) = unbounded();
+    let _ = fetch_thread
+        .sender
+        .send(ToFetchThreadMessage::WaitForTurn(request.id, go));
+    turn_has_come
+        .recv()
+        .map_err(|_| NetworkError::ConnectionFailure)?;
+    let turn = Turn(request.id);
     let (action_sender, action_receiver) = GenericCallback::new_blocking().unwrap();
     core_resource_thread
         .send(CoreResourceMsg::Fetch(
@@ -1181,7 +1497,20 @@ pub fn send_blocking_fetch(
             FetchChannels::ResponseMsg(action_sender),
         ))
         .map_err(|_| NetworkError::ConnectionFailure)?;
-    Ok(action_receiver)
+    Ok((action_receiver, turn))
+}
+
+/// The turn of a request that its caller sends itself, given back when this is dropped.
+pub struct Turn(RequestId);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(fetch_thread) = FETCH_THREAD.get() {
+            let _ = fetch_thread
+                .sender
+                .send(ToFetchThreadMessage::EndTurn(self.0));
+        }
+    }
 }
 
 /// Instruct the resource thread to cancel an existing request. Does nothing if the
@@ -1208,11 +1537,22 @@ pub struct ResourceCorsData {
     pub origin: ServoUrl,
 }
 
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct CacheResponseMetadata {
+    pub url_list: Vec<ServoUrl>,
+    pub cors_exposed_header_name_list: Vec<String>,
+    pub range_requested: bool,
+    pub request_includes_credentials: bool,
+    pub cache_state: response::CacheState,
+    pub opaque_body: Option<OpaqueResponseBody>,
+}
+
 /// Metadata about a loaded resource, such as is obtained from HTTP headers.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct Metadata {
     /// Final URL after redirects.
     pub final_url: ServoUrl,
+    pub cache_response: Option<Box<CacheResponseMetadata>>,
 
     /// Location URL from the response headers.
     pub location_url: Option<Result<ServoUrl, String>>,
@@ -1245,10 +1585,11 @@ pub struct Metadata {
 }
 
 impl Metadata {
-    /// Metadata with defaults for everything optional.
+    /// <https://fetch.spec.whatwg.org/#concept-response>
     pub fn default(url: ServoUrl) -> Self {
         Metadata {
             final_url: url,
+            cache_response: None,
             location_url: None,
             content_type: None,
             charset: None,
@@ -1394,6 +1735,9 @@ pub enum NetworkError {
     DecompressionError,
     /// The connection was reset or closed during the TLS handshake, on two tries.
     HandshakeCutOff,
+    /// The connection or the stream ended before the body did: before its announced length, its
+    /// last chunk or the end of its HTTP/2 stream. What arrived before is not the whole answer.
+    BrokenOff,
 }
 
 impl fmt::Debug for NetworkError {
@@ -1445,6 +1789,7 @@ impl fmt::Debug for NetworkError {
             NetworkError::HandshakeCutOff => {
                 write!(f, "Connection cut off while encryption was being set up")
             },
+            NetworkError::BrokenOff => write!(f, "The answer broke off"),
         }
     }
 }

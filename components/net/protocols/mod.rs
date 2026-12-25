@@ -5,14 +5,11 @@
 use std::collections::hash_map::Entry;
 use std::future;
 use std::future::Future;
-use std::ops::Bound;
 use std::pin::Pin;
 
-use headers::Range;
 use http::StatusCode;
 use log::error;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::filemanager_thread::RelativePos;
 use net_traits::request::Request;
 use net_traits::response::Response;
 use net_traits::{DiscardFetch, NetworkError};
@@ -20,7 +17,7 @@ use rustc_hash::FxHashMap;
 use servo_url::ServoUrl;
 use url::Position;
 
-use crate::fetch::methods::{DoneChannel, FetchContext, RangeRequestBounds, fetch};
+use crate::fetch::methods::{DoneChannel, FetchContext, fetch};
 
 mod blob;
 mod data;
@@ -237,28 +234,11 @@ pub fn is_url_potentially_trustworthy(
     url.is_potentially_trustworthy() || protocol_registry.is_secure(url.scheme())
 }
 
-pub fn range_not_satisfiable_error(response: &mut Response) {
-    response.status = StatusCode::RANGE_NOT_SATISFIABLE.into();
-}
-
-/// Get the range bounds if the `Range` header is present.
-pub fn get_range_request_bounds(range: Option<Range>, len: u64) -> RangeRequestBounds {
-    if let Some(ref range) = range {
-        let (start, end) = match range.satisfiable_ranges(len).next() {
-            Some((Bound::Included(start), Bound::Unbounded)) => (start, None),
-            Some((Bound::Included(start), Bound::Included(end))) => {
-                // `end` should be less or equal to `start`.
-                (start, Some(i64::max(start as i64, end as i64)))
-            },
-            Some((Bound::Unbounded, Bound::Included(offset))) => {
-                return RangeRequestBounds::Pending(offset);
-            },
-            _ => (0, None),
-        };
-        RangeRequestBounds::Final(RelativePos::from_opts(Some(start as i64), end))
-    } else {
-        RangeRequestBounds::Final(RelativePos::from_opts(Some(0), None))
-    }
+/// The answer of a file or a blob to a range that cannot be read or satisfied.
+pub(crate) fn range_network_error() -> Response {
+    Response::network_error(NetworkError::ResourceLoadError(
+        "Invalid range request".into(),
+    ))
 }
 
 pub fn partial_content(response: &mut Response) {

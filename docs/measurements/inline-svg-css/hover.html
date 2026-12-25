@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>What a use element shows, with the pointer over it</title>
+<!-- Four squares of 40 by 40 pixels, each black until the pointer is over it. If a square turns
+     green, that rule works.
+     1  a rule with :hover for the shape in the symbol
+     2  a rule with :hover for the use element
+     3  a rule with :hover for the SVG
+     4  the pointer is over the original, which is shown itself, and the use element beside it is
+        the fifth square. It should stay black. -->
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .shape:hover, #two use:hover, #three:hover, #original:hover { fill: #00aa00; }
+</style>
+<svg class="sprite">
+  <symbol id="shape" viewBox="0 0 10 10"><rect class="shape" width="10" height="10"/></symbol>
+  <symbol id="plain" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
+</svg>
+<svg id="one" viewBox="0 0 10 10"><use href="#shape"/></svg>
+<svg id="two" viewBox="0 0 10 10"><use href="#plain"/></svg>
+<svg id="three" viewBox="0 0 10 10"><use href="#plain"/></svg>
+<svg id="four" viewBox="0 0 10 10"><rect id="original" width="10" height="10"/></svg>
+<svg id="five" viewBox="0 0 10 10"><use href="#original"/></svg>

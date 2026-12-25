@@ -19,7 +19,10 @@ use std::time::{Duration, Instant};
 use euclid::default::Size2D;
 use paint_api::PaintMessage;
 use preck_broker::constellation::{self, Message};
-use preck_broker::{ProcessRecord, RELEASED_GRACE, admit_worker_script_to_constellation, paint};
+use preck_broker::{
+    MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE, admit_worker_script_to_constellation,
+    paint,
+};
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
     BroadcastChannelRouterId, MessagePortId, MessagePortRouterId, PainterId, PipelineId,
@@ -33,7 +36,7 @@ use servo_constellation_traits::{
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::ServoUrl;
+use servo_url::{MutableOrigin, ServoUrl};
 use webrender_api::IdNamespace;
 use webrender_api::units::LayoutVector2D;
 
@@ -175,7 +178,7 @@ fn worker_messages() -> Vec<(&'static str, M)> {
 
 /// The messages that only a page sends, which a worker's manager is refused.
 fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str, M)> {
-    let mut load = LoadData::new_for_new_unrelated_webview(url("http://www.own.example/else"));
+    let mut load = LoadData::new_for_no_page(url("http://www.own.example/else"));
     load.creator_pipeline_id = Some(own_page);
     vec![
         (
@@ -188,8 +191,19 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
             M::SetFinalUrl(url("http://www.own.example/x")),
         ),
         ("ActivateDocument", M::ActivateDocument),
+        (
+            "SetDocumentOriginDetails",
+            M::SetDocumentOriginDetails(
+                MutableOrigin::new(url("http://www.own.example/").origin()).snapshot(),
+                Vec::new(),
+            ),
+        ),
+        ("TopLevelHeadParsed", M::TopLevelHeadParsed),
         ("DiscardDocument", M::DiscardDocument),
         ("DiscardLeftPage", M::DiscardLeftPage),
+        ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
+        ("PostRedirectedToGet", M::PostRedirectedToGet),
+        ("ResendForm", M::ResendForm),
         ("PipelineExited", M::PipelineExited),
         ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         (
@@ -360,7 +374,7 @@ fn check_37_the_channel_of_a_worker_manager_is_a_gate_that_applies_the_rule() {
     assert!(!record.has_passed(paint::CHANNEL));
     let scrolled = paint::rule(
         &record,
-        PaintMessage::ScrollViewportByDelta(webview, LayoutVector2D::zero()),
+        PaintMessage::ScrollViewportByKey(webview, LayoutVector2D::zero(), false),
     );
     assert!(scrolled.is_some());
     assert!(record.has_passed(paint::CHANNEL));
@@ -449,11 +463,11 @@ fn check_37_a_page_that_has_gone_is_not_spoken_for_by_the_manager_any_more() {
     // What `Constellation::handle_pipeline_exited` does for each manager: the page is released
     // from its record, as `Drop for Pipeline` does from its event loop's. Before, the manager
     // held every page that ever connected, for paint as well: after the tab had gone to a page
-    // of another site (another process), the manager still passed `ScrollViewportByDelta`,
+    // of another site (another process), the manager still passed `ScrollViewportByKey`,
     // `RemoveFonts` and the port messages for it (the second review of round 1, finding 1).
     let (record, webview, connected) = manager();
     let painter = PainterId::from(webview);
-    let scroll = || PaintMessage::ScrollViewportByDelta(webview, LayoutVector2D::zero());
+    let scroll = || PaintMessage::ScrollViewportByKey(webview, LayoutVector2D::zero(), false);
     let remove_fonts = || PaintMessage::RemoveFonts(painter, Vec::new(), Vec::new());
     let entangle = |record: &Arc<ProcessRecord>| {
         constellation::worker_rule(
@@ -521,4 +535,33 @@ fn check_37_a_manager_keeps_the_page_for_the_grace_after_it_left() {
     record.hold_pipeline(connected, webview, &url("http://www.own.example/page.html"));
     leave(&record, connected);
     assert!(!say(&record, webview, connected), "after the grace");
+}
+
+/// Issue #844: a shared worker speaks for the page that made it for as long as it runs, also when
+/// that page has gone and others use the worker. It is refused, and an honest one gets there as
+/// often as it sends, so this does not end the manager. A page that the record never held does.
+#[test]
+fn check_50_a_manager_is_not_ended_for_speaking_for_a_page_that_has_gone() {
+    let (record, webview, connected) = manager();
+    leave(&record, connected);
+    let origin = url("http://www.own.example/").origin();
+    let say = |pipeline| {
+        for _ in 0..MOST_REFUSALS_IN_WINDOW {
+            let task = PortMessageTask {
+                origin: origin.clone(),
+                data: Default::default(),
+            };
+            let message = M::RerouteMessagePort(MessagePortId::new(), task);
+            let passed = constellation::worker_rule(&record, (webview, pipeline, message));
+            assert!(passed.is_none());
+        }
+    };
+    let why = || record.why_to_end(Duration::from_secs(60));
+
+    say(connected);
+    assert_eq!(record.refused(), MOST_REFUSALS_IN_WINDOW);
+    assert_eq!(why(), None);
+
+    say(page(500));
+    assert!(why().is_some());
 }

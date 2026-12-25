@@ -5,7 +5,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-     Named access on window and on the document on Boa (issue #632). run.py serves this folder on two origins and
+     Named access on window and on the document (issues #632 and #1012), on both engines. run.py serves this folder on two origins and
      loads this page with the address of the second one as its query. Every line "W632 ..." that the page logs must
      say PASS, and the last one DONE. -->
 <meta charset="utf-8">
@@ -17,6 +17,10 @@
 <embed name="anEmbed">
 <object name="anObject"></object>
 <div name="divByName"></div>
+<img id="same" name="same">
+<object id="objectId"></object><embed id="embedId"><img id="loneImage"><img id="imageId" name="itsName">
+<object id="outer" name="both"><embed name="both"></object>
+<object id="ids"></object><object id="ids"></object>
 <svg id="aDrawing"></svg>
 <div id="twice"></div><form name="twice"></form>
 <div id="document"></div><div id="addEventListener"></div><div id="toString"></div>
@@ -99,15 +103,125 @@ tried("an event listener of window is still found", () => {
 tried("the document's names", () =>
   document.aForm === byName("aForm") && document.aPicture === byName("aPicture") &&
   "aForm" in document && document.log === undefined);
-// HTML lets a name hide a member of the document. Servo leaves `[LegacyOverrideBuiltIns]` out of its
-// `Document.webidl`, so with both engines the member wins.
-tried("the document's members win over its names", () => {
-  const form = document.createElement("form");
-  form.name = "getElementById";
-  document.body.appendChild(form);
-  const ok = typeof document.getElementById === "function" && byName("getElementById") === form;
+tried("an img whose id and name are equal is the element", () =>
+  same === byName("same") && document.same === byName("same"));
+tried("embed and object by name on the document", () =>
+  document.anEmbed === byName("anEmbed") && document.anObject === byName("anObject"));
+tried("an object by id on the document, not an embed, and an img only with a name", () =>
+  document.objectId === byId("objectId") && !("embedId" in document) && !("loneImage" in document) &&
+  document.imageId === byId("imageId"));
+tried("an object and an embed of one name are a collection", () =>
+  document.both.length === 2 && document.both[0] === byId("outer") && document.both[1].localName === "embed" &&
+  document.ids.length === 2);
+function added(name, parent = document.body) {
+  const form = parent.ownerDocument.createElementNS("http://www.w3.org/1999/xhtml", "form");
+  form.setAttribute("name", name);
+  parent.appendChild(form);
+  return form;
+}
+// `[LegacyOverrideBuiltIns]`.
+tried("a name hides a member of the document", () => {
+  const form = added("getElementById");
+  const ok = document.getElementById === form && "getElementById" in document &&
+    Object.getOwnPropertyDescriptor(document, "getElementById").value === form &&
+    Object.prototype.hasOwnProperty.call(document, "getElementById");
   form.remove();
+  return ok && typeof document.getElementById === "function" &&
+    !Object.prototype.hasOwnProperty.call(document, "getElementById");
+});
+tried("a name hides a member that compiled code has read many times", () => {
+  const read = () => document.compatMode;
+  for (let i = 0; i < 5000; i++) if (read() !== "CSS1Compat") return false;
+  const form = added("compatMode");
+  const there = read() === form;
+  form.remove();
+  return there && read() === "CSS1Compat";
+});
+tried("an own property of the document hides a name", () => {
+  document.mine = 5;
+  const forms = [added("mine"), added("location")];
+  const ok = document.mine === 5 && document.location !== forms[1];
+  delete document.mine;
+  const shown = document.mine === forms[0];
+  forms.forEach(form => form.remove());
+  return ok && shown;
+});
+tried("a name hides a member of another kind of document", () => {
+  const other = document.implementation.createDocument("http://www.w3.org/1999/xhtml", "html");
+  const form = added("getElementById", other.documentElement);
+  return other.getElementById === form;
+});
+tried("a data attribute hides a member of the dataset", () => {
+  const element = document.createElement("div");
+  element.setAttribute("data-to-string", "mine");
+  return element.dataset.toString === "mine";
+});
+// Issue #1147: compiled code keeps what it read from the document until an element gets that name. `hot` reads with
+// the same code often enough to be cached, and says whether every read gave `expected`.
+function hot(read, expected) {
+  for (let i = 0; i < 5000; i++) if (read() !== expected) return false;
+  return true;
+}
+function made(tag, attributes) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  document.body.appendChild(element);
+  return element;
+}
+tried("a cached member is hidden by an id, again and again", () => {
+  const read = () => document.characterSet;
+  let ok = hot(read, "UTF-8");
+  for (let i = 0; i < 3; i++) {
+    const element = made("object", { id: "characterSet" });
+    ok = ok && hot(read, element);
+    element.remove();
+    ok = ok && hot(read, "UTF-8");
+  }
   return ok;
+});
+tried("a cached member is hidden when an attribute changes", () => {
+  const read = () => document.contentType;
+  const element = made("form", { name: "other" });
+  let ok = hot(read, "text/html");
+  element.setAttribute("name", "contentType");
+  ok = ok && hot(read, element);
+  element.remove();
+  return ok && hot(read, "text/html");
+});
+tried("an img that gets a name hides a cached member by its id", () => {
+  const read = () => document.readyState;
+  const before = document.readyState;
+  let ok = hot(read, before);
+  const image = made("img", { id: "readyState" });
+  ok = ok && hot(read, before);
+  image.name = "anything";
+  ok = ok && hot(read, image);
+  image.remove();
+  return ok && hot(read, before);
+});
+tried("a member that was not there is found once an element has its name", () => {
+  const read = () => document.notThereYet;
+  let ok = hot(read, undefined);
+  const form = made("form", { name: "notThereYet" });
+  ok = ok && hot(read, form);
+  form.remove();
+  return ok && hot(read, undefined);
+});
+tried("what script put on the document stays through cached reads and collections", () => {
+  // Each step is named, so that a failure says which.
+  const step = (name, ok) => { if (!ok) console.log("W632 step failed: " + name); return ok; };
+  document.kept = { value: 7 };
+  const read = () => document.kept.value;
+  let ok = step("a member", hot(() => document.nodeType, 9));
+  ok = step("an own property", hot(read, 7)) && ok;
+  for (let i = 0; i < 200000; i++) ({ i, list: [i] });
+  document.keptLater = 8;
+  ok = step("after collections", hot(read, 7)) && ok;
+  ok = step("a later property", document.keptLater === 8) && ok;
+  ok = step("location", typeof document.location.href === "string") && ok;
+  delete document.kept;
+  delete document.keptLater;
+  return step("deleted", !("kept" in document)) && ok;
 });
 tried("two of a name on the document", () => {
   const forms = [document.createElement("form"), document.createElement("form")];
@@ -115,6 +229,47 @@ tried("two of a name on the document", () => {
   const ok = document.pair.length === 2 && document.pair[0] === forms[0] && window.pair.length === 2;
   forms.forEach(form => form.remove());
   return ok;
+});
+
+// Issue #1147: the document counts the elements of each name, so that one that goes leaves the others findable.
+tried("two elements share a name and one goes", () => {
+  const forms = [made("form", { name: "shared" }), made("form", { name: "shared" })];
+  let ok = document.shared.length === 2;
+  forms[0].remove();
+  ok = ok && document.shared === forms[1];
+  forms[1].remove();
+  return ok && document.shared === undefined;
+});
+tried("an element with one value as id and name loses one of them", () => {
+  const byName_ = made("object", { id: "keptId", name: "keptId" });
+  byName_.removeAttribute("name");
+  const ok = document.keptId === byName_;
+  byName_.remove();
+  const byId_ = made("object", { id: "keptName", name: "keptName" });
+  byId_.removeAttribute("id");
+  const also = document.keptName === byId_;
+  byId_.remove();
+  return ok && also && document.keptId === undefined && document.keptName === undefined;
+});
+tried("what was cached for a document that is gone does not answer for a new one", () => {
+  // The new document is often given the memory of the old one. Each round has functions of its own, so that
+  // their caches are fresh.
+  for (let round = 0; round < 100; round++) {
+    const read = new Function("d", "return d.title");
+    const other = new Function("d", "return d.body");
+    let old = document.implementation.createHTMLDocument("old");
+    for (let i = 0; i < 100; i++) read(old);
+    old = null;
+    // Enough memory to make the engine collect.
+    for (let i = 0; i < 16; i++) new ArrayBuffer(4 * 1024 * 1024);
+    const next = document.implementation.createHTMLDocument("new");
+    const img = next.createElement("img");
+    img.name = "title";
+    next.body.appendChild(img);
+    for (let i = 0; i < 100; i++) other(next);
+    if (read(next) !== img) return false;
+  }
+  return true;
 });
 
 addEventListener("load", () => {
@@ -141,9 +296,17 @@ addEventListener("load", () => {
   foreign.name = "foreign";
   foreign.src = otherOrigin + "other.html?again";
   foreign.addEventListener("load", () => {
-    tried("a frame of another origin by its name is still closed", () => {
+    // The standard's set of supported names leaves this frame out, but Chrome, Firefox and Safari give it.
+    tried("a frame of another origin by its name is given, and is still closed", () => {
       const w = window.foreign;
-      try { w.document; return false; } catch (e) { return w === foreign.contentWindow && e.name === "SecurityError"; }
+      const element = document.createElement("div");
+      element.id = "foreign";
+      document.body.appendChild(element);
+      const beside = window.foreign;
+      element.remove();
+      try { w.document; return false; } catch (e) {
+        return w === foreign.contentWindow && beside === w && e.name === "SecurityError";
+      }
     });
     console.log("W632 DONE");
   });

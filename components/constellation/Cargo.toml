@@ -19,7 +19,7 @@ bluetooth = ["servo-bluetooth-traits"]
 devtools = ["dep:devtools_traits", "script_traits/devtools"]
 gamepad = ["embedder_traits/gamepad", "preck-broker?/gamepad"]
 tracing = ["dep:tracing", "servo-canvas/tracing"]
-multiprocess = ["dep:preck-process", "dep:preck-broker"]
+multiprocess = ["dep:preck-process", "dep:preck-broker", "dep:preck-media"]
 webgpu = [
     "dep:webgpu",
     "dep:webgpu_traits",
@@ -47,6 +47,7 @@ ipc-channel = { workspace = true }
 keyboard-types = { workspace = true }
 layout_api = { workspace = true }
 log = { workspace = true }
+malloc_size_of = { workspace = true }
 media = { workspace = true }
 net = { workspace = true }
 net_traits = { workspace = true }
@@ -54,6 +55,7 @@ paint_api = { workspace = true }
 parking_lot = { workspace = true }
 pixels = { workspace = true }
 preck-broker = { workspace = true, optional = true }
+preck-media = { workspace = true, optional = true }
 preck-process = { workspace = true, optional = true }
 profile_traits = { workspace = true }
 rand = { workspace = true }
@@ -80,3 +82,4 @@ webxr-api = { workspace = true }
 
 [dev-dependencies]
 fonts = { workspace = true }
+webrender_api = { workspace = true }

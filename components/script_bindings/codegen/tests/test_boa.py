@@ -411,16 +411,13 @@ class EntryPointTests(unittest.TestCase):
         node = boa[boa.index("impl<D: DomTypes> StringOrNode<D> {") :]
         self.assertIn("Ok(Some(match root_from_handlevalue(cx, value) {", node[: node.index("\n}\n")])
 
-    def test_a_union_stub_names_the_issue_that_brings_what_it_waits_for(self) -> None:
+    def test_a_union_function_is_stubbed_only_if_it_names_what_is_missing(self) -> None:
         text = (
             "fn to_jsval(&self) { done(); }\n"
             "unsafe fn TryConvertToArrayBuffer(cx: &mut JSContext) { typedarray::HeapArrayBuffer::from(1); }\n"
-            "unsafe fn TryConvertToWindowProxy(cx: &mut JSContext) { windowproxy_from_handlevalue(1); }\n"
             "unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }\n"
         )
-        missing = frozenset({"windowproxy_from_handlevalue"})
-        stubbed = stub_conversions(text, "union", "X", missing)
-        self.assertIn('"union X: TryConvertToWindowProxy", "6e")', stubbed)
+        stubbed = stub_conversions(text, "union", "X", frozenset())
         # Since issue 19 a buffer source is `js::typedarray`'s: the conversion of it is the shared text, and so is
         # `to_jsval` of a union that has one.
         self.assertIn(
@@ -428,7 +425,7 @@ class EntryPointTests(unittest.TestCase):
         )
         self.assertIn("fn to_jsval(&self) { done(); }", stubbed)
         self.assertIn("unsafe fn TryConvertToString(cx: &mut JSContext) { done(); }", stubbed)
-        # A name that is not on the list of the issues leaves the label of the kind.
+        # A missing name leaves the label of the kind.
         other = stub_conversions(text, "union", "X", frozenset({"typedarray"}))
         self.assertIn('"union X: TryConvertToArrayBuffer", "issue 15")', other)
 
@@ -674,15 +671,14 @@ class UnforgeableTests(unittest.TestCase):
             with self.subTest(file=path):
                 names = self.unforgeable_table(self.real[path])
                 self.assertTrue(names)
-        # What other origins can reach has no holder, and says so; a global has its own `Wrap`; a proxy's go to
-        # its expando object.
-        for name in ("Window", "Location", "DissimilarOriginWindow"):
+        # What other origins can reach has no holder, and says so (`Location` for the same origin has one, issue
+        # 626); a global has its own `Wrap`; a proxy's go to its expando object.
+        for name in ("Window", "DissimilarOriginWindow"):
             with self.subTest(interface=name):
-                text = self.real[f"Bindings/{name}Binding.rs"]
-                self.assertNotIn("create_unforgeable_holder(", text)
-                self.assertIn("(6e)", text)
+                self.assertNotIn("create_unforgeable_holder(", self.real[f"Bindings/{name}Binding.rs"])
+        self.assertIn("(6e)", self.real["Bindings/DissimilarOriginWindowBinding.rs"])
         # `Document` and its two descendants have the holder, now that the forwarding setter of `location` is
-        # written (issue 13); `Document` still waits for its callbacks and its WindowProxy (6e).
+        # written (issue 13); its `open` that gives a window is written (issue 1243).
         for name in ("Document", "HTMLDocument", "XMLDocument"):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
@@ -798,7 +794,7 @@ class ProxyTests(unittest.TestCase):
                 for part in ("PROXY", "create_proxy_handler", "proxy_get", "generic_proxy"):
                     self.assertNotIn(part, text)
 
-    def test_every_proxy_of_the_real_set_has_its_traps_and_location_says_it_waits(self) -> None:
+    def test_every_proxy_of_the_real_set_has_its_traps_and_location_is_not_one_of_them(self) -> None:
         proxies = {
             path.split("/")[1][: -len("Binding.rs")]
             for path, text in self.real.items()
@@ -818,8 +814,6 @@ class ProxyTests(unittest.TestCase):
         ):
             self.assertIn(name, proxies)
         self.assertNotIn("Location", proxies)
-        text = self.real["Bindings/LocationBinding.rs"]
-        self.assertIn("// boa: not yet written: proxy handler (6e)", text)
         for name in proxies:
             with self.subTest(interface=name):
                 self.assertNotIn("proxy handler", self.real[f"Bindings/{name}Binding.rs"])
@@ -1285,14 +1279,46 @@ class GlobalTests(unittest.TestCase):
                 self.assertNotIn("(issue 22)", text)
                 self.assertNotIn("not yet ported: issue 22", text)
 
-    def test_the_window_proxy_and_the_cross_origin_window_still_wait_for_6e(self) -> None:
-        for path in (
-            "Bindings/WindowBinding.rs",
-            "Bindings/DissimilarOriginWindowBinding.rs",
-            "Bindings/LocationBinding.rs",
+    def test_location_has_every_member_in_its_holder_and_the_handler_that_checks_origins(self) -> None:
+        text = self.real["Bindings/LocationBinding.rs"]
+        self.assertNotIn("not yet written", text)
+        table = text[text.index("pub const UNFORGEABLE_MEMBERS") :]
+        table = table[: table.index("\n    ];")]
+        for name in (
+            "href",
+            "origin",
+            "protocol",
+            "host",
+            "hostname",
+            "port",
+            "pathname",
+            "search",
+            "hash",
+            "ancestorOrigins",
+            "assign",
+            "replace",
+            "reload",
+            "toString",
         ):
-            with self.subTest(file=path):
-                self.assertIn("6e", self.real[path])
+            with self.subTest(member=name):
+                self.assertIn(f'name: "{name}",', table)
+        self.assertIn("create_window_checked_handler(\n        cx,\n        PrototypeList::ID::Location,\n    );", text)
+        self.assertLess(text.index("    create_interface("), text.index("    create_window_checked_handler("))
+
+    def test_only_location_has_the_handler_that_checks_origins(self) -> None:
+        files = [path for path, text in self.real.items() if "create_window_checked_handler(\n" in text]
+        self.assertEqual(["Bindings/LocationBinding.rs"], files)
+
+    def test_window_and_document_give_location_and_put_href_through_it(self) -> None:
+        for name in ("Window", "Document"):
+            with self.subTest(interface=name):
+                text = self.real[f"Bindings/{name}Binding.rs"]
+                self.assertIn('name: "location",', text)
+                self.assertIn('js::dom::interface::forward_put(cx, this, "location", "href", args.get(0))', text)
+
+    def test_only_the_cross_origin_window_still_waits_for_6e(self) -> None:
+        self.assertIn("6e", self.real["Bindings/DissimilarOriginWindowBinding.rs"])
+        self.assertNotIn("6e", self.real["Bindings/WindowBinding.rs"])
 
     def test_the_window_has_its_named_properties_object_under_its_prototype_object(self) -> None:
         # `Window` is the one real interface with a named properties object (the names of its frames and of the
@@ -1375,8 +1401,9 @@ class RealSetTests(unittest.TestCase):
                     self.assertIsNone(unbalanced(text))
 
     def test_the_count_of_stubs_falls_to_what_is_not_written(self) -> None:
+        # The conversions of a `WindowProxy` were the last stubs: what is left are members that are not written.
         printed = run_stub_count(generate_real_set("boa"))
-        self.assertRegex(printed, r"stubs \(js::boa_stub!\): [1-9]\d*\n")
+        self.assertRegex(printed, r"stubs \(js::boa_stub!\): 0\n")
         self.assertRegex(printed, r"glue not yet written \(// boa: not yet written\): [1-9]\d*\n")
 
     def test_the_milestone_ends_with_the_markers_of_later_milestones_only(self) -> None:

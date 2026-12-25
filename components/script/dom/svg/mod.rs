@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+pub(crate) mod inline_svg_pictures;
 pub(crate) mod picture_style;
 pub(crate) mod svg_file;
 pub(crate) mod svgaelement;
@@ -30,3 +31,4 @@ pub(crate) mod svgtextelement;
 pub(crate) mod svgtextpositioningelement;
 pub(crate) mod svgtspanelement;
 pub(crate) mod svguseelement;
+pub(crate) mod used_copies;

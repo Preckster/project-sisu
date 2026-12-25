@@ -77,7 +77,10 @@ impl App {
         }
     }
 
-    fn window_task(&self, task: impl FnOnce(window::Id) -> Task<Message>) -> Task<Message> {
+    pub(super) fn window_task(
+        &self,
+        task: impl FnOnce(window::Id) -> Task<Message>,
+    ) -> Task<Message> {
         self.access.window.map_or_else(Task::none, task)
     }
 
@@ -101,7 +104,7 @@ impl App {
         })
     }
 
-    /// How wide the border is that the window draws round itself now, or 0.
+    /// How wide the border is that the window draws over its own outermost pixels now, or 0.
     pub(super) fn window_edge(&self) -> f32 {
         edge_width(self.chrome, self.paint)
     }
@@ -111,7 +114,7 @@ impl App {
         if self.chrome.is_some() {
             let row = self.strip_now();
             let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
-            let tabs_end = self.window_edge() + look::GAP + row.seen_width() + button;
+            let tabs_end = look::GAP + row.seen_width() + button;
             frame::set_row(tabs_end, self.pixel_scale());
         }
     }
@@ -174,7 +177,9 @@ fn edged<'a>(content: Element<'a, Message>, maximised: bool) -> Element<'a, Mess
 #[cfg(test)]
 mod tests {
     use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, clipboard, layout};
     use iced::widget::{column, text_input};
+    use iced::{Point, Rectangle, Size, mouse};
 
     use super::*;
     use crate::look::{Colours, Scheme, System, Variant};
@@ -195,6 +200,62 @@ mod tests {
             let field = &tree.children[0].children[0];
             assert!(field.state.downcast_ref::<FieldState>().is_focused());
         }
+    }
+
+    /// The strips that resize the window lie over the page (issue #827). A press on one of
+    /// them is not the page's; a drag that began on the page stays the page's under them, to
+    /// its end.
+    #[test]
+    fn a_drag_of_the_page_ends_under_the_strips_that_resize_the_window() {
+        let size = Size::new(600.0, 500.0);
+        let page = PageView::new(None, 1.0, Message::Page);
+        let mut window = edged(page.into(), false);
+        let renderer = crate::drawing::processor_renderer(iced::Font::DEFAULT, iced::Pixels(16.0));
+        let mut tree = Tree::new(&window);
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let node = window.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut told = |event: mouse::Event, x: f32| {
+            let mut said = Vec::new();
+            let mut shell = Shell::new(&mut said);
+            window.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Mouse(event),
+                Layout::new(&node),
+                mouse::Cursor::Available(Point::new(x, 250.0)),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(size),
+            );
+            said.into_iter()
+                .filter_map(|message| match message {
+                    Message::Page(event) => Some(event),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let press = mouse::Event::ButtonPressed(mouse::Button::Left);
+        let release = mouse::Event::ButtonReleased(mouse::Button::Left);
+        let moved = |x| mouse::Event::CursorMoved {
+            position: Point::new(x, 250.0),
+        };
+        let button = |pressed, x| PageEvent::Button {
+            button: mouse::Button::Left,
+            pressed,
+            point: Point::new(x, 250.0),
+        };
+        let edge = size.width - 1.0;
+
+        assert_eq!(told(press, edge), []);
+        assert_eq!(told(release, edge), []);
+        assert_eq!(told(press, 590.0), [button(true, 590.0)]);
+        assert_eq!(
+            told(moved(edge), edge),
+            [PageEvent::Moved(Point::new(edge, 250.0))]
+        );
+        assert_eq!(told(release, edge), [button(false, edge)]);
+        // The button is up, so the strip is over the page again.
+        assert_eq!(told(moved(edge), edge), [PageEvent::Left]);
     }
 
     #[test]

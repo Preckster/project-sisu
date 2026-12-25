@@ -19,17 +19,13 @@ yanked = "allow"
 # Advisories of the kind "unsound" for every crate that is built. The default, "workspace", looks
 # only at the crates that our own packages name themselves, and most of ours come through others.
 unsound = "all"
-# Not on the list, because the check leaves out packages that no feature turns on, and an entry
-# that matches nothing is a warning: RUSTSEC-2026-0253, `lru` 0.16.4, a use after free if the
-# `Drop` of a key panics in `pop()`. If the check ever reports it, the GPU renderer has been
-# turned on. It does not concern us:
-# - Only `cryoglyph` uses `lru`, only `iced_wgpu` uses `cryoglyph`, and `iced_wgpu` is Iced's GPU
-#   renderer, which is turned off (preck/shell/Cargo.toml). They are in Cargo.lock and in no program.
-# - With that renderer on it could not happen either: the key (`CacheKey` of `cosmic-text`) is
-#   `Copy`, so it has no `Drop`, and `cryoglyph` does not call `pop()`.
-# It is mended in `lru` 0.18.2, but `cryoglyph` 0.1.0, the newest, asks for 0.16.
-# Look again when Iced is raised or its GPU renderer is turned on.
 ignore = [
+    # `lru` 0.16.4: a use after free if the `Drop` of a key panics in `pop()`. It does not
+    # concern us: only `cryoglyph`, the text of Iced's GPU renderer (preck/shell), uses it, the
+    # key (`CacheKey` of `cosmic-text`) is `Copy` and so has no `Drop`, and `cryoglyph` does not
+    # call `pop()`. It is mended in `lru` 0.18.2, but `cryoglyph` 0.1.0, the newest, asks for
+    # 0.16. Look again when Iced is raised.
+    "RUSTSEC-2026-0253",
     # The crate `paste` is no longer maintained.
     "RUSTSEC-2024-0436",
     # The crate `bincode` is unmaintained. This crate is now pinned in Servo.
@@ -48,8 +44,6 @@ ignore = [
     # The crate `zvariant_derive` is unmaintained. Wait for `atspi-common` to start
     # using `zbus`.
     "RUSTSEC-2026-0372",
-    # rusqlite can not be independently updated as sea-query-rusqlite needs update.
-    "RUSTSEC-2026-0459",
     # The crate `chrono` is unmaintained. This is used by `tracing-perfetto`
     "RUSTSEC-2026-0543",
     # The crate `cookie` 0.16 is used by `webdriver` 0.54.0,
@@ -79,6 +73,10 @@ allow = [
     # clipboard-win and error-code (the clipboard on Windows). Four other
     # packages (ryu, ryu-js and others) offer it next to another licence.
     "BSL-1.0",
+    # hexf-parse (a number reader in naga 27, the shader translator of the wgpu that Iced's GPU
+    # renderer uses). It allows commercial use and asks for no source:
+    # https://creativecommons.org/publicdomain/zero/1.0/legalcode
+    "CC0-1.0",
     # webpki-roots and webpki-root-certs (the list of root certificates).
     "CDLA-Permissive-2.0",
     "ISC",
@@ -125,6 +123,9 @@ allow = []
 # List of crates to deny:
 deny = [
     "num",
+    # zlib is the one in Rust (`libz-rs-sys`, issue #1251). `mozangle` builds ANGLE's two Windows
+    # DLLs with the C one, which cannot take a Rust crate (docs/licences-native.md).
+    { crate = "libz-sys", wrappers = ["mozangle"] },
 ]
 
 # List of crates to skip for the duplicate check:
@@ -142,6 +143,9 @@ skip = [
 
     # Duplicated by egui
     "foldhash",
+    "harfrust",
+    "read-fonts",
+    "skrifa",
 
     # Duplicated by winit.
     "windows-sys",
@@ -267,6 +271,28 @@ skip = [
     # Duplicated by icu_experimental (0.4, the compact decimal formatter of Boa's Intl on ICU4X 2.1), which is
     # on num-bigint 0.4, where boa_engine is on 0.5
     "num-bigint",
+
+    # Duplicated by Iced's GPU renderer (preck/shell), which is on wgpu 27, where the engine's WebGPU
+    # and canvas are on a newer wgpu. Both are in the program. Drop the entries when Iced is raised.
+    "bit-set",
+    "bit-vec",
+    "codespan-reporting",
+    "core-graphics-types",
+    "gpu-allocator",
+    "guillotiere",
+    "naga",
+    "spirv",
+    "wgpu-core",
+    "wgpu-core-deps-apple",
+    "wgpu-core-deps-emscripten",
+    "wgpu-hal",
+    "wgpu-types",
+    "windows",
+    "windows-core",
+    "windows-implement",
+    "windows-interface",
+    "windows-result",
+    "windows-strings",
 ]
 
 # github.com organizations to allow git sources for

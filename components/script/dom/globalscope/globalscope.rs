@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use content_security_policy::CspList;
 use crossbeam_channel::Sender;
 #[cfg(feature = "devtools")]
@@ -181,6 +181,12 @@ pub(crate) struct GlobalScope {
 
     /// The message-port router id for this global, if it is managing ports.
     message_port_state: DomRefCell<MessagePortState>,
+
+    /// What a worker has posted through its message ports and not yet passed on, in order, each
+    /// with the port it is for. A task of the worker passes each one on, and `close()` discards
+    /// tasks, but not what is for a port elsewhere. See `send_held_port_messages`.
+    #[no_trace]
+    held_port_messages: DomRefCell<VecDeque<(MessagePortId, PortMessageTask)>>,
 
     /// The broadcast channels state this global, if it is managing any.
     broadcast_channel_state: DomRefCell<BroadcastChannelState>,
@@ -377,7 +383,13 @@ impl GlobalScope {
         }
 
         // Dedicated and shared workers have their own font context (service workers share one),
-        // so free the WebRender font resources it created.
+        // so end its web font loads: the network ends those of a page only, not those of a
+        // worker that no page owns.
+        if self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>() {
+            self.font_context().end_web_font_loads();
+        }
+
+        // Free the WebRender font resources that the font context created, too.
         if (self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>()) &&
             let Some(webview_id) = self.webview_id()
         {
@@ -417,13 +429,7 @@ impl GlobalScope {
         if let Some(window) = self.downcast::<Window>() {
             return Some(window.webview_id());
         }
-        if let Some(worker) = self.downcast::<DedicatedWorkerGlobalScope>() {
-            return Some(worker.webview_id());
-        }
-        if let Some(worker) = self.downcast::<SharedWorkerGlobalScope>() {
-            return Some(worker.webview_id());
-        }
-        if let Some(worker) = self.downcast::<ServiceWorkerGlobalScope>() {
+        if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
             return Some(worker.webview_id());
         }
         None
@@ -462,6 +468,7 @@ impl GlobalScope {
         let resource_threads_sender = resource_threads.sender();
         Self {
             message_port_state: DomRefCell::new(MessagePortState::UnManaged),
+            held_port_messages: Default::default(),
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
@@ -552,6 +559,11 @@ impl GlobalScope {
                 task_source: task_source.clone(),
             }),
             network_timing_handler: Box::new(FontNetworkTimingHandler { task_source }),
+            // Not for a worker that can outlive the page of its pipeline id.
+            pipeline_id: self
+                .downcast::<WorkerGlobalScope>()
+                .is_none_or(WorkerGlobalScope::owned_by_a_page)
+                .then(|| self.pipeline_id()),
         }
     }
 
@@ -604,7 +616,7 @@ impl GlobalScope {
         // Step 2.9
         self.registration_map
             .borrow_mut()
-            .insert(registration_id, Dom::from_ref(&*new_registration));
+            .insert(registration_id, new_registration.as_traced());
 
         // Step 3
         new_registration
@@ -625,7 +637,7 @@ impl GlobalScope {
     /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
     pub(crate) fn update_service_worker_state(
         &self,
-        cx: &mut js::context::JSContext,
+        cx: &mut JSContext,
         state: ServiceWorkerState,
         worker_id: ServiceWorkerId,
     ) {
@@ -646,6 +658,42 @@ impl GlobalScope {
         worker.upcast().fire_event(cx, atom!("statechange"));
 
         self.send_service_worker_state_update_done(worker_id);
+    }
+
+    /// Step 8 of <https://w3c.github.io/ServiceWorker/#install>
+    pub(crate) fn fire_update_found(
+        &self,
+        cx: &mut JSContext,
+        registration_id: ServiceWorkerRegistrationId,
+    ) {
+        // Step 8.1. Let registrationObjects be every ServiceWorkerRegistration
+        // object in settingsObject’s realm, whose service worker registration is registration.
+        //
+        // For dedicated workers we need to pass it on to the relevant dedicatedworker and
+        // fire the event in the globalscope there
+        //
+        // The "whose service worker registration is registration" is done as lookup in `registration_map`
+        for worker in &*self.list_auto_close_worker.borrow() {
+            if worker
+                .control_sender
+                .send(DedicatedWorkerControlMsg::ServiceWorkerUpdateFound(
+                    registration_id,
+                ))
+                .is_err()
+            {
+                warn!("Failed to forward service worker update found from globalscope to worker.");
+            }
+        }
+        let registration_objects = self.registration_map.borrow();
+
+        // Step 8.2. For each registrationObject of registrationObjects,
+        // fire an event on registrationObject named updatefound.
+        let Some(registration) = registration_objects.get(&registration_id) else {
+            return;
+        };
+        registration
+            .upcast::<EventTarget>()
+            .fire_event(cx, atom!("updatefound"));
     }
 
     /// <https://w3c.github.io/ServiceWorker/#get-the-service-worker-object>
@@ -766,6 +814,9 @@ impl GlobalScope {
     /// Remove the routers for ports and broadcast-channels.
     /// Drain the list of workers.
     pub(crate) fn remove_web_messaging_and_dedicated_workers_infra(&self) {
+        // Before the router goes: what is for a port that has left this global since.
+        self.send_held_port_messages();
+        self.held_port_messages.borrow_mut().clear();
         self.remove_message_ports_router();
         self.remove_broadcast_channel_router();
 
@@ -979,33 +1030,70 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#message-port-post-message-steps>
     // Steps 6 and 7
     pub(crate) fn post_messageport_msg(&self, port_id: MessagePortId, task: PortMessageTask) {
-        if let MessagePortState::Managed(_id, message_ports) =
-            &mut *self.message_port_state.borrow_mut()
-        {
-            let entangled_port = match message_ports.get_mut(&port_id) {
-                None => panic!("post_messageport_msg called on an unknown port."),
-                Some(managed_port) => {
-                    if let Some(port_impl) = managed_port.port_impl.as_mut() {
-                        port_impl.entangled_port_id()
-                    } else {
-                        panic!("managed-port has no port-impl.");
-                    }
-                },
-            };
-            if let Some(entangled_id) = entangled_port {
-                // Step 7
-                let this = Trusted::new(self);
-                self.task_manager()
-                    .port_message_queue()
-                    .queue(task!(post_message: move |cx| {
-                        let global = this.root();
-                        // Note: we do this in a task, as this will ensure the global and constellation
-                        // are aware of any transfer that might still take place in the current task.
-                        global.route_task_to_port(cx, entangled_id, task);
-                    }));
-            }
+        let entangled_port = match &mut *self.message_port_state.borrow_mut() {
+            MessagePortState::Managed(_id, message_ports) => {
+                match message_ports.get_mut(&port_id) {
+                    None => panic!("post_messageport_msg called on an unknown port."),
+                    Some(managed_port) => {
+                        if let Some(port_impl) = managed_port.port_impl.as_mut() {
+                            port_impl.entangled_port_id()
+                        } else {
+                            panic!("managed-port has no port-impl.");
+                        }
+                    },
+                }
+            },
+            MessagePortState::UnManaged => {
+                return warn!("post_messageport_msg called on a global not managing any ports.");
+            },
+        };
+        let Some(entangled_id) = entangled_port else {
+            return;
+        };
+
+        // Step 7
+        // Note: we do this in a task, as this will ensure the global and constellation
+        // are aware of any transfer that might still take place in the current task.
+        let this = Trusted::new(self);
+        let Some(worker) = self.downcast::<WorkerGlobalScope>() else {
+            self.task_manager()
+                .port_message_queue()
+                .queue(task!(post_message: move |cx| {
+                    let global = this.root();
+                    global.route_task_to_port(cx, entangled_id, task);
+                }));
+            return;
+        };
+        self.held_port_messages
+            .borrow_mut()
+            .push_back((entangled_id, task));
+        if worker.is_closing() {
+            self.send_held_port_messages();
         } else {
-            warn!("post_messageport_msg called on a global not managing any ports.");
+            self.task_manager()
+                .port_message_queue()
+                .queue(task!(post_message: move |cx| {
+                    let global = this.root();
+                    let held = global.held_port_messages.borrow_mut().pop_front();
+                    if let Some((entangled_id, task)) = held {
+                        global.route_task_to_port(cx, entangled_id, task);
+                    }
+                }));
+        }
+    }
+
+    /// For a worker that runs no more tasks: pass on what it has posted to ports that are not its
+    /// own. What is for its own ports stays, in case the running script still transfers the port.
+    pub(crate) fn send_held_port_messages(&self) {
+        let held = std::mem::take(&mut *self.held_port_messages.borrow_mut());
+        for (port_id, task) in held {
+            if self.is_managing_port(&port_id) {
+                self.held_port_messages
+                    .borrow_mut()
+                    .push_back((port_id, task));
+            } else {
+                self.re_route_port_task(port_id, task);
+            }
         }
     }
 
@@ -1554,17 +1642,15 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#serialization-steps>
     /// defined at <https://w3c.github.io/FileAPI/#blob-section>.
     /// Get the snapshot state and underlying bytes of the blob.
-    pub(crate) fn serialize_blob(&self, blob_id: &BlobId) -> BlobImpl {
+    pub(crate) fn serialize_blob(&self, blob_id: &BlobId) -> Result<BlobImpl, ()> {
         // Note: we combine the snapshot state and underlying bytes into one call,
         // which seems spec compliant.
         // See https://w3c.github.io/FileAPI/#snapshot-state
-        let bytes = self
-            .get_blob_bytes(blob_id)
-            .expect("Could not read bytes from blob as part of serialization steps.");
+        let bytes = self.get_blob_bytes(blob_id)?;
         let type_string = self.get_blob_type_string(blob_id);
 
         // Note: the new BlobImpl is a clone, but with it's own BlobId.
-        BlobImpl::new_from_bytes(bytes, type_string)
+        Ok(BlobImpl::new_from_bytes(bytes, type_string))
     }
 
     fn track_blob_info(&self, blob_info: BlobInfo, blob_id: BlobId) {
@@ -1598,16 +1684,28 @@ impl GlobalScope {
     }
 
     /// Clean-up any file or blob that is unreachable from script,
-    /// unless it has an oustanding blob url.
+    /// unless it has an oustanding blob url or a slice that is still in use names it.
     /// <https://w3c.github.io/FileAPI/#lifeTime>
     fn perform_a_blob_garbage_collection_checkpoint(&self) {
         let mut blob_state = self.blob_state.borrow_mut();
-        blob_state.0.retain(|_id, blob_info| {
-            let garbage_collected = match &blob_info.tracker {
-                BlobTracker::File(weak) => weak.root().is_none(),
-                BlobTracker::Blob(weak) => weak.root().is_none(),
-            };
-            if garbage_collected && !blob_info.has_url {
+        let in_use = |blob_info: &BlobInfo| {
+            blob_info.has_url ||
+                match &blob_info.tracker {
+                    BlobTracker::File(weak) => weak.root().is_some(),
+                    BlobTracker::Blob(weak) => weak.root().is_some(),
+                }
+        };
+        // A slice has no bytes of its own: it reads those of its parent.
+        let parents: FxHashSet<BlobId> = blob_state
+            .0
+            .values()
+            .filter_map(|blob_info| match blob_info.blob_impl.blob_data() {
+                BlobData::Sliced(parent, _) if in_use(blob_info) => Some(*parent),
+                _ => None,
+            })
+            .collect();
+        blob_state.0.retain(|id, blob_info| {
+            if !in_use(blob_info) && !parents.contains(id) {
                 if let BlobData::File(f) = blob_info.blob_impl.blob_data() {
                     self.decrement_file_ref(f.get_id());
                 }
@@ -1616,6 +1714,12 @@ impl GlobalScope {
                 true
             }
         });
+    }
+
+    /// How many blobs and files this global keeps, for `ServoTestUtils`.
+    #[cfg(feature = "testbinding")]
+    pub(crate) fn kept_blob_count(&self) -> usize {
+        self.blob_state.borrow().0.len()
     }
 
     /// Clean-up all file related resources on document unload.
@@ -1719,7 +1823,10 @@ impl GlobalScope {
                         let range = rel_pos.to_abs_range(bytes.len());
                         BlobResult::Bytes(bytes.index(range).to_vec())
                     },
-                    res => res,
+                    BlobResult::File(id, _, size) => {
+                        let len = rel_pos.to_abs_range(size).len();
+                        BlobResult::File(id, rel_pos, len)
+                    },
                 }
             },
             None => self.get_blob_bytes_non_sliced_or_file_id(blob_id),
@@ -1735,7 +1842,9 @@ impl GlobalScope {
         match *self.get_blob_data(blob_id) {
             BlobData::File(ref f) => match f.get_cache() {
                 Some(bytes) => BlobResult::Bytes(bytes.to_vec()),
-                None => BlobResult::File(f.get_id(), f.get_size() as usize),
+                None => {
+                    BlobResult::File(f.get_id(), RelativePos::full_range(), f.get_size() as usize)
+                },
             },
             BlobData::Memory(ref s) => BlobResult::Bytes(s.to_vec()),
             BlobData::Sliced(_, _) => panic!("This blob doesn't have a parent."),
@@ -1779,6 +1888,7 @@ impl GlobalScope {
     }
 
     pub(crate) fn get_blob_url_id(&self, blob_id: &BlobId) -> Uuid {
+        let size = self.get_blob_size(blob_id);
         let mut blob_state = self.blob_state.borrow_mut();
         let parent = {
             let blob_info = blob_state
@@ -1799,16 +1909,10 @@ impl GlobalScope {
                     .get_mut(&parent_id)
                     .expect("Parent of blob whose url is requested is unknown.");
                 let parent_file_id = self.promote(parent_info, /* set_valid is */ false);
-                let parent_size = match parent_info.blob_impl.blob_data() {
-                    BlobData::File(f) => f.get_size(),
-                    BlobData::Memory(v) => v.len() as u64,
-                    BlobData::Sliced(_, _) => panic!("Blob ancestry should be only one level."),
-                };
-                let parent_size = rel_pos.to_abs_range(parent_size as usize).len() as u64;
                 let blob_info = blob_state
                     .get_mut(blob_id)
                     .expect("Blob whose url is requested is unknown.");
-                self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, parent_size)
+                self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, size)
             },
             None => {
                 let blob_info = blob_state
@@ -1825,26 +1929,23 @@ impl GlobalScope {
         blob_info: &mut BlobInfo,
         parent_file_id: &Uuid,
         rel_pos: &RelativePos,
-        parent_len: u64,
+        size: u64,
     ) -> Uuid {
-        let origin = self.origin().immutable().clone();
-
-        let (tx, rx) = profile_generic_channel::channel(self.time_profiler_chan().clone()).unwrap();
-        let msg = FileManagerThreadMsg::AddSlicedURLEntry(*parent_file_id, *rel_pos, tx, origin);
-        self.send_to_file_manager(msg);
-        match rx.recv().expect("File manager thread is down.") {
-            Ok(new_id) => {
-                *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
-                    new_id,
-                    None,
-                    None,
-                    rel_pos.to_abs_range(parent_len as usize).len() as u64,
-                ));
+        match self.resource_threads().add_sliced_blob_url_entry(
+            *parent_file_id,
+            *rel_pos,
+            blob_info.blob_impl.type_string(),
+            self.origin().immutable().clone(),
+            self.time_profiler_chan().clone(),
+        ) {
+            Some(new_id) => {
+                *blob_info.blob_impl.blob_data_mut() =
+                    BlobData::File(FileBlob::new(new_id, None, None, size));
 
                 // Return the indirect id reference
                 new_id
             },
-            Err(_) => {
+            None => {
                 // Return dummy id
                 Uuid::new_v4()
             },
@@ -1893,19 +1994,17 @@ impl GlobalScope {
                         return self.promote_memory_entry(blob_info, cached_bytes, true);
                     }
 
-                    let origin = self.origin().immutable().clone();
-                    let (tx, rx) =
-                        profile_generic_channel::channel(self.time_profiler_chan().clone())
-                            .unwrap();
-
-                    let msg = FileManagerThreadMsg::ActivateBlobURL(f.get_id(), tx, origin);
-                    self.send_to_file_manager(msg);
-
-                    match rx.recv().unwrap() {
-                        Ok(_) => return f.get_id(),
-                        // Return a dummy id on error
-                        Err(_) => return Uuid::new_v4(),
-                    }
+                    let activated = self.resource_threads().activate_blob_url(
+                        f.get_id(),
+                        self.origin().immutable().clone(),
+                        self.time_profiler_chan().clone(),
+                    );
+                    // Return a dummy id on error
+                    return if activated {
+                        f.get_id()
+                    } else {
+                        Uuid::new_v4()
+                    };
                 } else {
                     // no need to activate
                     return f.get_id();
@@ -1929,14 +2028,11 @@ impl GlobalScope {
     }
 
     fn read_file(&self, id: Uuid) -> Result<Vec<u8>, ()> {
-        let (chan, recv) = profile_generic_callback::GenericCallback::new_blocking(
+        self.resource_threads().read_blob_file(
+            id,
+            self.origin().immutable().clone(),
             self.time_profiler_chan().clone(),
         )
-        .expect("Couldn't create read_file callback");
-
-        self.send_msg(id, chan);
-
-        GlobalScope::read_msg(recv)
     }
 
     /// <https://w3c.github.io/FileAPI/#blob-get-stream>
@@ -1945,12 +2041,12 @@ impl GlobalScope {
         cx: &mut JSContext,
         blob_id: &BlobId,
     ) -> Fallible<DomRoot<ReadableStream>> {
-        let (file_id, size) = match self.get_blob_bytes_or_file_id(blob_id) {
+        let (file_id, rel_pos, size) = match self.get_blob_bytes_or_file_id(blob_id) {
             BlobResult::Bytes(bytes) => {
                 // If we have all the bytes in memory, queue them and close the stream.
                 return ReadableStream::new_from_bytes_with_byte_reading_support(cx, self, bytes);
             },
-            BlobResult::File(id, size) => (id, size),
+            BlobResult::File(id, rel_pos, size) => (id, rel_pos, size),
         };
 
         let stream = ReadableStream::new_with_external_underlying_byte_source(
@@ -1972,7 +2068,7 @@ impl GlobalScope {
         })
         .expect("Couldn't create get_blob_stream callback");
 
-        self.send_msg(file_id, chan);
+        self.send_msg(file_id, rel_pos, chan);
 
         Ok(stream)
     }
@@ -1997,39 +2093,19 @@ impl GlobalScope {
         })
         .expect("Couldn't create read_file_async callback");
 
-        self.send_msg(id, chan);
+        self.send_msg(id, RelativePos::full_range(), chan);
     }
 
     fn send_msg(
         &self,
         id: Uuid,
+        rel_pos: RelativePos,
         chan: profile_generic_callback::GenericCallback<FileManagerResult<ReadFileProgress>>,
     ) {
         let resource_threads = self.resource_threads();
         let origin = self.origin().immutable().clone();
-        let msg = FileManagerThreadMsg::ReadFile(chan, id, origin);
+        let msg = FileManagerThreadMsg::ReadFile(chan, id, rel_pos, origin);
         let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
-    }
-
-    fn read_msg(
-        receiver: profile_generic_channel::GenericReceiver<FileManagerResult<ReadFileProgress>>,
-    ) -> Result<Vec<u8>, ()> {
-        let mut bytes = BytesMut::new();
-
-        loop {
-            match receiver.recv().unwrap() {
-                Ok(ReadFileProgress::Meta(blob_buf)) => {
-                    bytes.put(blob_buf.bytes);
-                },
-                Ok(ReadFileProgress::Partial(bytes_in)) => {
-                    bytes.extend_from_slice(&bytes_in);
-                },
-                Ok(ReadFileProgress::EOF) => {
-                    return Ok(bytes.into());
-                },
-                Err(_) => return Err(()),
-            }
-        }
     }
 
     pub(crate) fn permission_state_invocation_results(
@@ -2612,13 +2688,6 @@ impl GlobalScope {
         // Step 2. Let errorInfo be the result of extracting error information from exception.
         let error_info = ErrorInfo::from_value(cx, error);
 
-        // Step 3. Let script be a script found in an implementation-defined way, or null.
-        // This should usually be the running script (most notably during run a classic script).
-        // Step 4. If script is a classic script and script's muted errors is true, then set
-        // errorInfo[error] to null, errorInfo[message] to "Script error.", errorInfo[filename]
-        // to the empty string, errorInfo[lineno] to 0, and errorInfo[colno] to 0.
-        // Note: This is handled in 'run_a_classic_script'.
-
         // Step 5. If omitError is true, then set errorInfo[error] to null.
         //
         // `omitError` defaults to `false`
@@ -2655,6 +2724,24 @@ impl GlobalScope {
 
         // Step 1. Let notHandled be true.
         let mut not_handled = true;
+
+        // Step 3. Let script be a script found in an implementation-defined way, or null.
+        // This should usually be the running script (most notably during run a classic script).
+        //
+        // Step 4. If script is a classic script and script's muted errors is true, then set
+        // errorInfo[error] to null, errorInfo[message] to "Script error.", errorInfo[filename]
+        // to the empty string, errorInfo[lineno] to 0, and errorInfo[colno] to 0.
+        let (error_info, value) = if error_info.muted {
+            (
+                ErrorInfo {
+                    message: String::from("Script error."),
+                    ..Default::default()
+                },
+                HandleValue::null(),
+            )
+        } else {
+            (error_info, value)
+        };
 
         // Step 6. If global is not in error reporting mode:
         if !self.in_error_reporting_mode.get() {
@@ -2764,12 +2851,8 @@ impl GlobalScope {
     pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
         if let Some(window) = self.downcast::<Window>() {
             window.window_proxy().browsing_context_id()
-        } else if let Some(dedicated) = self.downcast::<DedicatedWorkerGlobalScope>() {
-            dedicated.browsing_context_id()
-        } else if let Some(shared_worker) = self.downcast::<SharedWorkerGlobalScope>() {
-            shared_worker.browsing_context_id()
-        } else if let Some(service_worker) = self.downcast::<ServiceWorkerGlobalScope>() {
-            service_worker.browsing_context_id()
+        } else if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
+            worker.browsing_context_id()
         } else {
             unreachable!(
                 "Tried to access browsing context id for incompatible \
@@ -2852,6 +2935,7 @@ impl GlobalScope {
                         filename: parse_error.filename.clone(),
                         lineno: parse_error.line,
                         column: parse_error.col,
+                        muted: false,
                     };
                     GlobalScope::from_current_realm(cx).report_an_error(
                         cx,

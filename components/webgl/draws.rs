@@ -279,6 +279,70 @@ pub(crate) enum Vertices {
     Indexed { count: i32, type_: u32, offset: u32 },
 }
 
+/// `glPrimitiveRestartIndex`, which `glow` does not have.
+pub(crate) type SetRestartIndex = unsafe extern "system" fn(u32);
+
+/// How GL is told that the highest number of the type of the indices names no vertex but starts a
+/// new primitive.
+#[derive(Debug, Default)]
+enum Restart {
+    /// It is not told: in WebGL 1 that number is an index like the others.
+    #[default]
+    Never,
+    /// `PRIMITIVE_RESTART_FIXED_INDEX` is enabled.
+    Fixed,
+    /// A desktop GL older than 4.3 has only `PRIMITIVE_RESTART`, for one number whatever the type
+    /// of the indices. It is enabled for the draws that have the number, and for no other: 255
+    /// starts nothing among indices of 16 bits.
+    ByNumber {
+        set_index: SetRestartIndex,
+        enabled: bool,
+    },
+}
+
+impl Restart {
+    /// For a new WebGL 2 context, which must be current.
+    fn new(gl: &Gl, set_index: Option<SetRestartIndex>) -> Restart {
+        let has_fixed = unsafe {
+            succeeds(gl, "Enable(PRIMITIVE_RESTART_FIXED_INDEX)", || {
+                gl.enable(gl::PRIMITIVE_RESTART_FIXED_INDEX)
+            })
+        };
+        match set_index {
+            _ if has_fixed => Restart::Fixed,
+            Some(set_index) => Restart::ByNumber {
+                set_index,
+                enabled: false,
+            },
+            None => Restart::Never,
+        }
+    }
+
+    /// Make GL ready for a draw that has the restart index `index` among its indices, or has none.
+    /// Returns whether GL starts a new primitive there; if not, the number names a vertex.
+    fn prepare(&mut self, gl: &Gl, index: Option<u32>) -> bool {
+        match self {
+            Restart::Never => false,
+            // Another process can disable it.
+            Restart::Fixed => {
+                index.is_some() && unsafe { gl.is_enabled(gl::PRIMITIVE_RESTART_FIXED_INDEX) }
+            },
+            Restart::ByNumber { set_index, enabled } => {
+                if let Some(index) = index {
+                    unsafe {
+                        set_index(index);
+                        gl.enable(gl::PRIMITIVE_RESTART);
+                    }
+                } else if *enabled {
+                    unsafe { gl.disable(gl::PRIMITIVE_RESTART) };
+                }
+                *enabled = index.is_some();
+                *enabled
+            },
+        }
+    }
+}
+
 /// What this thread knows of the buffers, vertex arrays and programs of one context.
 #[derive(Debug, Default)]
 pub(crate) struct DrawState {
@@ -302,8 +366,7 @@ pub(crate) struct DrawState {
     max_uniform_bindings: u32,
     uniform_offset_alignment: u32,
     max_element_index: u32,
-    /// Whether the driver knows `PRIMITIVE_RESTART_FIXED_INDEX`.
-    knows_restart: bool,
+    restart: Restart,
     refused: bool,
 }
 
@@ -328,22 +391,22 @@ unsafe fn succeeds(gl: &Gl, name: &str, call: impl FnOnce()) -> bool {
 }
 
 impl DrawState {
-    /// For a new context, which must be current. `default_vertex_array` is bound in it.
+    /// For a new context, which must be current. `default_vertex_array` is bound in it, and
+    /// `set_restart_index` is a function of it.
     pub(crate) fn new(
         gl: &Gl,
         version: WebGLVersion,
         limits: &GLLimits,
         default_vertex_array: Option<NativeVertexArray>,
+        set_restart_index: Option<SetRestartIndex>,
     ) -> DrawState {
         let is_webgl2 = version == WebGLVersion::WebGL2;
-        // WebGL 2 behaves as if this were always enabled, and GL starts with it disabled. A
-        // desktop GL older than 4.3 does not have it.
-        let knows_restart = is_webgl2 &&
-            unsafe {
-                succeeds(gl, "Enable(PRIMITIVE_RESTART_FIXED_INDEX)", || {
-                    gl.enable(gl::PRIMITIVE_RESTART_FIXED_INDEX)
-                })
-            };
+        // WebGL 2 behaves as if it were always enabled, and GL starts with it disabled.
+        let restart = if is_webgl2 {
+            Restart::new(gl, set_restart_index)
+        } else {
+            Restart::Never
+        };
         let max_element_index = if is_webgl2 {
             u32::try_from(limits.max_element_index).unwrap_or(u32::MAX)
         } else {
@@ -356,7 +419,7 @@ impl DrawState {
             max_uniform_bindings: limits.max_uniform_buffer_bindings,
             uniform_offset_alignment: limits.uniform_buffer_offset_alignment.max(1),
             max_element_index,
-            knows_restart,
+            restart,
             ..Default::default()
         };
         state.add_vertex_array(None);
@@ -824,6 +887,16 @@ impl DrawState {
         self.max_element_index = limit;
     }
 
+    /// As on a desktop GL older than 4.3, which the software driver is not.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn restart_by_number(&mut self, gl: &Gl, set_index: SetRestartIndex) {
+        unsafe { gl.disable(gl::PRIMITIVE_RESTART_FIXED_INDEX) };
+        self.restart = Restart::ByNumber {
+            set_index,
+            enabled: false,
+        };
+    }
+
     /// The buffer, the offset and the size of a uniform buffer binding; `u64::MAX` is the size of
     /// a whole buffer.
     #[cfg(all(test, target_os = "linux"))]
@@ -864,6 +937,8 @@ impl DrawState {
             Vertices::Range { first, count } => {
                 let first = u64::try_from(first).map_err(|_| "a negative first vertex")?;
                 let count = u64::try_from(count).map_err(|_| "a negative count")?;
+                // Some drivers restart at the number of a vertex too.
+                self.restart.prepare(gl, None);
                 if count == 0 { 0 } else { first + count }
             },
             Vertices::Indexed {
@@ -876,12 +951,8 @@ impl DrawState {
                     .and_then(|id| self.buffers.get_mut(&id))
                     .and_then(|buffer| buffer.indices.range(count, type_, offset))
                     .ok_or("the indices are not in a buffer")?;
-                // The restart index names no vertex, but only while restart is enabled.
-                let restart = range.restart.filter(|_| {
-                    !self.knows_restart ||
-                        !unsafe { gl.is_enabled(gl::PRIMITIVE_RESTART_FIXED_INDEX) }
-                });
-                match restart.or(range.highest) {
+                let restarts = self.restart.prepare(gl, range.restart);
+                match range.restart.filter(|_| !restarts).or(range.highest) {
                     Some(highest) if highest > self.max_element_index => {
                         return Err("an index is higher than MAX_ELEMENT_INDEX");
                     },

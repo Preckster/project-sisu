@@ -10,7 +10,7 @@
 //! | `job_queue.rs` (SpiderMonkey) | Here |
 //! | --- | --- |
 //! | `JobQueue` (a `RustJobQueue` made from `JOB_QUEUE_TRAPS`, set on the context with `SetJobQueue`) | [`JobQueue`], which has nothing to hold: the executor is in the context since `js::rust::Runtime::new` made it, and `set_on_context` does nothing |
-//! | `get_host_defined_global`, `get_host_defined_data` (the incumbent global of a promise job, which the engine asks the embedder for when a promise reaction is made) | **None.** Boa's job carries the realm it was made in; the settings object (entry and incumbent) of a promise job is milestone 5's, with the first script that runs |
+//! | `get_host_defined_global`, `get_host_defined_data` (the incumbent global of a promise job, which the engine asks the embedder for when a promise reaction is made) | The stand-in's `HostMakeJobCallback` keeps the incumbent global, and the job runs in the entry settings object of its realm (`js::jobs::settings_with`, in `boa/runtime/script_runtime.rs`). |
 //! | `run_jobs` (the engine asks the embedder to run the queue) | [`job_queue_microtask_checkpoint`] runs it: Boa does not ask |
 //! | `trace_non_gc_things_micro_task` (the engine asks the embedder to trace what a task holds) | **None.** A task is a closure in a job, outside the collector's heap, and what it holds is rooted by being held (`Dom`, `Heap`, `Trusted`) |
 //! | `enqueue` (`EnqueueMicroTask` of a `PrivateValue` that points at a `Box<Box<dyn MicrotaskRunnable>>`) | [`enqueue`]: a generic job of Boa's executor that runs the runnable, **in the queue that promise jobs are in**, so the two run in the order they were enqueued |

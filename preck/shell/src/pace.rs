@@ -1,0 +1,516 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The one clock of the pictures (issue #1224): the screen's next picture starts the engine's,
+//! and the input that arrives between two pictures is taken together.
+//!
+//! The engine asks to be told when its next picture is to begin ([`Clock::next_picture`], behind
+//! Servo's `RefreshDriver`). A thread of its own then waits for the screen ([`Screen`]) and tells
+//! it. With nothing asked, the thread sleeps: a page that stands still costs nothing. While the
+//! window is minimised, what was asked is held back, so that nothing is drawn.
+//!
+//! Nothing here needs a window or the engine; what asks the system about the screen is
+//! `screen.rs`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Pictures a second where the system does not say what the screen shows: what the engine's own
+/// timer does.
+pub const UNKNOWN_RATE: f64 = 120.0;
+
+/// How often a minimised window is looked at again, while something waits for it to be shown.
+const HIDDEN_LOOK: Duration = Duration::from_millis(100);
+
+/// What the clock asks of the screen that the window is on. Its calls come from the clock's
+/// thread, and `rate` and `hidden` from the window's too.
+pub trait Screen: Send + Sync {
+    /// The pictures a second of the screen that the window is on now, if the system says.
+    fn rate(&self) -> Option<f64>;
+
+    /// Whether the window is minimised or hidden.
+    fn hidden(&self) -> bool {
+        false
+    }
+
+    /// Waits for the screen's next picture. `false` where that cannot be done; the clock then
+    /// keeps the time itself.
+    fn wait(&self) -> bool {
+        false
+    }
+}
+
+/// What the pictures are timed by, for the report of `--check-smooth`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Timing {
+    /// The screen's pictures a second, if the system says.
+    pub rate: Option<f64>,
+    /// Whether the last picture was started by the screen itself, and not by a timer.
+    pub by_the_screen: bool,
+}
+
+type Callback = Box<dyn Fn() + Send>;
+
+struct State {
+    asked: Vec<Callback>,
+    screen: Option<Arc<dyn Screen>>,
+    by_the_screen: bool,
+    last: Option<Instant>,
+    over: bool,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    ticks: AtomicU64,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Nothing is left half done by a panic: a callback is called without the lock.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Ends the thread when the last [`Clock`] goes.
+struct Owner(Arc<Shared>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.state().over = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// The clock. Copies are the same clock.
+#[derive(Clone)]
+pub struct Clock(Arc<Owner>);
+
+impl Default for Clock {
+    fn default() -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                asked: Vec::new(),
+                screen: None,
+                by_the_screen: false,
+                last: None,
+                over: false,
+            }),
+            changed: Condvar::new(),
+            ticks: AtomicU64::new(0),
+        });
+        let run = shared.clone();
+        std::thread::Builder::new()
+            .name("PictureClock".to_owned())
+            .spawn(move || run_clock(&run))
+            .expect("the thread of the picture clock");
+        Clock(Arc::new(Owner(shared)))
+    }
+}
+
+impl Clock {
+    fn shared(&self) -> &Shared {
+        &self.0.0
+    }
+
+    /// The window is on this screen from now on.
+    pub fn set_screen(&self, screen: Arc<dyn Screen>) {
+        self.shared().state().screen = Some(screen);
+    }
+
+    /// Calls `begin` when the next picture is to begin. Every call asked for is made, once.
+    pub fn next_picture(&self, begin: impl Fn() + Send + 'static) {
+        self.shared().state().asked.push(Box::new(begin));
+        self.shared().changed.notify_all();
+    }
+
+    /// How many pictures the clock has started.
+    pub fn ticks(&self) -> u64 {
+        self.shared().ticks.load(Ordering::SeqCst)
+    }
+
+    /// How long ago the last picture was started.
+    pub fn since_last(&self) -> Option<Duration> {
+        self.shared().state().last.map(|last| last.elapsed())
+    }
+
+    /// Whether the window is minimised or hidden.
+    pub fn hidden(&self) -> bool {
+        let screen = self.shared().state().screen.clone();
+        screen.is_some_and(|screen| screen.hidden())
+    }
+
+    pub fn timing(&self) -> Timing {
+        let (screen, by_the_screen) = {
+            let state = self.shared().state();
+            (state.screen.clone(), state.by_the_screen)
+        };
+        Timing {
+            rate: screen.and_then(|screen| screen.rate()),
+            by_the_screen,
+        }
+    }
+}
+
+/// The time between two pictures at `rate` pictures a second.
+pub fn period(rate: Option<f64>) -> Duration {
+    let rate = rate
+        .filter(|rate| rate.is_finite() && *rate >= 1.0)
+        .unwrap_or(UNKNOWN_RATE);
+    Duration::from_secs_f64(1.0 / rate)
+}
+
+/// The first time after `now` that is a whole number of periods after `anchor`, so that a timer
+/// does not drift by what each picture's work takes.
+pub fn next_on_grid(anchor: Instant, period: Duration, now: Instant) -> Instant {
+    let gone = now.saturating_duration_since(anchor).as_nanos();
+    let into = gone % period.as_nanos().max(1);
+    now + period.saturating_sub(Duration::from_nanos(into as u64))
+}
+
+fn run_clock(shared: &Shared) {
+    let anchor = Instant::now();
+    loop {
+        let screen = {
+            let mut state = shared.state();
+            while state.asked.is_empty() && !state.over {
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            if state.over {
+                return;
+            }
+            state.screen.clone()
+        };
+        if screen.as_ref().is_some_and(|screen| screen.hidden()) {
+            std::thread::sleep(HIDDEN_LOOK);
+            continue;
+        }
+        let period = period(screen.as_ref().and_then(|screen| screen.rate()));
+        let by_the_screen = screen.as_ref().is_some_and(|screen| screen.wait());
+        if by_the_screen {
+            // A screen that is off, or a remote desktop, may answer at once: not more often than
+            // twice its rate.
+            let last = shared.state().last;
+            if let Some(last) = last {
+                std::thread::sleep((period / 2).saturating_sub(last.elapsed()));
+            }
+        } else {
+            let now = Instant::now();
+            std::thread::sleep(next_on_grid(anchor, period, now).saturating_duration_since(now));
+        }
+        let asked = {
+            let mut state = shared.state();
+            state.by_the_screen = by_the_screen;
+            state.last = Some(Instant::now());
+            std::mem::take(&mut state.asked)
+        };
+        shared.ticks.fetch_add(1, Ordering::SeqCst);
+        for begin in asked {
+            begin();
+        }
+    }
+}
+
+/// An input for the page that may wait for the next picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// The pointer is at `x`, `y`.
+    Moved { x: f32, y: f32 },
+    /// The wheel turned by `dx`, `dy` (whole lines, or else pixels) with the pointer at `x`, `y`.
+    Wheel {
+        lines: bool,
+        dx: f32,
+        dy: f32,
+        x: f32,
+        y: f32,
+    },
+}
+
+/// Takes together the input that arrives between two pictures. The first of a picture goes to the
+/// page at once, so that nothing waits that need not; what follows it before the next picture is
+/// kept: the newest place of the pointer, and the sum of the wheel's turns.
+#[derive(Debug, Default)]
+pub struct Gather {
+    /// The picture's number in which the page was last given input, while that picture lasts.
+    given_in: Option<u64>,
+    kept: Vec<Input>,
+}
+
+impl Gather {
+    /// `input` arrived in picture number `picture`. Returns what the page is given now.
+    pub fn arrived(&mut self, input: Input, picture: u64) -> Vec<Input> {
+        if self.given_in.is_none() {
+            self.given_in = Some(picture);
+            return vec![input];
+        }
+        self.keep(input);
+        self.due(picture)
+    }
+
+    fn keep(&mut self, mut input: Input) {
+        let same = self.kept.iter().position(|kept| match (kept, &input) {
+            (Input::Moved { .. }, Input::Moved { .. }) => true,
+            (Input::Wheel { lines: kept, .. }, Input::Wheel { lines, .. }) => kept == lines,
+            _ => false,
+        });
+        if let Some(at) = same &&
+            let Input::Wheel { dx, dy, .. } = self.kept.remove(at) &&
+            let Input::Wheel { dx: x, dy: y, .. } = &mut input
+        {
+            *x += dx;
+            *y += dy;
+        }
+        self.kept.push(input);
+    }
+
+    /// What the page is given now that the clock is at `picture`.
+    pub fn due(&mut self, picture: u64) -> Vec<Input> {
+        match self.given_in {
+            Some(given) if picture > given => {
+                // What was kept is this picture's input; with none, the next one goes at once.
+                self.given_in = (!self.kept.is_empty()).then_some(picture);
+                std::mem::take(&mut self.kept)
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// Everything that waits, for what must not overtake it (a button, a key, another tab).
+    pub fn all(&mut self) -> Vec<Input> {
+        std::mem::take(&mut self.kept)
+    }
+
+    /// Whether the clock is to be asked for another picture.
+    pub fn waiting(&self) -> bool {
+        self.given_in.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        rate: AtomicU64,
+        hidden: AtomicBool,
+        waits: AtomicUsize,
+        /// Whether `wait` says that it waited for the screen.
+        screen_waits: bool,
+    }
+
+    impl Screen for Fake {
+        fn rate(&self) -> Option<f64> {
+            Some(self.rate.load(Ordering::SeqCst) as f64).filter(|rate| *rate > 0.0)
+        }
+
+        fn hidden(&self) -> bool {
+            self.hidden.load(Ordering::SeqCst)
+        }
+
+        fn wait(&self) -> bool {
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            self.screen_waits
+        }
+    }
+
+    fn fake(rate: u64, screen_waits: bool) -> Arc<Fake> {
+        Arc::new(Fake {
+            rate: AtomicU64::new(rate),
+            screen_waits,
+            ..Fake::default()
+        })
+    }
+
+    /// The time that `pictures` pictures take, asked for one after the other as the engine does.
+    fn time_of(clock: &Clock, pictures: u32) -> Duration {
+        let (sender, receiver) = mpsc::channel();
+        let ask = || {
+            let sender = sender.clone();
+            clock.next_picture(move || {
+                let _ = sender.send(Instant::now());
+            });
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        let first = ask();
+        let mut last = first;
+        for _ in 0..pictures {
+            last = ask();
+        }
+        last - first
+    }
+
+    #[test]
+    fn a_picture_lasts_as_long_as_the_screen_says() {
+        for rate in [60.0, 120.0, 144.0, 165.0] {
+            assert_eq!(period(Some(rate)), Duration::from_secs_f64(1.0 / rate));
+        }
+        for unknown in [None, Some(0.0), Some(f64::NAN)] {
+            assert_eq!(period(unknown), Duration::from_secs_f64(1.0 / UNKNOWN_RATE));
+        }
+    }
+
+    #[test]
+    fn a_timer_keeps_to_its_grid() {
+        let anchor = Instant::now();
+        let period = Duration::from_millis(10);
+        for (now, next) in [(0, 10), (3, 10), (19, 20), (20, 30), (47, 50)] {
+            assert_eq!(
+                next_on_grid(anchor, period, anchor + Duration::from_millis(now)),
+                anchor + Duration::from_millis(next),
+                "{now}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_timer_runs_at_the_screens_rate_and_follows_another_screen() {
+        let clock = Clock::default();
+        clock.set_screen(fake(50, false));
+        // Ten pictures at 50 a second are 200 ms.
+        let slow = time_of(&clock, 10);
+        assert!(slow >= Duration::from_millis(180), "{slow:?}");
+        clock.set_screen(fake(500, false));
+        let fast = time_of(&clock, 10);
+        assert!(fast < Duration::from_millis(150), "{fast:?}");
+        assert_eq!(
+            clock.timing(),
+            Timing {
+                rate: Some(500.0),
+                by_the_screen: false,
+            }
+        );
+    }
+
+    #[test]
+    fn the_screen_is_waited_for_once_a_picture() {
+        let clock = Clock::default();
+        let screen = fake(1000, true);
+        clock.set_screen(screen.clone());
+        time_of(&clock, 4);
+        assert_eq!(screen.waits.load(Ordering::SeqCst), 5);
+        assert_eq!(clock.ticks(), 5);
+        assert!(clock.timing().by_the_screen);
+    }
+
+    #[test]
+    fn a_screen_that_answers_at_once_does_not_make_the_clock_run_away() {
+        let clock = Clock::default();
+        clock.set_screen(fake(50, true));
+        // Not under half a period each: ten pictures are 100 ms at the least.
+        let took = time_of(&clock, 10);
+        assert!(took >= Duration::from_millis(90), "{took:?}");
+    }
+
+    #[test]
+    fn nothing_asked_costs_nothing() {
+        let clock = Clock::default();
+        let screen = fake(1000, true);
+        clock.set_screen(screen.clone());
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(screen.waits.load(Ordering::SeqCst), 0);
+        time_of(&clock, 0);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(screen.waits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_hidden_window_is_given_no_picture_until_it_is_shown() {
+        let clock = Clock::default();
+        let screen = fake(1000, false);
+        screen.hidden.store(true, Ordering::SeqCst);
+        clock.set_screen(screen.clone());
+        assert!(clock.hidden());
+        let (sender, receiver) = mpsc::channel();
+        clock.next_picture(move || {
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(Duration::from_millis(250)).is_err());
+        assert_eq!(clock.ticks(), 0);
+        screen.hidden.store(false, Ordering::SeqCst);
+        assert!(receiver.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    fn moved(x: f32) -> Input {
+        Input::Moved { x, y: 1.0 }
+    }
+
+    fn wheel(lines: bool, dy: f32, x: f32) -> Input {
+        Input::Wheel {
+            lines,
+            dx: 0.5,
+            dy,
+            x,
+            y: 2.0,
+        }
+    }
+
+    #[test]
+    fn the_first_input_goes_at_once_and_the_newest_place_counts() {
+        let mut gather = Gather::default();
+        assert!(!gather.waiting());
+        assert_eq!(gather.arrived(moved(1.0), 7), [moved(1.0)]);
+        assert!(gather.waiting());
+        assert_eq!(gather.arrived(moved(2.0), 7), []);
+        assert_eq!(gather.arrived(moved(3.0), 7), []);
+        assert_eq!(gather.due(7), []);
+        assert_eq!(gather.due(8), [moved(3.0)]);
+        // Once for each picture: what follows waits for the one after.
+        assert_eq!(gather.arrived(moved(4.0), 8), []);
+        assert_eq!(gather.due(9), [moved(4.0)]);
+        // A picture with no input: the next one is not held.
+        assert_eq!(gather.due(10), []);
+        assert!(!gather.waiting());
+        assert_eq!(gather.arrived(moved(5.0), 10), [moved(5.0)]);
+    }
+
+    #[test]
+    fn the_turns_of_the_wheel_are_added_and_each_unit_by_itself() {
+        let mut gather = Gather::default();
+        gather.arrived(wheel(true, 1.0, 1.0), 0);
+        gather.arrived(wheel(true, 1.0, 2.0), 0);
+        gather.arrived(moved(9.0), 0);
+        gather.arrived(wheel(false, 30.0, 3.0), 0);
+        gather.arrived(wheel(true, -3.0, 4.0), 0);
+        assert_eq!(
+            gather.due(1),
+            [
+                moved(9.0),
+                wheel(false, 30.0, 3.0),
+                Input::Wheel {
+                    lines: true,
+                    dx: 1.0,
+                    dy: -2.0,
+                    x: 4.0,
+                    y: 2.0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_button_takes_what_waits_before_it() {
+        let mut gather = Gather::default();
+        gather.arrived(moved(1.0), 0);
+        gather.arrived(moved(2.0), 0);
+        assert_eq!(gather.all(), [moved(2.0)]);
+        assert_eq!(gather.all(), []);
+    }
+
+    #[test]
+    fn input_in_a_later_picture_does_not_wait_for_the_window_to_look() {
+        let mut gather = Gather::default();
+        gather.arrived(moved(1.0), 0);
+        assert_eq!(gather.arrived(moved(2.0), 3), [moved(2.0)]);
+    }
+}

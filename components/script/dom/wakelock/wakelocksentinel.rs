@@ -5,14 +5,21 @@
 use std::cell::Cell;
 
 use dom_struct::dom_struct;
+use js::context::JSContext;
+use js::realm::CurrentRealm;
 use script_bindings::reflector::reflect_dom_object;
+use stylo_atoms::Atom;
 
 use crate::dom::bindings::codegen::Bindings::WakeLockBinding::{
     WakeLockSentinelMethods, WakeLockType,
 };
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::promise::{Promise, RootedPromise};
 
 /// <https://w3c.github.io/screen-wake-lock/#the-wakelocksentinel-interface>
 #[dom_struct]
@@ -38,6 +45,15 @@ impl WakeLockSentinel {
     ) -> DomRoot<Self> {
         reflect_dom_object(cx, Box::new(Self::new_inherited(type_)), global)
     }
+
+    pub(crate) fn set_released(&self) {
+        self.released.set(true);
+    }
+
+    pub(crate) fn fire_release_event(&self, cx: &mut JSContext) {
+        self.upcast::<EventTarget>()
+            .fire_event(cx, Atom::from("release"));
+    }
 }
 
 impl WakeLockSentinelMethods<crate::DomTypeHolder> for WakeLockSentinel {
@@ -50,4 +66,20 @@ impl WakeLockSentinelMethods<crate::DomTypeHolder> for WakeLockSentinel {
     fn Type(&self) -> WakeLockType {
         self.type_
     }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dom-wakelocksentinel-release>
+    fn Release(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        let promise = Promise::new_in_realm(cx);
+        if !self.released.get() {
+            self.global()
+                .as_window()
+                .Document()
+                .release_wake_lock(cx, self);
+        }
+        promise.resolve_native(cx, &());
+        promise
+    }
+
+    // <https://w3c.github.io/screen-wake-lock/#dom-wakelocksentinel-onrelease>
+    event_handler!(release, GetOnrelease, SetOnrelease);
 }

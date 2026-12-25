@@ -30,6 +30,7 @@ use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
 use servo_url::ServoUrl;
 use tokio::select;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_rustls::TlsConnector;
 use tungstenite::error::{Error, ProtocolError, UrlError};
@@ -38,7 +39,8 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
-use crate::connector::{Road, TlsConfig};
+use crate::connections::{ASKER, Asker, Counted};
+use crate::connector::{Road, TlsConfig, within_setup_limit};
 use crate::cookie::ServoCookie;
 use crate::door::{Door, Guarded};
 use crate::fetch::methods::CancellationListener;
@@ -182,7 +184,8 @@ fn setup_dom_listener(
 
     let mut failed = false;
 
-    dom_action_receiver.set_callback(move |message| {
+    let group = unreadable_report.group();
+    dom_action_receiver.set_callback_in_group(group, move |message| {
         // The process writes these, and this runs on the router, which is one thread for every
         // process: an action that cannot be read ends this WebSocket only.
         let dom_action = match message {
@@ -241,9 +244,10 @@ async fn run_ws_loop(
     _http_state: Arc<HttpState>,
     mut dom_receiver: UnboundedReceiver<DomMsg>,
     resource_event_sender: ProfileGenericCallback<WebSocketNetworkEvent>,
-    mut stream: WebSocketStream<ClientStream<Guarded>>,
+    mut stream: WebSocketStream<ClientStream<Counted<Guarded>>>,
     cancellation_listener: Arc<CancellationListener>,
 ) {
+    // The listener is kept here: the resource thread only holds it weakly.
     let mut cancelled = Box::pin(cancellation_listener.clone().cancellation_notified());
     loop {
         // Fair between the two: a page that has much to send must still hear its server.
@@ -389,13 +393,17 @@ pub(crate) async fn start_websocket(
     let destination: http::Uri = format!("{}://{host}:{port}/", url.scheme())
         .parse()
         .map_err(|_| Error::Url(UrlError::UnableToConnect("Unreadable address".into())))?;
-    let mut door = Door::new(road.proxy.clone(), road.gate.clone());
+    let mut door = Door::with_limits(road.proxy.clone(), road.gate.clone(), road.limits.clone());
+
+    let admitted = Arc::new(Notify::new());
+    let mut asker = Asker::of(client, cancellation_listener.clone());
+    asker.admitted = Some(admitted.clone());
 
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
-        let socket = door
-            .tunnel(destination)
+        let socket = ASKER
+            .sync_scope(asker, || door.tunnel(destination))
             .await
             .map_err(|error| Error::Io(std::io::Error::other(error)))?
             .into_inner();
@@ -419,6 +427,7 @@ pub(crate) async fn start_websocket(
 
         client_async_tls_with_connector_and_config(builder, socket, Some(connector), None).await
     };
+    let connection = within_setup_limit(road.proxy.setup_limit(), admitted, connection);
     let (stream, response) = select! {
         biased;
         // No messages can be sent while CONNECTING, so the first DOM action

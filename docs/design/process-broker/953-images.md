@@ -28,6 +28,8 @@ Anything else is refused and counted: a key that the process was not given, one 
 
 **A context that got a second key** (`WebGLThread::handle_set_image_key`) had its first image deleted and no second one added, and the next swap of buffers updated the second. Now each key gets its image. A page's script gives a context one key.
 
+**An image without pixels** is refused and counted (`check_image_descriptor`), so the engine does not send one. A `bitmaprenderer` canvas adds its image as one transparent pixel as soon as it has a key, and sends such a pixel again when a page gives it an empty `ImageBitmap`, or none (issue #1086, `imagebitmaprenderingcontext.rs`). It does not delete its image then, because the key could not be used again. The image is deleted when the context is collected, which is together with its canvas, and at the latest when the script thread of its page ends (issue #1128). A picture of another size takes the place of the old one.
+
 What each test is there to catch, one change of the code at a time (the results are in [pull request 989](https://github.com/preck-dev/project-sisu/pull/989)):
 
 | Piece changed | Caught by |
@@ -50,5 +52,7 @@ What each test is there to catch, one change of the code at a time (the results 
 | The timer of the wait is never free again, or runs beside another; it wakes nobody | `the_timer_of_a_wait_wakes_the_event_loop_once_for_each_wait` |
 | A late picture is not drawn; a deleted image is still late; an older picture ends the lateness | `a_canvas_image_that_comes_late_is_drawn` |
 | The second key of a context gets no image | `each_image_key_of_a_context_gets_an_image` |
+| A `bitmaprenderer` canvas sends an empty bitmap, keeps its old image after one, or asks for no new frame | `test_bitmaprenderer_after_an_empty_bitmap_in_one_process`, `test_bitmaprenderer_after_an_empty_bitmap_in_several_processes` (`components/servo/tests/multiprocess/bitmaprenderer.rs`) |
+| The image of a `bitmaprenderer` canvas stays when the canvas is collected, or when its page ends | `test_bitmaprenderer_canvases_that_go_in_one_process`, `test_bitmaprenderer_canvases_that_go_in_several_processes` (the same file) |
 
-**Not checked:** WebGPU, whose thread takes a key without a gate (F35; off by default), and the images that a display list names.
+**Not checked:** WebGPU, whose thread takes a key without a gate (F35; off by default). The images that a display list names are checked too: [their page](1421-images-of-its-own.md).

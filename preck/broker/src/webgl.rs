@@ -47,7 +47,7 @@ use webxr_api::Error as WebXRError;
 
 use crate::Refused;
 use crate::canvas::{image_key_held, image_key_refused};
-use crate::gate::gate_direct_inner;
+use crate::gate::{failed, gate_direct_inner};
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
 use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
@@ -90,14 +90,16 @@ fn painter_held(
     Err(Refused::new(
         message,
         format!("it named {painter}, a window that it holds no page of"),
-    ))
+    )
+    // A service worker draws for the window of the page that registered it (check 50).
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// The pixels of a drawing buffer of `width` by `height`, within what a process may ask for.
 fn pixels_of(message: &'static str, width: u32, height: u32) -> Result<u64, Refused> {
     let pixels = u64::from(width) * u64::from(height);
     if pixels > MOST_WEBGL_AREA {
-        return Err(Refused::new(
+        return Err(Refused::asked_by_a_page(
             message,
             format!(
                 "it named a drawing buffer of {width} by {height} pixels, and a context may hold \
@@ -114,7 +116,7 @@ fn resize_allowed(record: &ProcessRecord, id: WebGLContextId, pixels: u64) -> Re
     let before = record.context_pixels_of(id.0).unwrap_or(0);
     let others = record.context_pixels_held().saturating_sub(before);
     if others.saturating_add(pixels) > MOST_WEBGL_PIXELS {
-        return Err(Refused::new(
+        return Err(Refused::asked_by_a_page(
             "ResizeContext",
             format!("its WebGL contexts would hold more than {MOST_WEBGL_PIXELS} pixels"),
         ));
@@ -129,7 +131,7 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
             painter_held(record, "CreateContext", *painter)?;
             let pixels = pixels_of("CreateContext", size.width, size.height)?;
             record.may_have_context(pixels).map_err(|reason| {
-                Refused::new(
+                Refused::asked_by_a_page(
                     "CreateContext",
                     format!("it asked for a context, and {reason}"),
                 )
@@ -498,7 +500,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
     match check(record, &message) {
         Ok(()) => {},
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message);
             return None;
         },
@@ -510,7 +512,7 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
             match interpose_context(record, reply) {
                 Ok(reply) => WebGLMsg::CreateContext(painter, version, size, attributes, reply),
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    record.turn_away(CHANNEL, &refused);
                     let _ = spare.send(Err("refused by the broker".to_owned()));
                     return None;
                 },
@@ -561,7 +563,8 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
         None,
-    );
+    )
+    .unwrap_or_else(|why| failed(record, why));
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

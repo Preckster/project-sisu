@@ -17,6 +17,7 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
+use crate::dom::html::htmlmediaelement::HeldPicture;
 use crate::tasks::task_source::SendableTaskSource;
 
 #[derive(MallocSizeOf, PartialEq)]
@@ -82,6 +83,8 @@ pub(crate) struct MediaFrameRenderer {
     current_frame_holder: Option<FrameHolder>,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
+    /// Holds pictures back while a new player is catching up.
+    held: HeldPicture<VideoFrame>,
 }
 
 impl MediaFrameRenderer {
@@ -101,6 +104,7 @@ impl MediaFrameRenderer {
             very_old_frame: None,
             current_frame_holder: None,
             poster_frame: None,
+            held: Default::default(),
         }
     }
 
@@ -173,13 +177,65 @@ impl MediaFrameRenderer {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    fn forget_player(&mut self) {
         self.player_id = None;
+        self.held = Default::default();
 
         if let Some(glplayer_id) = self.glplayer_id.write().unwrap().take() {
             self.player_context
                 .send(GLPlayerMsg::UnregisterPlayer(glplayer_id));
         }
+    }
+
+    /// Whether the picture can stay when the player goes. A texture belongs to the player.
+    pub(crate) fn has_picture_to_keep(&self) -> bool {
+        self.current_frame_holder
+            .as_ref()
+            .is_some_and(|holder| !holder.get_frame().is_gl_texture())
+    }
+
+    /// The player goes, and the last picture stays.
+    pub(crate) fn detach(&mut self) {
+        if !self.has_picture_to_keep() {
+            self.reset();
+            return;
+        }
+        self.forget_player();
+        let updates: smallvec::SmallVec<[ImageUpdate; 1]> = self
+            .old_frame
+            .take()
+            .into_iter()
+            .chain(self.very_old_frame.take())
+            .map(ImageUpdate::DeleteImage)
+            .collect();
+        if !updates.is_empty() {
+            self.paint_api
+                .update_images(self.webview_id.into(), updates.into_iter().collect());
+        }
+    }
+
+    pub(crate) fn freeze(&mut self) {
+        self.held.freeze();
+    }
+
+    /// The new player is told to seek: what it has drawn so far must not be shown.
+    pub(crate) fn set_aside_pending_picture(&mut self) {
+        self.held.set_aside_pending();
+    }
+
+    /// The seek cannot be done, and the new player's first picture is the one to show.
+    pub(crate) fn take_back_set_aside_picture(&mut self) {
+        self.held.take_back_set_aside();
+    }
+
+    pub(crate) fn thaw(&mut self) {
+        if let Some(frame) = self.held.thaw() {
+            self.render(frame);
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.forget_player();
 
         self.current_frame_holder = None;
 
@@ -228,6 +284,10 @@ impl VideoFrameRenderer for MediaFrameRenderer {
         {
             return;
         }
+
+        let Some(frame) = self.held.offer(frame) else {
+            return;
+        };
 
         let mut updates = smallvec::smallvec![];
 

@@ -60,6 +60,7 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMode, SlotAssignmentMode,
 };
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -99,7 +100,7 @@ use crate::dom::shadowroot::IsUserAgentWidget;
 use crate::dom::text::Text;
 use crate::dom::types::{HTMLElement, HTMLMediaElement, HTMLOptionElement};
 use crate::event_loop::document_loader::{DocumentLoader, LoadType};
-use crate::event_loop::script_thread::ScriptThread;
+use crate::event_loop::script_thread::{ScriptThread, with_script_thread};
 use crate::navigation::determine_the_origin;
 use crate::realms::enter_auto_realm;
 use crate::runtime::script_runtime::IntroductionType;
@@ -508,6 +509,14 @@ impl ServoParser {
         }
 
         self.aborted.set(true);
+
+        // Nothing more of a navigation response is wanted (issue #795). A parser of another
+        // document of this window, such as one of `DOMParser`, has no request of its own.
+        if self.document.window().Document() == DomRoot::from_ref(&*self.document) {
+            with_script_thread(|script_thread| {
+                script_thread.end_navigation_fetch(self.document.window().pipeline_id())
+            });
+        }
 
         // Step 1. Throw away any pending content in the input stream, and discard any future
         // content that would have been added to it.
@@ -1394,8 +1403,6 @@ impl ParserContext {
 
         document.set_current_parser(None, SetParserReason::AboutBlankComplete);
         document.finish_load(LoadType::PageSource(self.url.clone()), cx);
-
-        document.notify_embedder_of_load_completion();
     }
 
     /// Implements parts of
@@ -1406,7 +1413,7 @@ impl ParserContext {
         cx: &mut JSContext,
         meta_result: Result<FetchMetadata, NetworkError>,
     ) {
-        let (metadata, mut error) = match meta_result {
+        let (mut metadata, mut error) = match meta_result {
             Ok(meta) => (Some(meta.into()), None),
             Err(error) => (
                 // Check variant without moving
@@ -1429,6 +1436,16 @@ impl ParserContext {
                 Some(error),
             ),
         };
+        // A blob without a type answers with an empty `Content-Type`. As a document it stays plain
+        // text, as in Chromium: sniffing it could run what a page meant to be data as HTML in the
+        // page's own origin. Browsers differ here (whatwg/html issue 10827). It is said in the
+        // metadata, from which both the document and its parser take the type.
+        if self.url.scheme() == "blob" &&
+            let Some(metadata) = metadata.as_mut() &&
+            metadata.content_type.is_none()
+        {
+            metadata.set_content_type(Some(&mime::TEXT_PLAIN));
+        }
         let content_type: Option<Mime> = metadata
             .clone()
             .and_then(|meta| meta.content_type)
@@ -1629,7 +1646,8 @@ impl ParserContext {
                 NetworkError::PartialResponseToNonRangeRequestError |
                 NetworkError::ProtocolHandlerSubstitutionError |
                 NetworkError::DecompressionError |
-                NetworkError::HandshakeCutOff => {
+                NetworkError::HandshakeCutOff |
+                NetworkError::BrokenOff => {
                     let page = resources::read_string(Resource::NetErrorHTML);
                     page.replace("${reason}", &format!("{:?}", error))
                 },
@@ -1707,7 +1725,8 @@ impl ParserContext {
         let mut realm = enter_auto_realm(cx, &*document);
         let cx = &mut realm;
 
-        if status.is_ok() {
+        // A page that broke off stays as far as it came, with its timing.
+        if matches!(status, Ok(()) | Err(NetworkError::BrokenOff)) {
             // Step 15 of https://html.spec.whatwg.org/multipage/#initialise-the-document-object
 
             // Step 15.1. Let fullTimingInfo be the result of extracting the full timing info

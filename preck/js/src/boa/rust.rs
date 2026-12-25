@@ -180,6 +180,10 @@ impl Runtime {
         );
         // The context has the job executor and the rejection hook of `js::jobs`.
         let mut state = Box::new(RawJSContext::new(super::jobs::RuntimeJobs::context()));
+        // What `ThreadSafeJSContext::request_interrupt_callback` sets, the engine reads (issue 855).
+        state
+            .ctx
+            .set_interrupt_flag(super::script::runtime::interrupt_flag());
         // The realm that the context starts in, so that `AutoRealm::new` on its global enters it
         // from another realm.
         let global = state.ctx.global_object();
@@ -355,6 +359,7 @@ fn parse_error(error: JsError, padded: &str, filename: &str, first_line: u32) ->
             filename: filename.to_owned(),
             line,
             col,
+            muted_errors: false,
         },
     }
 }

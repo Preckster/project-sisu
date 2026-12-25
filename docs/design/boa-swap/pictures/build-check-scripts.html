@@ -8,9 +8,9 @@
      Classic scripts (issues #614 and #629): inline and external ones run, a string handler of setTimeout runs as a
      script of the script that set it, and errors are reported with their file and line, and with the column and the
      error where both engines give the same. A script loaded from a file is cross-origin to its page, so what the
-     external one itself throws or rejects is muted. The page must show what build-check-scripts-expected.html shows
-     (an undeclared name is not used: Boa can give its error no place). `reftest-wait` holds the picture back until
-     the last handler has run. -->
+     external one itself throws or rejects is muted. The page must show what build-check-scripts-expected.html shows.
+     One error is of an undeclared name, which the engine throws where the name is read. `reftest-wait` holds the
+     picture back until the last handler has run. -->
 <html class="reftest-wait">
 <title>Build check</title><pre id="log"></pre>
 <script>
@@ -40,7 +40,7 @@ function more() {
     var made = new Error("made with a column");
     setTimeout(function () { throw made; }, 0);
     setTimeout(function () { reportError(new RangeError("reported with a column")); }, 0);
-    setTimeout("\nvar = 1;", 0);
+    setTimeout("\nvar = 1;", 0); setTimeout("\n\nnull.x;", 0);
     setTimeout(function () { Promise.reject("late"); }, 0);
 }
 log("inline ran");
@@ -52,6 +52,10 @@ null.x;
 <script>
 // This script is not parsed: the error is on the line after this one.
 var = 1;
+</script>
+<script>
+// The name is not declared: the error is on the line after this one.
+noSuchName();
 </script>
 <script>
   throw new TypeError("thrown with a column");

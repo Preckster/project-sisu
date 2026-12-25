@@ -1,0 +1,428 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What draws the window: the graphics card (Iced's `wgpu` renderer), or else the processor
+//! (its `tiny-skia` renderer). Issue #1221.
+//!
+//! Iced tries the first and takes the second by itself when the first cannot start, or finds
+//! only the system's stand-in for a card, which runs on the processor and is slower than
+//! `tiny-skia` (`third_party/iced_wgpu`; `ICED_BACKEND=wgpu` takes the stand-in). It reads
+//! what it is to try from the environment, which is set here before the window starts. A value
+//! that a person has set there already is left as it is.
+
+/// What the system's graphics settings say about this program on a computer with two cards.
+/// Only Windows is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preference {
+    /// Nothing is said: the card that saves power.
+    #[default]
+    NotSaid,
+    /// The card that saves power.
+    PowerSaving,
+    /// The card that is fast.
+    HighPerformance,
+}
+
+/// Reads the text that Windows keeps for a program under
+/// `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`, such as `GpuPreference=2;`.
+pub fn preference_of(text: &str) -> Preference {
+    text.split(';')
+        .find_map(|part| match part.trim() {
+            "GpuPreference=1" => Some(Preference::PowerSaving),
+            "GpuPreference=2" => Some(Preference::HighPerformance),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The variables to set, with their values. `software` is `--software`, `windows` says which
+/// system this is, and `is_set` whether a variable already has a value.
+pub fn variables(
+    software: bool,
+    windows: bool,
+    preference: Preference,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    // `--software` is the person's choice of today, and counts over the environment.
+    if software {
+        return vec![("ICED_BACKEND", "tiny-skia")];
+    }
+    let backends = if windows { "dx12" } else { "vulkan,gl" };
+    let power = match preference {
+        Preference::HighPerformance => "high",
+        Preference::NotSaid | Preference::PowerSaving => "low",
+    };
+    [("WGPU_BACKEND", backends), ("WGPU_POWER_PREF", power)]
+        .into_iter()
+        .filter(|(name, _)| !is_set(name))
+        .collect()
+}
+
+/// Makes what the pages are drawn into on the card, and where that fails, on the processor. The
+/// second value says whether it is the card's.
+///
+/// A panic (surfman asserts on some failures of the driver) is caught and the processor is tried
+/// too, but that is not certain to work. surfman does not destroy a context while the thread
+/// panics, so the card's half-made one may stay alive (nothing draws into it). And a panic inside
+/// the making of the context itself poisons surfman's lock: the processor's attempt then panics
+/// as well, and the program ends, as it would without this.
+pub fn card_or_processor<T, E: std::fmt::Debug>(
+    card: impl FnOnce() -> Result<T, E>,
+    processor: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, bool), E> {
+    let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(card)) {
+        Ok(Ok(made)) => return Ok((made, true)),
+        Ok(Err(error)) => format!("{error:?}"),
+        Err(_) => "the driver failed".to_string(),
+    };
+    eprintln!("preck-shell: the card cannot draw the pages ({why}); the processor draws them");
+    processor().map(|made| (made, false))
+}
+
+/// Whether the pages are drawn on the card, decided before any display is initialised. Where
+/// they are not, because it was not asked for (`card_asked`) or cannot start, the software
+/// renderer is asked for, which on Linux can be done only then.
+pub fn pages_on_the_card(
+    card_asked: bool,
+    card_starts: impl FnOnce() -> bool,
+    ask_for_software: impl FnOnce(),
+) -> bool {
+    if card_asked && card_starts() {
+        return true;
+    }
+    ask_for_software();
+    false
+}
+
+/// The argument of the process that only tries the card.
+#[cfg(feature = "window")]
+const PROBE_ARGUMENT: &str = "--probe-card";
+
+/// Tries the card and ends, if this program was started to do that ([`card_starts`]). Call it
+/// first in `main`.
+#[cfg(feature = "window")]
+pub fn run_probe_if_asked() -> Option<std::process::ExitCode> {
+    if std::env::args_os().nth(1)? != PROBE_ARGUMENT {
+        return None;
+    }
+    Some(
+        match servo::SoftwareRenderingContext::try_system_adapter() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("preck-shell: no context on the card: {error:?}");
+                std::process::ExitCode::FAILURE
+            },
+        },
+    )
+}
+
+/// Whether the engine can draw on the card. On Linux a display that was initialised for the
+/// card stays so, and the software renderer could not be had afterwards: the card is tried in a
+/// process of its own. A driver that fails or hangs there takes only that process with it.
+/// Elsewhere the adapter is chosen when the context is made, and there is nothing to try first.
+#[cfg(feature = "window")]
+pub fn card_starts() -> bool {
+    if !cfg!(all(unix, not(target_os = "macos"))) {
+        return true;
+    }
+    let started = std::env::current_exe()
+        .and_then(|program| {
+            std::process::Command::new(program)
+                .arg(PROBE_ARGUMENT)
+                .stdin(std::process::Stdio::null())
+                .spawn()
+        })
+        .and_then(|mut probe| {
+            // No thread may be started here, so the time limit is a loop.
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while std::time::Instant::now() < limit {
+                if let Some(status) = probe.try_wait()? {
+                    return Ok(status.success());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            probe.kill()?;
+            probe.wait()?;
+            Ok(false)
+        });
+    let starts = matches!(started, Ok(true));
+    if !starts {
+        eprintln!("preck-shell: the card cannot draw the pages; the processor draws them");
+    }
+    starts
+}
+
+/// Whether the system's graphics settings give this program the fast card.
+#[cfg(feature = "window")]
+pub fn fast_card_preferred() -> bool {
+    system_preference() == Preference::HighPerformance
+}
+
+/// Sets the environment for the window that is about to start.
+///
+/// # Safety
+///
+/// No other thread may be running: this changes the environment of the process.
+#[cfg(feature = "window")]
+pub unsafe fn choose(software: bool) {
+    let variables = variables(software, cfg!(windows), system_preference(), |name| {
+        std::env::var_os(name).is_some()
+    });
+    for (name, value) in variables {
+        // SAFETY: the caller says that no other thread is running.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
+#[cfg(all(feature = "window", not(windows)))]
+fn system_preference() -> Preference {
+    Preference::NotSaid
+}
+
+#[cfg(all(feature = "window", windows))]
+fn system_preference() -> Preference {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::{PCWSTR, w};
+
+    let Ok(program) = std::env::current_exe() else {
+        return Preference::NotSaid;
+    };
+    let name: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+    let mut value = [0_u16; 128];
+    let mut size = std::mem::size_of_val(&value) as u32;
+    // SAFETY: `name` ends in a zero, `value` has `size` bytes, and both outlive the call.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\DirectX\\UserGpuPreferences"),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if result.is_err() {
+        return Preference::NotSaid;
+    }
+    preference_of(&String::from_utf16_lossy(&value[..size as usize / 2]).replace('\0', ""))
+}
+
+/// Which of Iced's two renderers a renderer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawer {
+    /// `wgpu`: a graphics card, or the system's own stand-in for one.
+    Card,
+    /// `tiny-skia`, on the processor.
+    Processor,
+}
+
+impl Drawer {
+    /// The line that the window writes once on standard error, which the checks read.
+    pub fn line(self) -> &'static str {
+        match self {
+            Drawer::Card => "preck-shell: the window is drawn with wgpu",
+            Drawer::Processor => "preck-shell: the window is drawn by the processor (tiny-skia)",
+        }
+    }
+}
+
+/// What `wgpu` draws with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adapter {
+    /// The name that the system gives it.
+    pub name: String,
+    /// The system's stand-in for a graphics card, which runs on the processor.
+    pub stand_in: bool,
+}
+
+#[cfg(feature = "window")]
+impl Adapter {
+    fn of(name: String, kind: iced_wgpu::wgpu::DeviceType) -> Adapter {
+        Adapter {
+            name,
+            stand_in: kind == iced_wgpu::wgpu::DeviceType::Cpu,
+        }
+    }
+}
+
+/// The adapter that `wgpu` took last, if it has taken one.
+#[cfg(feature = "window")]
+pub fn adapter() -> Option<Adapter> {
+    iced_wgpu::adapter_info().map(|info| Adapter::of(info.name, info.device_type))
+}
+
+/// A renderer that can say which it is.
+#[cfg(feature = "window")]
+pub trait Draws {
+    fn drawer(&self) -> Drawer;
+}
+
+#[cfg(feature = "window")]
+impl Draws for iced::Renderer {
+    fn drawer(&self) -> Drawer {
+        match self {
+            iced_renderer::fallback::Renderer::Primary(_) => Drawer::Card,
+            iced_renderer::fallback::Renderer::Secondary(_) => Drawer::Processor,
+        }
+    }
+}
+
+/// Writes which renderer draws the window, the first time it is called.
+#[cfg(feature = "window")]
+pub fn say(drawer: Drawer) {
+    SAID.get_or_init(|| {
+        eprintln!("{}", drawer.line());
+        drawer
+    });
+}
+
+#[cfg(feature = "window")]
+static SAID: std::sync::OnceLock<Drawer> = std::sync::OnceLock::new();
+
+/// Which renderer draws the window, once the window has drawn the page.
+#[cfg(feature = "window")]
+pub fn said() -> Option<Drawer> {
+    SAID.get().copied()
+}
+
+/// The processor's renderer, for the tests that lay out and draw widgets with no window.
+#[cfg(feature = "window")]
+pub fn processor_renderer(font: iced::Font, size: iced::Pixels) -> iced::Renderer {
+    iced_renderer::fallback::Renderer::Secondary(iced_tiny_skia::Renderer::new(font, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: fn(&str) -> bool = |_| false;
+
+    #[test]
+    fn software_asks_for_the_processor_whatever_else_is_said() {
+        for windows in [false, true] {
+            assert_eq!(
+                variables(true, windows, Preference::HighPerformance, |_| true),
+                [("ICED_BACKEND", "tiny-skia")]
+            );
+        }
+    }
+
+    #[test]
+    fn windows_draws_with_direct3d_12_and_linux_with_vulkan_or_gl() {
+        assert_eq!(
+            variables(false, true, Preference::NotSaid, NONE),
+            [("WGPU_BACKEND", "dx12"), ("WGPU_POWER_PREF", "low")]
+        );
+        assert_eq!(
+            variables(false, false, Preference::NotSaid, NONE),
+            [("WGPU_BACKEND", "vulkan,gl"), ("WGPU_POWER_PREF", "low")]
+        );
+    }
+
+    #[test]
+    fn the_card_that_saves_power_unless_the_system_says_otherwise() {
+        for (preference, power) in [
+            (Preference::NotSaid, "low"),
+            (Preference::PowerSaving, "low"),
+            (Preference::HighPerformance, "high"),
+        ] {
+            let set = variables(false, true, preference, NONE);
+            assert!(set.contains(&("WGPU_POWER_PREF", power)), "{preference:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_person_has_set_is_left_alone() {
+        assert_eq!(
+            variables(false, true, Preference::NotSaid, |name| name ==
+                "WGPU_BACKEND"),
+            [("WGPU_POWER_PREF", "low")]
+        );
+        assert_eq!(variables(false, true, Preference::NotSaid, |_| true), []);
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn only_an_adapter_on_the_processor_is_a_stand_in() {
+        use iced_wgpu::wgpu::DeviceType;
+
+        for (kind, stand_in) in [
+            (DeviceType::Cpu, true),
+            (DeviceType::DiscreteGpu, false),
+            (DeviceType::IntegratedGpu, false),
+            (DeviceType::VirtualGpu, false),
+            (DeviceType::Other, false),
+        ] {
+            assert_eq!(
+                Adapter::of("name".to_string(), kind).stand_in,
+                stand_in,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pages_are_drawn_on_the_processor_where_the_card_cannot_start() {
+        let processor = || Ok::<_, &str>("processor");
+        assert_eq!(
+            card_or_processor(|| Ok("card"), processor),
+            Ok(("card", true))
+        );
+        assert_eq!(
+            card_or_processor(|| Err("no adapter"), processor),
+            Ok(("processor", false))
+        );
+        assert_eq!(
+            card_or_processor(|| panic!("the driver"), processor),
+            Ok(("processor", false))
+        );
+        assert_eq!(
+            card_or_processor(|| Err::<&str, _>("no adapter"), || Err("nor this")),
+            Err("nor this")
+        );
+    }
+
+    #[test]
+    fn the_windows_setting_is_read() {
+        for (text, preference) in [
+            ("GpuPreference=2;", Preference::HighPerformance),
+            ("GpuPreference=1;", Preference::PowerSaving),
+            ("GpuPreference=0;", Preference::NotSaid),
+            (
+                "SwapEffectUpgradeEnable=1;GpuPreference=2;",
+                Preference::HighPerformance,
+            ),
+            ("", Preference::NotSaid),
+        ] {
+            assert_eq!(preference_of(text), preference, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_software_renderer_is_asked_for_before_the_pages_are_drawn_unless_the_card_starts() {
+        let order = |card_asked, starts| {
+            let steps = std::cell::RefCell::new(Vec::new());
+            let card = pages_on_the_card(
+                card_asked,
+                || {
+                    steps.borrow_mut().push("try the card");
+                    starts
+                },
+                || steps.borrow_mut().push("ask for software"),
+            );
+            (card, steps.into_inner())
+        };
+        assert_eq!(order(false, true), (false, vec!["ask for software"]));
+        assert_eq!(order(true, true), (true, vec!["try the card"]));
+        assert_eq!(
+            order(true, false),
+            (false, vec!["try the card", "ask for software"])
+        );
+    }
+}

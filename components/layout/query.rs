@@ -12,11 +12,11 @@ use std::sync::Arc;
 use app_units::Au;
 use bitflags::bitflags;
 use embedder_traits::UntrustedNodeAddress;
-use euclid::{Point2D, Rect, Size2D};
+use euclid::{Box2D, Point2D, Rect, Size2D};
 use layout_api::{
-    AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
-    LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
-    ScrollContainerResponse, svg_element_hides_its_content,
+    AxesOverflow, BoxAreaType, CSSPixelRectVec, ContentBoxMapping, DangerousStyleElementOf,
+    LayoutElement, LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse,
+    ScrollContainerQueryFlags, ScrollContainerResponse, svg_element_hides_its_content,
 };
 use paint_api::display_list::ScrollTree;
 use script::layout_dom::ServoLayoutNode;
@@ -30,7 +30,7 @@ use style::computed_values::position::T as Position;
 use style::computed_values::visibility::T as Visibility;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapseValue;
 use style::context::{QuirksMode, SharedStyleContext, StyleContext, ThreadLocalStyleContext};
-use style::dom::{NodeInfo, OpaqueNode};
+use style::dom::{NodeInfo, OpaqueNode, TElement, TNode};
 use style::logical_geometry::WritingMode;
 use style::properties::style_structs::Font;
 use style::properties::{
@@ -39,6 +39,7 @@ use style::properties::{
 };
 use style::selector_parser::PseudoElement;
 use style::shared_lock::SharedRwLock;
+use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
 use style::stylesheets::{CssRuleType, Origin, UrlExtraData};
 use style::stylist::RuleInclusion;
 use style::traversal::resolve_style;
@@ -49,7 +50,7 @@ use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
 use style::values::specified::box_::DisplayInside;
 use style_traits::{CSSPixel, ParsingMode, ToCss};
-use webrender_api::units::LayoutPixel;
+use webrender_api::units::{LayoutPixel, LayoutTransform, RectExt};
 
 use crate::cell::RefOrAtomicRef;
 use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to_length_rect};
@@ -127,6 +128,124 @@ pub(crate) fn process_box_area_request(
         };
 
         transform_au_rectangle(rect_union, transform)
+    })
+}
+
+/// What comes closer to the plane of the viewer than this, in the `w` of a projected point,
+/// counts as behind the viewer.
+const NEAREST_W: f32 = 1e-3;
+
+/// Where `transform` puts the plane `z = 0` of `rect`: the corners, in order, of the part of
+/// it that is in front of the viewer. There are none if all of it is behind.
+fn project_rect_in_front(
+    rect: Rect<f32, CSSPixel>,
+    transform: &LayoutTransform,
+) -> Vec<Point2D<f32, CSSPixel>> {
+    let corners = [
+        rect.origin,
+        rect.top_right(),
+        rect.bottom_right(),
+        rect.bottom_left(),
+    ]
+    .map(|corner| transform.transform_point2d_homogeneous(corner.cast_unit()));
+    let mut projected = Vec::new();
+    for (index, from) in corners.iter().enumerate() {
+        let to = &corners[(index + 1) % corners.len()];
+        if from.w >= NEAREST_W {
+            projected.push(Point2D::new(from.x / from.w, from.y / from.w));
+        }
+        // An edge that passes the viewer is cut there.
+        if (from.w >= NEAREST_W) != (to.w >= NEAREST_W) {
+            let part = (NEAREST_W - from.w) / (to.w - from.w);
+            projected.push(Point2D::new(
+                (from.x + (to.x - from.x) * part) / NEAREST_W,
+                (from.y + (to.y - from.y) * part) / NEAREST_W,
+            ));
+        }
+    }
+    projected
+}
+
+/// Whether a polygon is thinner than a layout unit, as a box that is turned edge-on is. Its
+/// bounding box does not tell: the line that is left of the box need not be level or upright.
+/// The cut at the plane of the viewer can put corners very far out, where their rounding is
+/// larger than a layout unit, so what counts as thin grows with the length.
+fn is_seen_edge_on(corners: &[Point2D<f32, CSSPixel>]) -> bool {
+    let Some(first) = corners.first() else {
+        return true;
+    };
+    let mut doubled_area = 0.;
+    let mut longest_edge: f64 = 0.;
+    for (index, from) in corners.iter().enumerate() {
+        let from_first = (*from - *first).to_f64();
+        let to_first = (corners[(index + 1) % corners.len()] - *first).to_f64();
+        doubled_area += from_first.cross(to_first);
+        longest_edge = longest_edge.max((to_first - from_first).length());
+    }
+    let thickness = (1. / f64::from(Au::from_px(1).0)).max(longest_edge * 1e-6);
+    doubled_area.abs() / 2. <= longest_edge * thickness
+}
+
+/// The bounding box of projected corners, if there are any. What is projected further out
+/// than an [`Au`] can say is cut to what it can.
+fn bounding_au_rect(corners: Vec<Point2D<f32, CSSPixel>>) -> Option<Rect<Au, CSSPixel>> {
+    if corners.is_empty() {
+        return None;
+    }
+    Some(f32_rect_to_au_rect(Box2D::from_points(corners).to_rect()))
+}
+
+pub(crate) fn process_content_box_mapping_request(
+    layout_thread: &LayoutThread,
+    stacking_context_tree: &StackingContextTree,
+    node: ServoLayoutNode<'_>,
+    rect: Rect<Au, CSSPixel>,
+    direction: ContentBoxMapping,
+) -> Option<Rect<Au, CSSPixel>> {
+    node.with_fragments(|fragments| {
+        // The content box before any transform.
+        let content_box = fragments
+            .first()?
+            .cumulative_box_area_rect(BoxAreaType::Content, layout_thread.into())?;
+        let origin = content_box.origin.to_vector();
+        let scroll_tree = &stacking_context_tree.paint_info.scroll_tree;
+        let transform = match root_transform_for_fragments(scroll_tree, fragments)? {
+            FastLayoutTransform::Offset(offset) => {
+                LayoutTransform::translation(offset.x, offset.y, 0.)
+            },
+            FastLayoutTransform::Transform { transform, .. } => transform,
+        };
+        // A box that is turned edge-on shows nothing of what is in it, whereas its edge
+        // would still intersect what it reaches.
+        let outline = project_rect_in_front(au_rect_to_f32_rect(content_box), &transform);
+        if !content_box.is_empty() && is_seen_edge_on(&outline) {
+            return None;
+        }
+        match direction {
+            ContentBoxMapping::ToDocument => bounding_au_rect(project_rect_in_front(
+                au_rect_to_f32_rect(rect.translate(origin)),
+                &transform,
+            )),
+            ContentBoxMapping::FromDocument => {
+                // From the document back to the plane of the box, which is not the same
+                // as inverting `transform` when the box is turned in space.
+                let plane = LayoutTransform {
+                    m13: 0.,
+                    m23: 0.,
+                    m31: 0.,
+                    m32: 0.,
+                    m33: 1.,
+                    m34: 0.,
+                    m43: 0.,
+                    ..transform
+                };
+                let mapped = bounding_au_rect(project_rect_in_front(
+                    au_rect_to_f32_rect(rect),
+                    &plane.inverse()?,
+                ))?;
+                Some(mapped.translate(-origin))
+            },
+        }
     })
 }
 
@@ -559,6 +678,57 @@ pub fn process_resolved_style_request_for_unstyled_node(
         // subtree, use the computed value.
         _ => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
     }
+}
+
+/// The styles of the SVG elements of a tree that is in no document. See
+/// `Layout::query_styles_of_detached_tree`.
+#[expect(unsafe_code)]
+pub(crate) fn process_styles_of_detached_tree_query(
+    context: &SharedStyleContext,
+    root: ServoLayoutNode<'_>,
+    parent_style: ServoArc<ComputedValues>,
+) -> Vec<Option<ServoArc<ComputedValues>>> {
+    let mut thread_local = ThreadLocalStyleContext::new();
+    let mut context = StyleContext {
+        shared: context,
+        thread_local: &mut thread_local,
+    };
+
+    let mut styles = Vec::new();
+    // The styles of the elements around the current node, the one of the outside first.
+    let mut styles_around = vec![parent_style];
+    let mut pending = vec![(unsafe { root.dangerous_style_node() }, Some(0))];
+    while let Some((node, depth)) = pending.pop() {
+        let element = node.as_element().filter(|element| element.is_svg_element());
+        let first_child = pending.len();
+        let Some((element, depth)) = element.zip(depth) else {
+            styles.push(None);
+            pending.extend(node.dom_children().map(|child| (child, None)));
+            pending[first_child..].reverse();
+            continue;
+        };
+        styles_around.truncate(depth + 1);
+        let parent_style: &ComputedValues = &styles_around[depth];
+
+        let bloom_filter = &mut context.thread_local.bloom_filter;
+        bloom_filter.insert_parents_recovering(element, depth);
+        context.thread_local.current_dom_depth = bloom_filter.matching_depth();
+        let style = StyleResolverForElement::new(
+            element,
+            &mut context,
+            RuleInclusion::All,
+            PseudoElementResolution::IfApplicable,
+        )
+        .resolve_primary_style(Some(parent_style), Some(parent_style))
+        .style
+        .0;
+
+        styles_around.push(style.clone());
+        styles.push(Some(style));
+        pending.extend(node.dom_children().map(|child| (child, Some(depth + 1))));
+        pending[first_child..].reverse();
+    }
+    styles
 }
 
 fn shorthand_to_css_string(
@@ -1732,4 +1902,27 @@ fn au_or_auto_sides(sides: PhysicalSides<Au>) -> PhysicalSides<AuOrAuto> {
         AuOrAuto::LengthPercentage(sides.bottom),
         AuOrAuto::LengthPercentage(sides.left),
     )
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// A strip from the origin to the right, as is left of a box that is turned edge-on.
+    fn strip(length: f32, thickness: f32) -> Vec<Point2D<f32, CSSPixel>> {
+        vec![
+            Point2D::new(0., 0.),
+            Point2D::new(length, 0.),
+            Point2D::new(length, thickness),
+            Point2D::new(0., thickness),
+        ]
+    }
+
+    /// The corners of a line that the cut at the plane of the viewer made very long are
+    /// rounded by more than a layout unit, so what counts as thin grows with the length.
+    #[test]
+    fn test_what_counts_as_edge_on_grows_with_the_length() {
+        assert!(!is_seen_edge_on(&strip(100., 0.05)));
+        assert!(is_seen_edge_on(&strip(100_000., 0.05)));
+    }
 }

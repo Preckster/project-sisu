@@ -14,7 +14,7 @@
 use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::widget::operation::Operation;
 use iced::advanced::widget::{Id, Tree};
-use iced::{Element, Font, Pixels, Rectangle, Renderer, Size};
+use iced::{Element, Font, Pixels, Rectangle, Size};
 
 use crate::bookmarks::model::Bookmarks;
 use crate::bookmarks::page as bookmarks_page;
@@ -333,7 +333,14 @@ fn every_stop_of_history_draws_one_ring() {
         .expect("a row");
     menu.click(dots);
     assert!(matches!(menu.focus, history_page::Stop::NewTab(_)));
-    for mut page in [history, filled, form, menu] {
+    // A deletion, then the form opened and left: the line is gone, and "Undo" with it.
+    let mut left = filled.clone();
+    left.click(history_page::Stop::Delete(
+        "https://example.org/".to_owned(),
+    ));
+    left.click(history_page::Stop::ClearOpen);
+    left.click(history_page::Stop::ClearCancel);
+    for mut page in [history, filled, form, menu, left] {
         for _ in 0..page.stops().len() {
             let items = crate::history::describe::describe(&page);
             for paint in looks() {
@@ -372,7 +379,7 @@ fn caret_lines(mut page: Element<'_, ()>) -> Vec<f32> {
         }
     }
 
-    let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     let mut tree = Tree::new(&page);
     let limits = Limits::new(Size::ZERO, Size::new(1000.0, 900.0));
     let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -413,6 +420,7 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
             |_| (),
             true,
             None,
+            around(),
         ));
         assert_eq!(lines, [look::TARGET], "bookmarks, {stop:?}");
     }
@@ -447,6 +455,76 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
 }
 
 #[test]
+fn every_stop_of_downloads_draws_one_ring() {
+    use crate::download::{Entry, State};
+    use crate::download_page::Screen;
+    use crate::download_view;
+
+    let mut list = crate::download_list::List::in_memory();
+    for (name, state) in [("a.zip", State::Finished), ("b.pdf", State::Running)] {
+        list.add(Entry {
+            id: 0,
+            name: name.to_owned(),
+            folder: "/tmp".to_owned(),
+            url: format!("https://example.org/{name}"),
+            ask_url: String::new(),
+            host: "example.org".to_owned(),
+            state,
+            received: 10,
+            total: Some(100),
+            accepts_ranges: true,
+            validator: Some("\"v\"".to_owned()),
+            referrer: None,
+            repeatable: true,
+            started: 0,
+        });
+    }
+    let zone = jiff::tz::TimeZone::system();
+    let around = || download_view::Around {
+        narrow: false,
+        scale: 1.0,
+        close: (),
+    };
+    let finished = list
+        .all()
+        .find(|entry| entry.state == State::Finished)
+        .map(|entry| entry.id);
+    for menu in [None, finished] {
+        let mut page = Screen::page(&list).arranged("", &zone, 1_800_000_000);
+        page.menu = menu;
+        let mut panel = Screen::panel(&list);
+        panel.menu = menu;
+        for paint in looks() {
+            for index in 0..page.stops().len() {
+                let count = lit(|| {
+                    drop(download_view::page(
+                        paint,
+                        &page,
+                        Some(index),
+                        |_| (),
+                        None,
+                        around(),
+                    ));
+                });
+                assert_eq!(count, 1, "page, stop {index}, menu {menu:?}");
+            }
+            for index in 0..panel.stops().len() {
+                let count = lit(|| {
+                    drop(download_view::panel(
+                        paint,
+                        &panel,
+                        Some(index),
+                        |_| (),
+                        around(),
+                    ));
+                });
+                assert_eq!(count, 1, "panel, stop {index}, menu {menu:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_stop_of_bookmarks_draws_one_ring() {
     let mut bookmarks = Bookmarks::default();
     bookmarks.add_link(&[], "Example", "https://example.org/", 1);
@@ -458,14 +536,18 @@ fn every_stop_of_bookmarks_draws_one_ring() {
     import.click(bookmarks_page::Stop::Import);
     let mut export = filled.clone();
     export.click(bookmarks_page::Stop::Export);
-    let mut edit = filled.clone();
-    let row = edit
-        .stops()
-        .into_iter()
-        .find(|stop| matches!(stop, bookmarks_page::Stop::Edit(_)))
-        .expect("a row");
-    edit.click(row);
-    for mut page in [empty, filled, import, export, edit] {
+    let mut menu = filled.clone();
+    menu.click(bookmarks_page::Stop::More(vec![0]));
+    let mut edit = menu.clone();
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
+    let mut closed = filled.clone();
+    closed.click(bookmarks_page::Stop::Open(vec![1]));
+    // A deletion, then "Import": the line is gone, and "Undo" with it.
+    let mut deleted = filled.clone();
+    deleted.click(bookmarks_page::Stop::More(vec![0]));
+    deleted.click(bookmarks_page::Stop::Delete(vec![0]));
+    deleted.click(bookmarks_page::Stop::Import);
+    for mut page in [empty, filled, import, export, menu, edit, closed, deleted] {
         for _ in 0..page.stops().len() {
             let items = crate::bookmarks::describe::describe(&page);
             for paint in looks() {
@@ -477,6 +559,7 @@ fn every_stop_of_bookmarks_draws_one_ring() {
                         |_| (),
                         true,
                         None,
+                        around(),
                     ));
                 });
                 assert_eq!(count, 1, "{:?}", page.focus);

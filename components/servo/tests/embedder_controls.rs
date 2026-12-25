@@ -150,6 +150,9 @@ fn test_control_rect_in_iframe() {
         )
         .build();
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    // The position of a control in a frame is worked out from what painting knows of the frame,
+    // and the first new frame may come before it has the frame's content (issue #1084).
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
 
     let _ = evaluate_javascript(
         &servo_test,

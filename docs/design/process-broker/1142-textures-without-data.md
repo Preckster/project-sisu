@@ -22,7 +22,7 @@ A page can make a texture and give no data for some or all of it. WebGL then ask
 
 * Before each read the script looks at the attachments again (`validate_read_framebuffer`). A texture and a renderbuffer tell only one of their framebuffers when they get another size. A side of a cube map counts with its own size and format.
 * In WebGL 2 this is the framebuffer that is bound for reading, not the one for drawing.
-* Whether a renderbuffer has been cleared is known to the renderbuffer alone. With new storage it counts as empty in every framebuffer that holds it.
+* Whether a renderbuffer has been cleared is known to the renderbuffer alone. With new storage it counts as empty in every framebuffer that holds it. How it is cleared: [the page of #1158](1158-what-was-never-drawn.md).
 * An image is not copied into itself. `copyTexImage2D` and `copyTexSubImage2D` give `INVALID_OPERATION` when they would write the image that is read (the same texture, level and side), and nothing is sent.
 * An attachment goes to the target that the page names; a deleted framebuffer is unbound from both targets; a canvas that gets another size leaves both bound; and only a 2D texture can be attached as one.
 
@@ -37,7 +37,7 @@ It is not deleted at once, because GL could give its name to another texture whi
 
 ## How long it may take
 
-The WebGL thread is shared by all pages, and draws for none of them while it fills a texture. **It fills one texture for at most 1 second** (`MOST_FILLING_TIME`); the clock is read before each band of at most 1 MiB (or one row, if that is longer). A texture that takes longer is not used.
+The WebGL thread is shared by all pages, and draws for none of them while it fills a texture. **It fills one texture for at most 1 second** (`MOST_FILLING_TIME`), and since #1158 [all textures of a context share that second](1158-what-was-never-drawn.md#the-time-for-new-textures) and get back a quarter of the time that passes; the clock is read before each band of at most 1 MiB (or one row, if that is longer). A texture that takes longer is not used.
 
 Measured with Mesa's software renderer in a debug build, on a busy machine:
 
@@ -61,7 +61,6 @@ GL keeps an error until it is asked. A command that wants to know its own error 
 
 ## What is left
 
-* The limit is for one texture. A page can make many, one after the other, as it can send much drawing (F39).
 * The data of `texImage2D` goes to the driver in one call, which is not interrupted.
 * The clipping of the copies is the script's. The thread does not know the size of a page's framebuffer, so a process that has been taken over can send a copy that is not clipped (F34).
 * The tests ran on Mesa's software renderers.

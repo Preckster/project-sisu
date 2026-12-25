@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A function sees the let, const and class names of the scripts after its own</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+  "use strict";
+  function readLet() { return laterLet; }
+  function writeLet(value) { laterLet = value; }
+  function readConst() { return laterConst; }
+  function writeConst() { laterConst = 0; }
+  function makeClass() { return new LaterClass(); }
+  function kindOfDeferred() { return typeof laterDeferred; }
+
+  const atFirst = [typeof laterLet, typeof laterConst, typeof LaterClass];
+</script>
+<script defer src="script-let-of-a-later-script.js"></script>
+<script>
+  let laterLet = 5;
+  const laterConst = readLet() + 1;
+</script>
+<script>
+  class LaterClass { sum = readLet() + readConst(); }
+  const sumOfClass = makeClass().sum;
+  const beforeDeferred = kindOfDeferred();
+</script>
+<script>
+  test(() => {
+    assert_array_equals(atFirst, ["undefined", "undefined", "undefined"]);
+  }, "The names are not there before their scripts run");
+
+  test(() => {
+    assert_equals(readLet(), 5);
+    assert_equals(readConst(), 6);
+    assert_equals(sumOfClass, 11);
+  }, "A function reads the names of the two scripts after its own");
+
+  test(() => {
+    writeLet(7);
+    assert_equals(laterLet, 7);
+    assert_false("laterLet" in window);
+    assert_throws_js(TypeError, writeConst);
+  }, "A function writes a let of a later script, and not a const");
+
+  async_test(t => {
+    assert_equals(beforeDeferred, "undefined");
+    window.addEventListener("load", t.step_func_done(() => {
+      assert_equals(kindOfDeferred(), "string");
+    }));
+  }, "A function sees a let of a deferred script once that has run");
+</script>

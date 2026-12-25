@@ -348,14 +348,406 @@ const COPIES: &str = r#"
 })()
 "#;
 
+/// Says "ok", or what is wrong: attachments that were never drawn to, blits from outside of the
+/// framebuffer that is read, and which image is attached (#1158).
+const ATTACHMENTS: &str = r#"
+(() => {
+  const problems = [];
+  const context = kind => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 16;
+    return canvas.getContext(kind, {antialias: false});
+  };
+  const buffer = (gl, format, size) => {
+    const made = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, made);
+    gl.renderbufferStorage(gl.RENDERBUFFER, format, size, size);
+    return made;
+  };
+  const framebuffer = gl => {
+    const made = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, made);
+    return made;
+  };
+  const texture = (gl, size, value) => {
+    const made = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, made);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                  new Uint8Array(size * size * 4).fill(value));
+    return made;
+  };
+  const attach = (gl, point, texture) =>
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, point, gl.TEXTURE_2D, texture, 0);
+  const attachBuffer = (gl, point, buffer) =>
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, point, gl.RENDERBUFFER, buffer);
+  const noError = (gl, what, expected = 0) => {
+    const error = gl.getError();
+    if (error !== expected) problems.push(`${what}: error ${error}`);
+  };
+
+  // Draws white all over with `drawArrays(gl.TRIANGLES, 0, 3)`, in the middle of the depth.
+  const prepareToDraw = gl => {
+    const program = gl.createProgram();
+    for (const [kind, source] of [
+      [gl.VERTEX_SHADER, `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`],
+      [gl.FRAGMENT_SHADER, `void main() { gl_FragColor = vec4(1.0); }`],
+    ]) {
+      const shader = gl.createShader(kind);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.bindAttribLocation(program, 0, "p");
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  };
+
+  // GL may give the name of a deleted object to a new one. A framebuffer that was not bound keeps
+  // the deleted one, and nothing attaches the new one in its place.
+  {
+    const gl = context("webgl");
+    prepareToDraw(gl);
+    const type = point => gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER, point, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+    // One of several new ones gets the name. Whatever is drawn is behind their depth.
+    const newBuffers = format => {
+      gl.clearDepth(0);
+      for (let i = 0; i < 8; i++) {
+        framebuffer(gl);
+        attach(gl, gl.COLOR_ATTACHMENT0, texture(gl, 16, 0));
+        attachBuffer(gl, format === gl.DEPTH_STENCIL ? gl.DEPTH_STENCIL_ATTACHMENT
+                                                     : gl.DEPTH_ATTACHMENT, buffer(gl, format, 16));
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+      }
+      gl.clearDepth(1);
+    };
+    const drawsWhite = what => {
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) problems.push(`${what}: status ${status}`);
+      gl.enable(gl.DEPTH_TEST);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.DEPTH_TEST);
+      const pixels = new Uint8Array(16 * 16 * 4);
+      gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      const count = pixels.reduce((count, value) => count + (value !== 255), 0);
+      if (count) problems.push(`${what}: ${count} bytes are not drawn`);
+      noError(gl, what);
+    };
+
+    for (const [what, format, held, emptied] of [
+      ["a deleted depth", gl.DEPTH_COMPONENT16, "DEPTH_ATTACHMENT", "DEPTH_STENCIL_ATTACHMENT"],
+      ["a deleted depth and stencil", gl.DEPTH_STENCIL, "DEPTH_STENCIL_ATTACHMENT",
+       "DEPTH_ATTACHMENT"],
+    ]) {
+      const holder = framebuffer(gl);
+      attach(gl, gl.COLOR_ATTACHMENT0, texture(gl, 16, 0));
+      const old = buffer(gl, format, 16);
+      attachBuffer(gl, gl[held], old);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteRenderbuffer(old);
+      newBuffers(format);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+      noError(gl, `${what}, before`);
+      attachBuffer(gl, gl[emptied], null);
+      for (const point of [gl.DEPTH_ATTACHMENT, gl.STENCIL_ATTACHMENT]) {
+        if (type(point) !== gl.NONE) problems.push(`${what}: ${type(point)} is at ${point}`);
+      }
+      drawsWhite(what);
+      attachBuffer(gl, gl[held], old);
+      noError(gl, `${what}, attached by the page`, gl.INVALID_OPERATION);
+      drawsWhite(`${what}, attached by the page`);
+    }
+
+    // It is taken out when another one is deleted, and no longer counts for the status: its size
+    // was another one than that of the rest.
+    {
+      const holder = framebuffer(gl);
+      attach(gl, gl.COLOR_ATTACHMENT0, texture(gl, 16, 0));
+      const old = buffer(gl, gl.DEPTH_COMPONENT16, 8);
+      attachBuffer(gl, gl.DEPTH_ATTACHMENT, old);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteRenderbuffer(old);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+      const other = buffer(gl, gl.DEPTH_STENCIL, 16);
+      attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, other);
+      gl.deleteRenderbuffer(other);
+      drawsWhite("after the other one was deleted");
+    }
+
+    // The same with a texture.
+    const holder = framebuffer(gl);
+    const old = texture(gl, 16, 255);
+    attach(gl, gl.DEPTH_ATTACHMENT, old);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(old);
+    for (let i = 0; i < 8; i++) texture(gl, 16, 255);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+    attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, null);
+    if (type(gl.DEPTH_ATTACHMENT) !== gl.NONE) problems.push("a deleted texture is attached again");
+    noError(gl, "a deleted texture");
+    attach(gl, gl.COLOR_ATTACHMENT0, old);
+    noError(gl, "a deleted texture, attached by the page", gl.INVALID_OPERATION);
+
+    // Deleting a framebuffer once more leaves the bound one alone that has its name now.
+    const deleted = framebuffer(gl);
+    gl.deleteFramebuffer(deleted);
+    for (let i = 0; i < 8; i++) {
+      const bound = framebuffer(gl);
+      gl.deleteFramebuffer(deleted);
+      if (gl.getParameter(gl.FRAMEBUFFER_BINDING) !== bound) {
+        problems.push(`framebuffer ${i} is not bound any more`);
+      }
+    }
+    noError(gl, "a framebuffer that is deleted twice");
+  }
+
+  // WebGL 1: a side of a cube map is at the point for depth. What comes and goes at the point for
+  // depth and stencil takes it out of GL's framebuffer, and it is put back.
+  {
+    const gl = context("webgl");
+    const cube = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
+    for (let side = 0; side < 6; side++) {
+      gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + side, 0, gl.RGBA, 16, 16, 0, gl.RGBA,
+                    gl.UNSIGNED_BYTE, null);
+    }
+    framebuffer(gl);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_CUBE_MAP_NEGATIVE_Y,
+                            cube, 0);
+    const face = () => gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE);
+    if (face() !== gl.TEXTURE_CUBE_MAP_NEGATIVE_Y) problems.push(`the control: side ${face()}`);
+    attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, buffer(gl, gl.DEPTH_STENCIL, 16));
+    attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, null);
+    if (face() !== gl.TEXTURE_CUBE_MAP_NEGATIVE_Y) problems.push(`attached again: side ${face()}`);
+    noError(gl, "a side of a cube map");
+  }
+
+  const gl = context("webgl2");
+  const [first, second] = [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1];
+  const size = 256;
+
+  // The memory that the next renderbuffers get has been used.
+  const dirty = () => {
+    const used = [];
+    for (let i = 0; i < 16; i++) used.push(texture(gl, size, 0xAB));
+    gl.finish();
+    used.forEach(texture => gl.deleteTexture(texture));
+  };
+  const wrong = (expected, integers = false) => {
+    const pixels = new (integers ? Uint32Array : Uint8Array)(size * size * 4).fill(0x77);
+    gl.readPixels(0, 0, size, size, integers ? gl.RGBA_INTEGER : gl.RGBA,
+                  integers ? gl.UNSIGNED_INT : gl.UNSIGNED_BYTE, pixels);
+    return pixels.reduce((count, value) => count + (value !== expected), 0);
+  };
+  const reads = (what, expected, integers) => {
+    const count = wrong(expected, integers);
+    if (count) problems.push(`${what}: ${count} values are wrong`);
+    noError(gl, what);
+  };
+
+  // What was never drawn to is read as zeros, whatever the page has set.
+  for (const [what, format, point, set] of [
+    ["not drawn to", gl.RGBA8, first, () => gl.drawBuffers([gl.NONE])],
+    ["the second one", gl.RGBA8, second, () => gl.readBuffer(second)],
+    ["nothing is drawn", gl.RGBA8, first, () => gl.enable(gl.RASTERIZER_DISCARD)],
+    ["integers", gl.RGBA8UI, first, () => {}],
+    ["integers, the second one", gl.RGBA8UI, second, () => gl.readBuffer(second)],
+  ]) {
+    for (const target of ["FRAMEBUFFER", "READ_FRAMEBUFFER"]) {
+      dirty();
+      const image = buffer(gl, format, size);
+      const made = framebuffer(gl);
+      attachBuffer(gl, point, image);
+      set();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl[target], made);
+      reads(`${what}, bound to ${target}`, 0, format === gl.RGBA8UI);
+      gl.disable(gl.RASTERIZER_DISCARD);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+  }
+
+  // Only that is cleared: the image beside it keeps its pixels.
+  dirty();
+  framebuffer(gl);
+  attach(gl, first, texture(gl, size, 255));
+  attachBuffer(gl, second, buffer(gl, gl.RGBA8, size));
+  gl.drawBuffers([first, second]);
+  reads("the image beside it", 255);
+  gl.readBuffer(second);
+  reads("the image that is cleared", 0);
+
+  // GL finds a framebuffer with two numbers of samples incomplete and clears nothing. The
+  // renderbuffer is still one that nothing was drawn to.
+  const samples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES);
+  if (samples && samples.length) {
+    const many = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, many);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples[0], gl.RGBA8, size, size);
+    dirty();
+    framebuffer(gl);
+    attachBuffer(gl, second, buffer(gl, gl.RGBA8, size));
+    attachBuffer(gl, first, many);
+    gl.readBuffer(second);
+    wrong(0);
+    noError(gl, "two numbers of samples", gl.INVALID_FRAMEBUFFER_OPERATION);
+    attachBuffer(gl, first, null);
+    reads("after two numbers of samples", 0);
+  }
+
+  // A renderbuffer that is there for its depth only is not cleared for its stencil. That is done
+  // when it is there for both: then the stencil is 0 everywhere, and each pixel is drawn.
+  {
+    prepareToDraw(gl);
+    dirty();
+    const both = buffer(gl, gl.DEPTH24_STENCIL8, size);
+    framebuffer(gl);
+    attach(gl, first, texture(gl, size, 0));
+    attachBuffer(gl, gl.DEPTH_ATTACHMENT, both);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    attachBuffer(gl, gl.DEPTH_STENCIL_ATTACHMENT, both);
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilFunc(gl.EQUAL, 0, 0xFF);
+    gl.viewport(0, 0, size, size);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.STENCIL_TEST);
+    reads("where the stencil is 0", 255);
+  }
+
+  // A blit leaves the pixels as they are whose source lies outside.
+  const blit = (what, sourceSize, [sx0, sy0, sx1, sy1], [dx0, dy0, dx1, dy1]) => {
+    const drawn = framebuffer(gl);
+    attach(gl, first, texture(gl, 16, 0x55));
+    // Whether a pixel is in the destination and its center comes from inside the source.
+    const inside = (at, start, end, first, last) => {
+      const source = first + (at + 0.5 - start) * (last - first) / (end - start);
+      return at >= Math.min(start, end) && at < Math.max(start, end) &&
+             source >= 0 && source < sourceSize;
+    };
+    // Without an argument it reads the framebuffer that is bound for reading.
+    return read => {
+      if (read !== undefined) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+      gl.blitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      noError(gl, what);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, drawn);
+      const pixels = new Uint8Array(16 * 16 * 4);
+      gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let count = 0;
+      for (let i = 0; i < pixels.length; i++) {
+        const x = (i >> 2) % 16, y = i >> 6;
+        const written = inside(x, dx0, dx1, sx0, sx1) && inside(y, dy0, dy1, sy0, sy1);
+        count += pixels[i] !== (written ? 255 : 0x55);
+      }
+      if (count) problems.push(`a blit, ${what}: ${count} bytes are wrong`);
+    };
+  };
+  const white = framebuffer(gl);
+  attach(gl, first, texture(gl, 4, 255));
+  for (const [what, source, destination] of [
+    ["inside", [0, 0, 4, 4], [2, 2, 14, 14]],
+    ["over all edges", [-2, -2, 6, 6], [4, 4, 12, 12]],
+    ["larger", [-2, -2, 6, 6], [0, 0, 16, 16]],
+    ["mirrored", [6, -2, -2, 6], [0, 16, 16, 0]],
+    ["beside it", [8, 8, 12, 12], [0, 0, 4, 4]],
+    // The center of the one pixel comes from just behind the last texel.
+    ["smaller", [0, 0, 8, 8], [3, 3, 4, 4]],
+  ]) {
+    blit(what, 4, source, destination)(white);
+  }
+
+  // From the canvas, which is white.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.clearColor(1, 1, 1, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  blit("from the canvas", 16, [0, 0, 32, 32], [3, 3, 4, 4])(null);
+
+  // The framebuffer that is read got smaller while it was bound: its texture tells only the last
+  // one that it was attached to.
+  {
+    const shrinks = texture(gl, 8, 255);
+    const read = framebuffer(gl);
+    attach(gl, first, shrinks);
+    framebuffer(gl);
+    attach(gl, first, shrinks);
+    const run = blit("from a smaller texture", 4, [0, 0, 8, 8], [3, 3, 4, 4]);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+    gl.bindTexture(gl.TEXTURE_2D, shrinks);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+                  new Uint8Array(4 * 4 * 4).fill(255));
+    // It is not bound again, because the browser looks at its size then.
+    run();
+  }
+
+  // A framebuffer that was not bound keeps a renderbuffer that is deleted. A new one is another
+  // image, also when GL gives it the name of the deleted one.
+  {
+    const holder = framebuffer(gl);
+    const old = buffer(gl, gl.DEPTH24_STENCIL8, 16);
+    attachBuffer(gl, gl.DEPTH_ATTACHMENT, old);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteRenderbuffer(old);
+    const other = buffer(gl, gl.DEPTH24_STENCIL8, 16);
+    gl.deleteRenderbuffer(old);
+    if (gl.getParameter(gl.RENDERBUFFER_BINDING) !== other) problems.push("the other is not bound");
+    gl.bindFramebuffer(gl.FRAMEBUFFER, holder);
+    attachBuffer(gl, gl.STENCIL_ATTACHMENT, other);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_UNSUPPORTED) problems.push(`two images: status ${status}`);
+    noError(gl, "two images");
+    gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+    noError(gl, "two images as one", gl.INVALID_OPERATION);
+    gl.deleteRenderbuffer(other);
+    // The object is what the browser knows; the type would be asked of GL.
+    const attached = point => gl.getFramebufferAttachmentParameter(
+      gl.FRAMEBUFFER, point, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+    if (attached(gl.DEPTH_ATTACHMENT) !== old) problems.push("the deleted one is gone");
+    if (attached(gl.STENCIL_ATTACHMENT) !== null) problems.push("the other is still there");
+    noError(gl, "after the other was deleted");
+
+    // The same with textures.
+    const texturesHolder = framebuffer(gl);
+    const oldTexture = texture(gl, 16, 255);
+    attach(gl, first, oldTexture);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(oldTexture);
+    const otherTexture = texture(gl, 16, 255);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, texturesHolder);
+    attach(gl, second, otherTexture);
+    gl.deleteTexture(otherTexture);
+    if (attached(first) !== oldTexture) problems.push("the deleted texture is gone");
+    if (attached(second) !== null) problems.push("the other texture is still there");
+    noError(gl, "after the other texture was deleted");
+
+    const layers = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, layers);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 16, 16, 2);
+    gl.deleteTexture(layers);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, second, layers, 0, 1);
+    noError(gl, "a layer of a deleted texture", gl.INVALID_OPERATION);
+  }
+  return problems.join("; ") || "ok";
+})()
+"#;
+
 /// WebGL gives 0 for what a copy has no pixels for, and leaves the texels of an older texture as
 /// they are. Mesa's `llvmpipe` clears the memory of each new texture, so that a page would see
 /// zeros without our doing; `softpipe` does not.
 #[test]
-fn test_a_copy_from_outside_of_the_framebuffer() {
+fn test_what_a_page_reads_where_nothing_was_drawn() {
     // SAFETY: this is the only test of the program, and no other thread has been started yet that
     // reads the environment.
-    unsafe { std::env::set_var("GALLIUM_DRIVER", "softpipe") };
+    unsafe {
+        std::env::set_var("GALLIUM_DRIVER", "softpipe");
+        // Mesa gives the name of a deleted object to a new one, as other drivers do.
+        std::env::set_var("reuse_gl_names", "true");
+    }
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
@@ -369,8 +761,10 @@ fn test_a_copy_from_outside_of_the_framebuffer() {
         .delegate(delegate.clone())
         .build();
     let script = format!("const onWindows = {};\n{COPIES}", cfg!(windows));
-    assert_eq!(
-        evaluate_javascript(&servo_test, webview.clone(), script),
-        Ok(JSValue::String("ok".into())),
-    );
+    for script in [script.as_str(), ATTACHMENTS] {
+        assert_eq!(
+            evaluate_javascript(&servo_test, webview.clone(), script),
+            Ok(JSValue::String("ok".into())),
+        );
+    }
 }

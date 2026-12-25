@@ -17,12 +17,15 @@
 //! --check-downloads` (`docs/checks.md`).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "support/processes.rs"]
+mod processes;
 
 use dpi::PhysicalSize;
 use preck_shell::download::{Action, State};
@@ -55,6 +58,9 @@ struct Seen {
     frame_file_requests: AtomicUsize,
 }
 
+/// The first line of each request that the server has read, for the message of a failure.
+static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn serve(listener: TcpListener, seen: Arc<Seen>) {
     for stream in listener.incoming().flatten() {
         let seen = seen.clone();
@@ -68,6 +74,10 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
     }
+    REQUESTS
+        .lock()
+        .expect("the list")
+        .push(request_line.trim_end().to_owned());
     let path = request_line
         .split_whitespace()
         .nth(1)
@@ -209,36 +219,72 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
         },
     }
     let _ = stream.flush();
+    // Say that this is all, and do not leave it to the drop: the engine is in this process, and
+    // on Windows a content process that starts meanwhile may hold the socket open as well. The
+    // download that dies in the middle would then never be seen to die.
+    let _ = stream.shutdown(Shutdown::Write);
     let mut rest = Vec::new();
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let _ = reader.read_to_end(&mut rest);
 }
 
 /// Lets the engine and the window's download code work until `done` is true.
-fn pump(
+fn pump(engine: &Engine, manager: &mut Manager, what: &str, done: impl FnMut(&Manager) -> bool) {
+    let changes_before = engine.page().changes;
+    if !pump_for(engine, manager, Duration::from_secs(90), done) {
+        panic!(
+            "timed out: {what}; {}",
+            state_of(engine, manager, changes_before)
+        );
+    }
+}
+
+/// As [`pump`], for at most `limit`; false if `done` did not become true.
+fn pump_for(
     engine: &Engine,
     manager: &mut Manager,
-    what: &str,
+    limit: Duration,
     mut done: impl FnMut(&Manager) -> bool,
-) {
+) -> bool {
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(90) {
+    while started.elapsed() < limit {
         engine.spin();
         for offered in engine.take_downloads() {
             manager.accept(offered);
         }
         manager.tick();
         if done(manager) {
-            return;
+            return true;
         }
         thread::sleep(Duration::from_millis(10));
     }
+    false
+}
+
+/// The rows, and what became of a request that brought no row (issue #1508): whether the
+/// window's side gave it to the engine, whether the server read it, and what the tab says of
+/// itself.
+fn state_of(engine: &Engine, manager: &Manager, changes_before: u64) -> String {
     let rows: Vec<_> = manager
         .list
         .all()
         .map(|row| (row.name.clone(), row.state.clone(), row.received))
         .collect();
-    panic!("timed out: {what}; rows: {rows:?}");
+    let page = engine.page();
+    format!(
+        "rows: {rows:?}; the engine was given: {:?}; the server read: {:?}; \
+         the tab: url {:?}, title {:?}, loaded {}, loading {}, loads {}, changes \
+         {changes_before} then {}, crashed {:?}",
+        engine.requested(),
+        REQUESTS.lock().expect("the list"),
+        page.url,
+        page.title,
+        page.loaded,
+        engine.is_loading(),
+        page.loads,
+        page.changes,
+        page.crashed,
+    )
 }
 
 fn row<'a>(manager: &'a Manager, name: &str) -> Option<&'a preck_shell::download::Entry> {
@@ -263,6 +309,7 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     let address = |name: &str| Url::parse(&format!("http://127.0.0.1:{port}/{name}")).unwrap();
 
     let folder = tempfile::tempdir().expect("a folder for the files");
+    processes::as_asked();
     let engine = Engine::new(|| {}, PhysicalSize::new(800, 600), 1.0, address("page"))
         .expect("the engine starts");
     let mut manager = Manager::new(
@@ -333,11 +380,13 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
 
     // 2. A download that is cancelled stops and leaves nothing.
     engine.load(address("cancel.bin"));
+    let second_starts =
+        |manager: &Manager| row(manager, "cancel.bin").is_some_and(|row| row.received > 0);
     pump(
         &engine,
         &mut manager,
         "the second download starts",
-        |manager| row(manager, "cancel.bin").is_some_and(|row| row.received > 0),
+        second_starts,
     );
     let id = row(&manager, "cancel.bin").expect("a row").id;
     manager.press(&engine, id, Action::Cancel);
@@ -476,6 +525,7 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
             .collect::<Vec<_>>()
     );
     assert_eq!(title(&engine).as_deref(), Some("the framed page"));
+    eprintln!("step 6, the sandboxed frame: nothing was offered");
 
     // 7. Two downloads of one name, both started before the first byte of either, are two
     // rows and two files: one does not write the other's `.part` or take its name (rule DL2).

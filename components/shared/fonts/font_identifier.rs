@@ -4,6 +4,8 @@
 
 use malloc_size_of_derive::MallocSizeOf;
 pub use platform::LocalFontIdentifier;
+#[cfg(target_os = "windows")]
+pub use platform::create_face;
 use serde::{Deserialize, Serialize};
 use servo_url::ServoUrl;
 use uuid::Uuid;
@@ -59,11 +61,14 @@ mod platform {
             self.named_instance_index as u32
         }
 
-        pub fn native_font_handle(&self) -> NativeFontHandle {
-            NativeFontHandle {
+        /// The handle by which WebRender loads the font from its file, or `None` if the file
+        /// cannot be opened any more, for example because the font was uninstalled.
+        pub fn native_font_handle(&self) -> Option<NativeFontHandle> {
+            File::open(Path::new(&*self.path)).ok()?;
+            Some(NativeFontHandle {
                 path: PathBuf::from(&*self.path),
                 index: self.face_index as u32,
-            }
+            })
         }
 
         #[expect(unsafe_code)]
@@ -116,11 +121,14 @@ mod platform {
     }
 
     impl LocalFontIdentifier {
-        pub fn native_font_handle(&self) -> NativeFontHandle {
-            NativeFontHandle {
+        /// The handle by which WebRender loads the font, or `None` if its file cannot be
+        /// opened any more.
+        pub fn native_font_handle(&self) -> Option<NativeFontHandle> {
+            File::open(Path::new(&*self.path)).ok()?;
+            Some(NativeFontHandle {
                 name: self.postscript_name.to_string(),
                 path: self.path.to_string(),
-            }
+            })
         }
 
         pub(crate) fn index(&self) -> u32 {
@@ -189,13 +197,17 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
+    use std::fs::File;
     use std::hash::Hash;
     use std::sync::Arc;
 
-    use dwrote::{FontCollection, FontDescriptor};
+    use dwrote::{Font, FontCollection, FontDescriptor, FontFace, FontFile};
     use malloc_size_of_derive::MallocSizeOf;
+    use memmap2::Mmap;
     use serde::{Deserialize, Serialize};
     use webrender_api::NativeFontHandle;
+    use winapi::shared::winerror::S_OK;
+    use wio::com::ComPtr;
 
     use crate::{FontData, FontDataAndIndex};
 
@@ -205,48 +217,120 @@ mod platform {
         /// The FontDescriptor of this font.
         #[ignore_malloc_size_of = "dwrote does not support MallocSizeOf"]
         pub font_descriptor: Arc<FontDescriptor>,
+        /// The index of the face in its file, which the process that lists the fonts finds out,
+        /// so that a content process does not have to ask DirectWrite for the system's fonts.
+        pub face_index: u32,
+    }
+
+    /// The face of `font`, or `None` where DirectWrite cannot make it, for example because the
+    /// font's file is gone or may not be read. `Font::create_font_face` of `dwrote` panics then,
+    /// and a panic in the system font service ends all text in the browser.
+    #[expect(unsafe_code)]
+    pub fn create_face(font: &Font) -> Option<FontFace> {
+        let mut face = std::ptr::null_mut();
+        // SAFETY: `as_ptr` is the `IDWriteFont` that `font` holds a reference to, and `face` is
+        // a place for the one pointer that the call writes.
+        let result = unsafe { (*font.as_ptr()).CreateFontFace(&mut face) };
+        if result != S_OK {
+            return None;
+        }
+        // SAFETY: after `S_OK`, `face` is a font face with one reference, which `ComPtr` takes.
+        Some(FontFace::take(unsafe { ComPtr::from_raw(face) }))
+    }
+
+    /// The file of `file` mapped into memory, or `None` if it has no path or cannot be opened.
+    #[expect(unsafe_code)]
+    fn map_font_file(file: &FontFile) -> Option<Mmap> {
+        let file = File::open(file.font_file_path().ok()?).ok()?;
+        // SAFETY: the map is read only. A system font's file is not rewritten in place: Windows
+        // installs a new version beside it, and DirectWrite maps the same file itself.
+        unsafe { Mmap::map(&file).ok() }
     }
 
     impl LocalFontIdentifier {
-        pub fn index(&self) -> u32 {
-            FontCollection::system()
-                .font_from_descriptor(&self.font_descriptor)
-                .ok()
-                .flatten()
-                .map_or(0, |font| font.create_font_face().get_index())
+        /// The identifier of the system font that `font_descriptor` names, or `None` if its face
+        /// cannot be made. This asks DirectWrite for the system's fonts and opens the font's file,
+        /// so it is for the process that lists the fonts and not for a content process.
+        pub fn new(font_descriptor: FontDescriptor) -> Option<Self> {
+            Self::new_in(&FontCollection::system(), font_descriptor, &create_face)
         }
 
-        pub fn native_font_handle(&self) -> NativeFontHandle {
-            let face = FontCollection::system()
+        /// [`Self::new`] for a font of `collection`, made by `make_face`, which is
+        /// [`create_face`] outside tests: a test can bring a face that cannot be made.
+        pub fn new_in(
+            collection: &FontCollection,
+            font_descriptor: FontDescriptor,
+            make_face: &dyn Fn(&Font) -> Option<FontFace>,
+        ) -> Option<Self> {
+            // The same way to the face as in `font_data_and_index`, so that the index is that of
+            // the file whose bytes are sent.
+            let font = collection.font_from_descriptor(&font_descriptor).ok()??;
+            let face_index = make_face(&font)?.get_index();
+            Some(Self {
+                font_descriptor: Arc::new(font_descriptor),
+                face_index,
+            })
+        }
+
+        pub fn index(&self) -> u32 {
+            self.face_index
+        }
+
+        /// The handle by which WebRender loads the font from its file, or `None` if the face
+        /// cannot be made or its file cannot be opened any more, for example because the font
+        /// was uninstalled.
+        pub fn native_font_handle(&self) -> Option<NativeFontHandle> {
+            self.native_font_handle_in(&FontCollection::system(), &create_face)
+        }
+
+        /// [`Self::native_font_handle`] with a collection and a maker of faces, as
+        /// [`Self::new_in`] has them.
+        pub fn native_font_handle_in(
+            &self,
+            collection: &FontCollection,
+            make_face: &dyn Fn(&Font) -> Option<FontFace>,
+        ) -> Option<NativeFontHandle> {
+            let font = collection
                 .font_from_descriptor(&self.font_descriptor)
-                .ok()
-                .flatten()
-                .expect("Could not create Font from FontDescriptor")
-                .create_font_face();
-            let path = face
-                .files()
-                .ok()
-                .and_then(|files| files.first().cloned())
-                .expect("Could not get FontFace files")
-                .font_file_path()
-                .expect("Could not get FontFace files path");
-            NativeFontHandle {
+                .ok()??;
+            let face = make_face(&font)?;
+            let path = face.files().ok()?.first()?.font_file_path().ok()?;
+            // DirectWrite can make the face of a font whose file is gone, so ask the file.
+            std::fs::File::open(&path).ok()?;
+            Some(NativeFontHandle {
                 path,
                 index: face.get_index(),
-            }
+            })
         }
 
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
-            let font = FontCollection::system()
+            self.font_data_and_index_in(&FontCollection::system(), &create_face)
+        }
+
+        /// [`Self::font_data_and_index`] with a collection and a maker of faces, as
+        /// [`Self::new_in`] has them.
+        pub fn font_data_and_index_in(
+            &self,
+            collection: &FontCollection,
+            make_face: &dyn Fn(&Font) -> Option<FontFace>,
+        ) -> Option<FontDataAndIndex> {
+            let font = collection
                 .font_from_descriptor(&self.font_descriptor)
                 .ok()??;
-            let face = font.create_font_face();
+            let face = make_face(&font)?;
             let index = face.get_index();
             let files = face.files().ok()?;
-            assert!(!files.is_empty());
 
-            let data = files[0].font_file_bytes().ok()?;
-            let data = FontData::from_bytes(&data);
+            // The file is mapped and not read: a font for Chinese, Japanese, Korean or emoji can
+            // be 30 MB, and the service keeps what it answers until the browser ends. Bytes that
+            // are read would be private memory of this process; the pages of a map are those of
+            // the file, which DirectWrite maps too.
+            let file = files.first()?;
+            let data = match map_font_file(file) {
+                Some(map) => FontData::from_mmap(map),
+                // A font that is not a file on a local disk has no path to map.
+                None => FontData::from_bytes(&file.font_file_bytes().ok()?),
+            };
 
             Some(FontDataAndIndex { data, index })
         }

@@ -18,6 +18,8 @@ impl App {
 
     /// Shows the bookmarks page in this tab (rule BK5).
     pub(super) fn show_bookmarks(&mut self, at: BookmarkOpenAt) {
+        // A proxy server that was typed is taken before its page is left.
+        self.take_settings_draft();
         self.bookmarks.open(at);
         let tab = self.tabs.active_mut();
         tab.content = Content::Bookmarks;
@@ -235,37 +237,22 @@ impl App {
             return Task::batch([opened, self.set_focus(Focus::Page)]);
         }
         self.refresh_bookmarks();
-        if self.is_narrow() {
-            return self.reveal_bookmarks_keyboard();
-        }
-        let items = &self.bookmarks_items;
-        let Some(start) = items
-            .iter()
-            .position(|item| item.kind == crate::bookmarks::describe::Kind::List)
-        else {
-            return Task::none();
-        };
-        let stops: Vec<&BookmarkItem> = items[start..]
-            .iter()
-            .filter(|item| item.stop.is_some())
-            .collect();
-        let at = stops
-            .iter()
-            .position(|item| bookmarks_describe::has_keyboard(&self.bookmarks, item));
-        match at {
-            Some(at) if stops.len() > 1 => operation::snap_to(
-                bookmarks_view::MAIN_ID,
-                iced::widget::scrollable::RelativeOffset {
-                    x: 0.0,
-                    y: at as f32 / (stops.len() - 1) as f32,
-                },
-            ),
-            _ => Task::none(),
-        }
+        self.reveal_bookmarks_keyboard()
+    }
+
+    /// A press outside the menu of a row closes it.
+    pub(super) fn close_bookmarks_menu(&mut self) -> Task<Message> {
+        self.bookmarks.close_menu();
+        self.refresh_bookmarks();
+        Task::none()
     }
 
     /// The stop of the bookmarks page that has the keyboard is brought into view.
     pub(super) fn reveal_bookmarks_keyboard(&self) -> Task<Message> {
+        // The bar with "Undo" stands still under the page, so there is nothing to scroll to.
+        if self.bookmarks.focus == BookmarkStop::Undo {
+            return Task::none();
+        }
         match self
             .bookmarks_items
             .iter()
@@ -296,6 +283,7 @@ impl App {
             _ => {
                 if self.bookmarks.stops().contains(&stop) {
                     self.bookmarks.focus = stop;
+                    self.bookmarks.close_menu_if_left();
                 }
                 let moved = self.set_focus(Focus::Page);
                 Task::batch([moved, self.bookmarks_changed()])

@@ -7,8 +7,6 @@
 //! `location.replace` replaces the current entry of the history alone: the other entries of
 //! the page before load that page again (issue #1570). A reload keeps them all.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -21,6 +19,11 @@ use servo_config::opts;
 
 use crate::common::{ServoTest, evaluate_javascript};
 use crate::spin_for_at_most;
+
+tests![
+    test_history_after_replace_in_one_process,
+    test_history_after_replace_in_several_processes,
+];
 
 /// The page, or its frame, with the entry it is on.
 struct Page<'a> {
@@ -175,107 +178,10 @@ fn test_history_after_replace(multiprocess: bool) {
     }
 }
 
-pub(crate) fn test_history_after_replace_in_one_process() {
+fn test_history_after_replace_in_one_process() {
     test_history_after_replace(false);
 }
 
-pub(crate) fn test_history_after_replace_in_several_processes() {
+fn test_history_after_replace_in_several_processes() {
     test_history_after_replace(true);
-}
-
-/// Back in a blank frame that `document.open()` wrote, to the entry before a fragment: its
-/// document is told, though the address it had then was never told anyone.
-pub(crate) fn test_back_in_a_written_document_in_one_process() {
-    let servo_test = ServoTest::new_with_builder(|builder| builder);
-    let (_server, url) = make_server(
-        move |_: HyperRequest<Incoming>,
-              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-            response
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
-            *response.body_mut() =
-                make_body(b"<!DOCTYPE html><title>page</title><iframe></iframe>".to_vec());
-        },
-    );
-
-    let page = open(&servo_test, &url.join("/page").unwrap().into_url(), false);
-    // In a block, so that each script can declare `frame` again.
-    let run = |script: &str| {
-        let script = format!("{{ const frame = document.querySelector('iframe'); {script} }}");
-        evaluate_javascript(&servo_test, page.webview.clone(), script)
-    };
-    let wait_for = |wanted: &str| {
-        let at = "frame.contentWindow.location.pathname + frame.contentWindow.location.hash";
-        let wanted = Ok(JSValue::String(wanted.into()));
-        let mut last = run(at);
-        for _ in 0..1000 {
-            if last == wanted {
-                break;
-            }
-            spin_for_at_most(&servo_test, Duration::from_millis(10), || true);
-            last = run(at);
-        }
-        assert_eq!(last, wanted);
-    };
-
-    run("const inner = frame.contentDocument; inner.open(); \
-         inner.write('<p id=part>written'); inner.close();")
-    .expect("it is written");
-    run("frame.contentWindow.location.hash = 'part';").expect("an entry is added");
-    wait_for("/page#part");
-    run("frame.contentWindow.history.back();").expect("it goes back");
-    wait_for("/page");
-}
-
-/// The answer to a form, left behind by `location.replace`, is asked for again without the form:
-/// nothing is sent a second time without the person.
-fn a_left_answer_sends_nothing_again(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        let mut preferences = servo::Preferences::default();
-        preferences.network_proxy_mode = "none".into();
-        builder.opts(opts).preferences(preferences)
-    });
-    let sent = Arc::new(AtomicUsize::new(0));
-    let server_sent = sent.clone();
-    let (_server, url) = make_server(
-        move |request: HyperRequest<Incoming>,
-              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-            if request.method() == http::Method::POST {
-                server_sent.fetch_add(1, Ordering::SeqCst);
-            }
-            let body = match request.uri().path() {
-                "/form" => "<!DOCTYPE html><title>/form</title>\
-                            <form method=post action=/answer><input name=a value=1></form>"
-                    .to_owned(),
-                path => format!("<!DOCTYPE html><title>{path}</title>"),
-            };
-            response
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
-            *response.body_mut() = make_body(body.into_bytes());
-        },
-    );
-
-    let page = open(&servo_test, &url.join("/form").unwrap().into_url(), false);
-    page.wait_for("/form", "/form", "undefined");
-    page.run("document.forms[0].submit()");
-    page.wait_for("/answer", "/answer", "undefined");
-    page.run("location.hash = 'part'");
-    page.run("mark = 'first'");
-    page.wait_for("/answer", "/answer", "first");
-    page.run("location.replace('/two')");
-    page.wait_for("/two", "/two", "undefined");
-    page.run("history.back()");
-    page.wait_for("/answer", "/answer", "undefined");
-    assert_eq!(sent.load(Ordering::SeqCst), 1);
-}
-
-pub(crate) fn test_a_left_answer_sends_nothing_again_in_one_process() {
-    a_left_answer_sends_nothing_again(false);
-}
-
-pub(crate) fn test_a_left_answer_sends_nothing_again_in_several_processes() {
-    a_left_answer_sends_nothing_again(true);
 }

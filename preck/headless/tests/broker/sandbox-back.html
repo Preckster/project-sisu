@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A sandbox after Back</title>
+<!-- The smoke test's check that a page that is loaded again from the history, or reloaded, keeps
+     the limits of its sandbox (issue #925). `?case=` says what is tried. A frame (or a window
+     that a sandboxed frame opened) shows sandbox-back-frame.html, goes on to two more pages and
+     goes back two steps. With one step of history kept, the first page has to be loaded again.
+     Each page says what origin it has and what its first ancestor's origin reads as. The test
+     reads the text. -->
+<pre id="state">sandbox back: waiting</pre>
+<script>
+  const state = document.getElementById("state");
+  const which = new URLSearchParams(location.search).get("case");
+  const frame = document.createElement("iframe");
+  const here = "sandbox-back-frame.html";
+  let heard = [];
+  let loads = 0;
+  addEventListener("message", event => heard.push(event.data));
+  frame.addEventListener("load", () => loads++);
+  const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+  async function until(done) {
+    for (let i = 0; i < 200 && !done(); i++) {
+      await sleep(50);
+    }
+  }
+
+  const name = origin =>
+    origin === location.origin ? "own" :
+    origin === "http://localhost:" + location.port ? "other" : origin;
+  const said = page => heard.find(message => message.page === page);
+  const told = page => {
+    const message = said(page);
+    return message ? name(message.origin) + " under " + name(message.ancestor) : "nothing";
+  };
+
+  // Does `action`, which loads a page in the frame, and waits for that load and a moment more.
+  async function load(action) {
+    const before = loads;
+    heard = [];
+    action();
+    await until(() => loads > before);
+    await sleep(500);
+  }
+
+  async function backOverAFrame(beforeBack) {
+    await load(() => {
+      frame.src = here + "?page=0";
+      document.body.append(frame);
+    });
+    const first = told("0");
+    await load(() => frame.src = here + "?page=1");
+    await load(() => frame.src = here + "?page=2");
+    beforeBack();
+    await load(() => history.go(-2));
+    let result = "first " + first + "; back " + told("0");
+    if (which === "removed") {
+      result += "; parent reads " + (frame.contentDocument ? "yes" : "no");
+    }
+    return result;
+  }
+
+  // The frame is not sandboxed at first, then `sandbox` is added and its page reloads itself.
+  async function reload(base) {
+    await load(() => {
+      frame.src = base + here + "?page=0";
+      document.body.append(frame);
+    });
+    const first = told("0");
+    frame.setAttribute("sandbox", "allow-scripts");
+    await load(() => frame.contentWindow.postMessage("reload", "*"));
+    return "first " + first + "; reloaded " + told("0");
+  }
+
+  // The frame opens a window, which goes to two more pages and back by itself.
+  async function popup() {
+    frame.src = here + "?page=opener";
+    document.body.append(frame);
+    const answers = () => heard.filter(message => message.page === "0");
+    await until(() => answers().length > 1);
+    const [first, back] = answers().map(
+      message => name(message.origin) + " under " + name(message.ancestor));
+    return "first " + first + "; back " + back;
+  }
+
+  const sandbox = {
+    "no-scripts": "",
+    "scripts": "allow-scripts",
+    "removed": "allow-scripts",
+    "popup": "allow-scripts allow-popups",
+    "popup-escape": "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+  }[which];
+  if (sandbox !== undefined) {
+    frame.setAttribute("sandbox", sandbox);
+  }
+  if (which === "referrer") {
+    frame.setAttribute("referrerpolicy", "no-referrer");
+  }
+
+  const run =
+    which === "reload" ? reload("") :
+    which === "reload-other" ? reload("http://localhost:" + location.port + "/") :
+    which.startsWith("popup") ? popup() :
+    backOverAFrame(() => {
+      if (which === "added") {
+        frame.setAttribute("sandbox", "allow-scripts");
+      } else if (which === "removed") {
+        frame.removeAttribute("sandbox");
+      } else if (which === "referrer-added") {
+        frame.setAttribute("referrerpolicy", "no-referrer");
+      }
+    });
+  run.then(result => state.textContent = "sandbox back, " + which + ": " + result + ".");
+</script>

@@ -235,6 +235,28 @@ fn a_tab_put_between_the_tabs_of_a_group_joins_it() {
 }
 
 #[test]
+fn a_tab_that_goes_home_after_another_closed_splits_no_group() {
+    // Rules GR1 and GR5: Escape after a tab closed during the drag.
+    for (names, own, expected) in [
+        ("axgh", "", "[gh]x"),
+        ("axgh", "x", "[gh][x]"),
+        ("acxb", "cx", "[cx]b"),
+    ] {
+        let mut tabs = tabs(names);
+        let own = (!own.is_empty()).then(|| group(&mut tabs, own));
+        if names == "axgh" {
+            group(&mut tabs, "gh");
+        }
+        let from = place(&tabs, 'x');
+        let was = own.and_then(|id| tabs.group(id).cloned());
+        tabs.put(from, 3, None);
+        tabs.close(0);
+        tabs.put_home(place(&tabs, 'x'), from, was);
+        assert_eq!(row(&tabs), expected);
+    }
+}
+
+#[test]
 fn a_group_moves_whole_and_passes_another_group_whole() {
     let mut tabs = tabs("abcde");
     let one = group(&mut tabs, "bc");

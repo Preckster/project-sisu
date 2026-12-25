@@ -14,17 +14,69 @@
   // (issue #511): each fetch has a callback that the first process answers into until the server
   // answers, 1.5 seconds later, and every one of them must arrive. A first process that ran out of
   // descriptors, or that turned the fetches away at a bound, fails here.
-  var total = 400;
+  // `?total=1500&delay=500` asks for more than the first process answers into for one process at
+  // once (issue #532): the fetches over 100 must wait in the content process.
+  var query = new URLSearchParams(location.search);
+  var total = Number(query.get("total") || 400);
+  var delay = Number(query.get("delay") || 1500);
+  // `?load=images` asks with `<img>` elements (which is what #532's pages did), and
+  // `?load=keepalive` with `keepalive` fetches, which wait for their turn like the others.
+  var load = query.get("load");
   var fetched = 0;
   var failed = 0;
+  // When each fetch ended, in milliseconds from the start, for the report below (issue #1067).
+  var started = performance.now();
+  var ended = [];
+  function end(index, error) {
+    ended[index] = Math.round(performance.now() - started) + (error ? " " + error : "");
+  }
   function show() {
+    // Only every hundredth arrival is shown: with 10,000 images on the page, a new line of text
+    // for each one costs more than the loading.
+    if ((fetched + failed) % 100 !== 0 && fetched + failed !== total) {
+      return;
+    }
     document.getElementById("out").textContent =
       "Gallery: " + fetched + " of " + total + " fetched, " + failed + " failed";
+    // In a frame, the page that framed it shows the same (`broker/gallery-frames.html`).
+    if (window.parent !== window && fetched + failed === total) {
+      window.parent.postMessage(document.getElementById("out").textContent, "*");
+    }
   }
-  for (var index = 0; index < total; index++) {
-    fetch("/data.json?delay=1500&n=" + index)
-      .then(function (response) { return response.json(); })
-      .then(function () { fetched++; show(); })
-      .catch(function () { failed++; show(); });
+  function arrived(index) { end(index); fetched++; show(); }
+  function lost(index, error) { end(index, error || "failed"); failed++; show(); }
+  for (let index = 0; index < total; index++) {
+    if (load === "images") {
+      var image = new Image();
+      image.onload = function () { (this.naturalWidth > 0 ? arrived : lost)(index); };
+      image.onerror = function () { lost(index); };
+      image.src = "/cross-site/pixel.png?delay=" + delay + "&n=" + index;
+      document.body.appendChild(image);
+    } else {
+      fetch("/data.json?delay=" + delay + "&n=" + index, { keepalive: load === "keepalive" })
+        .then(function (response) { return response.json(); })
+        .then(function () { arrived(index); })
+        .catch(function (error) { lost(index, error); });
+    }
   }
+  // Shortly before the smoke test gives up (10 s): say which fetches are still missing, and when
+  // each of the others ended. A page that has all of them by now says nothing more.
+  setTimeout(function () {
+    if (fetched == total) {
+      return;
+    }
+    var missing = [];
+    var times = [];
+    for (var index = 0; index < total; index++) {
+      if (ended[index] === undefined) {
+        missing.push(index);
+      } else {
+        times.push(index + ":" + ended[index]);
+      }
+    }
+    var report = document.createElement("p");
+    report.textContent =
+      "Still missing after 8 s: [" + missing.join(", ") + "]. Ended (fetch:ms): " + times.join(", ");
+    document.body.appendChild(report);
+  }, 8000);
 </script>

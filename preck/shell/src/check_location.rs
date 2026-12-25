@@ -381,6 +381,17 @@ pub fn run() -> Result<Vec<String>, String> {
         .map_err(|error| format!("after the page of the window went: {error}"))?;
     run.say("a page of the window in front: nothing told until it is gone");
 
+    // A minimised window has no page on screen (issue #990).
+    run.engine.set_minimised(true);
+    run.engine
+        .set_place(Some(Place::from_list("Tampere, Finland", 61.4978, 23.761)));
+    run.stays(0, &told_last, "a minimised window")?;
+    run.engine.set_minimised(false);
+    let told_back = format!("{number}:6:told:61.4978,23.761,10000,null,null,null,null");
+    run.until(0, &told_back)
+        .map_err(|error| format!("after the window came back: {error}"))?;
+    run.say("a minimised window: nothing told until it comes back");
+
     // ---------- LO3 and LT2: the engine's own source was not reached, and nothing else was ----------
 
     // Every title above was exact, so no page was told the engine's own figures (-37.0675,

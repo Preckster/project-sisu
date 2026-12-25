@@ -4,7 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The messages of section 8.4. A player is named by a number that the content process chooses.
+//! The messages of section 8.4 of
+//! `docs/design/process-broker/454-media-process.md`. A player is named by a number that
+//! the content process chooses.
 
 use std::time::Duration;
 
@@ -75,6 +77,9 @@ pub enum ToMedia {
     PushData {
         player: u32,
         data: IpcSharedMemory,
+        /// Whether more bytes wait behind these in the content process. While they do, the
+        /// media process holds the player's `NeedData` back.
+        more: bool,
     },
     EndOfStream {
         player: u32,

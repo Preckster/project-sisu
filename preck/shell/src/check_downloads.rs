@@ -15,8 +15,9 @@
 //! step must show; [`crate::check::Script`] runs it. Nothing here knows Iced or the engine, so the
 //! tests of the plan run against a model, with no window.
 
+use std::fmt::Display;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -65,50 +66,89 @@ pub fn serve() -> std::io::Result<Server> {
     })
 }
 
+/// Says what the server saw, in the tests only. The test harness shows it with a failure, so
+/// that a reset connection names its side (issue #1355).
+fn seen(what: impl Display) {
+    if cfg!(test) {
+        eprintln!("server: {what}");
+    }
+}
+
+/// Says that a write of the server failed, and whether it did.
+fn failed(what: &str, result: std::io::Result<()>) -> bool {
+    result
+        .inspect_err(|error| seen(format_args!("{what}: {error:?}")))
+        .is_err()
+}
+
 fn answer(mut stream: TcpStream) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
     let mut reader = BufReader::new(reader);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+    let first = reader.read_line(&mut request_line);
+    if !matches!(first, Ok(1..)) {
+        seen(format_args!("no request line: {first:?}"));
         return;
     }
     // The headers are read and left.
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+        let read = reader.read_line(&mut line);
+        if !matches!(read, Ok(1..)) {
+            seen(format_args!(
+                "the headers of {request_line:?} stopped: {read:?}"
+            ));
+            break;
+        }
+        if line.trim().is_empty() {
             break;
         }
     }
     let path = request_line.split_whitespace().nth(1).unwrap_or("/");
     if path == "/page" {
         let body = format!("<!doctype html><title>{PAGE_TITLE}</title><p>A page.</p>");
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+        failed(
+            "the page",
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
         );
     } else if path == format!("/{FILE_NAME}") {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {FILE_SIZE}\r\nConnection: close\r\n\r\n"
+        failed(
+            "the head of the file",
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {FILE_SIZE}\r\nConnection: close\r\n\r\n"
+            ),
         );
         let bytes = file_bytes();
         for piece in bytes.chunks(PIECE) {
-            if stream.write_all(piece).is_err() || stream.flush().is_err() {
+            let sent = stream.write_all(piece).and_then(|()| stream.flush());
+            if failed("a piece of the file", sent) {
                 return;
             }
             // Slowly enough that the progress is seen on its way.
             thread::sleep(Duration::from_millis(30));
         }
     } else {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        failed(
+            "the 404",
+            write!(
+                stream,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
         );
     }
-    let _ = stream.flush();
+    failed("the flush", stream.flush());
+    failed("the shutdown", stream.shutdown(Shutdown::Write));
+    seen(format_args!(
+        "done with {request_line:?}, socket error {:?}",
+        stream.take_error()
+    ));
 }
 
 /// What the window says of one row of its list.
@@ -162,7 +202,8 @@ pub enum Expect {
     /// The panel is open, with the keyboard on its first button and the row in it (rule DL6).
     PanelOpen,
     PanelClosed,
-    /// The page of downloads is shown with the row, and the keyboard on its first button (DL7).
+    /// The page of downloads is shown with the row, and the keyboard in its search field, its
+    /// first stop (DL7).
     OnPage,
     /// The keyboard is on the stop of the page with this number.
     OnStop(usize),
@@ -253,17 +294,7 @@ pub fn plan(server: &Server) -> Vec<Step> {
         step(
             key(false, false, Key::Tab),
             Expect::OnStop(1),
-            "Tab went to \"Show in folder\"",
-        ),
-        step(
-            key(false, false, Key::Tab),
-            Expect::OnStop(2),
-            "Tab went to \"Remove from the list\"",
-        ),
-        step(
-            key(false, false, Key::Tab),
-            Expect::OnStop(3),
-            "Tab went to \"Clear the list\"",
+            "Tab went from the search field to \"Clear the list\"",
         ),
         step(
             key(false, false, Key::Enter),
@@ -358,7 +389,23 @@ pub fn found(facts: &Facts) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
+
+    /// All that comes until the other side closes, or a report of the error and of how much had
+    /// come before it (issue #1355).
+    fn read_answer(mut from: impl Read, path: &str) -> Result<Vec<u8>, String> {
+        let mut answer = Vec::new();
+        match from.read_to_end(&mut answer) {
+            Ok(_) => Ok(answer),
+            Err(error) => Err(format!(
+                "read of /{path}: {:?} after {} bytes: {error}",
+                error.kind(),
+                answer.len()
+            )),
+        }
+    }
 
     fn server() -> Server {
         Server {
@@ -448,10 +495,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_reports_its_kind_and_the_bytes_that_came() {
+        struct Reset;
+        impl Read for Reset {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let came = &b"HTTP"[..];
+        let report = read_answer(came.chain(Reset), "page").expect_err("cut");
+        assert!(
+            report.starts_with("read of /page: ConnectionReset after 4 bytes"),
+            "{report}"
+        );
+    }
+
+    #[test]
     fn the_server_sends_the_page_and_the_file() {
         let server = serve().expect("a port on the loopback address");
         let get = |address: &str| -> Vec<u8> {
-            use std::io::Read;
             let rest = address.trim_start_matches("http://");
             let (host, path) = rest.split_once('/').expect("a path");
             let mut stream = TcpStream::connect(host).expect("connected");
@@ -460,13 +522,19 @@ mod tests {
                 "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
             )
             .expect("sent");
-            let mut answer = Vec::new();
-            stream.read_to_end(&mut answer).expect("read");
-            answer
+            read_answer(stream, path).unwrap_or_else(|report| {
+                // Time for the server to say its part.
+                thread::sleep(Duration::from_secs(2));
+                panic!("{report}");
+            })
         };
         let page = String::from_utf8(get(&server.page)).expect("text");
         assert!(page.contains(PAGE_TITLE));
         let file = get(&server.file);
-        assert!(file.ends_with(&file_bytes()), "the file's bytes come last");
+        assert!(
+            file.ends_with(&file_bytes()),
+            "the file's bytes come last, in {} bytes",
+            file.len()
+        );
     }
 }

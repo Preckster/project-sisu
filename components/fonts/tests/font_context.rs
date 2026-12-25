@@ -23,7 +23,12 @@ mod font_context {
         FontIdentifier, FontSearchScope, FontTemplate, FontTemplates, SystemFontServiceMessage,
         SystemFontServiceProxy, SystemFontServiceProxySender, fallback_font_families,
     };
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "windows"
+    ))]
     use fonts::{
         FontData, FontDataAndIndex, FontTemplateDescriptor, LocalFontIdentifier, SkrifaFont,
     };
@@ -33,7 +38,12 @@ mod font_context {
     use parking_lot::Mutex;
     use servo_arc::Arc as ServoArc;
     use servo_base::generic_channel::{self, GenericReceiver};
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "windows"
+    ))]
     use skrifa::font::Blob;
     use style::ArcSlice;
     use style::computed_values::font_optical_sizing::T as FontOpticalSizing;
@@ -76,7 +86,12 @@ mod font_context {
                 fallback_font_families(FallbackFontSelectionOptions::default())[0],
                 "csstest-basic-regular",
             );
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "freebsd",
+                target_os = "windows"
+            ))]
             test_context.add_moved_family();
 
             test_context
@@ -133,6 +148,51 @@ mod font_context {
                 .lock()
                 .insert(identifier.clone(), name.to_owned());
             FontTemplate::new(identifier, descriptor, None)
+        }
+
+        /// A system font that Windows names by family, described by the file of the test font
+        /// `name`. No font of the family `family` is installed.
+        #[cfg(target_os = "windows")]
+        fn make_system_template(&self, name: &str, family: &str) -> FontTemplate {
+            let local_font_identifier = LocalFontIdentifier {
+                font_descriptor: Arc::new(dwrote::FontDescriptor {
+                    family_name: family.to_owned(),
+                    weight: dwrote::FontWeight::Regular,
+                    stretch: dwrote::FontStretch::Normal,
+                    style: dwrote::FontStyle::Normal,
+                }),
+                face_index: 0,
+            };
+
+            let bytes = std::fs::read(support_path(&format!("{name}.ttf"))).unwrap();
+            let skrifa_font = SkrifaFont::new(Blob::Shared(Arc::new(bytes)), 0).unwrap();
+            let descriptor = FontTemplateDescriptor::from_skrifa_font(&skrifa_font);
+
+            let identifier = FontIdentifier::Local(local_font_identifier);
+            self.system_font_service
+                .face_names
+                .lock()
+                .insert(identifier.clone(), name.to_owned());
+            FontTemplate::new(identifier, descriptor, None)
+        }
+
+        #[cfg(target_os = "windows")]
+        fn add_moved_family(&self) {
+            // A font whose bytes the service sends, and a font that is installed and whose
+            // bytes it does not send.
+            for (family, system_family) in [
+                ("CSSTest Moved", MOVED_FAMILY),
+                ("CSSTest Unreadable", "Arial"),
+            ] {
+                let mut templates = FontTemplates::default();
+                templates.add_template(
+                    self.make_system_template("csstest-basic-regular", system_family),
+                );
+                self.system_font_service
+                    .families
+                    .lock()
+                    .insert(family.to_owned(), templates);
+            }
         }
 
         /// A family of a font whose path does not exist, for the test that a system font is
@@ -197,6 +257,11 @@ mod font_context {
     /// that may read files, serves the bytes of the font of that name from `tests/support`.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
     const MOVED_DIRECTORY: &str = "/nonexistent-preck-test-fonts";
+
+    /// A family name that no installed font has: only the mock service, which sends the bytes of
+    /// a test font for it, knows such a font.
+    #[cfg(target_os = "windows")]
+    const MOVED_FAMILY: &str = "Preck Test Font That Is Not Installed";
 
     fn support_path(name: &str) -> PathBuf {
         let mut path: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "support", "CSSTest"]
@@ -277,11 +342,18 @@ mod font_context {
                                 index: identifier.index(),
                             })
                         };
-                        #[cfg(not(any(
-                            target_os = "linux",
-                            target_os = "android",
-                            target_os = "freebsd"
-                        )))]
+                        #[cfg(target_os = "windows")]
+                        let data =
+                            (identifier.font_descriptor.family_name == MOVED_FAMILY).then(|| {
+                                FontDataAndIndex {
+                                    data: FontData::from_vec(
+                                        std::fs::read(support_path("csstest-basic-regular.ttf"))
+                                            .unwrap(),
+                                    ),
+                                    index: identifier.index(),
+                                }
+                            });
+                        #[cfg(target_os = "macos")]
                         let data = {
                             let _ = identifier;
                             None
@@ -298,6 +370,8 @@ mod font_context {
                     SystemFontServiceMessage::PrefetchFontKeys(_) => {},
                     SystemFontServiceMessage::Ping => {},
                     SystemFontServiceMessage::CollectMemoryReport(..) => {},
+                    SystemFontServiceMessage::ForProcess(..) |
+                    SystemFontServiceMessage::ProcessEnded(_) => unreachable!("the gate's own"),
                 }
             }
         }
@@ -507,14 +581,67 @@ mod font_context {
         );
     }
 
+    /// A system font whose bytes the service does not send is not made: asking DirectWrite for it
+    /// by name, which would find this one, opens its file in this process.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_system_font_whose_bytes_are_not_sent_is_not_looked_up_by_name() {
+        let context = TestContext::new();
+
+        let font_descriptor = FontDescriptor {
+            weight: FontWeight::normal(),
+            width: FontWidth::hundred(),
+            style: FontStyle::normal(),
+            variant: FontVariantCaps::Normal,
+            pt_size: Au(10),
+            variation_settings: vec![],
+            synthesis_weight: FontSynthesis::Auto,
+            synthesis_style: FontSynthesisStyle::Auto,
+            optical_sizing: FontOpticalSizing::Auto,
+        };
+        let family = SingleFontFamily::FamilyName(FamilyName {
+            name: "CSSTest Unreadable".into(),
+            syntax: FontFamilyNameSyntax::Quoted,
+        });
+        let family_descriptor = FontFamilyDescriptor::new(family, FontSearchScope::Any);
+        let font_template = context
+            .context
+            .matching_templates(&font_descriptor, &family_descriptor)[0]
+            .clone();
+
+        assert!(
+            context
+                .context
+                .font(font_template, &font_descriptor)
+                .is_none(),
+            "the font was made without the bytes of the service"
+        );
+        assert_eq!(
+            context
+                .system_font_service
+                .font_data_count
+                .load(Ordering::Relaxed),
+            1,
+            "the bytes should have been asked for"
+        );
+    }
+
     /// A process that may not open files makes its system fonts from the bytes that the
     /// system font service sends. The font here is named by a path that does not exist, so
     /// opening the file would fail, and the font service is asked for the bytes once.
     ///
-    /// Not run on Windows and macOS: their backends ask the operating system for a system font
-    /// by name and never make one from bytes (`PlatformFont::LOCAL_FONTS_FROM_DATA` is false),
-    /// so there is no such path to test there.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    /// On Windows the font is named by a family that no installed font has, so asking
+    /// DirectWrite for it would fail.
+    ///
+    /// Not run on macOS: its backend asks the operating system for a system font by name and
+    /// never makes one from bytes (`PlatformFont::LOCAL_FONTS_FROM_DATA` is false), so there is
+    /// no such path to test there.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "windows"
+    ))]
     #[test]
     fn test_system_font_is_made_from_the_bytes_the_service_sends() {
         let context = TestContext::new();
@@ -545,6 +672,9 @@ mod font_context {
         else {
             unreachable!("The test font is a system font.");
         };
+        #[cfg(target_os = "windows")]
+        assert_eq!(local_identifier.font_descriptor.family_name, MOVED_FAMILY);
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
         assert!(
             !std::path::Path::new(&*local_identifier.path).exists(),
             "the file of the test font must not exist, or the test shows nothing"

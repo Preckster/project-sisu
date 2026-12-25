@@ -116,6 +116,7 @@ pub(crate) struct ServoShellPreferences {
     #[allow(unused)]
     pub memory_output: bool,
     /// Whether to check the SQL implementation used for storage at startup.
+    #[cfg(feature = "storage-sql-conformance")]
     pub check_storage_sql_conformance: bool,
 }
 
@@ -150,6 +151,7 @@ impl Default for ServoShellPreferences {
             log_to_file: false,
             experimental_preferences_enabled: false,
             memory_output: false,
+            #[cfg(feature = "storage-sql-conformance")]
             check_storage_sql_conformance: false,
         }
     }
@@ -542,10 +544,9 @@ struct CmdArgs {
     /// Ask for the test lockdown of content processes, with `--multiprocess`. On Linux a content
     /// process then cannot open files, make sockets or start programs (each fails with an error,
     /// and the log says what was asked for), and it also cannot make new machine code where the
-    /// engine allows that. On Windows it then runs under the pieces of the Windows lockdown that
-    /// today's engine runs under: at low integrity, where it cannot open the first process, in a
-    /// job of its own, and under some mitigation policies. Both are test tools, not security
-    /// boundaries. On a system with no lockdown yet, a content process that is asked to be
+    /// engine allows that. On Windows it then runs under a token that can open nothing, at
+    /// untrusted integrity, in a job of its own, with no calls into the window system. Neither
+    /// has been audited. On a system with no lockdown yet, a content process that is asked to be
     /// locked down is not started, and servoshell says so and ends. Without `--multiprocess`
     /// (or in a build without it) there are no content processes to lock down, and servoshell
     /// says so and ends.
@@ -761,6 +762,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         log::error!("Memory reporting only works with tracing and tracing-hitrace enabled.");
     }
 
+    if cmd_args.check_storage_sql_conformance && !cfg!(feature = "storage-sql-conformance") {
+        log::error!("--check-storage-sql-conformance needs the `storage-sql-conformance` feature");
+        eprintln!("--check-storage-sql-conformance needs the `storage-sql-conformance` feature");
+        return ArgumentParsingResult::ErrorParsing;
+    }
+
     let servoshell_preferences = ServoShellPreferences {
         url: Some(cmd_args.url),
         no_native_titlebar: cmd_args.no_native_titlebar,
@@ -785,6 +792,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         #[cfg(target_env = "ohos")]
         log_to_file: cmd_args.log_to_file,
         memory_output: cmd_args.memory_output,
+        #[cfg(feature = "storage-sql-conformance")]
         check_storage_sql_conformance: cmd_args.check_storage_sql_conformance,
         ..Default::default()
     };
@@ -817,6 +825,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         multiprocess: cmd_args.multiprocess,
         background_hang_monitor: cmd_args.background_hang_monitor,
         sandbox: cmd_args.sandbox,
+        parallelism: None,
         // servoshell is its own content process: it passes itself.
         content_process_program: std::env::current_exe().ok(),
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
@@ -1031,6 +1040,7 @@ fn test_profiling_args() {
     );
 }
 
+#[cfg(feature = "storage-sql-conformance")]
 #[test]
 fn test_check_storage_sql_conformance_flag() {
     assert!(!test_parse("").2.check_storage_sql_conformance);
@@ -1039,6 +1049,16 @@ fn test_check_storage_sql_conformance_flag() {
             .2
             .check_storage_sql_conformance
     );
+}
+
+#[cfg(not(feature = "storage-sql-conformance"))]
+#[test]
+fn test_check_storage_sql_conformance_flag_needs_the_feature() {
+    let args = ["--check-storage-sql-conformance"];
+    assert!(matches!(
+        parse_command_line_arguments(args.as_slice()),
+        ArgumentParsingResult::ErrorParsing
+    ));
 }
 
 #[test]

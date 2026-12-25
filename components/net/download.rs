@@ -15,6 +15,7 @@
 //! the person is shown; it stops the transfer by dropping the [`Download`].
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use bytes::Bytes;
@@ -78,6 +79,14 @@ pub enum DownloadEvent {
 pub struct Download {
     pub head: DownloadHead,
     pub events: Receiver<DownloadEvent>,
+    cancellation: Arc<CancellationListener>,
+}
+
+impl Drop for Download {
+    /// At once, and not at the next chunk, which a server may never send.
+    fn drop(&mut self) {
+        self.cancellation.cancel();
+    }
 }
 
 /// Whether a type of content is one that the engine shows as a page or a part of one.
@@ -216,6 +225,18 @@ fn head_of(request: &Request, response: &Response) -> DownloadHead {
     )
 }
 
+/// What the end of the answer means for the file.
+fn end_of_file(response: &Response) -> DownloadEvent {
+    if let Some(error) = response.get_network_error() {
+        DownloadEvent::Failed(format!("{error:?}"))
+    } else if response.aborted.load(Ordering::Acquire) {
+        // Not a network error, but the file is not whole.
+        DownloadEvent::Failed("The transfer was aborted".to_owned())
+    } else {
+        DownloadEvent::Done
+    }
+}
+
 /// Stands between a navigation and the page that asked for it. An answer that is a page goes
 /// on to the page untouched; an answer that is a file goes to the embedder, and the page is
 /// told that the load was cancelled.
@@ -227,6 +248,8 @@ pub(crate) struct DownloadSplitter<T> {
     file: Option<Sender<DownloadEvent>>,
     /// The embedder stopped listening: the rest of the answer is dropped.
     stopped: bool,
+    /// Set once the target has been told of an answer.
+    answered: bool,
 }
 
 impl<T: FetchTaskTarget> DownloadSplitter<T> {
@@ -241,7 +264,13 @@ impl<T: FetchTaskTarget> DownloadSplitter<T> {
             cancellation,
             file: None,
             stopped: false,
+            answered: false,
         }
+    }
+
+    /// Whether the target has been told of an answer.
+    pub(crate) fn answered(&self) -> bool {
+        self.answered
     }
 
     fn send(&mut self, event: DownloadEvent) {
@@ -251,10 +280,9 @@ impl<T: FetchTaskTarget> DownloadSplitter<T> {
         if let Some(file) = &self.file &&
             file.send(event).is_err()
         {
-            // Nobody reads the file any more (the person cancelled or paused it): stop the
-            // transfer instead of reading it to the end for nothing.
+            // Nobody reads the file any more: the `Download` was dropped, which ends the
+            // transfer.
             self.stopped = true;
-            self.cancellation.cancel();
         }
     }
 }
@@ -265,6 +293,7 @@ impl<T: FetchTaskTarget> FetchTaskTarget for DownloadSplitter<T> {
     }
 
     fn process_response(&mut self, request: &Request, response: &Response) {
+        self.answered = true;
         let (Some(webview_id), true) = (request.target_webview_id, is_download(request, response))
         else {
             self.inner.process_response(request, response);
@@ -274,8 +303,11 @@ impl<T: FetchTaskTarget> FetchTaskTarget for DownloadSplitter<T> {
         let download = Download {
             head: head_of(request, response),
             events,
+            cancellation: self.cancellation.clone(),
         };
         self.file = Some(sender);
+        // Before the page hears of the answer, since it cancels this load when it does.
+        self.cancellation.keep_for_download();
         self.embedder
             .send(NetToEmbedderMsg::Download(webview_id, download));
         // The page that asked is told that there is nothing to show: "no content", which the
@@ -303,12 +335,8 @@ impl<T: FetchTaskTarget> FetchTaskTarget for DownloadSplitter<T> {
 
     fn process_response_eof(&mut self, request: &Request, response: &Response) {
         if self.file.is_some() {
-            let event = match response.get_network_error() {
-                None => DownloadEvent::Done,
-                Some(error) => DownloadEvent::Failed(format!("{error:?}")),
-            };
             // A transfer that was stopped on purpose ends here too, with nobody to tell.
-            self.send(event);
+            self.send(end_of_file(response));
             self.file = None;
         } else {
             self.inner.process_response_eof(request, response);
@@ -356,6 +384,17 @@ mod tests {
         ] {
             assert!(!is_shown(file), "{file}");
         }
+    }
+
+    #[test]
+    fn an_aborted_transfer_has_failed() {
+        let response = Response::new(
+            servo_url::ServoUrl::parse("http://example.com/a.zip").unwrap(),
+            net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Navigation),
+        );
+        assert!(matches!(end_of_file(&response), DownloadEvent::Done));
+        response.aborted.store(true, Ordering::Release);
+        assert!(matches!(end_of_file(&response), DownloadEvent::Failed(_)));
     }
 
     #[test]

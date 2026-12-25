@@ -2701,6 +2701,7 @@ DOMClass {{
     malloc_size_of: {mallocSizeOf} as unsafe fn(&mut _, _) -> _,
     global: Globals::{globals_},
     downgrade_weak: {downgradeWeak},
+    override_builtins: {"true" if descriptor.overridesBuiltins() else "false"},
 }}"""
 
 
@@ -7109,10 +7110,15 @@ class CGDOMJSProxyHandler_getOwnPropertyDescriptor(CGAbstractExternMethod):
             condition = "id.is_string() || id.is_int()"
             if indexedGetter:
                 condition = f"index.is_none() && ({condition})"
-            # Once we start supporting OverrideBuiltins we need to make
-            # ResolveOwnProperty or EnumerateOwnProperties filter out named
-            # properties that shadow prototype properties.
-            namedGet = f"""
+            # With `[LegacyOverrideBuiltIns]` the prototype chain is not asked: a name hides its members.
+            if self.descriptor.overridesBuiltins():
+                namedGet = f"""
+if {condition} {{
+{CGIndenter(CGProxyNamedGetter(self.descriptor, templateValues), 4).define()}
+}}
+"""
+            else:
+                namedGet = f"""
 if {condition} {{
     let mut has_on_proto = false;
     if !has_property_on_prototype(cx, proxy, id, &mut has_on_proto) {{
@@ -7407,7 +7413,16 @@ class CGDOMJSProxyHandler_hasOwn(CGAbstractExternMethod):
         condition = "id.is_string() || id.is_int()"
         if indexedGetter:
             condition = f"index.is_none() && ({condition})"
-        if self.descriptor.supportsNamedProperties():
+        if self.descriptor.supportsNamedProperties() and self.descriptor.overridesBuiltins():
+            named = f"""
+if {condition} {{
+{CGIndenter(CGProxyNamedGetter(self.descriptor), 4).define()}
+    *bp = result.is_some();
+    return true;
+}}
+
+"""
+        elif self.descriptor.supportsNamedProperties():
             named = f"""
 if {condition} {{
     let mut has_on_proto = false;
@@ -7523,6 +7538,11 @@ if !expando.is_null() {
         else:
             getNamed = ""
 
+        # With `[LegacyOverrideBuiltIns]` the names come before the members of the prototype chain.
+        getOverriding = ""
+        if self.descriptor.overridesBuiltins() and getNamed:
+            getOverriding, getNamed = getNamed, ""
+
         return f"""
 //MOZ_ASSERT(!xpc::WrapperFactory::IsXrayWrapper(proxy),
 //"Should not have a XrayWrapper here");
@@ -7538,7 +7558,7 @@ let mut vp = MutableHandle::from_raw(vp);
 {maybeCrossOriginGet}
 
 {getIndexedOrExpando}
-let mut found = false;
+{getOverriding}let mut found = false;
 if !get_property_on_prototype(cx, proxy, receiver, id, &mut found, vp.reborrow()) {{
     return false;
 }}

@@ -10,14 +10,14 @@
 //! One test for each check, and in each a table with one row for each message (arm) that the
 //! check covers: what a process that holds the number may do, what another process and a process
 //! that was never given it may not, and the answer that a refused message gets. As for #95 and
-//! #396, each arm was shown to be needed by making it pass everything, alone (section 4.1b of the
+//! #396, each arm was shown to be needed by making it pass everything, alone (see the
 //! design note), and the tests name the function that the arm is in.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cookie::Cookie;
 use embedder_traits::{
@@ -36,7 +36,10 @@ use net_traits::{
     BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
     FetchChannels, FetchResponseMsg, ResourceThreads,
 };
-use preck_broker::{ProcessRecord, Refused, admit, files, resource, storage};
+use preck_broker::{
+    MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE, Refused, admit, files, resource,
+    storage,
+};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
@@ -50,6 +53,12 @@ use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use uuid::Uuid;
 use webrender_api::IdNamespace;
+
+#[path = "support/claim_on.rs"]
+mod claim_on;
+use claim_on::claim_on;
+#[path = "support/never_ends.rs"]
+mod never_ends;
 
 /// How long a test waits for a message that must arrive.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -434,8 +443,9 @@ fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
     assert_eq!(record.kept_answers(), 1);
     record.close();
     assert_eq!(record.kept_answers(), 0);
-    assert!(names_passed_on(&record, &[&id]).is_empty());
-    assert_ne!(kept_as(&record, &id), id);
+    // Nothing is passed on for it any more (#532), and it notes nothing.
+    assert!(resource::rule(&record, preloading(&own(), Some(&id), &[&id])).is_none());
+    assert_ne!(record.keep_answer(&id), id);
     assert_eq!(record.kept_answers(), 0);
 }
 
@@ -1095,7 +1105,12 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
     vec![
         (
             "ReadFile",
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(read, id, o())),
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(
+                read,
+                id,
+                RelativePos::full_range(),
+                o(),
+            )),
             Box::new(move || {
                 matches!(
                     read_answer.recv_timeout(PATIENCE),
@@ -1126,6 +1141,7 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::AddSlicedURLEntry(
                 id,
                 RelativePos::full_range(),
+                String::new(),
                 slice,
                 o(),
             )),
@@ -1189,33 +1205,6 @@ fn check_23_a_blob_of_an_origin_the_process_does_not_hold_is_not_its_to_name() {
         assert_eq!(record.refused(), refused);
         assert!(answered(), "{name} must be answered with an error");
     }
-}
-
-/// A claim on a blob address, made as a content process makes one (`BlobResolver`): the file
-/// manager answers with `token`, and the process writes `origin` into the claim.
-fn claim_on(address: &ServoUrl, origin: ImmutableOrigin, token: Uuid) -> UrlWithBlobClaim {
-    let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
-    thread::spawn(move || {
-        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
-            requests.recv()
-        {
-            let (revoke_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let (refresh_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let _ = reply.send(GetTokenForFileReply {
-                token: Some(token),
-                revoke_sender,
-                refresh_sender,
-            });
-        }
-    });
-    let resource_threads = ResourceThreads::new(to_the_file_manager);
-    let guard = BlobResolver {
-        origin,
-        resource_threads: &resource_threads,
-    }
-    .acquire_blob_token_for(address)
-    .expect("a token for a blob address");
-    UrlWithBlobClaim::new(address.clone(), Some(guard))
 }
 
 /// A `Fetch` of `claim`, made for `origin` in the mode of an image, and what the process is told
@@ -1726,6 +1715,81 @@ fn check_24_a_claim_sent_to_a_shared_worker_is_the_managers_and_no_other() {
     assert_eq!(another.refused(), 1);
 }
 
+/// Check 24, `hand_over_claim` and `pass_token_message` in `src/files.rs` (issue #1099): a page's
+/// process revokes a token while the first process hands it to a shared worker's manager, each on
+/// a thread of its own. The token is taken once: either the revocation is passed on and nothing is
+/// handed over, or the manager is given the token and the revocation is refused. Never both, which
+/// would leave the manager with a token that the network has revoked.
+#[test]
+fn check_24_a_token_that_is_revoked_while_it_is_handed_over_goes_one_way_only() {
+    // Not more than `MOST_FILE_TOKENS`: every round gives the same token again, so the record's
+    // list of the order in which tokens were given grows by one each round, and past twice that
+    // number every further gift would go through the whole list.
+    const ROUNDS: usize = 60_000;
+    let (page, manager) = (holding_one_site(), holding_one_site());
+    let blob = Uuid::new_v4();
+    let address = url(&format!(
+        "blob:{}/{blob}",
+        origin(&own()).ascii_serialization()
+    ));
+    let (network_revoke, _revoked) = watched::<CoreResourceMsg>();
+    let (network_refresh, refreshed) = watched::<CoreResourceMsg>();
+    let first = Uuid::new_v4();
+    let given = give_a_token(&page, blob, first, network_revoke, network_refresh);
+    let claim = claim_through(&address, first, given.revoke_sender, given.refresh_sender);
+    let sent = Uuid::new_v4();
+    let transfer = thread::spawn(move || claim.into_transfer());
+    answer_refresh(&refreshed, sent);
+    let transfer = transfer.join().expect("the transfer");
+
+    // The two threads start each round together. They spin, to start within a few instructions
+    // of each other, and yield now and then for a machine with few processors.
+    let (started, finished) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let wait_for = |counter: &AtomicUsize, round: usize| {
+        let mut spins = 0u32;
+        while counter.load(Ordering::Acquire) < round {
+            spins += 1;
+            if spins.is_multiple_of(1024) {
+                thread::yield_now();
+            }
+            std::hint::spin_loop();
+        }
+    };
+    let revoked = AtomicBool::new(false);
+    let (mut both, mut neither) = (0, 0);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 1..=ROUNDS {
+                wait_for(&started, round);
+                // A different moment in each round.
+                for _ in 0..round % 64 {
+                    std::hint::spin_loop();
+                }
+                let passed_on = resource::rule(&page, revoke(blob, sent)).is_some();
+                revoked.store(passed_on, Ordering::Relaxed);
+                finished.store(round, Ordering::Release);
+            }
+        });
+        for round in 1..=ROUNDS {
+            page.grant_token(blob, sent);
+            manager.take_token(blob, sent);
+            started.store(round, Ordering::Release);
+            let handed_over = files::hand_over_claim(&page, &manager, &transfer);
+            wait_for(&finished, round);
+            match (handed_over, revoked.load(Ordering::Relaxed)) {
+                (true, true) => both += 1,
+                (false, false) => neither += 1,
+                _ => {},
+            }
+        }
+    });
+    assert_eq!(
+        (both, neither),
+        (0, 0),
+        "rounds in which the token went both ways, and no way"
+    );
+}
+
 /// Check 24, `interpose_replies` in `src/resource.rs`: the same two messages on the process's main
 /// channel to the network are held to the same rule: a revocation of a token that the process was
 /// given is passed on and the token forgotten, a refresh of a blob that it holds a token of is
@@ -1790,7 +1854,8 @@ fn check_24_the_oldest_token_is_forgotten_first() {
     for _ in 0..3 * preck_broker::MOST_FILE_TOKENS {
         let token = Uuid::new_v4();
         record.grant_token(other_blob, token);
-        record.drop_token(other_blob, token);
+        assert!(record.take_token(other_blob, token));
+        assert!(!record.take_token(other_blob, token), "it has gone");
     }
     assert!(!record.holds_a_token_of(other_blob));
     assert!(record.holds_token(blob, last));
@@ -1798,6 +1863,15 @@ fn check_24_the_oldest_token_is_forgotten_first() {
 
 // ---------------------------------------------------------------------------------------------
 // Check 25: the file picker.
+
+/// `name` as a path. One that begins with `/` is absolute, also on Windows.
+fn path(name: &str) -> PathBuf {
+    if cfg!(windows) && name.starts_with('/') {
+        PathBuf::from(format!("C:{name}"))
+    } else {
+        PathBuf::from(name)
+    }
+}
 
 fn picker(
     control: EmbedderControlId,
@@ -1813,7 +1887,12 @@ fn picker(
     .expect("a callback");
     let request = FilePickerRequest {
         origin: of.clone(),
-        current_paths: vec![PathBuf::from("/etc/passwd")],
+        // A picker without the flag names no paths.
+        current_paths: if for_testing {
+            vec![path("/etc/passwd")]
+        } else {
+            Vec::new()
+        },
         filter_patterns: Vec::new(),
         allow_select_multiple: false,
         accept_current_paths_for_testing: for_testing,
@@ -1839,8 +1918,8 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
     };
     let own_control = control(page_view, page);
 
-    // (what the row says, control, origin, asked to select the named paths, a test or WebDriver
-    // session, passed on)
+    // (what the row says, control, origin, asked to select the named paths, a WebDriver session
+    // named them for the page, passed on)
     let rows = [
         (
             "an ordinary picker for its own page",
@@ -1851,7 +1930,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             true,
         ),
         (
-            "the same in a test session",
+            "the same after WebDriver named files",
             own_control,
             origin(&own()),
             false,
@@ -1859,7 +1938,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             true,
         ),
         (
-            "the paths named, in a test session",
+            "the paths that WebDriver named",
             own_control,
             origin(&own()),
             true,
@@ -1867,7 +1946,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             true,
         ),
         (
-            "the paths named, in a session that is no test",
+            "paths that WebDriver did not name",
             own_control,
             origin(&own()),
             true,
@@ -1907,7 +1986,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             false,
         ),
         (
-            "an origin that it does not hold, in a test session",
+            "an origin that it does not hold, for paths that WebDriver named",
             own_control,
             origin(&other()),
             true,
@@ -1915,10 +1994,12 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             false,
         ),
     ];
-    for (row, control, of, naming_paths, testing, passed) in rows {
+    for (row, control, of, naming_paths, named, passed) in rows {
         let record = holding_one_site();
         record.hold_pipeline(page, page_view, &own());
-        record.allow_file_selection_for_testing(testing);
+        if named {
+            record.name_files(page, vec![path("/etc/passwd")]);
+        }
         let (message, answer) = picker(control, &of, naming_paths);
         let CoreResourceMsg::ToFileManager(inner) = &message else {
             unreachable!()
@@ -1943,6 +2024,127 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
     }
     // A session is not a test session unless the first process says so.
     assert!(!holding_one_site().may_select_files_for_testing());
+}
+
+/// Check 25: the files that a WebDriver session named for a page are given to that page, as they
+/// were named, once.
+#[test]
+fn check_25_a_process_is_given_only_the_files_that_webdriver_named() {
+    let view = webview();
+    let (page, other_page) = (pipeline(1), pipeline(2));
+    let paths = |names: &[&str]| names.iter().copied().map(path).collect::<Vec<_>>();
+    let asks = |record: &Arc<ProcessRecord>, for_testing: bool, names: &[&str]| {
+        let control = EmbedderControlId {
+            webview_id: view,
+            pipeline_id: page,
+            index: Epoch(1),
+        };
+        let (mut message, _answer) = picker(control, &origin(&own()), for_testing);
+        if let CoreResourceMsg::ToFileManager(FileManagerThreadMsg::SelectFiles(_, request, _)) =
+            &mut message
+        {
+            request.current_paths = paths(names);
+        }
+        resource::rule(record, message).is_some()
+    };
+    let held = || {
+        let record = holding_one_site();
+        record.hold_pipeline(page, view, &own());
+        record.hold_pipeline(other_page, view, &own());
+        record
+    };
+
+    // What the session named, once.
+    let record = held();
+    record.name_files(page, paths(&["/a", "/b"]));
+    assert!(asks(&record, true, &["/a", "/b"]));
+    assert!(!asks(&record, true, &["/a", "/b"]), "a second time");
+
+    // Not another path, more or fewer of them, or what was named for another page.
+    let record = held();
+    record.name_files(page, paths(&["/a", "/b"]));
+    for names in [&["/etc/passwd"][..], &["/a"], &["/a", "/b", "/c"]] {
+        assert!(!asks(&record, true, names), "{names:?}");
+    }
+    record.name_files(other_page, paths(&["/c"]));
+    assert!(!asks(&record, true, &["/c"]), "named for another page");
+
+    // The next command takes the place of the one before it.
+    record.name_files(page, paths(&["/d"]));
+    assert!(!asks(&record, true, &["/a", "/b"]));
+    assert!(asks(&record, true, &["/d"]));
+
+    // A relative path is not named: it would be read from the first process's working directory.
+    record.name_files(page, paths(&["a"]));
+    assert!(!asks(&record, true, &["a"]), "a relative path");
+
+    // A picker for a person has no paths selected already, named or not.
+    record.name_files(page, paths(&["/a"]));
+    assert!(!asks(&record, false, &["/a"]));
+    assert!(asks(&record, false, &[]));
+
+    // A refusal is held against the process, unless a page's script can ask for paths.
+    for (bindings, counts) in [(false, true), (true, false)] {
+        let record = held();
+        record.allow_file_selection_for_testing(bindings);
+        let control = EmbedderControlId {
+            webview_id: view,
+            pipeline_id: page,
+            index: Epoch(1),
+        };
+        let (message, _answer) = picker(control, &origin(&own()), true);
+        let CoreResourceMsg::ToFileManager(message) = &message else {
+            unreachable!()
+        };
+        let refused = files::check(&record, message).expect_err("not named");
+        assert_eq!(refused.counts, counts, "bindings: {bindings}");
+    }
+}
+
+/// Check 50: a file picker for a page that the process had and that was closed longer ago than the
+/// grace is refused and does not end the process. One for a page that was put into another process
+/// does.
+#[test]
+fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_process() {
+    // `picker_of_a_page_of_the_process` in `src/files.rs`.
+    let record = holding_one_site();
+    let (page_view, closed) = (webview(), pipeline(1));
+    let own_namespace = PipelineNamespaceId(8);
+    record.set_own_namespace(own_namespace);
+    let made = |index| PipelineId {
+        namespace_id: own_namespace,
+        ..pipeline(index)
+    };
+    let given_away = made(2);
+    record.give_away_pipeline(given_away);
+    // The window has another page of the process, so only the page itself is missing.
+    record.hold_pipeline(pipeline(3), page_view, &own());
+    record.hold_pipeline(closed, page_view, &own());
+    // A frame of the same site, whose number the process made, in a window with no other page of
+    // it (#1425).
+    let (frame_view, own_frame, never_a_page) = (webview(), made(3), made(4));
+    record.hold_pipeline_as(own_frame, frame_view, &own(), true, true);
+    let long_ago = Instant::now() - RELEASED_GRACE * 2;
+    record.release_pipeline_at(closed, long_ago);
+    record.release_pipeline_at(own_frame, long_ago);
+    let refused = |webview_id, pipeline_id| {
+        let control = EmbedderControlId {
+            webview_id,
+            pipeline_id,
+            index: Epoch(1),
+        };
+        let (message, _answer) = picker(control, &origin(&own()), false);
+        assert!(resource::rule(&record, message).is_none());
+    };
+
+    never_ends::never_ends(&record, || refused(page_view, closed));
+    never_ends::never_ends(&record, || refused(frame_view, own_frame));
+    // Half of what ends the process for each of the two that count, so that both have to.
+    for _ in 0..MOST_REFUSALS_IN_WINDOW / 2 {
+        refused(page_view, given_away);
+        refused(frame_view, never_a_page);
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
 
 /// A waker that wakes nothing: `admit` needs one for the process's way to the embedder.

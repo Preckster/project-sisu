@@ -7,29 +7,24 @@
 //! The pieces of the Windows lockdown (issue #96, `docs/design/process-lockdown-windows.md`),
 //! each applied through the hook of this crate.
 //!
-//! **Nothing here is a security boundary yet, and nothing here has been audited.** The pieces
-//! exist so that each can be tried on a child, alone and together, and so that the work that a
-//! real lockdown still needs can be found by running the engine under them. `--sandbox` uses
-//! the ones that today's engine runs under ([`WindowsLockdown::TURNED_ON`], issue #270), which
-//! are not the ones that the design proposes; the environment variable
-//! [`WindowsLockdown::VARIABLE`] names others.
+//! **Nothing here has been audited.** `--sandbox` uses the shape that the design proposes
+//! ([`WindowsLockdown::TURNED_ON`], issue #945; section 5.15 says what it holds and what it does
+//! not). The probe puts other pieces on a child of its own, alone and together.
 //!
 //! A [`WindowsLockdown`] is one token and any of the other pieces:
 //!
-//! * `low`: a copy of the token of the first process, set to low integrity before the child is
-//!   made. The test token of issue #91 gives a child the same rights, but lowers the token from
-//!   outside once the child exists.
+//! * `low`: a copy of the token of the first process without its privileges, set to low
+//!   integrity before the child is made. The test token of issue #91 is at the same level, but
+//!   keeps the privileges and is lowered from outside once the child exists.
 //! * `restricted`: a restricted token that a program can start under by itself. Every group but
 //!   Everyone, Users, Interactive and the logon session is for denying only, the privileges are
-//!   taken away with `DISABLE_MAX_PRIVILEGE` (which leaves `SeChangeNotifyPrivilege`), and
-//!   access is also checked against Users, Everyone, the restricted code identifier and the
-//!   logon session. Low integrity.
+//!   deleted, and access is also checked against Users, Everyone, the restricted code
+//!   identifier and the logon session. Low integrity.
 //! * `lockdown`: a restricted token that can open nothing. The user and every group but the
-//!   logon session are for denying only, the privileges are taken away in the same way, and
-//!   access is also checked against the null identifier, which nothing grants anything to. The
-//!   child's first thread starts under a second token with the access of the first process
-//!   (its identifiers, and the privileges taken away in the same way), and gives it up in
-//!   `enter`. Low integrity.
+//!   logon session are for denying only, the privileges are deleted, and access is also checked
+//!   against the null identifier, which nothing grants anything to. The child's first thread
+//!   starts under a second token with the access of the first process (its identifiers, and no
+//!   privileges), and gives it up in `enter`. Low integrity.
 //! * `appcontainer`: an AppContainer of its own for each child, with no capabilities.
 //! * `lpac`: the same, as a less privileged AppContainer.
 //! * `profile`, with an AppContainer: Windows is told of the container before the child is made
@@ -50,6 +45,12 @@
 //! * `system-fonts`: only the system's fonts can be loaded by the system's font code.
 //! * `no-child`: the child may not make processes (a property of its token).
 //! * `strict-handles`: a handle that is not one ends the process; set by the child in `enter`.
+//! * `desktop`: the child is made on a desktop that is not the first process's, one for all
+//!   children (issue #944).
+//!
+//! No token that this module makes has a privilege, the starting token included (issue #944).
+//! The token of an AppContainer is the one that Windows makes, which this module does not
+//! change.
 //!
 //! Where each is put on:
 //!
@@ -76,7 +77,8 @@
 //!
 //! Three things are set with a call whose failure stops the start, and are not asked about
 //! afterwards: the policy of the heap, the AppContainer's profile, and the list of handles
-//! that is inherited.
+//! that is inherited. The desktop is asked about by the child, and only where the window system
+//! is loaded in it: a process without it is on no desktop yet.
 
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::process::Command;
@@ -85,7 +87,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::{io, mem, ptr, slice};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, GENERIC_ALL, GetLastError, LocalFree,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, GENERIC_ALL, GetLastError, LUID, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GRANT_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
@@ -94,14 +96,15 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    ACL, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
-    EqualSid, FreeSid, GetTokenInformation, IsTokenRestricted, PSID, RevertToSelf,
+    ACL, CreateRestrictedToken, CreateWellKnownSid, DuplicateTokenEx, EqualSid, FreeSid,
+    GetTokenInformation, IsTokenRestricted, LUID_AND_ATTRIBUTES, PSID, RevertToSelf,
     SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
     TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_TYPE, TOKEN_USER, TokenDefaultDacl, TokenGroups,
-    TokenImpersonation, TokenImpersonationLevel, TokenIsAppContainer, TokenPrimary, TokenUser,
-    WELL_KNOWN_SID_TYPE, WinBuiltinUsersSid, WinInteractiveSid, WinLowLabelSid, WinNullSid,
-    WinRestrictedCodeSid, WinUntrustedLabelSid, WinWorldSid,
+    TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_TYPE, TOKEN_USER,
+    TokenDefaultDacl, TokenGroups, TokenImpersonation, TokenImpersonationLevel,
+    TokenIsAppContainer, TokenPrimary, TokenPrivileges, TokenUser, WELL_KNOWN_SID_TYPE,
+    WinBuiltinUsersSid, WinInteractiveSid, WinLowLabelSid, WinNullSid, WinRestrictedCodeSid,
+    WinUntrustedLabelSid, WinWorldSid,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -128,6 +131,11 @@ use crate::windows::{
     WindowsTestToken, integrity_level, open_token, owned, refuse_lower_levels, set_integrity_level,
 };
 use crate::windows_create::{Creation, create};
+use crate::windows_desktop;
+
+/// The environment variable by which the first process tells a child under `desktop` the name of
+/// the desktop that it was made on.
+const DESKTOP_VARIABLE: &str = "PRECK_WINDOWS_DESKTOP";
 
 /// The attribute that marks a group of a token as its integrity level (`SE_GROUP_INTEGRITY`).
 const INTEGRITY_GROUP: u32 = 0x20;
@@ -198,10 +206,11 @@ enum Piece {
     NoChild,
     StrictHandles,
     Profile,
+    Desktop,
 }
 
 impl Piece {
-    const ALL: [(Piece, &'static str); 11] = [
+    const ALL: [(Piece, &'static str); 12] = [
         (Piece::Untrusted, "untrusted"),
         (Piece::Job, "job"),
         (Piece::JobUi, "job-ui"),
@@ -213,6 +222,7 @@ impl Piece {
         (Piece::NoChild, "no-child"),
         (Piece::StrictHandles, "strict-handles"),
         (Piece::Profile, "profile"),
+        (Piece::Desktop, "desktop"),
     ];
 }
 
@@ -327,31 +337,35 @@ pub struct WindowsLockdown {
 }
 
 impl WindowsLockdown {
-    /// The environment variable that names the pieces: a token and any of the other pieces,
-    /// with commas between them, as in `lockdown,job,policies,no-new-code`. servoshell reads it
-    /// when `--sandbox` is given; without it `--sandbox` is the pieces of
-    /// [`TURNED_ON`](WindowsLockdown::TURNED_ON). The first process passes it on to each child,
-    /// so that the child knows what to find itself under.
+    /// The environment variable in which `prepare` tells a child the pieces that it was made
+    /// under: a token and any of the other pieces, with commas between them. **`--sandbox` does
+    /// not read it** (issue #945): it is always the pieces of
+    /// [`TURNED_ON`](WindowsLockdown::TURNED_ON), whatever the environment of the first
+    /// process says. The probe's child reads it, to know what to find itself under.
     pub const VARIABLE: &'static str = "PRECK_WINDOWS_LOCKDOWN";
 
-    /// The pieces that are turned on (issue #270): what `--sandbox` puts on a content process
-    /// when the environment names nothing else. They are the ones that today's engine was run
-    /// under and passed its smoke test (`docs/design/process-lockdown-windows.md`, section
-    /// 5.7): the token at low integrity, a job of the child's own with its limits on the window
-    /// system, the general policies, the system's fonts only, no child processes and strict
-    /// handle checks.
+    /// The pieces that are turned on: what `--sandbox` puts on a content process. Since issue
+    /// #945 this is the lockdown that the design
+    /// proposes (`docs/design/process-lockdown-windows.md`, section 5.15): the token that can
+    /// open nothing, untrusted integrity, a job of the child's own with its limits on the
+    /// window system, the general policies, no calls into the window system's kernel half,
+    /// the system's fonts only, no child processes, strict handle checks and a desktop that is
+    /// not the first process's. An engine that makes no machine code at run time gets the ban
+    /// on new machine code too (the crate's feature `engine-makes-machine-code`, which Servo's
+    /// `js_jit` turns on).
     ///
-    /// **This is not the lockdown that the design proposes, and it is no security boundary.**
-    /// A child under it can still read the user's files and registry and open the user's other
-    /// programs, as section 5.1 of that note shows for `low`. The restricted token, untrusted
-    /// integrity and the three policies that wait are the rest of that note's work list.
+    /// **Nobody has audited it** (section 8 of that note), and the first process does not yet
+    /// check everything that a content process asks it for.
     ///
     /// The probe (`tests/windows_lockdown.rs`) starts a child as `--sandbox` does and requires
-    /// of each of these pieces what only that piece gives, so a name that is taken out of this
-    /// list fails there. `preck-headless smoke --sandbox` has its own copy of the list, and
-    /// reads from outside what Windows says of servoshell's content processes.
-    pub const TURNED_ON: &'static str =
-        "low,job,job-ui,policies,system-fonts,no-child,strict-handles";
+    /// of it what the pieces refuse. `preck-headless smoke --sandbox` has its own copy of the
+    /// list, and reads from outside what Windows says of servoshell's content processes.
+    pub const TURNED_ON: &'static str = if cfg!(feature = "engine-makes-machine-code") {
+        "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
+    } else {
+        "lockdown,untrusted,job,job-ui,policies,no-new-code,no-win32k,system-fonts,no-child,\
+         strict-handles,desktop"
+    };
 
     /// The lockdown that `description` names: the names of pieces with commas between them, in
     /// any order. At most one may be a token; with none it is `low`. A name that is not a
@@ -424,7 +438,7 @@ impl WindowsLockdown {
     }
 
     /// The lockdown that the environment variable [`VARIABLE`](WindowsLockdown::VARIABLE)
-    /// names, if it is set.
+    /// names, if it is set: in a child, what the first process told it.
     pub fn from_environment() -> Option<io::Result<WindowsLockdown>> {
         let description = std::env::var_os(WindowsLockdown::VARIABLE)?;
         Some(match description.to_str() {
@@ -544,6 +558,12 @@ impl WindowsLockdown {
                 if restricted { "" } else { "not " }
             )));
         }
+        if !in_container {
+            let privileges = privileges_of(token)?.len();
+            if privileges != 0 {
+                return Err(missing(format!("the token holds {privileges} privileges")));
+            }
+        }
         let level = integrity_level(token)?;
         let expected = if entered {
             self.level()
@@ -615,6 +635,13 @@ impl Lockdown for WindowsLockdown {
         }
         refuse_lower_levels(level)?;
         command.env(WindowsLockdown::VARIABLE, self.description());
+        if self.has(Piece::Desktop) {
+            let desktop = step(
+                "the desktop of the content processes could not be made",
+                windows_desktop::for_content_processes(),
+            )?;
+            command.env(DESKTOP_VARIABLE, desktop);
+        }
         // In an AppContainer that has a profile, Windows points this variable at the
         // container's folder, and does not make the process if it is not in the block
         // (error 203). No other child is given it (issue #570).
@@ -644,6 +671,14 @@ impl Lockdown for WindowsLockdown {
         } else {
             None
         };
+        let desktop = if self.has(Piece::Desktop) {
+            Some(step(
+                "the desktop of the content processes could not be made",
+                windows_desktop::for_content_processes(),
+            )?)
+        } else {
+            None
+        };
         let creation = Creation {
             token: token.as_ref().map(AsHandle::as_handle),
             inherit: inherited.handles(),
@@ -652,6 +687,7 @@ impl Lockdown for WindowsLockdown {
             less_privileged: self.token == Token::LessPrivilegedAppContainer,
             mitigations: self.policies_at_creation(),
             no_child_processes: self.has(Piece::NoChild),
+            desktop: desktop.as_deref(),
         };
         let mut made = step("the process could not be made", create(command, &creation))?;
         // A profile lasts as long as the launcher holds the child, and is deleted after that.
@@ -729,6 +765,22 @@ impl Lockdown for WindowsLockdown {
         }
         self.check(this_process, &token, true, None)?;
         drop(token);
+        // Only where the window system is loaded, as it is in a program that links it: a
+        // process without it is on no desktop yet, and loading it to ask would put it on one.
+        if self.has(Piece::Desktop) &&
+            let Some(on) = step(
+                "the desktop of this thread could not be asked about",
+                windows_desktop::of_this_thread(),
+            )?
+        {
+            let made_on = std::env::var(DESKTOP_VARIABLE).ok();
+            if made_on.as_deref() != Some(on.as_str()) {
+                return Err(io::Error::other(format!(
+                    "Windows says that the thread is on the desktop {on:?} and not on \
+                     {made_on:?}"
+                )));
+            }
+        }
 
         if self.token == Token::Lockdown {
             step(
@@ -740,38 +792,15 @@ impl Lockdown for WindowsLockdown {
     }
 }
 
-/// What `--sandbox` gets on Windows: the pieces that the environment names, or, with the
-/// variable unset, the pieces that are turned on ([`WindowsLockdown::TURNED_ON`]; until issue
-/// #270 it was the test token of issue #91). A value that cannot be read gives a lockdown that
-/// refuses every start with the reason, so that a mistyped name cannot end in a child that is
-/// confined less than was asked for.
+/// What `--sandbox` gets on Windows: the pieces that are turned on
+/// ([`WindowsLockdown::TURNED_ON`]; until issue #270 it was the test token of issue #91). Nothing
+/// in the environment changes them: a program that could write a variable of the user's could
+/// otherwise ask for less, without a word (issue #945).
 pub(crate) fn for_this_process() -> Arc<dyn Lockdown> {
-    match WindowsLockdown::from_environment() {
-        None => match WindowsLockdown::from_description(WindowsLockdown::TURNED_ON) {
-            Ok(lockdown) => Arc::new(lockdown),
-            Err(error) => Arc::new(Unusable(format!(
-                "the pieces that are turned on cannot be used: {error}"
-            ))),
-        },
-        Some(Ok(lockdown)) => Arc::new(lockdown),
-        Some(Err(error)) => Arc::new(Unusable(format!(
-            "the environment variable {} cannot be used: {error}",
-            WindowsLockdown::VARIABLE
-        ))),
-    }
-}
-
-/// A lockdown that was asked for in words that mean nothing. It starts nothing.
-struct Unusable(String);
-
-impl Lockdown for Unusable {
-    fn prepare(&self, _kind: ChildKind, _command: &mut Command) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0.clone()))
-    }
-
-    fn enter(&self, _kind: ChildKind) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0.clone()))
-    }
+    Arc::new(
+        WindowsLockdown::from_description(WindowsLockdown::TURNED_ON)
+            .expect("a unit test reads the pieces that are turned on"),
+    )
 }
 
 /// Say which step failed.
@@ -801,6 +830,11 @@ fn about(process: RawHandle) -> Vec<(String, String)> {
                 integrity_level(&token).map_or_else(unreadable, |level| format!("{level:#x}")),
             );
             fact("restricted token", yes_or_no(is_restricted(&token)));
+            fact(
+                "privileges",
+                privileges_of(&token)
+                    .map_or_else(unreadable, |privileges| privileges.len().to_string()),
+            );
             fact(
                 "AppContainer",
                 token_number(&token, TokenIsAppContainer)
@@ -1006,6 +1040,74 @@ impl TokenInformation {
     }
 }
 
+/// The privileges that a token holds, on or off.
+fn privileges_of(token: &OwnedHandle) -> io::Result<Vec<LUID_AND_ATTRIBUTES>> {
+    let information = TokenInformation::of(token, TokenPrivileges)?;
+    let privileges = information.pointer::<TOKEN_PRIVILEGES>();
+    // SAFETY: the buffer was filled in for `TokenPrivileges`, so it starts with a count and is
+    // followed by that many entries, all inside the buffer, which lives until this returns.
+    #[allow(unsafe_code)]
+    let privileges = unsafe {
+        slice::from_raw_parts(
+            ptr::addr_of!((*privileges).Privileges).cast::<LUID_AND_ATTRIBUTES>(),
+            (*privileges).PrivilegeCount as usize,
+        )
+    };
+    Ok(privileges
+        .iter()
+        .map(|privilege| LUID_AND_ATTRIBUTES {
+            Luid: LUID {
+                LowPart: privilege.Luid.LowPart,
+                HighPart: privilege.Luid.HighPart,
+            },
+            Attributes: privilege.Attributes,
+        })
+        .collect())
+}
+
+/// `token` without any privilege, and, with `deny_only` and `also_checked`, restricted: the
+/// identifiers of the first are kept for denying only, and every access is also checked against
+/// those of the second.
+///
+/// `DISABLE_MAX_PRIVILEGE` would leave `SeChangeNotifyPrivilege`, so each privilege that the
+/// token holds is named to be deleted.
+fn filtered(
+    token: &OwnedHandle,
+    deny_only: &[SID_AND_ATTRIBUTES],
+    also_checked: &[SID_AND_ATTRIBUTES],
+) -> io::Result<OwnedHandle> {
+    let privileges = privileges_of(token)?;
+    fn pointer_or_null<T>(list: &[T]) -> *const T {
+        if list.is_empty() {
+            ptr::null()
+        } else {
+            list.as_ptr()
+        }
+    }
+    let mut filtered = ptr::null_mut();
+    // SAFETY: the three lists are valid for their counts, every identifier in the two of
+    // identifiers lives for the length of the call, and `filtered` is where the new handle is
+    // written.
+    #[allow(unsafe_code)]
+    let made = unsafe {
+        CreateRestrictedToken(
+            token.as_raw_handle(),
+            0,
+            deny_only.len() as u32,
+            pointer_or_null(deny_only),
+            privileges.len() as u32,
+            pointer_or_null(&privileges),
+            also_checked.len() as u32,
+            pointer_or_null(also_checked),
+            &mut filtered,
+        )
+    };
+    if made == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned(filtered))
+}
+
 /// A piece of information about a token that is one 32-bit number.
 fn token_number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<u32> {
     let mut number = 0u32;
@@ -1095,7 +1197,8 @@ fn copy_of(token: &OwnedHandle, kind: TOKEN_TYPE) -> io::Result<OwnedHandle> {
     Ok(owned(copy))
 }
 
-/// The piece `low`: a copy of the token of this process at low integrity.
+/// The piece `low`: a copy of the token of this process without its privileges, at low
+/// integrity.
 ///
 /// The level is set on the copy before any process runs under it, so that nothing of the child
 /// ever exists at the level of the first process. The first run of the probe also showed a
@@ -1109,7 +1212,7 @@ fn low_token() -> io::Result<OwnedHandle> {
         this_process,
         TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
     )?;
-    let token = copy_of(&own, TokenPrimary)?;
+    let token = copy_of(&filtered(&own, &[], &[])?, TokenPrimary)?;
     set_integrity_level(&token, WinLowLabelSid)?;
     Ok(token)
 }
@@ -1188,39 +1291,9 @@ fn restricted_token(shape: Shape) -> io::Result<OwnedHandle> {
             }
         },
     }
-    // Every shape loses the privileges that this flag takes away, the starting token too: it
-    // is there to open what a program opens while it starts, which needs none of them.
-    let flags = DISABLE_MAX_PRIVILEGE;
-    let pointer_or_null = |list: &Vec<SID_AND_ATTRIBUTES>| {
-        if list.is_empty() {
-            ptr::null()
-        } else {
-            list.as_ptr()
-        }
-    };
-
-    let mut filtered = ptr::null_mut();
-    // SAFETY: the two lists are valid for their counts, and every identifier in them lives in
-    // `groups`, in the buffer of `user` or in one of the known identifiers, all of which
-    // outlive the call. `filtered` is where the new handle is written.
-    #[allow(unsafe_code)]
-    let made = unsafe {
-        CreateRestrictedToken(
-            own.as_raw_handle(),
-            flags,
-            deny_only.len() as u32,
-            pointer_or_null(&deny_only),
-            0,
-            ptr::null(),
-            also_checked.len() as u32,
-            pointer_or_null(&also_checked),
-            &mut filtered,
-        )
-    };
-    if made == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let filtered = owned(filtered);
+    // Every shape loses every privilege, the starting token too: it is there to open what a
+    // program opens while it starts, which needs none of them.
+    let filtered = filtered(&own, &deny_only, &also_checked)?;
 
     // A copy with every right over it, of the kind that is needed.
     let kind = if shape == Shape::AccessOfThisProcess {
@@ -1398,11 +1471,18 @@ fn start_under_the_access_of_this_process(first_thread: RawHandle) -> io::Result
     if opened == 0 {
         return Err(io::Error::last_os_error());
     }
-    let level = token_number(&owned(on_the_thread), TokenImpersonationLevel)?;
+    let on_the_thread = owned(on_the_thread);
+    let level = token_number(&on_the_thread, TokenImpersonationLevel)?;
     if level != SecurityImpersonation as u32 {
         return Err(io::Error::other(format!(
             "Windows gave the thread its token at level {level} and not {SecurityImpersonation}: \
              the child could look at the token and not act under it"
+        )));
+    }
+    let privileges = privileges_of(&on_the_thread)?.len();
+    if privileges != 0 {
+        return Err(io::Error::other(format!(
+            "Windows says that the starting token holds {privileges} privileges"
         )));
     }
     Ok(())
@@ -1577,11 +1657,25 @@ mod tests {
     }
 
     /// What `--sandbox` puts on a child is written as a description is, in the crate's order,
-    /// so that the child, which is told it through the environment, reads the same pieces.
+    /// so that the child, which is told it through the environment, reads the same pieces. And
+    /// it is these pieces: the desktop, for one, shows in nothing that the probe's child can
+    /// try once it has no window system.
     #[test]
     fn the_pieces_that_are_turned_on_are_a_description() {
         let lockdown = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
         assert_eq!(lockdown.description(), WindowsLockdown::TURNED_ON);
+        let new_code = if cfg!(feature = "engine-makes-machine-code") {
+            ""
+        } else {
+            "no-new-code,"
+        };
+        assert_eq!(
+            WindowsLockdown::TURNED_ON,
+            format!(
+                "lockdown,untrusted,job,job-ui,policies,{new_code}no-win32k,system-fonts,\
+                 no-child,strict-handles,desktop"
+            )
+        );
     }
 
     #[test]

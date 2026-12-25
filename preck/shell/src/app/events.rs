@@ -13,11 +13,7 @@ impl App {
     pub(super) fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             Subscription::run(wake_messages),
-            window::events().filter_map(|(_, event)| match event {
-                window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
-                window::Event::Resized(size) => Some(Message::Width(size.width, size.height)),
-                _ => None,
-            }),
+            window::events().filter_map(|(_, event)| window_message(event)),
         ];
         subscriptions.push(event::listen_with(shortcut_of));
         subscriptions.push(event::listen_with(chord_of));
@@ -52,14 +48,33 @@ impl App {
         #[cfg(windows)]
         subscriptions.push(
             Subscription::run(appearance::changes)
-                .map(|(contrast, cues)| Message::SystemContrast(contrast, cues)),
+                .map(|(contrast, cues, motion)| Message::SystemContrast(contrast, cues, motion)),
         );
+        if let Some(run) = &self.smooth {
+            let rate = self
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.clock().timing().rate);
+            subscriptions.push(run.subscription(rate));
+        }
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
             // the time-out something to count with.
             subscriptions.push(window::frames().map(|_| Message::Tick));
         }
         Subscription::batch(subscriptions)
+    }
+}
+
+/// Reads what the system says of the window itself.
+fn window_message(event: window::Event) -> Option<Message> {
+    match event {
+        window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
+        window::Event::Resized(size) => Some(Message::Width(size.width, size.height)),
+        // A window that has the keyboard is not minimised.
+        window::Event::Focused => Some(Message::Minimised(false)),
+        window::Event::Unfocused => Some(Message::WindowUnfocused),
+        _ => None,
     }
 }
 
@@ -255,6 +270,23 @@ fn wake_messages() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_that_gains_or_loses_the_keyboard_is_looked_at() {
+        assert!(matches!(
+            window_message(window::Event::Focused),
+            Some(Message::Minimised(false))
+        ));
+        assert!(matches!(
+            window_message(window::Event::Unfocused),
+            Some(Message::WindowUnfocused)
+        ));
+        let none = iced::Size::new(0.0, 0.0);
+        assert!(matches!(
+            window_message(window::Event::Resized(none)),
+            Some(Message::Width(0.0, 0.0))
+        ));
+    }
 
     #[test]
     fn any_mouse_button_and_a_finger_are_a_pointer_and_a_key_is_not() {

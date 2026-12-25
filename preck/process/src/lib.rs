@@ -14,7 +14,8 @@
 //! * [`enter`] is the other end: the first thing a child does.
 //! * [`Lockdown`] is the hook. Linux has a test lockdown, `LinuxLockdown` (issue #92,
 //!   `docs/design/process-lockdown-linux.md`), and for the media process an allow list,
-//!   `MediaLockdown` (issue #460, `docs/design/process-broker.md`, section 8). Windows has the pieces of its lockdown,
+//!   `MediaLockdown` (issue #460,
+//!   `docs/design/process-broker/454-media-process.md`). Windows has the pieces of its lockdown,
 //!   `WindowsLockdown` (issue #96, `docs/design/process-lockdown-windows.md`), of which
 //!   `--sandbox` uses those that today's engine runs under (issue #270), and a test token,
 //!   `WindowsTestToken` (issue #91, `docs/decisions/0004-windows-transport.md`), which was what
@@ -30,6 +31,10 @@
 //!   do. That is in our fork of `ipc-channel` and needs nothing from a caller of this crate;
 //!   the launcher serves the requests from the moment the child exists, on the control pipe
 //!   that the child inherits.
+//!
+//! On Windows a child inherits only the handles that the launcher names, with and without a
+//! lockdown, and another program that the first process starts is started with
+//! [`start_program`], which gives it none (issue #1066).
 //!
 //! A child is given no handle to the standard streams of the process that starts it. What it
 //! writes comes through a pipe of its own, and is passed on line by line, marked with the
@@ -52,13 +57,17 @@
 //! same.
 
 #[cfg(all(
-    debug_assertions,
     target_os = "linux",
-    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod allow_list;
+#[cfg(all(
+    target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod call_names;
 mod child;
+mod child_signal;
 #[cfg(any(windows, test))]
 mod command_line;
 #[cfg(target_os = "linux")]
@@ -89,17 +98,21 @@ mod lockdown_log;
 mod media_lockdown;
 mod output;
 mod process;
+mod program;
 mod protocol;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 mod windows_create;
 #[cfg(windows)]
+mod windows_desktop;
+#[cfg(windows)]
 mod windows_lockdown;
 
 use serde::{Deserialize, Serialize};
 
 pub use crate::child::{Bootstrap, enter, enter_with};
+pub use crate::child_signal::take_back as take_back_child_signal;
 #[cfg(target_os = "linux")]
 pub use crate::descriptors::{
     CHILD_DESCRIPTORS_VARIABLE, FIRST_PROCESS_DESCRIPTORS, MOST_CHILD_DESCRIPTORS, child_limit,
@@ -117,6 +130,12 @@ pub use crate::lifetime::close_descriptors_one_by_one;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::linux::LinuxLockdown;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[doc(hidden)]
+pub use crate::linux::hold_content_paths_only;
 pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
 #[cfg(all(
     debug_assertions,
@@ -129,9 +148,12 @@ pub use crate::lockdown_log::LogCalls;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only};
+pub use crate::media_lockdown::{MediaLockdown, PathRule, hold_media_paths_only, media_sound_pipe};
 pub use crate::output::drain_child_output;
-pub use crate::process::ChildProcess;
+pub use crate::process::{ChildProcess, EndWatch};
+#[cfg(windows)]
+pub use crate::program::start_program_with_line;
+pub use crate::program::{StartedProgram, start_program};
 #[cfg(windows)]
 pub use crate::windows::WindowsTestToken;
 #[cfg(windows)]

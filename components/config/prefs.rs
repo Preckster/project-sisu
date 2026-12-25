@@ -76,6 +76,10 @@ pub fn set(preferences: Preferences) {
         "layout.css.masking.enabled",
         preferences.layout_css_masking_enabled
     );
+    stylo_static_prefs::set_pref!(
+        "layout.css.scroll-behavior.enabled",
+        preferences.layout_css_scroll_behavior_enabled
+    );
     // The `display: math` CSS value is part of the same experimental MathML feature
     // as the `MathMLElement` interface, so a single pref enables both.
     stylo_static_prefs::set_pref!(
@@ -407,9 +411,18 @@ pub struct Preferences {
     pub layout_css_font_variations_enabled: bool,
     /// Enable the `mask-image` property and the properties that go with it.
     pub layout_css_masking_enabled: bool,
+    /// Enable the `scroll-behavior` property.
+    pub layout_css_scroll_behavior_enabled: bool,
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
+    /// Whether pages are told that the person wants less motion: `prefers-reduced-motion` then
+    /// answers `reduce`. A change reaches the pages that are open.
+    pub layout_prefers_reduced_motion: bool,
+    /// Whether steps of the wheel and of keys and smooth scrolls of scripts glide to their
+    /// place. An embedder turns it off when the system asks for less motion, which pages are
+    /// not told of by this.
+    pub layout_scroll_glide_enabled: bool,
     pub layout_style_sharing_cache_enabled: bool,
     pub layout_threads: u64,
     /// The minimum number of parallelizable jobs required before turning on parallelism
@@ -439,6 +452,12 @@ pub struct Preferences {
     pub mathml_core_enabled: bool,
     /// Enable hardware acceleration for video playback.
     pub media_glvideo_enabled: bool,
+    /// The element that plays the sound of a media process, in the first process, as
+    /// `gst-launch` takes it (issue #460). Empty: `autoaudiosink`.
+    pub media_process_audio_sink: String,
+    /// Play media in a locked-down process of its own for each content process (issue #460).
+    /// Used only with multiprocess and `--sandbox`, on Linux. Not finished.
+    pub media_process_enabled: bool,
     /// Enable a non-standard event handler for verifying behavior of media elements during tests.
     pub media_testing_enabled: bool,
     /// The default timeout set for establishing a network connection in seconds. This amount
@@ -446,6 +465,10 @@ pub struct Preferences {
     /// associated with multiple IP addresses, this timeout will be divided equally among
     /// each IP address.
     pub network_connection_timeout: u64,
+    /// How long, in seconds, the process that writes the body of a request may say nothing of
+    /// it before the request ends as a network error. Each chunk starts the time again, so a
+    /// body that comes slowly is not ended.
+    pub network_request_body_timeout: u64,
     pub network_enforce_tls_enabled: bool,
     pub network_enforce_tls_localhost: bool,
     pub network_enforce_tls_onion: bool,
@@ -455,6 +478,8 @@ pub struct Preferences {
     pub network_http_disk_cache_enabled: bool,
     /// Maximum size of the disk cache file in bytes.
     pub network_http_disk_cache_size: u64,
+    /// How long a request with `keepalive` may go on once its page is gone, in milliseconds.
+    pub network_keepalive_time_after_page_ms: u64,
     /// Which proxy is used (`docs/design/proxy.md`, section 2): `none`, `manual`, `system` (the
     /// usual value) or `refuse`. A value that is not known refuses every request. Only the first
     /// process reads this and the two below (`components/net/door.rs`). Empty, the built-in value,
@@ -671,8 +696,11 @@ impl Preferences {
             layout_css_ellipse_corners_enabled: false,
             layout_css_font_variations_enabled: true,
             layout_css_masking_enabled: true,
+            layout_css_scroll_behavior_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
+            layout_prefers_reduced_motion: false,
+            layout_scroll_glide_enabled: true,
             layout_style_sharing_cache_enabled: true,
             // TODO(mrobinson): This should likely be based on the number of processors.
             layout_threads: 3,
@@ -680,8 +708,12 @@ impl Preferences {
             layout_parallelism_job_size_minimum: 16,
             mathml_core_enabled: false,
             media_glvideo_enabled: false,
+            media_process_audio_sink: String::new(),
+            media_process_enabled: false,
             media_testing_enabled: false,
             network_connection_timeout: 15,
+            // As Firefox's `network.http.response.timeout`.
+            network_request_body_timeout: 300,
             network_enforce_tls_enabled: false,
             network_enforce_tls_localhost: false,
             network_enforce_tls_onion: false,
@@ -694,6 +726,7 @@ impl Preferences {
             network_http_cache_size: 5000,
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
+            network_keepalive_time_after_page_ms: 30_000,
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
             session_history_max_length: 20,

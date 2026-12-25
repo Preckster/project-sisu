@@ -7,6 +7,7 @@
 //! What a command of the window does (`docs/design/ux/commands.md`; the table is `commands.rs`).
 
 use super::*;
+use crate::check_stop;
 
 impl App {
     /// Does what a command says. Buttons, keys and the self-check all come here.
@@ -107,9 +108,9 @@ impl App {
                 return self.run_zoom_command(command);
             },
             Command::ToggleBlocking => {
-                if self.site.turn(&self.page_address()) &&
-                    let Some(engine) = &self.engine
-                {
+                let reload = self.site.turn(&self.page_address());
+                self.keep_off_sites();
+                if reload && let Some(engine) = &self.engine {
                     engine.reload();
                 }
             },
@@ -132,8 +133,15 @@ impl App {
                 if self.access_state().focus == Focus::Notification {
                     return self.close_notification();
                 }
-                // Escape in the downloads panel closes it, with the keyboard back on the button
+                // Escape closes the menu of a row of downloads first, then empties the search
+                // field, then closes the downloads panel, with the keyboard back on the button
                 // (rule DL6).
+                if self.downloads_menu.is_some() {
+                    return self.close_downloads_menu();
+                }
+                if self.clear_downloads_search() {
+                    return Task::none();
+                }
                 if self.downloads_open {
                     return self.close_downloads_panel();
                 }
@@ -155,9 +163,78 @@ impl App {
                 let tab = self.tabs.active_mut();
                 if tab.address_edited || tab.notice.is_some() {
                     tab.restore_address();
+                } else if !self.page_has_keyboard() && self.can_stop() {
+                    // With the keyboard on the page, the page has the first say (`page_input.rs`).
+                    return self.stop_load();
                 }
             },
         }
         Task::none()
+    }
+
+    /// Does what a button of the toolbar does when it is pressed. While a page loads, the
+    /// reload button is a stop button (NG1); the keys of Reload still reload.
+    pub(super) fn press_button(&mut self, command: Command) -> Task<Message> {
+        if command == Command::Reload && self.can_stop() {
+            self.stop_load()
+        } else {
+            self.run(command)
+        }
+    }
+
+    /// Whether there is a load to stop, of the page that the tab shows or waits for.
+    pub(super) fn can_stop(&self) -> bool {
+        self.load == Load::Loading && self.tabs.active().content == Content::Web
+    }
+
+    /// Stops the load: the page shown stays and its address comes back into the field; a tab
+    /// that had no page yet shows the new tab page again.
+    pub(super) fn stop_load(&mut self) -> Task<Message> {
+        if let Some(engine) = &self.engine {
+            engine.stop();
+        }
+        self.load = Load::Stopped;
+        self.loaded_at = Some(Instant::now());
+        self.tabs.active_mut().after_no_page();
+        Task::none()
+    }
+
+    /// The page test of stopping a load (`check_stop.rs`): the window stays on its new tab page.
+    pub(super) fn start_stop_check(&mut self) -> Result<(), String> {
+        let server = check_stop::serve()
+            .map_err(|error| format!("the server of the test could not start: {error}"))?;
+        self.script = Some(Script::stop(server, self.options.screenshot.clone()));
+        Ok(())
+    }
+
+    /// What the window says of the load, for that test.
+    pub(super) fn stop_facts(&self) -> check_stop::Facts {
+        let tab = self.tabs.active();
+        let state = self.access_state();
+        let tree = access::build(&state, &Layout::default());
+        let button = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| Some(*id) == access::button_node(Command::Reload))
+            .and_then(|(_, node)| node.label())
+            .unwrap_or_default()
+            .to_owned();
+        check_stop::Facts {
+            button,
+            status: state.status,
+            field: tab.address.clone(),
+            title: (tab.content == Content::Web)
+                .then(|| tab.page.title.clone())
+                .flatten(),
+            new_tab_page: tab.content == Content::Start(StartPage::NewTab),
+            // The page for the failure of what the field says, not one that is still there
+            // from before while that loads.
+            failed: self.ours().is_some() &&
+                tab.page.failure.as_ref().is_none_or(|failure| {
+                    crate::address::shown_address(&failure.address) == tab.address
+                }),
+            focus: state.focus,
+            ..check_stop::Facts::default()
+        }
     }
 }

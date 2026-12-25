@@ -25,6 +25,78 @@ use webrender_api::{
     SpatialId, StickyOffsetBounds, TransformStyle,
 };
 
+use crate::scene_work::MOST_SCENE_WORK;
+
+/// The most color stops of one gradient, so that they fit into one row of WebRender's buffer.
+/// Layout makes no gradient with more.
+pub const MOST_GRADIENT_STOPS: usize = 720;
+
+/// How deep the spatial nodes, the clips and the stacking contexts of a display list may be
+/// nested, each counted apart. For spatial nodes and stacking contexts this is the limit for all
+/// the pages of a window that are embedded in each other, taken together: painting goes down
+/// through them in one recursion.
+pub const MOST_NESTED: usize = 512;
+
+/// How many stacking contexts, counted with their filters, and how many spatial nodes are around
+/// something.
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct Nesting {
+    pub stacking_contexts: usize,
+    pub spatial_nodes: usize,
+    /// How many clips are around an embedded page. They make nothing too deep, but each costs
+    /// something for all that is in the page: see [`DisplayListDepth::is_too_large_in`].
+    pub clips: usize,
+}
+
+impl Nesting {
+    /// What is nested like `inner` in something that is nested like `self`.
+    pub fn with(self, inner: Self) -> Self {
+        Self {
+            stacking_contexts: self
+                .stacking_contexts
+                .saturating_add(inner.stacking_contexts),
+            spatial_nodes: self.spatial_nodes.saturating_add(inner.spatial_nodes),
+            clips: self.clips.saturating_add(inner.clips),
+        }
+    }
+
+    pub fn is_too_deep(self) -> bool {
+        self.stacking_contexts > MOST_NESTED || self.spatial_nodes > MOST_NESTED
+    }
+}
+
+/// How deep a display list goes.
+#[derive(Clone, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+pub struct DisplayListDepth {
+    /// The most stacking contexts and spatial nodes that are in each other.
+    pub deepest: Nesting,
+    /// The pages that the list embeds, in the order of its items, each with what is around it.
+    pub embedded: Vec<(PipelineId, Nesting)>,
+    /// How often WebRender goes through the clips around the page:
+    /// [`SceneWork::walks`](crate::scene_work::SceneWork::walks).
+    pub walks: usize,
+    /// The work of building the list by itself:
+    /// [`SceneWork::total`](crate::scene_work::SceneWork::total).
+    pub work: usize,
+}
+
+impl DisplayListDepth {
+    /// The work that the clips around the page add to its list, if `around` is around it.
+    pub fn work_in(&self, around: Nesting) -> usize {
+        around.clips.saturating_mul(self.walks)
+    }
+
+    /// Whether that is more than WebRender may have.
+    pub fn is_too_large_in(&self, around: Nesting) -> bool {
+        self.work_in(around) > MOST_SCENE_WORK
+    }
+
+    /// All the work of the list in this place. The pages that it embeds are not in it.
+    pub fn whole_work_in(&self, around: Nesting) -> usize {
+        self.work.saturating_add(self.work_in(around))
+    }
+}
+
 /// A scroll type, describing whether what kind of action originated this scroll request.
 /// This is a bitflag as it is also used to track what kinds of [`ScrollType`]s scroll
 /// nodes are sensitive to.
@@ -65,45 +137,7 @@ pub struct AxesScrollSensitivity {
     pub y: ScrollType,
 }
 
-/// A simplified representation of the CSS `touch-action` property, used by the
-/// compositor to decide how a touch gesture may scroll a given node.
-///
-/// NOTE: Directional variants (`pan-left`/`pan-right`/...) are not supported in Stylo at all.
-/// Firefox also fails the parsing.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
-pub enum TouchAction {
-    /// `touch-action: auto` (and `manipulation`, `pan-x pan-y`). The compositor
-    /// applies the scroll-chaining axis lock: lock to the dominant axis only
-    /// when the hit node cannot scroll that axis.
-    Auto,
-    /// `touch-action: pan-x`. The vertical axis is excluded from input-event
-    /// scrolling (chains to ancestor); the gesture locks to its dominant axis.
-    PanX,
-    /// `touch-action: pan-y`. The horizontal axis is excluded from input-event
-    /// scrolling (chains to ancestor); the gesture locks to its dominant axis.
-    PanY,
-    /// `touch-action: none` (and `pinch-zoom` alone). No single-finger direct
-    /// manipulation: do not scroll.
-    None,
-}
-
-impl From<style::values::specified::TouchAction> for TouchAction {
-    fn from(stylo: style::values::specified::TouchAction) -> Self {
-        use style::values::specified::TouchAction as T;
-        if stylo.contains(T::NONE) {
-            return TouchAction::None;
-        }
-        if stylo.contains(T::AUTO) || stylo.contains(T::MANIPULATION) {
-            return TouchAction::Auto;
-        }
-        match (stylo.contains(T::PAN_X), stylo.contains(T::PAN_Y)) {
-            (true, true) => TouchAction::Auto,
-            (true, false) => TouchAction::PanX,
-            (false, true) => TouchAction::PanY,
-            (false, false) => TouchAction::None,
-        }
-    }
-}
+pub use embedder_traits::TouchAction;
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub enum SpatialTreeNodeInfo {
@@ -284,14 +318,7 @@ impl ScrollableNodeInfo {
         }
 
         let original_layer_scroll_offset = self.offset;
-        let (min_scroll_range, max_scroll_range) = self.scroll_range();
-        if min_scroll_range.x != max_scroll_range.x && self.scroll_sensitivity.x.contains(context) {
-            self.offset.x = new_offset.x.clamp(min_scroll_range.x, max_scroll_range.x);
-        }
-
-        if min_scroll_range.y != max_scroll_range.y && self.scroll_sensitivity.y.contains(context) {
-            self.offset.y = new_offset.y.clamp(min_scroll_range.y, max_scroll_range.y);
-        }
+        self.offset = self.clamped_offset(self.offset, new_offset, context);
 
         if self.offset != original_layer_scroll_offset {
             self.offset_changed.set(true);
@@ -299,6 +326,24 @@ impl ScrollableNodeInfo {
         } else {
             None
         }
+    }
+
+    /// The offset that a node at `from` has after it was asked to go to `to`.
+    fn clamped_offset(
+        &self,
+        from: LayoutVector2D,
+        to: LayoutVector2D,
+        context: ScrollType,
+    ) -> LayoutVector2D {
+        let mut offset = from;
+        let (min_scroll_range, max_scroll_range) = self.scroll_range();
+        if min_scroll_range.x != max_scroll_range.x && self.scroll_sensitivity.x.contains(context) {
+            offset.x = to.x.clamp(min_scroll_range.x, max_scroll_range.x);
+        }
+        if min_scroll_range.y != max_scroll_range.y && self.scroll_sensitivity.y.contains(context) {
+            offset.y = to.y.clamp(min_scroll_range.y, max_scroll_range.y);
+        }
+        offset
     }
 
     fn scroll_to_webrender_location(
@@ -589,7 +634,7 @@ impl ScrollTree {
 
     /// Look up the [`TouchAction`] and the structurally scrollable axes
     /// for the scroll node with the given [`ExternalScrollId`].
-    /// Used by the compositor at pan-start to decide the axis-lock policy.
+    /// Used by the paint side at pan-start to decide the axis-lock policy.
     pub fn touch_action_and_scrollable_axes_for(
         &self,
         external_id: ExternalScrollId,
@@ -622,6 +667,72 @@ impl ScrollTree {
             self.invalidate_cached_transforms();
         }
         result
+    }
+
+    /// Which node [`ScrollTree::scroll_node_or_ancestor`] would scroll by `delta`, and to which
+    /// offset, if every node that has a `pending` offset were there already. Nothing is moved.
+    pub fn scroll_target(
+        &self,
+        external_id: ExternalScrollId,
+        delta: LayoutVector2D,
+        context: ScrollType,
+        pending: impl Fn(ExternalScrollId) -> Option<LayoutVector2D>,
+    ) -> Option<(ExternalScrollId, LayoutVector2D)> {
+        let mut next = self.node_with_external_scroll_node_id(external_id);
+        while let Some(id) = next {
+            let node = self.get_node(id);
+            if let SpatialTreeNodeInfo::Scroll(ref info) = node.info {
+                // The content may have shrunk since the node set out.
+                let from = pending(info.external_id).map_or(info.offset, |pending| {
+                    info.clamped_offset(info.offset, pending, context)
+                });
+                let to = info.clamped_offset(from, from + delta, context);
+                if to != from {
+                    return Some((info.external_id, to));
+                }
+            }
+            next = node.parent;
+        }
+        None
+    }
+
+    /// The offset of the node with this id, and the offset that it would have after it was
+    /// asked to go to `to`. Nothing is moved.
+    pub fn reachable_offset(
+        &self,
+        external_id: ExternalScrollId,
+        to: LayoutVector2D,
+        context: ScrollType,
+    ) -> Option<(LayoutVector2D, LayoutVector2D)> {
+        self.nodes.iter().find_map(|node| match node.info {
+            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == external_id => {
+                Some((info.offset, info.clamped_offset(info.offset, to, context)))
+            },
+            _ => None,
+        })
+    }
+
+    /// The first node, from this one up, that a person can scroll, and whether sideways and
+    /// whether up and down. `None` if nothing there can move.
+    pub fn scrollable_node_or_ancestor(
+        &self,
+        external_id: ExternalScrollId,
+    ) -> Option<(ExternalScrollId, bool, bool)> {
+        let mut next = self.node_with_external_scroll_node_id(external_id);
+        while let Some(id) = next {
+            let node = self.get_node(id);
+            if let SpatialTreeNodeInfo::Scroll(ref info) = node.info {
+                let (min, max) = info.scroll_range();
+                let person = ScrollType::InputEvents;
+                let sideways = min.x != max.x && info.scroll_sensitivity.x.contains(person);
+                let up_and_down = min.y != max.y && info.scroll_sensitivity.y.contains(person);
+                if sideways || up_and_down {
+                    return Some((info.external_id, sideways, up_and_down));
+                }
+            }
+            next = node.parent;
+        }
+        None
     }
 
     /// Given an [`ExternalScrollId`] and an offset, update the scroll offset of the scroll node
@@ -1090,6 +1201,11 @@ pub struct PaintDisplayListInfo {
     /// If this display list contains a blinking caret, this value will be filled with its animation
     /// key and original color value so that the painter can animate the caret.
     pub caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
+
+    /// What layout counted for painting: only the clips, [`DisplayListDepth::walks`] and
+    /// [`DisplayListDepth::work`]. Of use only if layout is in the same process. Otherwise painting
+    /// takes what the first process counted itself.
+    pub depth: DisplayListDepth,
 }
 
 impl PaintDisplayListInfo {
@@ -1145,6 +1261,7 @@ impl PaintDisplayListInfo {
             paint_timing_report: PaintTimingReport::default(),
             paint_timing_info: PaintTimingInfo::now(),
             caret_property_binding: Default::default(),
+            depth: Default::default(),
         }
     }
 

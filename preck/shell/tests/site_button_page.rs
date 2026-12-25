@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_blocker::Blocker;
 use preck_blocker::hook::Hook;
@@ -156,12 +159,15 @@ fn the_count_the_switch_the_list_and_the_switch_again() {
     ]))
     .with_exception(Arc::new(move |page| shared.is_off_for(page)));
     let address = format!("http://127.0.0.1:{port}/");
+    processes::as_asked();
     let engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),
         1.0,
         Url::parse(&address).unwrap(),
         Some(hook),
+        None,
+        false,
     )
     .expect("the engine starts");
 

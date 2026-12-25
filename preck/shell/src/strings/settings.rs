@@ -154,6 +154,12 @@ pub const PALETTE_AURORA_SAYS: &str =
     "Neutral greys with a violet accent. A little more playful and distinct.";
 pub const PALETTE_KAAMOS: &str = "Kaamos";
 pub const PALETTE_KAAMOS_SAYS: &str = "For OLED screens: true black with an ice blue. Named after the Finnish word for the polar night. Dark only.";
+pub const MOTION_PAGES_NAME: &str = "Ask websites for less motion";
+pub const MOTION_PAGES_SAYS: &str = "Asks every web page to show less motion, which not every page does. Every page can tell that you asked, and few people do, so it helps to recognise you.";
+pub const MOTION_PAGES_LEAVES: &str =
+    "Nothing is sent. Every page can tell that you asked for less motion";
+pub const MOTION_SYSTEM: &str =
+    "Your system asks for less motion. Websites are not told unless you turn this on.";
 pub const CONTRAST_THEME: &str = "Windows has a contrast theme on, so the system's colours are used. The palette is used again when the theme is off.";
 pub const TEXT_NAME: &str = "Text size of the browser's own windows";
 pub const TEXT_SAYS: &str = "Makes the text of tabs, menus, panels and the browser's own pages larger, on top of the size the system sets; it does not change web pages.";
@@ -305,15 +311,85 @@ pub const SUGG_NOT_SENT: &str = "Not sent: cookies, or anything else that identi
 pub const SUGG_NONE: &str = "{engine} does not offer suggestions.";
 pub const SUGG_CHANGED: &str = "Turned off because the search engine changed.";
 
+// The words of the Network group (section 12.1, changed with the proxy, #539).
+pub const GROUP_NETWORK: &str = "Network";
+pub const SET_PROXY_NAME: &str = "Proxy";
+pub const SET_PROXY_SAYS: &str = "Decides whether this browser connects to sites itself or sends everything, names included, through a proxy, which then sees which sites you contact.";
+pub const PROXY_NONE: &str = "No proxy";
+pub const PROXY_SYSTEM: &str = "The system's proxy settings";
+pub const PROXY_MANUAL: &str = "A proxy you set";
+pub const SET_SERVER_NAME: &str = "Proxy server";
+pub const SET_SERVER_SAYS: &str = "The proxy that everything is sent to when you set one; your user name and password reach it unencrypted.";
+pub const SERVER_KIND: &str = "Kind";
+pub const SERVER_HTTP: &str = "HTTP";
+pub const SERVER_SOCKS: &str = "SOCKS5";
+pub const SERVER_HOST: &str = "Server";
+pub const SERVER_PORT: &str = "Port";
+pub const SERVER_INCOMPLETE: &str =
+    "Pages will not load until the server and the port are filled in.";
+pub const SET_BYPASS_NAME: &str = "Sites that do not use the proxy";
+pub const SET_BYPASS_SAYS: &str = "These sites are contacted directly, so they see your internet address and your system looks up their names.";
+pub const SYSTEM_USES: &str = "Your system names {server}.";
+pub const SYSTEM_NONE: &str = "Your system names no proxy, so this browser connects directly.";
+pub const SYSTEM_ENV_ONLY: &str =
+    "Only the proxy environment variables are read, not your desktop's settings.";
+pub const SYSTEM_UNREADABLE: &str = "Your system's proxy settings cannot be used. Pages will not load until you choose another setting here.";
+pub const PROXY_UNREADABLE: &str = "Your settings cannot be read, so the browser does not know whether you use a proxy. Pages will not load until you choose here.";
+pub const SYSTEM_STAR: &str =
+    "Your system's exception \u{201c}*\u{201d} is not used: everything goes through the proxy.";
+pub const PROXY_OFF_QUESTION: &str = "Stop using the proxy?";
+pub const PROXY_OFF_SAYS: &str =
+    "Sites will see your internet address, and your system will look up their names.";
+pub const PROXY_OFF_YES: &str = "Stop using the proxy";
+pub const PROXY_DOWN: &str =
+    "The proxy did not answer. The page was not loaded, and nothing was sent around the proxy.";
+pub const PROXY_REFUSED: &str =
+    "The proxy refused the user name or password. Nothing was sent around the proxy.";
+pub const PROXY_BAD: &str = "The proxy cannot be used as it is set. Nothing was sent around it.";
+pub const ONION_NO_PROXY: &str =
+    "An address ending in .onion can be opened only through a proxy that reaches it.";
+pub const RESET_PROXY_KEPT: &str = "Your proxy settings are not changed.";
+
 // Words that this build has and no specification gives. Each stands for a fact that the page must
 // state and that the specification of the page does not foresee (`docs/shell.md`, "Settings").
+
+/// The heading of the page for a load that failed because of the proxy.
+pub const PROXY_PAGE_HEADING: &str = "The page was not loaded";
+/// The button of that page (section 6 of the design of proxy settings).
+pub const OPEN_SETTINGS: &str = "Open settings";
+/// The one line of the list of sites that do not use the proxy while it is empty.
+pub const BYPASS_EMPTY: &str = "No sites. Everything goes through the proxy.";
+/// The question of "Remove all" under the sites that do not use the proxy (rule EP5).
+pub const Q_BYPASS_ALL_HEADING: &str = "Remove all {n} sites from the list?";
+pub const Q_BYPASS_ALL_BODY: &str = "They will be reached through the proxy again.";
+/// What a person loses on Windows while a proxy is set (rules EG6 and XP14).
+pub const PROXY_CERTIFICATES: &str = "While a proxy is set, a certificate that was revoked is not noticed, and a site whose server leaves out its intermediate certificate does not load. A root certificate that a workplace installed still works.";
+
+/// Under "The system's proxy settings" where a proxy can be used for one kind of address only, as
+/// where only `http_proxy` is set.
+pub const SYSTEM_ONLY: &str = "Your system's proxy {server} can be used only for {only} addresses. Nothing is sent to {other} addresses, so those pages will not load.";
 
 /// The list of engines is empty until the owner decides which engine the browser starts with.
 pub const ENGINE_NONE: &str = "No search engine is chosen yet.";
 /// The file of the settings is there and could not be read (follow-up 18 of the specification).
 pub const PROFILE_UNREADABLE: &str = "The file of your settings could not be read, so the usual values are in use. The file has been left as it is, and a change you make now lasts only until the browser is closed.";
-/// The browser was started with no profile folder.
-pub const PROFILE_NONE: &str = "This browser was started without a profile folder, so a change you make here lasts only until it is closed.";
+/// The window keeps nothing: it was asked to (`--no-profile`), or it has no folder.
+pub const PROFILE_NONE: &str =
+    "This window keeps nothing, so a change you make here lasts only until it is closed.";
+/// The folder where the data would be kept cannot be made or written.
+pub const DATA_CANNOT_WRITE: &str = "This browser cannot write to the folder {folder}, so this window keeps nothing: all of it is gone when the window closes.";
+/// The folder was written by a newer version.
+pub const DATA_NEWER: &str = "The folder {folder} was written by a newer version of this browser. It is left as it is, and this window keeps nothing.";
+/// Another window has the folder and did not take the address.
+pub const DATA_IN_USE: &str =
+    "Another window of this browser is using the folder {folder}, so this window keeps nothing.";
+/// The system names no folder for the account.
+pub const DATA_NO_PLACE: &str =
+    "The system names no folder for this account, so this window keeps nothing.";
+/// Where the folder would be shown, where there is none.
+pub const DATA_NOWHERE: &str = "Nowhere: nothing is kept";
+/// The button that opens the folder.
+pub const DATA_OPEN: &str = "Open the folder";
 /// The settings file could not be written.
 pub const PROFILE_NOT_WRITTEN: &str = "The settings could not be written to the profile folder, so this change lasts only until the browser is closed.";
 /// The window was started with no lists, so no blocker runs and the switch has nothing to turn

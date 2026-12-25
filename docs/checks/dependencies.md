@@ -1,0 +1,69 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Dependencies
+
+**What it does.** It runs `cargo deny --locked --all-features check`, with the `deny.toml` in the repository. That is four checks in one:
+
+- **licenses:** every crate has a licence on the `allow` list in `deny.toml`;
+- **bans:** no crate on the `deny` list, and no second version of a crate unless it is on the `skip` list;
+- **advisories:** no known security advisory against a crate, except those in the `ignore` list. Advisories that a crate is unsound (safe code can reach undefined behaviour) count for every crate, also one that comes only through others (`unsound = "all"`; the default looks at direct dependencies only). A package that is in `Cargo.lock` but that no feature turns on is not looked at;
+- **sources:** crates come from crates.io, or from the `servo` organisation on GitHub.
+
+The flags are the ones `./mach test-tidy` passes, so that the two never disagree. `--locked` makes the check fail instead of changing `Cargo.lock`.
+
+**One list of licences, and the rule for a new entry.** Two files hold the accepted licences: `allow` in `deny.toml`, which is the check, and `accepted` in `about.toml`, which is what the licence page (`resources/resource_protocol/license.html`) accepts. They are the same list. Change both in one pull request, and do not add to one only. Every entry other than MIT, Apache-2.0, BSD and ISC has a comment in `deny.toml` that names the package or packages that need it. A pull request that adds an entry:
+
+- names the package that needs the licence (and the comment says so);
+- says that the licence allows commercial use and does not ask for the source of the whole program (as MIT, Apache-2.0, MPL-2.0 and the licences of fonts do not), and says how it knows, with a link to the licence text;
+- for a licence of the GPL family (GPL, LGPL, AGPL), has a decision record in `docs/decisions/` first, because such a licence may ask for more than a notice. A package that offers one of these next to a permissive licence (`MIT OR GPL-2.0-only`) does not need an entry: `cargo deny` takes the permissive choice.
+
+An entry that no package needs any more is taken out in the same way, in both files.
+
+**The licence pages are what `cargo-about` writes now.** The step is `python3 etc/ci/licence_pages.py check` (after its own `--self-test`, and after a step that installs `cargo-about` at the pinned version from the project's release, checked against a SHA-256 sum written in the workflow). The licence pages are checked in, one for each program that is published (issue #189; [building.md](../building.md#how-the-licence-pages-are-made) says which and why they are checked in and not made in the build). The check:
+
+- **writes each page again** with `cargo about generate --locked --fail`, from the program's own manifest and features, and compares it with the file that is checked in. It fails, and prints the first lines that differ, if they are not the same. It also fails if a page does not list the packages it must (`servo` and `servoshell` on the page of servoshell; `servo`, `preck-shell` and `iced` on that of preck-shell; `preck-headless` on that of preck-headless) or lists one it must not (the engine's packages on the page of preck-headless), so that a page that came out empty or from the wrong manifest does not pass. It also fails if the page of preck-shell lacks any line of the part "The list of towns" (the credit that the legal check of the list of towns asks for, issue #374), or if the page of servoshell or of preck-headless holds the words "The list of towns" or "GeoNames". A package counts only when a licence of the page links to it as `>name 1.2.3<`; the words of the template (`servo.org`, `<code>mozjs_sys</code>`) do not count, and the self-test shows a page that has those words and no such package failing;
+- **leaves out of each page what belongs to a package that the program does not have.** The template marks those parts with `<!-- if-package NAME -->`, `<!-- else -->` and `<!-- end-if -->`, and the script takes the markers out. The parts are the sentence that says the program is built on Servo (preck-headless starts servoshell and says so instead), and, for each of the libraries that are not Rust crates (SpiderMonkey's own, AWS-LC, ANGLE, zlib, Zstandard, OTS, GLSL Optimizer, SQLite and jemalloc), its text, which stays only on the pages of a program that lists the crate that holds it. The page of preck-headless therefore has none of them and none of the words "in every build". The check fails if one of them is on that page;
+- **writes, without keeping them, the page of a build with the `boa` feature and of one without it** (`preck-js`, which is where the feature is). The first must hold `boa_engine` with the line "Copyright (c) 2019 Jason Williams", and `wasmtime` with the text of the Apache License 2.0 with the LLVM exceptions; the second must hold neither. No program turns the feature on yet, so this is what shows that a program that does will list Boa;
+- **fails when a package of an Apache 2.0 licence has a NOTICE file that the page does not hold** (issue #179). Section 4(d) of the Apache licence asks that a copy of the attribution notices in a work's NOTICE file travel with the work, and `cargo about` writes the licence text of a package and not its NOTICE. For each program, for Linux and for Windows, the script reads the packages that the build uses (`cargo metadata --locked`, without our own packages and without the ones that only tests use), and for each one whose licence names Apache and that has a file called `NOTICE`, `NOTICE.txt`, `NOTICES.md` or the like at the top of its directory, requires every line of the file to be on the page. The message names the package and says what to do: put the file on the page (an entry in `about.toml`), or, if someone has read it and it does not belong there, add the package to `NOTICES_REVIEWED` in the script, with the reason. No package of the three programs has such a file at the moment, so the check passes without any entry; the self-test makes up packages that do and shows that the check fails for them and passes once the page holds the text. SpiderMonkey's source tree holds NOTICE files in the Python tools under `third_party`, which are not in a build, and only the top of a package's directory counts;
+- **fails when `cargo-about` is not the version the tree is written for** (`CARGO_ABOUT_VERSION` in the script), because another version can write another page;
+- **tries again when a licence file could not be taken** (issue #1297). The entries of `about.toml` for the packages of Iced download the file from Iced's repository. When that fails, `cargo about` only warns, exits with 0 and writes the licence's standard wording without the copyright notice. The script reads the warning, runs `cargo about` again after 10, 30 and 90 seconds, and then fails with the warning, which names the package and the reason;
+- **needs no build.** It reads `Cargo.lock` and the manifests, and the crates in Cargo's cache; `cargo-deny` has put them there just before.
+
+A pull request that adds or updates a dependency, changes a feature of a published program, or changes `about.toml` or `etc/about.hbs`, and does not write the pages again, fails here. **Run it yourself:** `python3 etc/ci/licence_pages.py check`. **To make it pass,** `python3 etc/ci/licence_pages.py write` and commit the three pages. `python3 etc/ci/licence_pages.py fill <tag>` is not part of the check: a release build runs it to put its tag into the pages before it compiles (docs/releasing.md, step 2).
+
+**Advisories change without a change to our code.** The advisory database is fetched afresh at each run. A new advisory can turn this check red on a pull request that touches nothing. Deal with it in a pull request of its own: update the crate, or add the advisory number to `ignore` in `deny.toml` with a comment saying why it is safe, as Servo does.
+
+**Run it yourself.**
+
+```sh
+cargo install cargo-deny --version 0.20.2 --locked   # or: ./mach bootstrap
+cargo deny --locked --all-features check
+cargo deny --locked --all-features check licenses    # one of the four, for speed
+```
+
+**No `OpenProcess` where a content process could reach it.** The step is `python3 etc/ci/check_no_openprocess.py` (after its own `--self-test`). A content process on Windows is to run under a token that cannot open any other process ([decision record 0004](../decisions/0004-windows-transport.md), issue #91), so code that it runs must not call `OpenProcess`: the call would fail there, or it would work because the lockdown has a hole.
+
+- **What it reads.** It asks Cargo (`cargo metadata --locked`, for the target `x86_64-pc-windows-msvc`) for the workspace's members and every crate that they depend on through ordinary dependencies; build dependencies and the dependencies of tests are left out. It reads every `.rs` file of those crates, and of the members their tests and helper programs as well. It needs the crates in Cargo's cache, which is why it runs after `cargo deny`, and no build.
+- **What it looks for.** The word `OpenProcess`, and `NtOpenProcess` and `ZwOpenProcess`, the system call under it, outside `//` comments. `OpenProcessToken` is another function and another word.
+- **The list.** Every place where the word stands has to be covered by a line of `etc/ci/openprocess_allowed.txt`: the crate, the files, and the reason why a content process cannot reach a call from there (a declaration in a crate of bindings; a program that is never a content process). The check prints each line with the number of places that it covers.
+- **When it fails.** With the word in a file that no line covers, it names the crate, the file and the line. Remove the call. Add a line to the list only if a content process cannot reach the call, and say why in the line; the list is not a way to make the check pass. It also fails when a line covers nothing any more, so that the list shrinks with the code.
+- **What it does not see.** C and C++ code (SpiderMonkey, and the libraries that servoshell loads), and a function that is looked up by a name put together at run time. It reads more Rust than a content process runs, so it can ask for a reason where there is no danger, and not the other way round.
+- **The program itself is read too.** `Windows build and test` has a step after the build, "Check that servoshell.exe does not import OpenProcess". A content process is `servoshell.exe`, so the step lists the program's import table with `llvm-objdump -p` and fails when `OpenProcess`, `NtOpenProcess` or `ZwOpenProcess` is in it. That covers the C and C++ code that is linked into the program, which the source check does not read. It does not cover the libraries that the program loads: the step prints which of the libraries beside the program import the function and requires nothing of them. Since issue #269 the programs are built without GStreamer, so what is left to read there is ANGLE and Microsoft's runtime. Nor does it cover a function that is looked up by name at run time.
+- **Run it yourself**, in a checkout whose crates Cargo has fetched (`cargo fetch --locked`): `python3 etc/ci/check_no_openprocess.py`. It takes a few seconds.
+
+The version of `cargo-deny` that the step runs is a release of its authors: cargo-deny 0.20.2, https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2.
+
+## No new C or C++ unseen
+
+The step is `python3 etc/ci/check_native_code.py` (after its own `--self-test`; issue #1244). What is left of other languages in the programs, and what is to replace it, is in [design/rust-swaps.md](../design/rust-swaps.md).
+
+- **What it reads.** It asks Cargo (`cargo tree --locked`) which crates `preck-shell`, `servoshell` and `servoshell` on Boa are built from, on Windows and on Linux, with the features of a published build. Build dependencies and procedural macros are left out: they run on the build machine.
+- **What it looks for.** A crate with a build script that has a compiler of C or C++ (`cc`, `cmake` and the like) as a build dependency, that carries C, C++, assembly or a compiled library, that has a `links` key, or whose build script can have a library linked (`rustc-link-lib` is in its source).
+- **The list.** Each such crate has a line in `etc/ci/native_code.txt`: its kind (`compiled`, `system` or `rust`), the builds that it is in, and what it is.
+- **When it fails.** A crate has no line; a crate is in other builds than its line says; a line has no crate any more; or a crate of the kind `compiled` in a build of today is not named in [licences-native.md](../licences-native.md). The message names the crate and the signs. Read its build script, and leave the crate out if you can. If not, give it a line, and say in the pull request why it is needed.
+- **What it does not see.** Whether a crate on the list compiles more than it did (a new version, or a feature such as `log` of `wayland-backend`), assembly written inside Rust (`asm!`), libraries that a program opens by name while it runs, and libraries that a crate links without one of the signs: with `#[link]` in its Rust code, or through `pkg-config` in its build script. Four crates of today have such a build script and no `links` key: `wayland-sys`, `khronos-egl`, `tiny-xlib` and `smithay-client-toolkit`. What they can link are libraries of the system.
+- **Run it yourself**, in a checkout whose crates Cargo has fetched (`cargo fetch --locked`): `python3 etc/ci/check_native_code.py`. It takes under half a minute.
