@@ -2472,7 +2472,17 @@ impl FlexItemBox {
                 content_main_sizes.preferred,
                 padding_border.main,
             )
-            .resolve_for_preferred(Size::MaxContent, stretch_size.main, &main_content_sizes);
+            .resolve_for_preferred(
+                // In a row `-webkit-box`, a size that comes from the content is clamped to the
+                // box, as in other browsers: such items do not shrink, but their text wraps.
+                if config.is_webkit_box && flex_axis == FlexAxis::Row {
+                    Size::FitContent
+                } else {
+                    Size::MaxContent
+                },
+                stretch_size.main,
+                &main_content_sizes,
+            );
         let flex_base_size_is_definite = flex_base_size_is_definite.take();
 
         let content_max_main_size = content_main_sizes
@@ -2575,6 +2585,7 @@ impl FlexItemBox {
             flex_grow,
             flex_shrink,
             flex_base_size,
+            flex_base_size_is_definite,
             content_min_main_size,
             content_max_main_size,
             pbm_auto_is_zero,
@@ -2654,7 +2665,9 @@ impl FlexItemBox {
         if flex_grow == 0.0 {
             min_content_main_size.min_assign(outer_flex_base_size);
         }
-        if flex_shrink == 0.0 {
+        // A content size of a `-webkit-box` item is clamped to the box (see `to_flex_item`),
+        // so it is no floor for the min-content size of the box.
+        if flex_shrink == 0.0 && (!config.is_webkit_box || flex_base_size_is_definite) {
             min_content_main_size.max_assign(outer_flex_base_size);
         }
         min_content_main_size =
