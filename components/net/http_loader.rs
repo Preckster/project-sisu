@@ -993,7 +993,11 @@ fn obtain_response_setup_router_callback(
     sink: BodySink,
     fetch_terminated: UnboundedSender<bool>,
 ) -> Result<(), NetworkError> {
-    let (body_chan, body_port) = ipc::channel().unwrap();
+    // This process may have no descriptor left (#532).
+    let (body_chan, body_port) = ipc::channel().map_err(|error| {
+        warn!("No channel for a request body: {error}");
+        request_body_stream_closed_error("make a channel for the request body")
+    })?;
 
     {
         let mut lock = chunk_requester.lock();

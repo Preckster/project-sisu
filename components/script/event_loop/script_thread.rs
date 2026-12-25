@@ -4776,7 +4776,7 @@ impl ScriptThread {
             FetchResponseMsg::ProcessCspViolations(request_id, violations) => {
                 self.handle_csp_violations(cx, pipeline_id, request_id, violations)
             },
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessContentLength(_request_id, _size) => {},
         }
     }

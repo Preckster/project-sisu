@@ -114,6 +114,15 @@ impl GenericSharedMemory {
         }
     }
 
+    /// The same bytes in the memory of this process and not in a shared region, so that no
+    /// file descriptor is held for them. **Such a value cannot be sent to another process.**
+    pub fn to_heap(&self) -> GenericSharedMemory {
+        GenericSharedMemory(GenericSharedMemoryVariant::InProcess(match &self.0 {
+            GenericSharedMemoryVariant::Ipc(memory) => Arc::new(memory.to_vec()),
+            GenericSharedMemoryVariant::InProcess(arc) => Arc::clone(arc),
+        }))
+    }
+
     pub fn from_bytes_with_mutator(bytes: &[u8], mutator: impl FnOnce(&mut [u8])) -> Self {
         let mut shared_memory = Self::from_bytes(bytes);
         match &mut shared_memory.0 {
