@@ -331,7 +331,8 @@ struct Capture {
     paused: bool,
     /// The primitives that it was begun with.
     mode: u32,
-    /// The program that it was begun with, and [`Program::captured`] of it then.
+    /// The program that it was begun with, and [`Program::captured`] of it then. The latter is
+    /// `None`, and no vertex has room, once the name stands for something else.
     program: Option<WebGLProgramId>,
     captured: Option<Rc<[u64]>>,
     /// The vertices that fitted into the buffers when it was begun: a driver may have taken their
@@ -907,11 +908,27 @@ impl DrawState {
     /// GL uses the name of a deleted program again.
     pub(crate) fn program_created(&mut self, id: WebGLProgramId) {
         self.programs.remove(&id);
+        self.stop_captures_of(id);
+    }
+
+    /// `id` is no longer the program that a transform feedback was begun with, so nothing is known
+    /// of what that one would write: until it is begun again, it allows no draw that writes. GL
+    /// should refuse such a link, and should not resume with such a program, but this does not
+    /// rely on it.
+    fn stop_captures_of(&mut self, id: WebGLProgramId) {
+        for feedback in self.transform_feedbacks.values_mut() {
+            if let Some(capture) = &mut feedback.capture &&
+                capture.program == Some(id)
+            {
+                capture.captured = None;
+            }
+        }
     }
 
     /// After a link that GL took, whether it succeeded or not. One that GL refuses, as for a program
     /// that a paused transform feedback uses, leaves the program as it was.
     pub(crate) fn program_linked(&mut self, gl: &Gl, id: WebGLProgramId, info: &ProgramLinkInfo) {
+        self.stop_captures_of(id);
         let program = info.linked.then(|| {
             Rc::new(Program {
                 captured: captured_by(gl, id, info),

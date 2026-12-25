@@ -6341,6 +6341,47 @@ mod tests {
             }
         }
 
+        /// The state is told of a link, or of a new program, that has the name of the program of a
+        /// paused transform feedback, as if GL had not refused the link or had given the name out
+        /// again.
+        #[test]
+        fn check_34_transform_feedback_does_not_go_on_with_another_program_of_the_same_name() {
+            let nothing: fn(&mut SoftwareContext, WebGLProgramId) = |_, _| {};
+            let linked: fn(&mut SoftwareContext, WebGLProgramId) = |context, id| {
+                let info = WebGLImpl::program_link_info(&context.gl, id);
+                assert!(info.linked);
+                context.state.draws.program_linked(&context.gl, id, &info);
+            };
+            let created: fn(&mut SoftwareContext, WebGLProgramId) =
+                |context, id| context.state.draws.program_created(id);
+
+            for (name, change, goes_on) in [
+                ("the control", nothing, true),
+                ("a link", linked, false),
+                ("a new program", created, false),
+            ] {
+                let mut context = with_a_triangle(WebGLVersion::WebGL2);
+                let program = use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+                feedback_buffer(&mut context, 0, 3 * 12);
+                begin(&mut context, gl::POINTS);
+                assert!(draws(&mut context, points(1)), "{name}: before");
+                context.apply(WebGLCommand::PauseTransformFeedback());
+                change(&mut context, program);
+                assert!(draws(&mut context, points(1)), "{name}: while paused");
+                context.apply(WebGLCommand::ResumeTransformFeedback());
+                assert_eq!(draws(&mut context, points(1)), goes_on, "{name}: resumed");
+                end(&mut context);
+
+                // A new begin after a real link counts from the start.
+                assert!(context.link(program));
+                context.apply(WebGLCommand::UseProgram(Some(program)));
+                begin(&mut context, gl::POINTS);
+                assert!(draws(&mut context, points(3)), "{name}: begun again");
+                assert!(!draws(&mut context, points(1)), "{name}: full");
+                end(&mut context);
+            }
+        }
+
         #[test]
         fn check_34_transform_feedback_is_not_begun_if_gl_does_not_say_that_it_is_active() {
             let mut context = with_a_triangle(WebGLVersion::WebGL2);
