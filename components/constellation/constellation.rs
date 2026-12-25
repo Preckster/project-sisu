@@ -9756,7 +9756,8 @@ where
             },
         );
         if let Some(top) = top {
-            self.handle_discard_document(webview_id, top);
+            // The page is away, so it is not shown again.
+            self.handle_discard_document(webview_id, top, false);
         }
     }
 

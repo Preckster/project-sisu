@@ -2700,8 +2700,8 @@ impl Document {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#unload-a-document>
-    /// `left`: another page has taken this one's place.
-    pub(crate) fn unload(&self, cx: &mut JSContext, left: bool) {
+    /// `replaced`: another page has taken this one's place.
+    pub(crate) fn unload(&self, cx: &mut JSContext, replaced: bool) {
         if self.window_detached() {
             return;
         }
@@ -2739,7 +2739,7 @@ impl Document {
         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
 
         // Step 18. Run any unloading document cleanup steps for oldDocument that are defined by this specification and other applicable specifications.
-        self.unloading_cleanup_steps(cx, left);
+        self.unloading_cleanup_steps(cx, replaced);
 
         // https://w3c.github.io/FileAPI/#lifeTime
         self.window.as_global_scope().clean_up_all_file_resources();
