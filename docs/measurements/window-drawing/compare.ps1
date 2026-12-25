@@ -14,6 +14,11 @@ $ErrorActionPreference = 'Stop'
 $out = $env:JOB_RESULTS
 New-Item -ItemType Directory -Force $out | Out-Null
 
+# `.\mach build` looks for `servoshell.exe` after any build, to copy the DLLs beside it
+# (docs/checks/build/parts.md). An empty file is enough; nothing here runs it.
+if (-not (Test-Path target\debug\servoshell.exe)) {
+    New-Item -ItemType File -Force target\debug\servoshell.exe | Out-Null
+}
 .\mach build --media-stack dummy --locked -p preck-shell
 if ($LASTEXITCODE -ne 0) { throw 'mach build -p preck-shell failed' }
 cargo build --locked -p preck-uia-check
@@ -22,7 +27,8 @@ $shell = "$PWD\target\debug\preck-shell.exe"
 $uia = "$PWD\target\debug\uia-dump.exe"
 
 # 800x500 at 200 per cent needs 1600x1000 pixels.
-Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Host
+try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Host }
+catch { Write-Host "the resolution stays as it is: $_" }
 
 Add-Type -TypeDefinition @'
 using System;
