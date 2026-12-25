@@ -4733,6 +4733,20 @@ where
         backtrace: &Option<String>,
     ) {
         let top_level = BrowsingContextId::from(webview_id);
+        // The tab's page is lost with whatever was loading (issue #1383). The history goes back
+        // to the entry of that page first, so that the crash page is put there.
+        let shown = self
+            .browsing_contexts
+            .get(&top_level)
+            .map(|context| context.pipeline_id)
+            .filter(|pipeline_id| lost.contains(pipeline_id));
+        if let Some(shown) = shown {
+            self.end_loads_of_lost_tab(webview_id, shown);
+            // A send to the lost process that failed there has seen to all of this already.
+            if !self.pipelines.contains_key(&shown) {
+                return;
+            }
+        }
         let Some(webview) = self.webviews.get(&webview_id) else {
             return warn!("Lost pages of unknown WebView: {webview_id:?}");
         };
@@ -4747,12 +4761,6 @@ where
             .filter(|pipeline| pipeline.webview_id == webview_id)
             .map(|pipeline| (pipeline.id, pipeline.browsing_context_id))
             .collect();
-        let tab_is_lost = pages.iter().any(|(pipeline_id, context_id)| {
-            *context_id == top_level &&
-                (pending.contains(pipeline_id) ||
-                    is_shown(&self.pipelines, &self.browsing_contexts, *pipeline_id))
-        });
-
         for (pipeline_id, context_id) in &pages {
             if !pending.contains(pipeline_id) &&
                 !is_shown(&self.pipelines, &self.browsing_contexts, *pipeline_id)
@@ -4761,20 +4769,34 @@ where
             }
         }
 
-        if tab_is_lost {
+        if shown.is_some() {
             return self.handle_panic_in_webview(webview_id, reason, backtrace);
         }
 
         for (pipeline_id, context_id) in pages {
-            if context_id == top_level || self.is_in_a_lost_page(webview_id, context_id, lost) {
+            if self.is_in_a_lost_page(webview_id, context_id, lost) {
                 continue;
             }
             if pending.contains(&pipeline_id) {
-                self.replace_pending_frame_load(webview_id, pipeline_id, reason, backtrace);
+                self.replace_pending_load(webview_id, pipeline_id, reason, backtrace);
             } else if is_shown(&self.pipelines, &self.browsing_contexts, pipeline_id) {
                 self.replace_lost_frame(webview_id, context_id, pipeline_id, reason, backtrace);
             }
         }
+    }
+
+    /// The page `shown` of a tab is lost: what the tab and its frames were loading ends, and
+    /// the history is on the entry of the documents shown again, as before a traversal. What
+    /// waited behind a traversal is not applied to the crash page.
+    fn end_loads_of_lost_tab(&mut self, webview_id: WebViewId, shown: PipelineId) {
+        self.drop_queued_history_traversals(webview_id);
+        let top_level = BrowsingContextId::from(webview_id);
+        let (distance, pipelines_to_close) =
+            self.end_pending_load(webview_id, top_level, true, Some(shown));
+        if distance != 0 {
+            self.notify_history_changed(webview_id);
+        }
+        self.close_ended_pipelines(webview_id, pipelines_to_close);
     }
 
     /// Whether one of the pages that hold the frame `context_id` is among `lost`.
@@ -4905,8 +4927,9 @@ where
         });
     }
 
-    /// The load of a frame ends in the crash page: the process of the new page is gone.
-    fn replace_pending_frame_load(
+    /// A load ends in the crash page: the process of the new page is gone. The page shown in
+    /// its place so far stays until the crash page is there.
+    fn replace_pending_load(
         &mut self,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
@@ -4916,7 +4939,28 @@ where
         let Some(old_load_data) = self.refresh_load_data(pipeline_id) else {
             return warn!("{pipeline_id}: lost load is missing");
         };
-        let Some(change) = self
+        let opener = self
+            .pipelines
+            .get(&pipeline_id)
+            .and_then(|pipeline| pipeline.opener);
+        // The crash page of the tab is lost before it is there. The load ends as by Stop, or
+        // the history would stay on the entry that the load was for (issue #1383).
+        let top_level = BrowsingContextId::from(webview_id);
+        if old_load_data.crash.is_some() &&
+            self.browsing_contexts.contains_key(&top_level) &&
+            self.pipelines
+                .get(&pipeline_id)
+                .is_some_and(|pipeline| pipeline.browsing_context_id == top_level)
+        {
+            self.drop_queued_history_traversals(webview_id);
+            let (_, pipelines_to_close) = self.end_pending_load(webview_id, top_level, false, None);
+            self.notify_history_changed(webview_id);
+            self.set_frame_tree_for_webview(webview_id);
+            self.close_ended_pipelines(webview_id, pipelines_to_close);
+            self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            return error!("crash page crashed");
+        }
+        let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
             .and_then(|webview| webview.remove_pending_change_for_pipeline(pipeline_id))
@@ -4931,23 +4975,31 @@ where
                 None => return warn!("{pipeline_id}: lost load of a closed frame"),
             },
         };
+        let is_tab = change.browsing_context_id == BrowsingContextId::from(webview_id);
         if old_load_data.crash.is_some() {
+            if is_tab {
+                self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            }
             return error!("crash page crashed");
         }
 
+        // The group that was made for a page without ties may still know the lost event loop.
+        if let Some(cut) = change.cuts_ties.as_mut() {
+            cut.group = Default::default();
+        }
         let new_pipeline_id = PipelineId::new();
         self.new_pipeline(
             new_pipeline_id,
             change.browsing_context_id,
             webview_id,
             parent_pipeline_id,
-            None,
+            opener.filter(|_| is_tab && change.cuts_ties.is_none()),
             change.viewport_details,
             crash_load_data(&old_load_data, reason, backtrace),
             is_private,
             TargetSnapshotParams::default(),
             None,
-            None,
+            change.cuts_ties.as_ref().map(|cut| &cut.group),
             None,
         );
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
@@ -4961,17 +5013,36 @@ where
                 .insert(new_pipeline_id);
         }
         // A load from history keeps the entry that it was for, so that the crash page gets there.
+        // The tab's page goes into the history as the lost one would have.
         let replace = match change.replace {
             Some(NeedsToReload::Yes(..)) => change.replace.clone(),
+            _ if is_tab => change.replace.clone(),
+            // Told to the parent as a document that no `<iframe>` of its asked for.
             _ => Some(NeedsToReload::Yes(pipeline_id, old_load_data)),
         };
+        // The tab's page stays, so its crash page can end like any load: by Stop, Back or
+        // another address. The embedder hears of the crash when the page is there.
+        if is_tab {
+            webview.crash_to_report = Some((new_pipeline_id, reason.to_owned(), backtrace.clone()));
+        }
         webview.add_pending_change(SessionHistoryChange {
             new_pipeline_id,
-            // Told to the parent as a document that no `<iframe>` of its asked for.
             replace,
-            in_place_of_lost_page: true,
+            in_place_of_lost_page: !is_tab,
             ..change
         });
+    }
+
+    fn tell_embedder_of_crash(
+        &self,
+        webview_id: WebViewId,
+        reason: String,
+        backtrace: Option<String>,
+    ) {
+        self.constellation_to_embedder_proxy
+            .send(ConstellationToEmbedderMsg::Panic(
+                webview_id, reason, backtrace,
+            ));
     }
 
     fn handle_panic_in_webview(
@@ -4980,12 +5051,7 @@ where
         reason: &str,
         backtrace: &Option<String>,
     ) {
-        self.constellation_to_embedder_proxy
-            .send(ConstellationToEmbedderMsg::Panic(
-                webview_id,
-                reason.to_owned(),
-                backtrace.clone(),
-            ));
+        self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
 
         let browsing_context_id = BrowsingContextId::from(webview_id);
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
@@ -9819,6 +9885,17 @@ where
         }
 
         self.change_session_history(change);
+
+        // After the new address, which an embedder takes for the end of an earlier crash.
+        if let Some((_, reason, backtrace)) =
+            self.webviews.get_mut(&webview_id).and_then(|webview| {
+                webview
+                    .crash_to_report
+                    .take_if(|(page, ..)| *page == pipeline_id)
+            })
+        {
+            self.tell_embedder_of_crash(webview_id, reason, backtrace);
+        }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             webview.send_screenshot_readiness_requests_to_pipelines(
