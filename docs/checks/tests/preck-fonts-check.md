@@ -6,7 +6,11 @@
 
 # Tests of `preck-fonts-check`
 
-What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-crate) say more about.
+The `cargo test` steps of this crate in the two build workflows, one row for each command, in alphabetical order of the command. The rules of these tables: [Tests of each crate](../../checks.md#tests-of-each-crate).
+
+| Command | Runs on | What it is |
+| --- | --- | --- |
+| `cargo test -p preck-fonts-check` | Linux | Holds the font backend of `servo-fonts` to the recorded figures of the FreeType backend. More [below](#cargo-test--p-preck-fonts-check). |
 
 ## `cargo test -p preck-fonts-check`
 

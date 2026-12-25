@@ -339,6 +339,20 @@ impl BlobImpl {
         }
     }
 
+    /// The same blob under a new number. A global keeps its blobs by number, and data that is
+    /// kept, such as a history state, is read more than once.
+    ///
+    /// `None` if the blob does not hold its bytes itself. Serialized data holds no other kind, and
+    /// the parent of a slice or the file of an identifier need not exist where the data is read.
+    pub fn with_new_id(mut self) -> Option<BlobImpl> {
+        if !matches!(self.blob_data, BlobData::Memory(_)) {
+            return None;
+        }
+        self.blob_id = BlobId::new();
+        self.slices.clear();
+        Some(self)
+    }
+
     /// Get a clone of the blob-id
     pub fn blob_id(&self) -> BlobId {
         self.blob_id
@@ -522,6 +536,7 @@ impl BroadcastClone for SerializableQuotaExceededError {
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 /// A serializable version of the ImageBitmap interface.
 pub struct SerializableImageBitmap {
+    #[serde(with = "pixels::by_value")]
     pub bitmap_data: SharedSnapshot,
 }
 
