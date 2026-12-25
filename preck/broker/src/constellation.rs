@@ -470,7 +470,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
         )
-        .asked_by_a_page_if(record.has_gone(pipeline)));
+        .asked_by_a_page_if(record.has_gone_from(pipeline, webview)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -1090,7 +1090,7 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     if worker_may_send(&message.2) {
         // A shared worker goes on to speak for the page that made it after that page has gone.
         // It is refused, and that is not the manager's fault (check 50).
-        let breaks_a_rule = !record.has_gone(message.1);
+        let breaks_a_rule = !record.has_gone_from(message.1, message.0);
         return rule_as(record, message, breaks_a_rule);
     }
     record.refuse(
@@ -1188,13 +1188,16 @@ fn rule_as(
                     // Noted here, in the order of the process's messages: the frame's script may
                     // change its history before the constellation has heard of the frame. An
                     // answer to the constellation's question has no load of its own.
+                    // The page around the frame has its flags from the constellation: the
+                    // frame has no fewer, whatever the process states.
                     if load.info.frame_request.is_none() {
                         record.note_blank_page(
                             load.info.new_pipeline_id,
                             load.info.parent_pipeline_id,
                             &load.load_data,
                             load.load_data.creation_sandboxing_flag_set |
-                                load.info.target_snapshot_params.sandboxing_flags,
+                                load.info.target_snapshot_params.sandboxing_flags |
+                                record.sandboxing_of(load.info.parent_pipeline_id),
                         );
                     }
                 },

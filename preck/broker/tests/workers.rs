@@ -545,7 +545,7 @@ fn check_50_a_manager_is_not_ended_for_speaking_for_a_page_that_has_gone() {
     let (record, webview, connected) = manager();
     leave(&record, connected);
     let origin = url("http://www.own.example/").origin();
-    let say = |pipeline| {
+    let say_in = |webview, pipeline| {
         for _ in 0..MOST_REFUSALS_IN_WINDOW {
             let task = PortMessageTask {
                 origin: origin.clone(),
@@ -558,10 +558,25 @@ fn check_50_a_manager_is_not_ended_for_speaking_for_a_page_that_has_gone() {
     };
     let why = || record.why_to_end(Duration::from_secs(60));
 
-    say(connected);
+    say_in(webview, connected);
     assert_eq!(record.refused(), MOST_REFUSALS_IN_WINDOW);
     assert_eq!(why(), None);
 
-    say(page(500));
+    say_in(webview, page(500));
     assert!(why().is_some());
+}
+
+/// Issue #1489: a manager that names the page that has gone with a window that no page of its
+/// record was in is not an honest one.
+#[test]
+fn check_50_a_manager_that_names_a_window_that_it_never_held_is_ended() {
+    let (record, _, connected) = manager();
+    leave(&record, connected);
+    let never_held = WebViewId::new(PainterId::from(IdNamespace(77)));
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        let ports = M::EntanglePorts(MessagePortId::new(), MessagePortId::new());
+        let passed = constellation::worker_rule(&record, (never_held, connected, ports));
+        assert!(passed.is_none());
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }

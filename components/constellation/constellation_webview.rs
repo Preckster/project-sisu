@@ -728,6 +728,7 @@ pub(crate) struct OngoingHistoryTraversalRequest {
 mod tests {
     use std::time::Duration;
 
+    use content_security_policy::sandboxing_directive::SandboxingFlagSet;
     use embedder_traits::{
         EventLoopWaker, MouseMoveEvent, PaintHitTestResult, TouchAction, WebViewPoint,
     };
@@ -750,6 +751,40 @@ mod tests {
         }
 
         fn wake(&self) {}
+    }
+
+    /// Issue #1489: the gate of the process adds these to what the process states for a new frame.
+    #[test]
+    fn the_record_of_a_process_has_the_sandboxing_flags_that_its_page_was_made_with() {
+        let record = ProcessRecord::quiet("sandboxed");
+        let (event_loop, _script_port, _hang_monitor_port) = event_loop_of(record.clone());
+        let paint_proxy = PaintProxy {
+            sender: crossbeam_channel::unbounded().0,
+            cross_process_paint_api: CrossProcessPaintApi::dummy(),
+            event_loop_waker: Box::new(NoWaker),
+        };
+        let id = PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(1).expect("an index"),
+        };
+        let url = ServoUrl::parse("about:blank").expect("an address");
+        let sandboxing = SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG;
+        let pipeline = Pipeline::new_already_spawned(
+            id,
+            TEST_BROWSING_CONTEXT_ID,
+            TEST_WEBVIEW_ID,
+            None,
+            Rc::new(event_loop),
+            paint_proxy,
+            false,
+            LoadData::new_for_new_unrelated_webview(url),
+            true,
+            true,
+            None,
+            sandboxing,
+        );
+        assert_eq!(pipeline.sandboxing_flags, sandboxing);
+        assert_eq!(record.sandboxing_of(id), sandboxing);
     }
 
     /// Whatever page painting names.
@@ -781,6 +816,7 @@ mod tests {
                 false,
                 true,
                 None,
+                SandboxingFlagSet::empty(),
             );
             (id, pipeline)
         };

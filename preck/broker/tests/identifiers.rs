@@ -2139,10 +2139,13 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
 
     never_ends::never_ends(&record, || refused(page_view, closed));
     never_ends::never_ends(&record, || refused(frame_view, own_frame));
-    // Half of what ends the process for each of the two that count, so that both have to.
-    for _ in 0..MOST_REFUSALS_IN_WINDOW / 2 {
+    // A third of what ends the process for each of the three that count, so that all have to.
+    // The last is a window that the process never held a page of (#1489).
+    let never_held = webview();
+    for _ in 0..MOST_REFUSALS_IN_WINDOW.div_ceil(3) {
         refused(page_view, given_away);
         refused(frame_view, never_a_page);
+        refused(never_held, closed);
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
