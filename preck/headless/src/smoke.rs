@@ -115,10 +115,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     };
 
     if !options.only_pages.is_empty() {
-        for (index, page) in named_pages(&pages, &options.only_pages)?
-            .iter()
-            .enumerate()
-        {
+        for (index, page) in named_pages(&pages, &options.only_pages)?.iter().enumerate() {
             server.set_run(index + 1);
             report(check_page(&server, page, options));
         }
