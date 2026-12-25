@@ -34,6 +34,7 @@ use servo_base::generic_channel::{
     GenericReceiver, GenericSender, GenericSharedMemory, RoutedReceiver,
     RoutedReceiverReceiveResult,
 };
+use servo_base::gpu_name::coarse_gpu_name;
 use servo_base::id::{PainterId, WebViewId};
 use servo_canvas_traits::webgl;
 #[cfg(feature = "webxr")]
@@ -60,7 +61,6 @@ use webrender_api::{
 };
 
 use crate::draws::{DrawState, SetRestartIndex, Vertices, succeeds};
-use crate::gpu_name::coarse_gpu_name;
 use crate::preserved_drawing::{HeldDrawing, with_surface_color};
 use crate::shaders::Shaders;
 use crate::waiting::{GoesOn, Queue, Translated, Waiting};
