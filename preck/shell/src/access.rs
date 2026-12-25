@@ -245,9 +245,6 @@ pub const NOTIFICATION_CLOSE: NodeId = NodeId(99);
 /// number of the stop`; the buttons of the page are the nodes of [`ours_button_node`], since the
 /// keyboard goes through the stops of a page of the window's own in the same way (`Focus::Stop`).
 pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
-/// The menu button, the last of the toolbar (rule MN1 of `docs/design/ux/menu.md`); the open
-/// menu, its line about an update and its zoom row. Its controls are `MENU_STOP + a number of
-/// their own` ([`menu_stop_node`]).
 /// The question before closing, and its two answers.
 pub const CLOSE_QUESTION: NodeId = NodeId(39);
 pub const CLOSE_KEEP: NodeId = NodeId(42);
@@ -262,6 +259,9 @@ pub fn close_answer_of(node: NodeId) -> Option<close_question::Stop> {
     }
 }
 
+/// The menu button, the last of the toolbar (rule MN1 of `docs/design/ux/menu.md`); the open
+/// menu, its line about an update and its zoom row. Its controls are `MENU_STOP + a number of
+/// their own` ([`menu_stop_node`]).
 pub const MENU_BUTTON: NodeId = NodeId(33);
 pub const MENU: NodeId = NodeId(34);
 pub const MENU_LINE: NodeId = NodeId(35);
@@ -1230,8 +1230,8 @@ fn close_question_nodes(nodes: &mut Vec<(NodeId, Node)>) {
     ] {
         let mut button = Node::new(Role::Button);
         button.set_label(name);
-        button.add_action(AccessAction::Click);
-        button.add_action(AccessAction::Focus);
+        button.add_action(Action::Click);
+        button.add_action(Action::Focus);
         nodes.push((id, button));
     }
 }
