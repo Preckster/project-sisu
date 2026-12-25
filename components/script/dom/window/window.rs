@@ -170,6 +170,7 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
@@ -193,6 +194,7 @@ use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::speech::speechsynthesis::SpeechSynthesis;
 use crate::dom::storage::Storage;
+use crate::dom::svg::used_copies::UsedCopies;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
@@ -689,7 +691,8 @@ impl Window {
     }
 
     /// The origin and the internal ancestor origin objects list of the container document of
-    /// this window's frame, asked of the script thread that has that document.
+    /// this window's frame, answered by the constellation from what that document's script thread
+    /// told it.
     ///
     /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
     ///
@@ -1055,9 +1058,22 @@ impl Window {
         self.send_to_constellation(ScriptToConstellationMessage::DiscardTopLevelBrowsingContext);
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#close-a-top-level-traversable>
-    pub(crate) fn close(&self, cx: &mut JSContext) {
-        // Step 1. If traversable's is closing is true, then return.
+    /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
+    fn definitely_close(&self, cx: &mut JSContext) {
+        let document = self.Document();
+        // Step 1. Let toUnload be traversable's active document's inclusive descendant navigables.
+        //
+        // `check_if_unloading_is_cancelled` goes through the frames itself.
+        // Step 2. If the result of checking if unloading is canceled for toUnload is not "continue", then return.
+        if !document.check_if_unloading_is_cancelled(cx) {
+            return;
+        }
+        self.unload_and_destroy(cx);
+    }
+
+    /// Closes the page of a tab that the browser has closed, by itself or because it quits. The
+    /// constellation has already had `beforeunload` fired, and no answer could keep the tab.
+    pub(crate) fn close_by_the_browser(&self, cx: &mut JSContext) {
         if self
             .window_proxy
             .get()
@@ -1065,21 +1081,12 @@ impl Window {
         {
             return;
         }
-
-        // Step 2. Definitely close traversable.
-        self.definitely_close(cx);
+        self.unload_and_destroy(cx);
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
-    fn definitely_close(&self, cx: &mut JSContext) {
+    /// The rest of definitely closing a top-level traversable, once it is not cancelled.
+    fn unload_and_destroy(&self, cx: &mut JSContext) {
         let document = self.Document();
-        // Step 1. Let toUnload be traversable's active document's inclusive descendant navigables.
-        //
-        // Implemented by passing `false` into the method below
-        // Step 2. If the result of checking if unloading is canceled for toUnload is not "continue", then return.
-        if !document.check_if_unloading_is_cancelled(cx, false) {
-            return;
-        }
         // Step 3. Append the following session history traversal steps to traversable:
         // TODO
         // Step 3.2. Unload a document and its descendants given traversable's active document, null, and afterAllUnloads.
@@ -4317,8 +4324,10 @@ impl Window {
             }
         }
 
+        // What `<use>` elements show is the same for many icons, so the updates share it.
+        let used_copies = UsedCopies::default();
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
-            if svg.update_serialized_subtree(cx) {
+            if svg.update_serialized_subtree(cx, &used_copies) {
                 svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };
@@ -4373,6 +4382,10 @@ impl Window {
             match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                    // Only the embedder asks for this, for the person.
+                    if let Some(button) = target.downcast::<HTMLButtonElement>() {
+                        button.resend_the_form_of_a_notice();
+                    }
                 },
                 Action::Focus => {
                     let Some(document) = self.document.get() else {

@@ -34,6 +34,7 @@ use background_hang_monitor_api::{
     HangAnnotation, MonitoredComponentId, MonitoredComponentType,
 };
 use bytes::Bytes;
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::unbounded;
 use data_url::mime::Mime;
 #[cfg(feature = "devtools")]
@@ -41,6 +42,7 @@ use devtools_traits::{
     CSSError, DevtoolScriptControlMsg, DevtoolsPageInfo, NavigationState,
     ScriptToDevtoolsControlMsg,
 };
+use embedder_traits::resources::{self, Resource};
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
@@ -51,6 +53,7 @@ use encoding_rs::Encoding;
 use euclid::Rect;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
+use http::Method;
 use http::header::REFRESH;
 use hyper_serde::Serde;
 use jiff::ZonedDateTime;
@@ -93,7 +96,6 @@ use script_traits::{
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PipelineId, PipelineNamespace, ScriptEventLoopId,
     ServiceWorkerId, ServiceWorkerRegistrationId, WebViewId, WorkerId,
@@ -199,6 +201,13 @@ pub(crate) struct RealmPrerequisites {
     pub(crate) layout_config: LayoutConfig,
     pub(crate) image_cache: Arc<dyn ImageCache>,
 }
+
+/// How long the pages of a closed tab have for their synchronous requests: as long as the hang
+/// monitor gives a thread that is told to end.
+const CLOSED_TAB_WAIT: Duration = Duration::from_secs(3);
+
+/// What a synchronous request has, also one that is made when that time has passed.
+const LATE_REQUEST_WAIT: Duration = Duration::from_millis(500);
 
 thread_local!(static SCRIPT_THREAD_ROOT: Cell<Option<*const ScriptThread>> = const { Cell::new(None) });
 
@@ -373,6 +382,11 @@ pub struct ScriptThread {
     background_hang_monitor: Box<dyn BackgroundHangMonitor>,
     /// A flag set to `true` by the BHM on exit, and checked from within the interrupt handler.
     closing: Arc<AtomicBool>,
+
+    /// The tabs that the browser has closed and whose pages may still be here, each with the
+    /// time when its synchronous requests end.
+    #[no_trace]
+    closed_tabs: RefCell<FxHashMap<WebViewId, Instant>>,
 
     /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
     /// in the [`ScriptThread`] event loop.
@@ -638,6 +652,22 @@ impl ScriptThread {
 
     pub(crate) fn can_continue_running() -> bool {
         with_script_thread(|script_thread| script_thread.can_continue_running_inner())
+    }
+
+    /// Whether a synchronous request of a page of the tab `webview_id`, started at `started`,
+    /// is waited for no longer: the tab has had its time since it was closed, or the thread is
+    /// told to end. A request that a last handler makes after that still gets a moment.
+    pub(crate) fn synchronous_request_is_over(webview_id: WebViewId, started: Instant) -> bool {
+        with_script_thread(|script_thread| {
+            let now = Instant::now();
+            let tab_is_over = script_thread
+                .closed_tabs
+                .borrow()
+                .get(&webview_id)
+                .is_some_and(|end| now >= *end);
+            (tab_is_over || !script_thread.can_continue_running_inner()) &&
+                now >= started + LATE_REQUEST_WAIT
+        })
     }
 
     pub(crate) fn prepare_for_shutdown() {
@@ -1085,6 +1115,7 @@ impl ScriptThread {
                     task_queue,
                     background_hang_monitor,
                     closing,
+                    closed_tabs: Default::default(),
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
@@ -2220,12 +2251,6 @@ impl ScriptThread {
             ScriptThreadMessage::UpdateWebViewState(state) => {
                 self.handle_update_webview_state(cx, state);
             },
-            ScriptThreadMessage::GetDocumentOrigin(pipeline_id, result_sender) => {
-                self.handle_get_document_origin(pipeline_id, result_sender);
-            },
-            ScriptThreadMessage::GetDocumentOriginDetails(pipeline_id, result_sender) => {
-                self.handle_get_origin_details(pipeline_id, result_sender);
-            },
             ScriptThreadMessage::GetTitle(pipeline_id) => self.handle_get_title_msg(pipeline_id),
             ScriptThreadMessage::SetDocumentActivity(pipeline_id, activity) => {
                 self.handle_set_document_activity_msg(cx, pipeline_id, activity)
@@ -2334,12 +2359,24 @@ impl ScriptThread {
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
+            ScriptThreadMessage::CloseTab(webview_id) => {
+                self.closed_tabs
+                    .borrow_mut()
+                    .entry(webview_id)
+                    .or_insert_with(|| Instant::now() + CLOSED_TAB_WAIT);
+            },
+            ScriptThreadMessage::FireBeforeUnload(pipeline_id) => {
+                self.handle_fire_before_unload(cx, pipeline_id)
+            },
             ScriptThreadMessage::ExitPipeline(
                 webview_id,
                 pipeline_id,
                 discard_browsing_context,
             ) => {
                 self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, discard_browsing_context)
+            },
+            ScriptThreadMessage::SeverBrowsingContext(webview_id) => {
+                self.window_proxies.sever(cx, webview_id)
             },
             ScriptThreadMessage::PaintMetric(pipeline_id, event) => {
                 self.handle_paint_metric(cx, pipeline_id, event)
@@ -3258,36 +3295,6 @@ impl ScriptThread {
         }
     }
 
-    fn handle_get_document_origin(
-        &self,
-        id: PipelineId,
-        result_sender: GenericSender<Option<OriginSnapshot>>,
-    ) {
-        let _ = result_sender.send(
-            self.documents
-                .borrow()
-                .find_document(id)
-                .map(|document| document.origin().snapshot()),
-        );
-    }
-
-    fn handle_get_origin_details(
-        &self,
-        id: PipelineId,
-        result_sender: GenericSender<Option<(OriginSnapshot, Vec<ImmutableOrigin>)>>,
-    ) {
-        let origin_details = self.documents.borrow().find_document(id).map(|document| {
-            (
-                document.origin().snapshot(),
-                document
-                    .internal_ancestor_origin_objects_list()
-                    .clone()
-                    .unwrap_or_default(),
-            )
-        });
-        let _ = result_sender.send(origin_details);
-    }
-
     // exit_fullscreen creates a new JS promise object, so we need to have entered a realm
     fn handle_exit_fullscreen(&self, cx: &mut JSContext, id: PipelineId) {
         let document = self.documents.borrow().find_document(id);
@@ -3597,6 +3604,14 @@ impl ScriptThread {
         }
     }
 
+    /// What the document asks for is not heard: see `check_if_unloading_is_cancelled`.
+    fn handle_fire_before_unload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        if let Some(document) = document.filter(|document| document.is_fully_active()) {
+            document.fire_beforeunload(cx);
+        }
+    }
+
     fn handle_update_pipeline_id(
         &self,
         cx: &mut JSContext,
@@ -3820,7 +3835,13 @@ impl ScriptThread {
 
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
-        let document = self.documents.borrow_mut().remove(pipeline_id);
+        // The document stays in the list while its last handlers run: a task of a page that is
+        // not in it is dropped, and a synchronous request would never be answered.
+        // One whose window has a new document by now has to leave the list too.
+        let document = self
+            .documents
+            .borrow()
+            .find_document_even_if_detached(pipeline_id);
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
@@ -3846,9 +3867,13 @@ impl ScriptThread {
                 // layout information as well such as `getBoundingClientRect`
                 if discard_browsing_context == DiscardBrowsingContext::Yes && window.is_top_level()
                 {
-                    window.close(cx);
+                    window.close_by_the_browser(cx);
                 }
+            }
 
+            self.documents.borrow_mut().remove(pipeline_id);
+
+            if !document.window_detached() {
                 debug!("{pipeline_id}: Shutting down layout");
                 document.window().layout_mut().exit_now();
             }
@@ -4093,6 +4118,10 @@ impl ScriptThread {
         let final_url = metadata.final_url.clone();
         let _ = script_to_constellation_chan
             .send(ScriptToConstellationMessage::SetFinalUrl(final_url.clone()));
+        if incomplete.post_became_get {
+            let _ = script_to_constellation_chan
+                .send(ScriptToConstellationMessage::PostRedirectedToGet);
+        }
 
         debug!(
             "ScriptThread: loading {} on pipeline {:?}",
@@ -4155,12 +4184,16 @@ impl ScriptThread {
                 .recv()
                 .expect("Failed to get the activity of the parent from constellation.")
         });
+        // Asked here, before parts of the load data are moved away.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+
         // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
         // now, and would skip its scripts for good in a document that was not fully active.
         let is_fetched = !matches!(
             incomplete.load_data.url.as_str(),
             "about:blank" | "about:srcdoc"
-        ) && incomplete.load_data.js_eval_result.is_none();
+        ) && incomplete.load_data.js_eval_result.is_none() &&
+            !is_resubmission_notice;
         if is_fetched &&
             parent_is_fully_active == Some(false) &&
             incomplete.activity == DocumentActivity::FullyActive
@@ -4329,6 +4362,12 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+        // A frame below this page may ask for its origin before the list is set, and for good
+        // where nothing is parsed (an initial `about:blank`).
+        document.tell_constellation_origin_details();
+        if is_resubmission_notice {
+            document.set_resubmission_notice();
+        }
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
         window.set_webview_hidden(incomplete.webview_hidden);
@@ -4713,6 +4752,13 @@ impl ScriptThread {
             Some((creator.origin().clone(), creator.cookie_url()))
         };
 
+        // Nothing is fetched for the notice, and it takes nothing from the page that sent the
+        // form.
+        if incomplete.load_data.shows_resubmission_notice() {
+            self.start_synchronous_page_load(cx, incomplete, None, None);
+            return;
+        }
+
         let url_str = incomplete.load_data.url.as_str();
         // The page shown for a crash is fetched, whatever the page that crashed was made of:
         // what is parsed here and now is that page's own content.
@@ -4807,7 +4853,7 @@ impl ScriptThread {
             FetchResponseMsg::ProcessCspViolations(request_id, violations) => {
                 self.handle_csp_violations(cx, pipeline_id, request_id, violations)
             },
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessContentLength(_request_id, _size) => {},
         }
     }
@@ -4929,6 +4975,11 @@ impl ScriptThread {
             return;
         };
 
+        let status = metadata
+            .status
+            .try_code()
+            .map(|code| code.as_u16())
+            .unwrap_or(200);
         // Update the `url_list` of the incomplete load to track all redirects. This will be reflected
         // in the new `RequestBuilder` as well.
         incomplete_load
@@ -4962,12 +5013,21 @@ impl ScriptThread {
             location_url: metadata.location_url.clone(),
             headers,
             referrer: metadata.referrer.clone(),
-            status_code: metadata
-                .status
-                .try_code()
-                .map(|code| code.as_u16())
-                .unwrap_or(200),
+            status_code: status,
         });
+
+        // The network makes a `GET` of this request, and so must a request that is built for a
+        // later redirect, and whoever loads the page once more.
+        // <https://fetch.spec.whatwg.org/#http-redirect-fetch>, step 12.
+        let drops_body = match status {
+            301 | 302 => incomplete_load.load_data.method == Method::POST,
+            303 => incomplete_load.load_data.is_unsafe_to_repeat(),
+            _ => false,
+        };
+        if drops_body {
+            incomplete_load.load_data.drop_body();
+            incomplete_load.post_became_get = true;
+        }
 
         // Nobody reads the rest of the redirect's answer, and it may never come (#743).
         self.end_navigation_fetch(id);
@@ -4992,6 +5052,13 @@ impl ScriptThread {
         source_origin: Option<MutableOrigin>,
         inherited_cookie_url: Option<ServoUrl>,
     ) {
+        // A document's limits are those of the frame or window that holds it, not the ones
+        // that its load states, so the notice sets its own here. Without the flag for scripts:
+        // the page has none, and the embedder's may run.
+        if incomplete.load_data.shows_resubmission_notice() {
+            incomplete.target_snapshot_params.sandboxing_flags = SandboxingFlagSet::all() -
+                SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG;
+        }
         let mut context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
@@ -5008,12 +5075,25 @@ impl ScriptThread {
 
         // If this page load is the result of a javascript scheme url, map
         // the evaluation result into a response.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+        // The notice in a frame has no button.
+        let notice = if incomplete.parent_info.is_some() {
+            Resource::ResubmitFormInFrameHTML
+        } else {
+            Resource::ResubmitFormHTML
+        };
         let chunk = match incomplete.load_data.js_eval_result {
+            _ if is_resubmission_notice => resources::read_string(notice),
             Some(ref mut content) => std::mem::take(content),
             None => String::new(),
         };
 
-        let policy_container = incomplete.load_data.policy_container.clone();
+        // The notice is ours: the policy of the site does not hold for it.
+        let policy_container = incomplete
+            .load_data
+            .policy_container
+            .clone()
+            .filter(|_| !is_resubmission_notice);
         let about_base_url = incomplete.load_data.about_base_url.clone();
         self.incomplete_loads.borrow_mut().push(incomplete);
 

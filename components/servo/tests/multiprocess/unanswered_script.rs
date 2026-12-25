@@ -80,8 +80,8 @@ fn test_a_script_of_a_lost_process_is_answered() {
     );
     assert!(at_once.borrow().is_some(), "no answer after the crash");
 
-    // The answer to `at_once` may come before the crash page is there, and an address that is
-    // loaded then can be lost. Wait until the crash page answers.
+    // The answer to `at_once` may come before the crash page is there. Wait until the crash page
+    // answers, so that the next load starts from it.
     assert!(comes_true(&servo_test, &tab, "true"), "no crash page");
 
     // WebDriver's way to run a script, whose answer has a channel of its own. The script that

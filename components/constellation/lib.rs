@@ -16,7 +16,6 @@ compile_error!(
      cargo test -p servo-constellation --features multiprocess"
 );
 
-#[cfg(any(feature = "multiprocess", test))]
 mod ancestors;
 mod broadcastchannel;
 mod browsingcontext;
@@ -34,6 +33,7 @@ mod pipeline;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+mod resubmission;
 mod sandbox_limits;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;
@@ -42,6 +42,7 @@ mod serviceworker;
 mod session_history;
 mod sharedworker;
 mod tab_pages;
+mod ties;
 mod webdriver_cookies;
 
 pub use crate::constellation::{Constellation, InitialConstellationState};
