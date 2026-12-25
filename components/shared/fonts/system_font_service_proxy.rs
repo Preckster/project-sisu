@@ -51,9 +51,8 @@ pub enum SystemFontServiceMessage {
 }
 
 /// The requests that the service answers by the process that asks, as they are inside
-/// [`SystemFontServiceMessage::ForProcess`]. A type of its own: a content process's message is
-/// decoded before the gate reads it, so a message must not be able to hold another of its kind,
-/// to any depth, and overflow the stack of the thread that decodes it.
+/// [`SystemFontServiceMessage::ForProcess`]. A type of its own, so that a message cannot hold
+/// another message.
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
 pub enum ProcessFontRequest {
     /// [`SystemFontServiceMessage::GetFontTemplates`].
