@@ -481,9 +481,10 @@ pub mod rust {
     }
 
     /// The promises that are rejected while a script of the file `filename` runs are not told to the host from now
-    /// on: the script has muted errors (a classic script of another origin), and HTML's
-    /// `HostPromiseRejectionTracker` returns at once for it. Boa keeps no such flag on a script, so the file's name
-    /// stands for the script. Not a name of `mozjs`, which has the flag in its compile options.
+    /// on, and an exception that its code throws is reported as muted ([`ErrorInfo::muted_errors`]), also code that
+    /// it made with `eval` or `new Function`: the script has muted errors (a classic script of another origin), and
+    /// HTML's `HostPromiseRejectionTracker` returns at once for it. Boa keeps no such flag on a script, so the
+    /// file's name stands for the script. Not a name of `mozjs`, which has the flag in its compile options.
     pub fn mute_rejections_of(cx: &mut JSContext, filename: &str) {
         if let Some(hooks) = crate::boa::jobs::hooks_of(&cx.state().ctx) {
             hooks.mute(&mut cx.state().ctx, filename);
@@ -501,6 +502,10 @@ pub mod rust {
         pub line: u32,
         /// The column, counted from 1; 0 if not recorded.
         pub col: u32,
+        /// Whether the code that threw the error belongs to a script whose errors are muted
+        /// ([`mute_rejections_of`]), so that the page may be told nothing of it. It does not go by `filename`, which
+        /// is another script's for the code of `eval`. Only [`error_info_from_exception_stack`] sets it.
+        pub muted_errors: bool,
     }
 
     /// The message of an exception value: the `message` of an error object, and `uncaught exception: ` and the
@@ -548,6 +553,7 @@ pub mod rust {
             filename,
             line,
             col,
+            muted_errors: false,
         })
     }
 
@@ -584,6 +590,8 @@ pub mod rust {
     ) -> Option<ErrorInfo> {
         let error = cx.take_pending()?;
         let (filename, line, col) = place_of(&error).unwrap_or_default();
+        let muted_errors = crate::boa::jobs::hooks_of(&cx.state().ctx)
+            .is_some_and(|hooks| hooks.threw_muted(&error));
         let value = error.into_opaque(&mut cx.state().ctx).ok()?;
         let message = message_of(&mut cx.state().ctx, &value);
         // The conversion sets a `TypeError` as the pending exception if the value has no `JSVal`.
@@ -597,6 +605,7 @@ pub mod rust {
             filename,
             line,
             col,
+            muted_errors,
         })
     }
 }

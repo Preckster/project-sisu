@@ -134,6 +134,24 @@ pub fn collect_page_when(
     )
 }
 
+/// Like [`collect_page_when`], but reads only the page's text, for a page so heavy that its
+/// screenshot takes longer than the engine gives one (10 s).
+#[cfg(target_os = "linux")]
+pub fn collect_text_when(
+    run: &mut Run,
+    url: &str,
+    patience: Duration,
+    finished: impl Fn(&str) -> bool,
+) -> Result<String> {
+    open_page(&mut run.client, url)?;
+    read_until(
+        patience,
+        READING_STEP,
+        || run.client.page_text(),
+        |text| finished(text),
+    )
+}
+
 /// What the page in the session gives right now.
 fn read_page(client: &mut Client) -> Result<Page> {
     Ok(Page {

@@ -368,6 +368,8 @@ The names are the members of `NetworkError` in `components/shared/net/lib.rs`, r
 
 The second drawing is the same page after "Details" was pressed. The third is the page for a port that browsers do not connect to, which has no button.
 
+The window draws these parts in a column in the middle of the page (issue #552). Over the heading stands an icon of the window's own: a circle with an exclamation mark on a page for a load that failed, a triangle on a warning. "What to try" is in the quieter colour (not in high contrast), and "Try again" carries the icon of Reload. The icons say nothing that the words do not, and have no name for an assistive tool.
+
 ### 5.6 Beside the other browsers
 
 | Question | What others say | Ours |
@@ -1167,7 +1169,7 @@ Each run names where it has to end, and the model fails if it ends elsewhere.
 
 **NA4. The report's text is read as a field.** It is a read-only field with the name "The report, in full". Its value changes as the person ticks, and those changes are not spoken: the person hears the report when they go to it, which the order of NK4 makes them do before they reach the button that copies it.
 
-**NA5. The tab's title is the page's heading.** A page for a load that failed, either warning and the report page give the tab their heading as its title, so that a tab among many, and the list of windows that a screen reader reads out, say what is there: "This page could not be loaded", not the address and not nothing. The W3C asks that pages "have titles that describe topic or purpose".[2] The heading names the host where the page is about one, so the title needs no string of its own.
+**NA5. The tab's title is the page's heading.** The one exception is the page for a crash: the tab keeps the name it had (issue #1378), and the heading is said by a live region. A page for a load that failed, either warning and the report page give the tab their heading as its title, so that a tab among many, and the list of windows that a screen reader reads out, say what is there: "This page could not be loaded", not the address and not nothing. The W3C asks that pages "have titles that describe topic or purpose".[2] The heading names the host where the page is about one, so the title needs no string of its own.
 
 | Thing | Type | Name | Description, or what is said |
 | --- | --- | --- | --- |

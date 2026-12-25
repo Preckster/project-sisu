@@ -45,8 +45,7 @@ OBSERVED = (
     ("CONTRIBUTING.md", f"chose `{OLD}`"),
     ("CONTRIBUTING.md", f"gh repo set-default {OLD}`, the same clone chose"),
     ("CONTRIBUTING.md", f"https://github.com/{OLD}/compare` redirects"),
-    ("docs/checks.md", f'gh api "repos/{OLD}/actions/runs?branch=servo-upstream"'),
-    ("docs/checks.md", f"read with `gh api repos/{OLD}/rulesets`"),
+    ("docs/checks/servo-upstream.md", f'gh api "repos/{OLD}/actions/runs?branch=servo-upstream"'),
 )
 
 

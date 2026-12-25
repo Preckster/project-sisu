@@ -1823,6 +1823,7 @@ impl FlexItem<'_> {
                         .tentative_block_content_size(
                             self.preferred_aspect_ratio,
                             inline_stretch_size,
+                            containing_block.style.writing_mode,
                         );
                     if let Some(block_content_size) = tentative_block_content_size {
                         SizeConstraint::Definite(self.content_cross_sizes.resolve(
@@ -2008,26 +2009,32 @@ impl FlexItem<'_> {
         // > To synthesize baselines from a rectangle (or two parallel lines),
         // > synthesize the alphabetic baseline from the line-under.
         let distance_from_cross_start_to_line_under = |writing_mode: WritingMode| -> Au {
-            // The different positions for line-under depending on the writing mode are defined
-            // in https://drafts.csswg.org/css-writing-modes-4/#logical-to-physical.
-            // FIXME: This needs to handle "writing-mode: sideways-lr" once that is
-            // enabled in stylo.
-            let line_under_edge_is_on_same_side_as_cross_start = (writing_mode.is_horizontal() &&
-                config.flex_wrap_is_reversed) ||
-                (writing_mode.is_vertical_lr() != config.flex_wrap_is_reversed);
-            if line_under_edge_is_on_same_side_as_cross_start {
-                // line-under edge is the bottom border edge and cross axis goes bottom->top
-                // OR
-                // line-under edge is the left border edge and cross axis goes left->right
-                // OR
-                // line-under edge is the right border edge and cross axis goes right->left
+            let cross_start_side = match (config.flex_axis, config.flex_wrap_is_reversed) {
+                (FlexAxis::Row, true) => config.writing_mode.block_end_physical_side(),
+                (FlexAxis::Row, false) => config.writing_mode.block_start_physical_side(),
+                (FlexAxis::Column, true) => config.writing_mode.inline_end_physical_side(),
+                (FlexAxis::Column, false) => config.writing_mode.inline_start_physical_side(),
+            };
+            // The different positions for line-under depending on the writing mode are defined in
+            // https://drafts.csswg.org/css-writing-modes-4/#logical-to-physical.
+            //
+            // Here is how our selection via WritingMode matches up with the specification table:
+            // | writing-mode  | block-start | block-end | LINE_INVERTED | Spec. Expectation |
+            // | horizontal-tb | top         | bottom    | false         | bottom            |
+            // | vertical-rl   | right       | left      | false         | left              |
+            // | vertical-lr   | left        | right     | true          | left              |
+            // | sideways-rl   | right       | left      | false         | left              |
+            // | sideways-lr   | left        | right     | false         | right             |
+            let line_under_side = if writing_mode.contains(WritingMode::LINE_INVERTED) {
+                writing_mode.block_start_physical_side()
+            } else {
+                writing_mode.block_end_physical_side()
+            };
+
+            debug_assert!(line_under_side.parallel_to(cross_start_side));
+            if line_under_side == cross_start_side {
                 self.margin.cross_start.auto_is(Au::zero)
             } else {
-                // line-under edge is the bottom border edge and cross axis goes top->bottom
-                // OR
-                // line-under edge is the right border edge and cross axis goes left->right
-                // OR
-                // line-under edge is the left border edge and cross axis goes right->left
                 content_size +
                     self.margin.cross_start.auto_is(Au::zero) +
                     self.padding.cross_sum() +
@@ -2046,11 +2053,17 @@ impl FlexItem<'_> {
         // >   * If the box’s own writing mode is horizontal, assume vertical-lr if direction is ltr
         // >     and vertical-rl if direction is rtl.
         let block_flow_direction_is_orthogonal_to_main_axis = |writing_mode: WritingMode| {
-            writing_mode.is_vertical() != (config.flex_axis == FlexAxis::Row)
+            let block_axis = LogicalAxis::Block.to_physical(writing_mode);
+            let main_axis = match config.flex_axis {
+                FlexAxis::Row => LogicalAxis::Inline,
+                FlexAxis::Column => LogicalAxis::Block,
+            }
+            .to_physical(config.writing_mode);
+            block_axis != main_axis
         };
         if block_flow_direction_is_orthogonal_to_main_axis(own_writing_mode) {
             distance_from_cross_start_to_line_under(own_writing_mode)
-        } else if block_flow_direction_is_orthogonal_to_main_axis(config.writing_mode) {
+        } else if config.flex_axis == FlexAxis::Row {
             distance_from_cross_start_to_line_under(config.writing_mode)
         } else if own_writing_mode.is_vertical() {
             distance_from_cross_start_to_line_under(WritingMode::WRITING_MODE_HORIZONTAL_TB)
@@ -2195,6 +2208,7 @@ impl FlexItem<'_> {
             flex_context.layout_context,
             SizeConstraint::Definite(block_size),
             self.preferred_aspect_ratio,
+            flex_context.containing_block.style.writing_mode,
         )
     }
 
@@ -2270,15 +2284,9 @@ impl FlexItemBox {
     ) -> FlexItem<'_> {
         let flex_axis = config.flex_axis;
         let style = self.style();
-        let cross_axis_is_item_block_axis = cross_axis_is_item_block_axis(
-            containing_block.style.writing_mode.is_horizontal(),
-            style.writing_mode.is_horizontal(),
-            flex_axis,
-        );
-        let main_axis = if cross_axis_is_item_block_axis {
-            LogicalAxis::Inline
-        } else {
-            LogicalAxis::Block
+        let main_axis_in_container_writing_mode = match flex_axis {
+            FlexAxis::Row => LogicalAxis::Inline,
+            FlexAxis::Column => LogicalAxis::Block,
         };
         let align_self = AlignItems(config.resolve_align_self_for_child(style));
 
@@ -2289,9 +2297,10 @@ impl FlexItemBox {
             preferred_size_computes_to_auto,
         } = content_box_sizes_and_pbm;
 
-        let preferred_aspect_ratio = self
-            .independent_formatting_context
-            .preferred_aspect_ratio(&pbm.padding_border_sums);
+        let preferred_aspect_ratio = self.independent_formatting_context.preferred_aspect_ratio(
+            &pbm.padding_border_sums,
+            containing_block.style.writing_mode,
+        );
         let padding = config.sides_to_flex_relative(pbm.padding);
         let border = config.sides_to_flex_relative(pbm.border);
         let margin = config.sides_to_flex_relative(pbm.margin);
@@ -2339,9 +2348,18 @@ impl FlexItemBox {
         };
 
         let is_table = self.independent_formatting_context.is_table();
+        let cross_axis_is_item_block_axis = cross_axis_is_item_block_axis(
+            containing_block.style.writing_mode.is_horizontal(),
+            style.writing_mode.is_horizontal(),
+            flex_axis,
+        );
         let tentative_cross_content_size = if cross_axis_is_item_block_axis {
             self.independent_formatting_context
-                .tentative_block_content_size(preferred_aspect_ratio, stretch_size.main)
+                .tentative_block_content_size(
+                    preferred_aspect_ratio,
+                    stretch_size.main,
+                    containing_block.style.writing_mode,
+                )
         } else {
             None
         };
@@ -2370,9 +2388,9 @@ impl FlexItemBox {
         // > are definite), converted through the aspect ratio. It is otherwise undefined.
         let transferred_size_suggestion =
             LazyCell::new(|| match (preferred_aspect_ratio, cross_size) {
-                (Some(ratio), SizeConstraint::Definite(cross_size)) => {
-                    Some(ratio.compute_dependent_size(main_axis, cross_size))
-                },
+                (Some(ratio), SizeConstraint::Definite(cross_size)) => Some(
+                    ratio.compute_dependent_size(main_axis_in_container_writing_mode, cross_size),
+                ),
                 _ => None,
             });
 
@@ -2401,12 +2419,20 @@ impl FlexItemBox {
             if cross_axis_is_item_block_axis {
                 // The main axis is the inline axis, so we can get the content size from the normal
                 // preferred widths calculation.
-                let content_sizes =
-                    self.inline_content_sizes(layout_context, cross_size, preferred_aspect_ratio);
+                let content_sizes = self.inline_content_sizes(
+                    layout_context,
+                    cross_size,
+                    preferred_aspect_ratio,
+                    containing_block.style.writing_mode,
+                );
                 if let Some(ratio) = preferred_aspect_ratio {
-                    let transferred_min = ratio.compute_dependent_size(main_axis, min_cross_size);
-                    let transferred_max =
-                        max_cross_size.map(|v| ratio.compute_dependent_size(main_axis, v));
+                    let transferred_min = ratio.compute_dependent_size(
+                        main_axis_in_container_writing_mode,
+                        min_cross_size,
+                    );
+                    let transferred_max = max_cross_size.map(|v| {
+                        ratio.compute_dependent_size(main_axis_in_container_writing_mode, v)
+                    });
                     content_sizes
                         .map(|size| size.clamp_between_extremums(transferred_min, transferred_max))
                 } else {
@@ -2459,8 +2485,13 @@ impl FlexItemBox {
             // > aspect ratio.
             let content_size_suggestion = match preferred_aspect_ratio {
                 Some(ratio) => main_content_sizes.min_content.clamp_between_extremums(
-                    ratio.compute_dependent_size(main_axis, min_cross_size),
-                    max_cross_size.map(|l| ratio.compute_dependent_size(main_axis, l)),
+                    ratio.compute_dependent_size(
+                        main_axis_in_container_writing_mode,
+                        min_cross_size,
+                    ),
+                    max_cross_size.map(|l| {
+                        ratio.compute_dependent_size(main_axis_in_container_writing_mode, l)
+                    }),
                 ),
                 None => main_content_sizes.min_content,
             };
@@ -2695,13 +2726,13 @@ impl FlexItemBox {
                 // > and if that containing block’s size is indefinite,
                 // > the used value for `flex-basis` is `content`.
                 size => {
-                    let apply_box_sizing = |length: Au| {
-                        match style_position.box_sizing {
-                            BoxSizing::ContentBox => length,
-                            // This may make `length` negative,
-                            // but it will be clamped in the hypothetical main size
-                            BoxSizing::BorderBox => length - main_padding_border_sum,
-                        }
+                    let apply_box_sizing = |length: Au| match style_position.box_sizing {
+                        BoxSizing::ContentBox => length,
+                        // https://www.w3.org/TR/css-sizing-3/#valdef-box-sizing-border-box
+                        // > the content box width and height are calculated by subtracting the border
+                        // > and padding in the corresponding axis from the specified <length-percentage>,
+                        // > and flooring the result at zero (as the inner size of a box cannot be negative)
+                        BoxSizing::BorderBox => Au::zero().max(length - main_padding_border_sum),
                     };
                     size.resolve_percentages_for_preferred(container_definite_main_size)
                         .map(apply_box_sizing)
@@ -2731,7 +2762,11 @@ impl FlexItemBox {
         // properties in the block axis.
         let tentative_block_size = self
             .independent_formatting_context
-            .tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size)
+            .tentative_block_content_size(
+                preferred_aspect_ratio,
+                inline_stretch_size,
+                containing_block.style.writing_mode,
+            )
             .map(|tentative_block_content_size| {
                 let block_stretch_size =
                     containing_block.block_stretch_size(pbm_auto_is_zero.block);
@@ -2751,6 +2786,7 @@ impl FlexItemBox {
                     layout_context,
                     tentative_block_size,
                     preferred_aspect_ratio,
+                    containing_block.style.writing_mode,
                 )
             };
             content_box_sizes_and_pbm.content_box_sizes.inline.resolve(
@@ -2808,9 +2844,15 @@ impl FlexItemBox {
         layout_context: &LayoutContext,
         block_size: SizeConstraint,
         preferred_aspect_ratio: Option<AspectRatio>,
+        target_writing_mode: WritingMode,
     ) -> ContentSizes {
         let style = self.independent_formatting_context.style();
-        let constraint_space = ConstraintSpace::new(block_size, style, preferred_aspect_ratio);
+        let constraint_space = ConstraintSpace::new(
+            block_size,
+            style,
+            preferred_aspect_ratio,
+            target_writing_mode,
+        );
         self.independent_formatting_context
             .inline_content_sizes(layout_context, &constraint_space)
             .sizes

@@ -107,11 +107,11 @@ pub fn keyboard_cues() -> bool {
     false
 }
 
-/// Whether the system is set to show less motion, which the line that moves while a page loads
-/// follows (rule NG2 of `docs/design/ux/broken-site.md`). Only Windows says: `SystemParametersInfo`
+/// Whether the system is set to show less motion, which the window's movements and the line that
+/// moves while a page loads follow (`docs/design/ux/motion.md`). Only Windows says: `SystemParametersInfo`
 /// tells whether animations in the client area are on. Elsewhere there is nothing to read, and
 /// the answer is that the person has not asked for less motion. The setting `accessibility.motion`
-/// of the specification does not exist yet. The setting `accessibility.motion_pages`, which tells
+/// asks for it everywhere. The setting `accessibility.motion_pages`, which tells
 /// web pages, does not follow this: only a line at it says what the system asks.
 #[cfg(windows)]
 pub fn reduced_motion() -> bool {

@@ -234,9 +234,9 @@ $ echo $?
 1
 ```
 
-Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--skip-isolation` leaves the isolation check out.
+Other options: `--out DIR` saves each page's screenshot and text, which is useful as a workflow artefact; `--pages DIR` tests another directory; `--page NAME` (may be repeated) runs only that page and no other check; `--skip-isolation` leaves the isolation check out.
 
-Calling it from a workflow takes the two builds above and this command. The automated checks do so: the jobs `Linux build and test` and `Windows build and test` build both programs and run `smoke` (with content processes, the default), and then `smoke --single-process` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
+Calling it from a workflow takes the two builds above and this command. The automated checks do so: the workflows `Linux build and test` and `Windows build and test` build both programs and run `smoke` (with content processes, the default), and then `smoke --single-process` (below), on every pull request ([checks.md](checks.md)). The program's own unit tests, which need no engine, are run with `cargo test -p preck-headless`, and the Linux job runs them too.
 
 ### In several processes
 
@@ -298,18 +298,7 @@ FAIL  fetch.html
 
 The failures of that run, when it was first made, were the work list of [design/process-lockdown-linux.md](design/process-lockdown-linux.md#5-the-work-list-for-93-and-94); issues #93 and #94 did it, and the run now passes with no refusal ([design/process-other-files.md](design/process-other-files.md)). It is a step of the Linux job. With `--sandbox` on Linux the smoke test ends with one more check, "lockdown: no content process was refused a file, a program or a socket", which fails and prints the first refusals if the log of any of its runs holds one, so a content process that starts to reach for a file, a program or a socket again turns the job red. `docs/design/process-split/probe/refusals.py` sorts the refusals of a run by kind (`target/debug/preck-headless smoke --sandbox 2> smoke.err; python3 docs/design/process-split/probe/refusals.py smoke.err`). With the lockdown on, a content process has no media library, so a media element gets an `error` event at once and cannot play (the media process that would decode for it is designed in [design/process-broker/454-media-process.md](design/process-broker/454-media-process.md)), and it does not run the debugging aids that write files (`--unminify-js`, `--unminify-css`, `--local-script-source`): servoshell says so on standard error.
 
-**On Windows `--sandbox` is the lockdown of the design** (issue #945, [design/process-lockdown-windows.md, 5.15](design/process-lockdown-windows.md#515-the-switch-945), which also says what it does not hold): each content process runs under a token that can open nothing, at untrusted integrity with no privileges, in a job of its own, on a desktop that is not the user's, with no calls into the window system and no library loaded after its start. It has not been audited.
-
-```console
-> target\debug\preck-headless.exe smoke --sandbox
-        pieces: low,job,job-ui,policies,system-fonts,no-child,strict-handles,desktop
-        integrity levels: servoshell 0x3000, content processes [0x1000, 0x1000]
-        policies that are on for content process 2384: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
-        policies that are on for content process 6540: images are always moved; no extension points; no images from other machines; no images with a low label; system fonts only; no child processes; strict handle checks
-ok    lockdown: Windows reports the level and the policies of the pieces for each content process, below servoshell
-```
-
-**Other pieces of the Windows lockdown, to try.** With the environment variable `PRECK_WINDOWS_LOCKDOWN` set, `--sandbox` on Windows puts the pieces that it names on each content process in place of those (issue #96, [design/process-lockdown-windows.md](design/process-lockdown-windows.md#35-asking-for-pieces)), as in `PRECK_WINDOWS_LOCKDOWN=low,job,job-ui,policies`, and the check of `smoke --sandbox` expects the level and the policies of the pieces that are named. They are a test tool too: not a security boundary, and not audited. A value that names something that is no piece starts no content process. Under most of the other pieces today's engine does not open a page, which is what that note found; its [section 5.7](design/process-lockdown-windows.md#57-the-engine-under-the-pieces) says under which it does.
+**On Windows `--sandbox` is the lockdown of the design** (issue #945, [design/process-lockdown-windows.md, 5.15](design/process-lockdown-windows.md#515-the-switch-945), which also says what it does not hold): each content process runs under a token that can open nothing, at untrusted integrity with no privileges, in a job of its own, on a desktop that is not the user's, with no calls into the window system. It cannot load another library from a file (shown with `version.dll`; the libraries that Windows keeps mapped for every process, in `\KnownDlls`, have not been tried). It has not been audited. No environment variable changes it: until issue #945 `PRECK_WINDOWS_LOCKDOWN` could name other pieces. `smoke --sandbox` reads from Windows the integrity level, the policies and the loaded libraries of each content process.
 
 ## The terms of use and the privacy notice
 
@@ -349,5 +338,5 @@ Each of these is a later issue.
 - **One page per run.** There is no way yet to keep an engine open and send it many pages in a script other than the WebDriver server.
 - **Not yet set from the command line:** cookies, request headers, the user agent, a proxy, the pixel ratio.
 - **Servo's WebDriver server has one address and no password.** It listens on `127.0.0.1` only, unless `--address` (or servoshell's `--webdriver-address`) says otherwise; see the warning under [Control it over WebDriver](#control-it-over-webdriver). There is no authentication and no second, IPv6, listener.
-- **Windows is tested only by the automated checks, and macOS not at all.** The program uses only the standard library and avoids platform-specific code. It has been run by hand on Linux only; on Windows, `smoke` runs in the job `Windows build and test` of every pull request, where it passed on 9 December 2026. The other commands (`load`, `element`, `webdriver`) have not been run on Windows.
+- **Windows is tested only by the automated checks, and macOS not at all.** The program uses only the standard library and avoids platform-specific code. It has been run by hand on Linux only; on Windows, `smoke` runs in the workflow `Windows build and test` of every pull request, where it passed on 9 December 2026. The other commands (`load`, `element`, `webdriver`) have not been run on Windows.
 - **No release builds are tested.** Everything above was run on a debug build.

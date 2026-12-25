@@ -13,9 +13,13 @@
 //! have the same height, shape, colours and weight of text (rule PQ11), and none has the ring
 //! until the keyboard is put there (rule PK5).
 
-use iced::advanced::widget::Id;
+use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
+use iced::advanced::widget::{Id, Operation};
+use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::{LineHeight, Span};
-use iced::widget::{button, column, container, mouse_area, rich_text, row, span, text, tooltip};
+use iced::widget::{
+    button, center, column, container, opaque, rich_text, row, scrollable, span, text, tooltip,
+};
 use iced::{Element, Fill, Length, alignment};
 
 use crate::access::{Part, State};
@@ -28,6 +32,8 @@ use crate::{fonts, look};
 
 /// The ids that the survey finds the places of the question and of the label by.
 pub const QUESTION_ID: &str = "question";
+/// The part of the question that scrolls in a window that is too low for all of it.
+pub const SCROLL_ID: &str = "question-scroll";
 pub const SENTENCE_ID: &str = "question-sentence";
 pub const BLOCKED_ID: &str = "blocked-label";
 pub const QUESTION_LABEL_ID: &str = "question-label";
@@ -86,21 +92,65 @@ fn label_line() -> LineHeight {
     LineHeight::Absolute((look::FIELD_BUTTON / 2.0).into())
 }
 
+/// The picture that stands for the words of a label where there is no room for them, chosen by
+/// what the words are about: "Use your location?", "Location blocked", "No place chosen",
+/// "Show notifications?", "Read your clipboard?". The camera's picture is for what is left.
+pub fn sign(words: &str) -> Icon {
+    let words = words.to_lowercase();
+    if words.contains("location") || words.contains("place") {
+        Icon::Location
+    } else if words.contains("notification") {
+        Icon::Notifications
+    } else if words.contains("clipboard") {
+        Icon::Clipboard
+    } else {
+        Icon::Camera
+    }
+}
+
+/// The picture of a label in a window of this width (in logical pixels): none where there is room
+/// for the words.
+pub fn picture(words: &str, window_width: f32, scale: f32) -> Option<Picture> {
+    (!crate::toolbar::has_label_words(window_width))
+        .then(|| Picture::new(sign(words), look::ICON_SITE, scale))
+}
+
 /// The label that stands beside the site button: the question in three or four words while it is
 /// open (rule PQ5), and after a blocked request that followed a click, "Location blocked" (rule
 /// PA6). A press on either goes to what it is about: into the question, or into the panel.
+///
+/// Where the window has no room for the words, the whole of them gives way to `picture`, and the
+/// words are its tooltip (issue #1188). The accessibility tree has the words in either case.
 pub fn label<'a, M: Clone + 'a>(
     paint: Paint,
     words: &str,
     focused: bool,
     id: &'static str,
     press: M,
+    picture: Option<Picture>,
 ) -> Element<'a, M> {
-    ring(
-        paint,
-        container(
-            // The words stand in the middle. Where they are higher than the button, they start at
-            // its top and lose their end, never their first line.
+    let face: Element<'a, M> = match picture {
+        Some(picture) => tooltip(
+            crate::animate::button(
+                paint,
+                button(center(picture))
+                    .width(look::FIELD_BUTTON)
+                    .height(look::FIELD_BUTTON)
+                    .padding(0)
+                    .on_press(press),
+                paint.button(),
+                true,
+            ),
+            container(text(words.to_owned()).size(look::SMALL_TEXT))
+                .padding(look::GAP)
+                .style(paint.panel()),
+            tooltip::Position::Bottom,
+        )
+        .into(),
+        // The words stand in the middle. Where they are higher than the button, they start at
+        // its top and lose their end, never their first line.
+        None => crate::animate::button(
+            paint,
             button(
                 container(
                     text(words.to_owned())
@@ -114,13 +164,29 @@ pub fn label<'a, M: Clone + 'a>(
             .height(look::FIELD_BUTTON)
             .padding([0.0, look::ZOOM_PADDING])
             .clip(true)
-            .style(paint.button())
             .on_press(press),
-        )
-        .id(Id::new(id)),
-        focused,
+            paint.button(),
+            true,
+        ),
+    };
+    ring(paint, container(face).id(Id::new(id)), focused).into()
+}
+
+/// Puts a question that is shown anew at its beginning: the one before it may have been scrolled,
+/// and Iced keeps that for whatever stands in the same place.
+pub fn to_the_top<T>() -> impl Operation<T> {
+    scroll_to(
+        Id::new(SCROLL_ID),
+        AbsoluteOffset {
+            x: None,
+            y: Some(0.0),
+        },
     )
-    .into()
+}
+
+/// Scrolls the question down by this much, or up when it is negative.
+pub fn scrolling<T>(by: f32) -> impl Operation<T> {
+    scroll_by(Id::new(SCROLL_ID), AbsoluteOffset { x: 0.0, y: by })
 }
 
 /// The sentence in parts, and whether each stands out: the site's name within the host is the
@@ -163,6 +229,7 @@ fn sentence_spans<'a>(sentence: &str, host: &str, name: Option<&str>) -> Vec<Spa
 }
 
 /// The question: its sentence, the lines that follow, the three answers and the last line.
+#[allow(clippy::too_many_arguments)]
 pub fn card<'a, M: Clone + 'a>(
     paint: Paint,
     question: &Question,
@@ -170,6 +237,8 @@ pub fn card<'a, M: Clone + 'a>(
     focus: Focus,
     press: fn(Answer) -> M,
     stacked: bool,
+    low: bool,
+    scrolled: M,
 ) -> Element<'a, M> {
     // The site's name stands out in the sentence, as in the address field (rule PQ7).
     let name = Site::of(&format!("https://{}/", question.host)).map(|site| site.name);
@@ -204,22 +273,34 @@ pub fn card<'a, M: Clone + 'a>(
             .height(Fill)
             .align_x(alignment::Horizontal::Center)
             .align_y(iced::Center);
-        ring(
+        let button = crate::animate::button(
             paint,
-            container(tooltip(
-                button(face)
-                    .width(Fill)
-                    .height(look::ANSWER_HEIGHT)
-                    .padding(0.0)
-                    .style(paint.button())
-                    .on_press(press(answer)),
+            button(face)
+                .width(Fill)
+                .height(look::ANSWER_HEIGHT)
+                .padding(0.0)
+                .on_press(press(answer)),
+            paint.button(),
+            true,
+        );
+        // In a low window there is no room below an answer, and Iced would put its tooltip over
+        // the answers: none is shown there.
+        let face: Element<'a, M> = if low {
+            button
+        } else {
+            tooltip(
+                button,
                 container(text(question.tip(answer)).size(look::SMALL_TEXT))
                     .padding(look::GAP)
                     .max_width(WIDTH)
                     .style(paint.panel()),
                 tooltip::Position::Bottom,
-            ))
-            .id(answer_id(answer)),
+            )
+            .into()
+        };
+        ring(
+            paint,
+            container(face).id(answer_id(answer)),
             focus == Focus::Question(QuestionStop::Answer(answer)),
         )
         .width(Length::FillPortion(1))
@@ -243,20 +324,29 @@ pub fn card<'a, M: Clone + 'a>(
     ]
     .spacing(look::LINE_GAP * 2.0)
     .width(Fill);
-    // A click inside the question is the question's: it reaches nothing under it.
-    mouse_area(
+    // In a window that is too low for all of it, the question scrolls inside its frame. The
+    // scrollbar is beside the answers, and takes room only while there is something to scroll.
+    let body = scrollable(
         container(body)
-            .id(Id::new(QUESTION_ID))
             .padding([
-                look::PANEL_BLOCK_PADDING - RING,
-                look::PANEL_BLOCK_SIDE - RING,
+                look::PANEL_BLOCK_PADDING - RING - look::EDGE_WIDTH,
+                look::PANEL_BLOCK_SIDE - RING - look::EDGE_WIDTH,
             ])
-            // Narrower than usual in a window that has no room for it.
-            .width(Fill)
-            .max_width(WIDTH)
-            .style(paint.panel()),
+            .width(Fill),
     )
-    .into()
+    .id(Id::new(SCROLL_ID))
+    .direction(Direction::Vertical(Scrollbar::new().spacing(0.0)))
+    // The accessibility tree is told where the answers are now.
+    .on_scroll(move |_| scrolled.clone());
+    // A click or the wheel inside the question is the question's: it reaches nothing under it.
+    let frame = container(body)
+        .id(Id::new(QUESTION_ID))
+        .padding(look::EDGE_WIDTH)
+        // Narrower than usual in a window that has no room for it.
+        .width(Fill)
+        .max_width(WIDTH)
+        .style(paint.panel());
+    opaque(frame)
 }
 
 #[cfg(test)]

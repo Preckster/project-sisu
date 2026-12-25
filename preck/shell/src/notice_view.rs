@@ -8,22 +8,23 @@
 //! are drawn, in Iced (sections 4 to 7 of `docs/design/ux/broken-site.md`). What is on them, and
 //! what each button does, is in `notice.rs`; the words are in `strings/broken.rs`.
 //!
-//! Nothing here fetches anything: a page of ours has text and buttons, no picture and no font but
-//! the one the window has. Iced's buttons cannot take the keyboard (`docs/shell.md`), so the
-//! window keeps it itself (`app.rs`), and these functions only draw a ring round the button that
-//! has it, as `start_view.rs` does. The line begins with an information mark, which carries no
-//! meaning; it has no colour that carries meaning and no animation: it appears and goes in one
-//! step (NM3).
+//! Nothing here fetches anything: a page of ours has text, buttons and icons of the window's own,
+//! no picture of a site and no font but the one the window has. Iced's buttons cannot take the
+//! keyboard (`docs/shell.md`), so the window keeps it itself (`app.rs`), and these functions only
+//! draw a ring round the button that has it, as `start_view.rs` does. The line begins with an
+//! information mark, which carries no meaning; it has no colour that carries meaning and no
+//! animation: it appears and goes in one step (NM3).
 
 use iced::advanced::widget;
-use iced::widget::{Space, button, column, container, row, text};
+use iced::widget::{Container, button, column, container, row, text};
 use iced::{Element, Fill, Padding};
 
 use crate::access::{Part, State};
+use crate::animate::Running;
 use crate::icons::{Icon, Picture};
-use crate::notice::{Row, Screen};
+use crate::notice::{Action, Row, Screen, Which};
 use crate::paint::Paint;
-use crate::{fonts, loading, look};
+use crate::{fonts, look};
 
 const LINE_ID: &str = "line";
 const OURS_ID: &str = "ours";
@@ -69,44 +70,93 @@ fn ringed<'a, M: 'a>(
         .into()
 }
 
-/// The page of ours: the heading, the sentences, the buttons, and what stands under them while
-/// "Details" or "More" is open (NP2, NP5, NC3). `focus` is the button that has the keyboard, if
-/// one does; `press` makes the message of a press of the button with that number.
+/// The picture above the heading: the trouble of a failed load, or the triangle of a warning.
+/// It says nothing that the heading does not, so it has no name of its own.
+fn heading_icon(which: Which) -> Icon {
+    match which {
+        Which::Failure(_) | Which::Proxy => Icon::Failed,
+        Which::Certificate | Which::Ask => Icon::NotSecure,
+    }
+}
+
+/// The picture in front of a button's words: only "Try again" has one, that of Reload.
+fn action_icon(action: &Action) -> Option<Icon> {
+    matches!(action, Action::TryAgain).then_some(Icon::Reload)
+}
+
+/// Whether a sentence is drawn in the quieter colour: "what to try" on a page for a failed
+/// load (NP2). Every line of a warning is read in full strength.
+fn is_quiet(which: Which, index: usize, count: usize) -> bool {
+    matches!(which, Which::Failure(_)) && index > 0 && index + 1 == count
+}
+
+/// Text and pictures stand where the faces of the buttons do, inside the room for their ring.
+fn aligned<'a, M: 'a>(body: impl Into<Element<'a, M>>) -> Container<'a, M> {
+    container(body).padding(Padding::ZERO.horizontal(look::RING_WIDTH + look::RING_GAP))
+}
+
+/// The page of ours, in a column in the middle: a picture, the heading, the sentences, the
+/// buttons, and what stands under them while "Details" or "More" is open (NP2, NP5, NC3).
+/// `focus` is the button that has the keyboard, if one does; `press` makes the message of a
+/// press of the button with that number.
 pub fn page<M: Clone + 'static>(
     paint: Paint,
     screen: &Screen,
     focus: Option<usize>,
+    scale: f32,
     press: fn(usize) -> M,
 ) -> Element<'static, M> {
-    let mut body = column![
-        text(screen.heading.clone())
-            .size(look::HEADING)
-            .font(fonts::BOLD)
-    ]
-    .spacing(look::GAP * 2.0);
-    let mut sentences = column![].spacing(look::GAP);
-    for sentence in &screen.sentences {
-        sentences = sentences.push(text(sentence.clone()).size(look::TEXT));
+    let picture = container(Picture::new(
+        heading_icon(screen.which),
+        look::FAILED_ICON,
+        scale,
+    ))
+    .style(paint.quiet(true));
+    let heading = text(screen.heading.clone())
+        .size(look::HEADING)
+        .font(fonts::BOLD);
+    let mut sentences = column![].spacing(look::FAILED_LINE_GAP);
+    for (index, sentence) in screen.sentences.iter().enumerate() {
+        let quiet = is_quiet(screen.which, index, screen.sentences.len());
+        sentences = sentences
+            .push(container(text(sentence.clone()).size(look::TEXT)).style(paint.quiet(quiet)));
     }
-    body = body.push(sentences);
+    let mut body = column![
+        aligned(picture),
+        aligned(heading).padding(
+            Padding::ZERO
+                .horizontal(look::RING_WIDTH + look::RING_GAP)
+                .top(look::FAILED_HEADING_TOP)
+                .bottom(look::FAILED_HEADING_BOTTOM)
+        ),
+        aligned(sentences),
+    ];
     if !screen.buttons.is_empty() {
         let buttons = row(screen.buttons.iter().enumerate().map(|(index, action)| {
+            let mut face = row![].spacing(look::GAP).align_y(iced::Center);
+            if let Some(icon) = action_icon(action) {
+                face = face.push(Picture::new(icon, look::FAILED_BUTTON_ICON, scale));
+            }
+            face = face.push(text(action.words()).size(look::TEXT));
             ringed(
                 paint,
-                container(
-                    button(text(action.words()).size(look::TEXT))
+                container(crate::animate::button(
+                    paint,
+                    button(face)
                         .height(look::TARGET)
                         .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .style(paint.button())
                         .on_press(press(index)),
-                )
+                    paint.button(),
+                    true,
+                ))
                 .id(ours_button_id(index)),
                 focus == Some(index),
             )
         }))
-        .spacing(look::GAP)
         .wrap();
-        body = body.push(buttons);
+        // The ring's room is part of the space above the buttons.
+        let above = look::FAILED_BEFORE_BUTTONS - look::RING_WIDTH - look::RING_GAP;
+        body = body.push(container(buttons).padding(Padding::ZERO.top(above)));
     }
     if !screen.under.is_empty() {
         // What stands under the buttons is indented, and is plain text.
@@ -114,15 +164,21 @@ pub fn page<M: Clone + 'static>(
         for words in &screen.under {
             under = under.push(text(words.clone()).size(look::TEXT));
         }
-        body = body.push(container(under).padding([0.0, look::GAP * 2.0]));
+        let inside = Padding::ZERO.top(look::GAP).horizontal(look::GAP * 2.0);
+        body = body.push(container(under).padding(inside));
     }
     container(
         container(body)
-            .max_width(look::PAGE_COLUMN)
+            .max_width(look::FAILED_COLUMN + 2.0 * (look::RING_WIDTH + look::RING_GAP))
+            .width(Fill)
             .id(widget::Id::new(OURS_ID)),
     )
-    .padding(look::PAGE_PADDING)
-    .width(Fill)
+    .padding(
+        Padding::ZERO
+            .horizontal(look::PAGE_PADDING)
+            .top(look::FAILED_TOP),
+    )
+    .center_x(Fill)
     .height(Fill)
     .into()
 }
@@ -132,22 +188,8 @@ pub fn page<M: Clone + 'static>(
 /// shows that something is happening and not how much is left. With less motion it stands still.
 /// It is drawn over the toolbar's lower edge and takes no room, so nothing moves when it comes
 /// and goes.
-pub fn loading_bar<'a, M: 'a>(paint: Paint, phase: f32, less_motion: bool) -> Element<'a, M> {
-    let [before, line, after] = loading::portions(phase, less_motion);
-    let share = |part: u16| iced::Length::FillPortion(part);
-    let bar = row![
-        Space::new().width(share(before)).height(look::RING_WIDTH),
-        container(Space::new())
-            .width(share(line))
-            .height(look::RING_WIDTH)
-            .style(paint.loading()),
-        Space::new().width(share(after)).height(look::RING_WIDTH),
-    ];
-    container(bar)
-        .width(Fill)
-        .height(Fill)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .into()
+pub fn loading_bar<'a, M: 'a>(paint: Paint) -> Element<'a, M> {
+    Running::new(paint, look::RING_WIDTH).into()
 }
 
 /// The line under the toolbar: its sentence, and its buttons at the right, in a row of their
@@ -180,13 +222,15 @@ pub fn line<M: Clone + 'static>(
     for (index, shown_button) in shown.buttons.iter().enumerate() {
         items = items.push(ringed(
             paint,
-            container(
+            container(crate::animate::button(
+                paint,
                 button(text(shown_button.words()).size(look::TEXT))
                     .height(look::TARGET)
                     .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
                     .on_press(press(index)),
-            )
+                paint.button(),
+                true,
+            ))
             .id(line_button_id(index)),
             focus == Some(index),
         ));
@@ -211,4 +255,43 @@ pub fn line<M: Clone + 'static>(
         .style(paint.line_band())
         .id(widget::Id::new(LINE_ID))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broken::failure::Kind;
+
+    #[test]
+    fn a_failed_load_and_a_warning_have_their_own_pictures() {
+        for kind in Kind::ALL {
+            assert_eq!(heading_icon(Which::Failure(kind)), Icon::Failed);
+        }
+        assert_eq!(heading_icon(Which::Proxy), Icon::Failed);
+        assert_eq!(heading_icon(Which::Certificate), Icon::NotSecure);
+        assert_eq!(heading_icon(Which::Ask), Icon::NotSecure);
+    }
+
+    #[test]
+    fn only_try_again_has_a_picture() {
+        assert_eq!(action_icon(&Action::TryAgain), Some(Icon::Reload));
+        for action in [
+            Action::GoBack,
+            Action::Details,
+            Action::More,
+            Action::Report,
+        ] {
+            assert_eq!(action_icon(&action), None);
+        }
+    }
+
+    #[test]
+    fn only_what_to_try_on_a_failed_load_is_quiet() {
+        let page = Which::Failure(Kind::Unknown);
+        assert!(!is_quiet(page, 0, 2));
+        assert!(is_quiet(page, 1, 2));
+        assert!(!is_quiet(page, 0, 1));
+        assert!(!is_quiet(Which::Certificate, 1, 2));
+        assert!(!is_quiet(Which::Ask, 1, 2));
+    }
 }

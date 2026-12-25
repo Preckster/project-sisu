@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A feed of 30 videos</title>
+<style>
+  .post { height: 150vh; }
+</style>
+<p id="out">waiting</p>
+<div id="stage"></div>
+<script src="media-reclaim.js"></script>
+<script>
+  // Issue #797: a page may hold 8 players for video and 16 for audio elements. When they are
+  // taken, a paused or ended element that is out of view gives its player to the one that needs
+  // it, and the page is not told.
+  async function feed(source) {
+    step = "feed: load";
+    var videos = [];
+    for (var i = 0; i < 30; i++) videos.push(place(video(source)));
+    async function show(element, i) {
+      element.scrollIntoView();
+      var from = element.currentTime;
+      await element.play();
+      await until("video " + i + " moves", function () { return element.currentTime > from; });
+    }
+    step = "feed: down";
+    for (var i = 0; i < 30; i++) {
+      await show(videos[i], i);
+      videos[i].pause();
+      expect("error of video " + i, videos[i].error, null);
+    }
+    var first = videos[0];
+    first.volume = 0.25;
+    first.playbackRate = 0.5;
+    first.defaultPlaybackRate = 0.5;
+    await sleep(300);
+    var at = first.currentTime;
+    step = "feed: the first one, taken back";
+    expect("the position of a taken video", first.currentTime, at);
+    expect("its readyState", first.readyState, 4);
+    expect("its width", first.videoWidth, 64);
+    expect("its duration", first.duration > 1.5, true);
+    expect("its seekable ranges", first.seekable.length, 1);
+    expect("its picture", picture(first), "red");
+    step = "feed: up";
+    var seen = record(first);
+    first.scrollIntoView();
+    await sleep(200);
+    expect("events of a video that is only looked at", seen.join(), "");
+    await first.play();
+    await until("the first one moves again", function () { return first.currentTime > at; });
+    expect("it goes on where it was", first.currentTime < at + 0.6, true);
+    expect("volume", first.volume, 0.25);
+    expect("speed", first.playbackRate, 0.5);
+    expect("muted", first.muted, true);
+    first.pause();
+    await sleep(100);
+    expect("events of playing it again", seen.join(), "play,playing,pause");
+    for (var i = 1; i < 30; i++) {
+      step = "feed: up, video " + i;
+      await show(videos[i], i);
+      videos[i].pause();
+      expect("error of video " + i, videos[i].error, null);
+    }
+    clear();
+  }
+
+  // Sixty times a video starts, which takes longer than the other pages.
+  run("media feed", [feed], 60000);
+</script>

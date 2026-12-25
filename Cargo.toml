@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "233e39958609458187781c689a7c77480a4d1261", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "233e39958609458187781c689a7c77480a4d1261", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "be74f4bbe8df985fb92efa3727a4dca9ec39ef37", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "be74f4bbe8df985fb92efa3727a4dca9ec39ef37", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -98,7 +98,9 @@ fft-convolver = "0.4"
 flate2 = "1.1"
 font-types = "0.12"
 fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "6" }
-fontsan = { version = "0.8", default-features = false, features = ["libz-sys", "wuff"] }
+# No zlib feature of `fontsan`: its `libz-rs` asks for `libz-rs-sys` 0.5 and `mozjs` for 0.6, and the two
+# would export the same symbols twice. `servo-fonts-traits` links the 0.6 one for it (issue #1251).
+fontsan = { version = "0.8", default-features = false, features = ["wuff"] }
 fst = "0.4"
 futures = { version = "0.3", default-features = false }
 futures-core = { version = "0.3", default-features = false }
@@ -122,7 +124,7 @@ gstreamer-sys = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 half = "2"
-hashlink = "0.11"
+hashlink = "0.12"
 harfrust = "0.15"
 headers = "0.4"
 hilog = "0.2.2"
@@ -145,9 +147,9 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "5151c1764e2ddc45051d67ee819e06040468d52f" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "fa5531985eccc0d1f09f5270458f056abbaefd61" }
 ipnet = "2"
-itertools = "0.15"
+itertools = "0.16"
 jiff = "1.0.0"
 jni = "0.22"
 k12 = "0.5"
@@ -155,6 +157,8 @@ keccak = "0.2"
 keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
 kurbo = { version = "0.13.1", features = ["euclid"] }
 libc = "0.2"
+# zlib in Rust, under zlib's C names, for the C and C++ code that calls zlib (issue #1251).
+libz-rs-sys = { version = "0.6.10", features = ["export-symbols"] }
 log = "0.4.32"
 mach2 = "0.8"
 malloc_size_of_derive = "0.1"
@@ -215,9 +219,9 @@ preck-blocker = { version = "=0.1.0", path = "preck/blocker" }
 # The JavaScript engine seam (its library is named `js`, so the files say `use js::...`), without its default
 # feature: every crate that uses it chooses the engine by features of its own (`spidermonkey` and `boa`) and
 # hands the choice on. There is no entry that turns SpiderMonkey on by itself, because a crate that took one
-# could not turn it off (docs/design/boa-swap/milestone-4.md, D1). The `intl` and `libz-sys` features are
+# could not turn it off (docs/design/boa-swap/milestone-4.md, D1). The `intl` and `libz-rs` features are
 # `mozjs`'s, and do nothing on Boa. Used by `preck/js-check` (issue #39) and the scripting crates.
-preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-sys"] }
+preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-rs"] }
 # What the first process checks of what a content process asks for (issue #95).
 preck-broker = { version = "=0.1.0", path = "preck/broker" }
 preck-media = { version = "=0.1.0", path = "preck/media" }
@@ -236,10 +240,10 @@ rayon = "1"
 read-fonts = "0.46"
 realfft = "3.5.0"
 regex = "1.12"
-resvg = "0.50.0"
+resvg = "0.51.0"
 rfd = "0.18.0"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustc-demangle = "0.1"
 rustc-hash = "2.1.2"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
@@ -249,16 +253,15 @@ rustls-platform-verifier = "0.7.0"
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
-sea-query-rusqlite = "0.8.0"
 seccompiler = { version = "0.5.0", default-features = false }
-selectors = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+selectors = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
 serde = "1.0.228"
 serde_bytes = "0.11"
 serde_core = "1.0.226"
 serde_json = "1.0"
 serde_test = "1.0"
 serde_with = "3.13"
-servo_arc = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+servo_arc = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
@@ -270,12 +273,12 @@ speexdsp-resampler = "0.1.0"
 sponge-cursor = "0.1"
 string_cache = "0.11"
 strum = { version = "0.28", features = ["derive"] }
-stylo = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
 surfman = "0.14.0"
 svgtypes = "0.16"
 swapper = "0.1"
@@ -371,6 +374,7 @@ script_bindings = { package = "servo-script-bindings", version = "=0.9.0", path 
 script_traits = { package = "servo-script-traits", version = "=0.9.0", path = "components/shared/script" }
 script_webcrypto = { package = "servo-script-webcrypto", version = "=0.9.0", path = "components/script_webcrypto", default-features = false }
 script_webgpu = { package = "servo-script-webgpu", version = "=0.9.0", path = "components/script_webgpu", default-features = false }
+sea-query-rusqlite = { package = "servo-sea-query-rusqlite", version = "=0.9.0", path = "third_party/sea-query-rusqlite" }
 servo = { version = "=0.9.0", path = "components/servo", default-features = false }
 servo-allocator = { version = "=0.9.0", path = "components/allocator" }
 servo-background-hang-monitor = { version = "=0.9.0", path = "components/background_hang_monitor" }
@@ -530,10 +534,10 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "6efe407a6c71925862a82d9d7a8f0f18044e27d2" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
@@ -555,6 +559,8 @@ wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "6ef
 #
 # Or for mozjs:
 #
+# mozjs = { path = "../mozjs/mozjs" }
+# mozjs_sys = { path = "../mozjs/mozjs-sys" }
 #
 # Or for CSP crate:
 # content-security-policy = { path = "../rust-content-security-policy" }

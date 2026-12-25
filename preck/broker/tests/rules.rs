@@ -14,12 +14,14 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cookie::Cookie;
 use embedder_traits::{
-    ClipboardReader, EmbedderMsg, PermissionAnswer, PermissionFeature, PermissionSource,
+    ClipboardReader, EmbedderMsg, MediaSessionEvent, MediaSessionPlaybackState, PermissionAnswer,
+    PermissionFeature, PermissionSource,
 };
+use fonts_traits::SystemFontServiceMessage;
 use hyper_serde::Serde;
 use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -34,14 +36,15 @@ use net_traits::{
     FilteredMetadata, Metadata, NetworkError, ResourceThreads,
 };
 use preck_broker::{
-    ProcessRecord, UserInput, admit_worker, embedder, may_start_worker, resource, storage,
-    worker_origin,
+    ProcessRecord, RELEASED_GRACE, UserInput, admit_worker, constellation, embedder, fonts,
+    may_start_worker, resource, storage, worker_origin,
 };
 use servo_base::generic_channel::{GenericCallback, channel};
 use servo_base::id::{
-    CookieStoreId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
-    TEST_WEBVIEW_ID,
+    CookieStoreId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
+    TEST_WEBVIEW_ID, WebViewId,
 };
+use servo_constellation_traits::ScriptToConstellationMessage;
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -52,6 +55,7 @@ use storage_traits::client_storage::{
 use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
 use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
 use uuid::Uuid;
+use webrender_api::IdNamespace;
 
 fn url(text: &str) -> ServoUrl {
     ServoUrl::parse(text).expect("an address")
@@ -207,8 +211,13 @@ fn fetch(of: &str) -> CoreResourceMsg {
     )
 }
 
+#[path = "support/claim_on.rs"]
+mod claim_on;
 #[path = "support/never_ends.rs"]
 mod never_ends;
+#[path = "support/register.rs"]
+mod register;
+use register::register_a_service_worker;
 
 /// Check 50: addresses that a page may name and may not have.
 #[test]
@@ -288,6 +297,154 @@ fn check_50_what_was_forgotten_to_make_room_does_not_end_a_process() {
     never_ends::never_ends(&record, || {
         assert!(resource::rule(&record, unnamed()).is_none());
     });
+}
+
+/// Check 50, one list at a time: `forget` makes the record forget something, and `refused` is
+/// then not held against the process. Before, it is.
+fn forgotten_does_not_end(forget: impl Fn(&ProcessRecord), refused: impl Fn() -> CoreResourceMsg) {
+    let record = holding_one_site();
+    for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+        assert!(resource::rule(&record, refused()).is_none());
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+
+    let record = holding_one_site();
+    forget(&record);
+    never_ends::never_ends(&record, || {
+        assert!(resource::rule(&record, refused()).is_none());
+    });
+}
+
+fn unnamed_navigation() -> CoreResourceMsg {
+    navigation_to(
+        "http://www.own.example/never",
+        Some(PAGE),
+        RedirectMode::Manual,
+    )
+}
+
+/// Check 50: a navigation is made for the initiator that the constellation named. When the record
+/// has forgotten the name, the refusal of the navigation does not end the process.
+#[test]
+fn check_50_a_forgotten_initiator_of_a_navigation_does_not_end_a_process() {
+    forgotten_does_not_end(
+        |record| {
+            for page in 0..2000 {
+                record.name_initiator(pipeline(100 + page), &own(), &origin(&own()));
+            }
+        },
+        || {
+            let mut message = unnamed_navigation();
+            if let CoreResourceMsg::Fetch(request, _) = &mut message {
+                request.origin = Origin::Origin(origin(&other()));
+            }
+            message
+        },
+    );
+}
+
+/// Check 50: an answer of the network that the process has not followed, forgotten.
+#[test]
+fn check_50_a_forgotten_answer_does_not_end_a_process() {
+    forgotten_does_not_end(
+        |record| {
+            for number in 0..2000 {
+                let to = url(&format!("http://www.own.example/{number}"));
+                record.hold_answer(PAGE, &own(), Some(&to));
+            }
+        },
+        || {
+            let location = Some(Ok(url("http://www.own.example/never")));
+            redirect_to(own().as_str(), location, RequestMode::Navigate).0
+        },
+    );
+}
+
+/// Check 50: an address that the network's answer gave a page, forgotten.
+#[test]
+fn check_50_a_forgotten_answered_address_does_not_end_a_process() {
+    forgotten_does_not_end(
+        |record| {
+            for number in 0..2000 {
+                let at = url(&format!("http://www.own.example/{number}"));
+                record.hold_answer_for_pipeline(PAGE, &at);
+            }
+        },
+        unnamed_navigation,
+    );
+}
+
+/// Check 50: a claim on a `blob` URL with a token that the record has forgotten.
+#[test]
+fn check_50_a_claim_with_a_forgotten_token_does_not_end_a_process() {
+    let blob = url("blob:http://www.own.example/0b8a7c0e-0d0a-4d3e-9a57-6d3e3f1a2b4c");
+    let claim = claim_on::claim_on(&blob, origin(&own()), Uuid::new_v4());
+    forgotten_does_not_end(
+        |record| {
+            for _ in 0..=preck_broker::MOST_FILE_TOKENS {
+                record.grant_token(Uuid::new_v4(), Uuid::new_v4());
+            }
+        },
+        || {
+            let mut message = fetch("http://www.own.example/");
+            if let CoreResourceMsg::Fetch(request, _) = &mut message {
+                request.url = claim.clone();
+                request.url_list = vec![claim.clone()];
+            }
+            message
+        },
+    );
+}
+
+/// Check 50: with service workers off, no honest engine registers one, and a registration that
+/// is made by hand excuses nothing.
+#[test]
+fn check_50_a_service_worker_registration_counts_for_nothing_while_they_are_off() {
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    PipelineNamespace::install(PipelineNamespaceId(9));
+    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (page, stays) = (pipeline(20), pipeline(21));
+    // An iframe's page. The constellation's gate counts no refusal for a closed page, whatever
+    // registered (#1281, #1425), but while the window keeps a page that was left, the number
+    // passes and is refused as not shown (check 44).
+    let process = |keeps_a_left_page: bool| {
+        let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(page.namespace_id);
+        record.hold_url(&own());
+        record.hold_pipeline(page, webview, &own());
+        record.hold_pipeline(stays, TEST_WEBVIEW_ID, &own());
+        if keeps_a_left_page {
+            record.hold_pipeline(pipeline(22), webview, &own());
+            record.leave_tab_at(
+                pipeline(22),
+                Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+            );
+        }
+        register_a_service_worker(&record, webview, page);
+        record.release_pipeline_at(
+            page,
+            Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
+        );
+        record
+    };
+
+    let record = process(true);
+    for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+        let message = ScriptToConstellationMessage::MediaSessionEvent(
+            page,
+            MediaSessionEvent::PlaybackStateChange(MediaSessionPlaybackState::Playing),
+        );
+        assert!(constellation::rule(&record, (webview, page, message)).is_none());
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+
+    let record = process(false);
+    for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+        let painter = PainterId::from(webview);
+        let message = SystemFontServiceMessage::PrefetchFontKeys(painter);
+        assert!(fonts::rule(&record, message).is_none());
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
 
 /// Check 1, cookies: `cookies_of` in `src/resource.rs`.
@@ -1614,7 +1771,7 @@ fn check_7_a_frame_of_another_site_is_fetched_for_the_origin_that_the_constellat
     );
 
     // The constellation names the origin of the page that framed this one, for this page.
-    record.name_initiator(PAGE, &origin(&parent));
+    record.name_initiator(PAGE, &own(), &origin(&parent));
     assert!(resource::check(&record, &request(&parent, PAGE, RequestMode::Navigate)).is_ok());
     // The origin of the request's client is held to the same rule, and is passed the same way.
     assert!(
@@ -1749,7 +1906,7 @@ fn check_7_the_redirect_of_a_frame_of_another_site_is_followed_for_the_same_orig
     );
 
     // Named, it is followed (the helper makes the request for `own()`, the page that framed).
-    record.name_initiator(PAGE, &origin(&own()));
+    record.name_initiator(PAGE, &own(), &origin(&own()));
     assert!(resource::check(&record, &redirect(PAGE)).is_ok());
     // ... for that page's answer only (check 8), and once.
     assert!(resource::check(&record, &redirect(pipeline(2))).is_err());
@@ -2059,6 +2216,39 @@ fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
             "{name}: {:?}",
             record.refusals()
         );
+    }
+}
+
+/// Check 12, an answer that is kept for the Cache API: the mark that asks for one is taken off a
+/// request, which goes on without it (`keep_nothing_for_the_cache_api` in `src/resource.rs`). With
+/// service workers switched on too: `tests/service_workers.rs`.
+#[test]
+fn check_12_no_answer_is_kept_for_the_cache_api_while_it_is_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let next = url("http://www.own.example/next.html");
+    let (request, _received) = watched_fetch(own().as_str(), RequestMode::NoCors);
+    let (redirect, _redirect_received) = redirect_to(
+        own().as_str(),
+        Some(Ok(next.clone())),
+        RequestMode::Navigate,
+    );
+    for (name, mut message) in [("Fetch", request), ("FetchRedirect", redirect)] {
+        let record = holding_one_site();
+        record.name_page(PAGE, &own());
+        record.hold_answer(PAGE, &own(), Some(&next));
+        match &mut message {
+            CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
+                builder.retain_response_for_cache = true;
+            },
+            other => panic!("not a request: {other:?}"),
+        }
+        match resource::rule(&record, message) {
+            Some(
+                CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..),
+            ) => assert!(!builder.retain_response_for_cache, "{name}"),
+            other => panic!("{name}: {other:?}, {:?}", record.refusals()),
+        }
     }
 }
 

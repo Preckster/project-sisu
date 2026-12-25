@@ -169,6 +169,9 @@ mod from_script {
                 Self::FocusRemoteBrowsingContext(..) => target!("FocusRemoteBrowsingContext"),
                 Self::GetTopForBrowsingContext(..) => target!("GetTopForBrowsingContext"),
                 Self::GetBrowsingContextInfo(..) => target!("GetBrowsingContextInfo"),
+                Self::SetDocumentOriginDetails(..) => {
+                    target!("SetDocumentOriginDetails")
+                },
                 Self::GetDocumentOrigin(..) => target!("GetDocumentOrigin"),
                 Self::IsCurrentlyFullyActive(..) => target!("IsCurrentlyFullyActive"),
                 Self::GetDocumentOriginDetails(..) => {
@@ -192,11 +195,15 @@ mod from_script {
                 Self::ScriptNewIFrame(..) => target!("ScriptNewIFrame"),
                 Self::CreateAuxiliaryWebView(..) => target!("ScriptNewAuxiliary"),
                 Self::ActivateDocument => target!("ActivateDocument"),
+                Self::TopLevelHeadParsed => target!("TopLevelHeadParsed"),
                 Self::SetFinalUrl(..) => target!("SetFinalUrl"),
+                Self::PostRedirectedToGet => target!("PostRedirectedToGet"),
+                Self::ResendForm => target!("ResendForm"),
                 Self::LogEntry(..) => target!("LogEntry"),
                 Self::DiscardDocument => target!("DiscardDocument"),
                 Self::DiscardLeftPage => target!("DiscardLeftPage"),
                 Self::DiscardTopLevelBrowsingContext => target!("DiscardTopLevelBrowsingContext"),
+                Self::FireBeforeUnloadInFrames => target!("FireBeforeUnloadInFrames"),
                 Self::PipelineExited => target!("PipelineExited"),
                 Self::ForwardDOMMessage(..) => target!("ForwardDOMMessage"),
                 Self::MediaSessionEvent(..) => target!("MediaSessionEvent"),

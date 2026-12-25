@@ -90,7 +90,9 @@ fn painter_held(
     Err(Refused::new(
         message,
         format!("it named {painter}, a window that it holds no page of"),
-    ))
+    )
+    // A service worker draws for the window of the page that registered it (check 50).
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// The pixels of a drawing buffer of `width` by `height`, within what a process may ask for.
@@ -561,7 +563,8 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
         None,
-    );
+    )
+    .expect("the content process's own gate");
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

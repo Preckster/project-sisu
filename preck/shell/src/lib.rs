@@ -28,6 +28,8 @@
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`find`] is find in the page: the find bar as a machine, and the script that searches a page.
 //! * [`drawing`] is what draws the window: the graphics card, or else the processor.
+//! * [`first_run`] is the screen before the first use: its views, its keys, what it writes and what
+//!   a screen reader is given.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`history`] is the pages that were visited, the file in the profile and the history page as a
 //!   machine that takes keys.
@@ -37,6 +39,8 @@
 //! * [`look`] has the sizes and the colours, from `palette.toml`.
 //! * [`menu`] is the one menu as data: its entries, the line about an update and the dot, and
 //!   where the keys go in it.
+//! * [`motion`] is how long the window's movements are and how far along one is.
+//! * [`animate`] is the widgets that move (built with the window).
 //! * [`notice`] is what the window says when a site does not work: the page for a load that
 //!   failed, the two warnings and the line under the toolbar, as data and rules.
 //! * [`notice_view`] draws them (built with the window).
@@ -63,6 +67,7 @@
 //!   the downloads button still has its words.
 //! * [`scroll`] is how far a part that scrolls is scrolled to show a stretch of what is in it.
 //! * [`strings`] has every word the window shows.
+//! * [`surfaces`] is what hangs in the window and can come and go.
 //! * [`suggest`] is the rows that the address field suggests, from the bookmarks and the history.
 //! * [`smooth`] is the run of `--check-smooth`: its script, its arithmetic and its report.
 //! * [`stats`] is the report of `--stats`.
@@ -71,6 +76,7 @@
 //! The rest is built with the `window` feature, which is on by default:
 //!
 //! * [`engine`] is the only code that touches the embedding API.
+//! * [`keep_awake`] keeps the screen on while a page holds a screen wake lock.
 //! * [`keys`] decides which key presses go to the page and which are the window's, and makes the
 //!   engine's key from Iced's.
 //! * [`resting_view`] draws the address at rest over the address field.
@@ -90,6 +96,8 @@
 
 pub mod access;
 pub mod address;
+#[cfg(feature = "window")]
+pub mod animate;
 pub mod appearance;
 pub mod autoscroll;
 pub mod blocked_days;
@@ -114,6 +122,11 @@ pub mod drawing;
 pub mod ellipsis;
 pub mod field;
 pub mod find;
+pub mod first_run;
+#[cfg(feature = "window")]
+pub mod first_run_view;
+#[cfg(feature = "window")]
+pub mod first_run_window;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;
@@ -128,11 +141,14 @@ pub mod limit;
 pub mod loading;
 pub mod look;
 pub mod menu;
+pub mod motion;
 pub mod notice;
 pub mod notification;
+pub mod pace;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod panics;
 pub mod permission;
 pub mod report_page;
 pub mod resting;
@@ -152,8 +168,10 @@ pub mod strings;
 pub mod suggest;
 #[cfg(feature = "window")]
 pub mod suggest_view;
+pub mod surfaces;
 pub mod switch;
 pub mod tab;
+pub mod tab_drag;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;
@@ -192,6 +210,8 @@ pub mod group_view;
 #[cfg(feature = "window")]
 pub mod history_view;
 #[cfg(feature = "window")]
+pub mod keep_awake;
+#[cfg(feature = "window")]
 pub mod keys;
 #[cfg(feature = "window")]
 pub mod list_view;
@@ -219,6 +239,8 @@ pub mod report_view;
 pub mod resting_view;
 #[cfg(all(test, feature = "window"))]
 mod ring_tests;
+#[cfg(feature = "window")]
+pub mod screen;
 #[cfg(feature = "window")]
 pub mod settings_view;
 #[cfg(feature = "window")]

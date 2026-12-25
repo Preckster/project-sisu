@@ -9,7 +9,7 @@
 //! own pages and what hangs over the page keep their room from the edges. The ring of the page is
 //! drawn over it.
 
-use iced::widget::{Column, Space, Stack, column, container};
+use iced::widget::{Column, Container, Space, Stack, column, container};
 use iced::{Element, Fill, Padding};
 
 use crate::look;
@@ -88,6 +88,35 @@ pub(super) fn below<'a, Message: 'a>(
 ) -> Column<'a, Message> {
     let rows = Column::with_children(rows.into_iter().map(Into::into)).width(Fill);
     column![rows, page].width(Fill).height(Fill)
+}
+
+/// A site's question in its place over the page area: its left edge `left` in from the inset.
+/// In a window that is low it is put over everything below the toolbar ([`under_toolbar`]).
+pub(super) fn question<'a, Message: 'a>(
+    card: Element<'a, Message>,
+    left: f32,
+) -> Container<'a, Message> {
+    container(card)
+        .padding(Padding {
+            left,
+            ..Padding::new(look::GAP)
+        })
+        .align_left(Fill)
+        .align_top(Fill)
+}
+
+/// What is below the toolbar's line, with `over` on top of the rows and the page: a site's
+/// question in a low window. The stack is there with and without it, so that what is under it
+/// keeps its state.
+pub(super) fn under_toolbar<'a, Message: 'a>(
+    below: impl Into<Element<'a, Message>>,
+    over: Option<Element<'a, Message>>,
+) -> Stack<'a, Message> {
+    let under = Stack::new().push(below).width(Fill).height(Fill);
+    match over {
+        Some(over) => under.push(over),
+        None => under,
+    }
 }
 
 #[cfg(test)]

@@ -724,8 +724,8 @@ fn end_process(pid: u32) {
 #[cfg(not(any(unix, windows)))]
 fn end_process(_pid: u32) {}
 
-/// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
-/// environment names nothing else (`docs/design/process-lockdown-windows.md`, section 5.15).
+/// The pieces of the Windows lockdown that `--sandbox` puts on a content process
+/// (`docs/design/process-lockdown-windows.md`, section 5.15).
 ///
 /// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke
 /// test is no part of the engine, and says for itself what it expects to find on a content
@@ -739,14 +739,6 @@ pub const WINDOWS_PIECES_TURNED_ON: &str = if cfg!(feature = "engine-makes-no-ma
 } else {
     "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
 };
-
-/// The pieces under which a content process can do the most: what a page drawn under the
-/// lockdown is compared with.
-pub const WINDOWS_PLAINEST_PIECES: &str = "low";
-
-/// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
-/// inherits it from this program, so what the smoke test expects follows it.
-pub const WINDOWS_PIECES_VARIABLE: &str = "PRECK_WINDOWS_LOCKDOWN";
 
 /// The integrity level of a content process under the pieces at low integrity, which are all
 /// but `untrusted`. Medium, a user's programs, is `0x2000`, and high, an administrator's, is
@@ -926,6 +918,41 @@ pub fn policies_that_are_on(pid: u32) -> Result<Vec<&'static str>> {
         }
     }
     Ok(on)
+}
+
+/// Every handle that content process `pid` holds, each with whether it is of an object that the
+/// engine's first process, `first`, holds too.
+///
+/// Both are opened with the right to copy their handles, which this program may do: it is never
+/// a content process.
+#[cfg(windows)]
+pub(crate) fn handles_held(pid: u32, first: u32) -> Result<Vec<crate::windows_handles::Held>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
+    };
+
+    let open = |pid: u32| -> Result<OwnedHandle> {
+        // SAFETY: the result is checked, and the handle is owned as soon as it exists.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, 0, pid);
+            if process.is_null() {
+                return Err(Error::new(format!(
+                    "cannot open a handle of process {pid}: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Ok(OwnedHandle::from_raw_handle(process))
+        }
+    };
+    let (process, first) = (open(pid)?, open(first)?);
+    crate::windows_handles::held_by_compared_with(
+        process.as_raw_handle(),
+        pid,
+        first.as_raw_handle(),
+    )
+    .map_err(|error| Error::new(format!("cannot list the handles of process {pid}: {error}")))
 }
 
 /// The file names of the libraries that a running process has loaded, in lower case.
@@ -1253,26 +1280,28 @@ mod tests {
     }
 
     /// What `smoke --sandbox` expects Windows to report for a content process follows the
-    /// pieces: those that are turned on, or the ones that the environment names.
+    /// pieces that are named.
     #[test]
     fn the_level_and_the_policies_follow_the_pieces() {
         assert_eq!(
             windows_level_under(WINDOWS_PIECES_TURNED_ON),
             UNTRUSTED_INTEGRITY
         );
-        assert_eq!(
-            windows_policies_under(WINDOWS_PIECES_TURNED_ON),
-            [
-                "images are always moved",
-                "no extension points",
-                "no images from other machines",
-                "no images with a low label",
-                "no Win32k calls",
-                "system fonts only",
-                "no child processes",
-                "strict handle checks",
-            ]
-        );
+        let mut expected = vec![
+            "images are always moved",
+            "no extension points",
+            "no images from other machines",
+            "no images with a low label",
+            "no Win32k calls",
+            "system fonts only",
+            "no child processes",
+            "strict handle checks",
+        ];
+        // The ban on new machine code is asked for exactly where the engine writes none.
+        if cfg!(feature = "engine-makes-no-machine-code") {
+            expected.insert(4, "no new machine code");
+        }
+        assert_eq!(windows_policies_under(WINDOWS_PIECES_TURNED_ON), expected);
         // A piece that is not named asks for nothing, and `job-ui` is not `job`.
         assert_eq!(windows_level_under("low"), LOW_INTEGRITY);
         assert!(windows_policies_under("low,job,job-ui").is_empty());

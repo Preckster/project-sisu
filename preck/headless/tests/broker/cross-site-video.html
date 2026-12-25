@@ -15,6 +15,10 @@
      because it saw the start of the file sniff as video (opaque response blocking). The test
      reads the text.
 
+     The duration must be known from the start: an element that says `loadedmetadata` without it
+     has nothing seekable and drops the seek (issue #1432). So the page wants one
+     `durationchange`, not one for "unknown" and a second one for the length.
+
      With `?kept` the video may be cached, and the page seeks only after the whole file has
      arrived (`suspend`), so that the HTTP cache answers the request for the part. -->
 <pre id="state">waiting</pre>
@@ -22,6 +26,8 @@
 <script>
   var video = document.getElementById("video");
   var target = 6;
+  var durationChanges = 0;
+  document.addEventListener("durationchange", function () { durationChanges++; }, true);
   var done = false;
   var step = "waiting";
   function say(what) {
@@ -67,7 +73,8 @@
   video.onseeked = function () { say("waiting: playing on"); video.play(); };
   video.ontimeupdate = function () {
     if (video.currentTime > target + 0.5) {
-      say("video: played on after the seek");
+      say(durationChanges === 1 ? "video: played on after the seek" :
+        "video: the duration changed " + durationChanges + " times");
       done = true;
     }
   };

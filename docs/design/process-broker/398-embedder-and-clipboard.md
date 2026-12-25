@@ -66,9 +66,9 @@ With nothing taken out (the run of 19 December 2026, after the third round): 36 
 | 26: the tree of a page that is loading or was left is let through | `check_26_tree`, the record test above |
 | 26: `ChangePageTitle` needs only a window | `check_26_tab` |
 | 26: `SetFavicon` needs only a window | `check_26_tab` |
-| 26: `NotifyLoadStatusChanged` needs only a window | `check_26_tab` |
+| 27: `NotifyLoadStatusChanged` is passed on from a content process (#678) | `check_27_what_only_the_first_process_sends_is_refused_and_answered` |
 | 26: `top_page_held` always allows | `check_26_tab` |
-| 26: a late title, icon or load status is counted as a refusal, is passed on, or is excused for an iframe or for a page closed long ago (#695) | `check_26_tab`, `check_26_a_late_load_status_of_a_page_that_lost_the_tab_is_dropped_and_not_counted` |
+| 26: a late title or icon is counted as a refusal, is passed on, or is excused for an iframe or for a page closed long ago (#695) | `check_26_tab`, `check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted` |
 | 26: `AccessibilityTreeUpdate` needs only a window | `check_26_tree` |
 | 26: `accessibility_of_the_active_page` always allows | `check_26_tree` |
 | 29: a notification's origin is not looked at | `check_29_origin` |

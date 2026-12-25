@@ -7,20 +7,22 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use embedder_traits::user_contents::UserContentManagerId;
-use embedder_traits::{InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails};
+use embedder_traits::{InputEvent, LoadStatus, MouseLeftViewportEvent, Theme, ViewportDetails};
 use euclid::Size2D;
 use log::{debug, warn};
 use paint_api::{PaintMessage, PaintProxy};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
-use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
+use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::{
     HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
 use servo_url::ServoUrl;
 
-use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterator};
+use crate::browsingcontext::{
+    BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
+};
 use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
@@ -36,6 +38,10 @@ pub(crate) struct ConstellationWebView {
 
     /// Whether this is a private web view. The last one to close ends the private session.
     pub is_private: bool,
+
+    /// The last load status sent to the embedder. This is initialized to `LoadStatus::Started` to
+    /// match the embedder.
+    load_status: LoadStatus,
 
     /// The [`PipelineId`] of the currently active pipeline at the top level of this WebView.
     pub active_top_level_pipeline_id: Option<PipelineId>,
@@ -75,6 +81,10 @@ pub(crate) struct ConstellationWebView {
     /// A queue of traversals that should be applied sequentially. The next item from
     /// the queue is applied once [`Self::ongoing_history_traversal_request`] has finished.
     pub session_history_traversal_request_queue: VecDeque<SessionHistoryTraversalRequest>,
+
+    /// A frame that got a new address while history loaded it again, with traversals queued
+    /// behind that one. They are applied when the new page of the frame has arrived, or will not.
+    pub traversals_wait_for_frame: Option<BrowsingContextId>,
 
     /// Pages of the tab that were shown when the history, waiting before them for the page of
     /// another one, took an entry of one of their frames. Their frames are not where the
@@ -128,6 +138,11 @@ pub(crate) struct ConstellationWebView {
     /// context goes on naming it, although it is gone from the constellation's pipelines, until
     /// the crash page or another page takes its place.
     pub lost_page: Option<(PipelineId, LoadData)>,
+
+    /// What the tab was to be made with, when the load of its first page was given up (an answer
+    /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
+    /// The next address that the person asks for makes the page with it (issue #1508).
+    pub first_page_given_up: Option<(NewBrowsingContextInfo, ViewportDetails)>,
 }
 
 impl ConstellationWebView {
@@ -141,6 +156,7 @@ impl ConstellationWebView {
         Self {
             webview_id,
             is_private,
+            load_status: LoadStatus::Started,
             user_content_manager_id,
             active_top_level_pipeline_id: None,
             active_top_level_pipeline_epoch: Epoch::default(),
@@ -152,6 +168,7 @@ impl ConstellationWebView {
             session_history: JointSessionHistory::new(),
             session_history_traversal_request_queue: Default::default(),
             ongoing_history_traversal_request: None,
+            traversals_wait_for_frame: None,
             frames_left_ahead: Default::default(),
             not_put_back: Default::default(),
             pending_viewport_details: Default::default(),
@@ -160,12 +177,21 @@ impl ConstellationWebView {
             has_system_focus: true,
             accessibility_active: false,
             lost_page: None,
+            first_page_given_up: None,
             screenshot_readiness_requests: Default::default(),
         }
     }
 
     pub(crate) fn browsing_context_group(&self) -> Rc<RefCell<BrowsingContextGroup>> {
         self.browsing_context_group.clone()
+    }
+
+    /// Move the tab to another browsing context group, and return the one that it was in.
+    pub(crate) fn set_browsing_context_group(
+        &mut self,
+        group: Rc<RefCell<BrowsingContextGroup>>,
+    ) -> Rc<RefCell<BrowsingContextGroup>> {
+        std::mem::replace(&mut self.browsing_context_group, group)
     }
 
     /// Set the [`Theme`] on this [`ConstellationWebView`] returning true if the theme changed.
@@ -192,6 +218,14 @@ impl ConstellationWebView {
             theme: Cell::new(self.theme),
             has_system_focus: Cell::new(self.has_system_focus),
         }
+    }
+
+    pub(crate) fn load_status(&self) -> LoadStatus {
+        self.load_status
+    }
+
+    pub(crate) fn set_load_status(&mut self, load_status: LoadStatus) {
+        self.load_status = load_status;
     }
 
     /// Set whether or not this [`ConstellationWebView`] is hidden, returning true if the
@@ -354,6 +388,59 @@ impl ConstellationWebView {
         )
     }
 
+    /// How many entries the history is before the one of the documents shown, while it loads
+    /// the page of the tab again from there.
+    fn entries_behind_the_documents_shown(&self) -> Option<usize> {
+        let top_level = BrowsingContextId::from(self.webview_id);
+        self.pending_changes
+            .iter()
+            .find(|change| change.browsing_context_id == top_level && change.history_distance < 0)
+            .map(|change| change.history_distance.unsigned_abs())
+    }
+
+    /// The document of `pipeline_id` replaced the state of the entry it is on.
+    pub(crate) fn replace_history_entry(
+        &mut self,
+        pipeline_id: PipelineId,
+        history_state_id: HistoryStateId,
+        url: ServoUrl,
+    ) {
+        // Only a document that is held was not told that the history went back: its entry is
+        // still the one it added. Any other is on the entry that it was last put on.
+        let behind = if self.not_put_back.contains(&pipeline_id) {
+            self.entries_behind_the_documents_shown().unwrap_or(0)
+        } else {
+            0
+        };
+        self.session_history.replace_history_state(
+            pipeline_id,
+            Some(history_state_id),
+            url,
+            behind,
+        );
+    }
+
+    /// True once the new page of the frame that the queued traversals wait for has arrived, or
+    /// will not, and they can be applied. The wait is then forgotten.
+    pub(crate) fn take_ended_wait_of_traversals(
+        &mut self,
+        browsing_contexts: &FxHashMap<BrowsingContextId, BrowsingContext>,
+    ) -> bool {
+        let Some(frame) = self.traversals_wait_for_frame else {
+            return false;
+        };
+        let queued = !self.session_history_traversal_request_queue.is_empty();
+        let loading = browsing_contexts.contains_key(&frame) &&
+            self.pending_changes
+                .iter()
+                .any(|change| change.browsing_context_id == frame);
+        if queued && loading {
+            return false;
+        }
+        self.traversals_wait_for_frame = None;
+        queued && self.ongoing_history_traversal_request.is_none()
+    }
+
     /// Add `diff` to the history: an entry that the documents shown made. Returns the entries
     /// that are gone with it, and whether history is loading the page of the tab again from
     /// before these documents.
@@ -365,12 +452,7 @@ impl ConstellationWebView {
         &mut self,
         diff: SessionHistoryDiff,
     ) -> (Vec<SessionHistoryDiff>, bool) {
-        let top_level = BrowsingContextId::from(self.webview_id);
-        let behind = self
-            .pending_changes
-            .iter()
-            .find(|change| change.browsing_context_id == top_level && change.history_distance < 0)
-            .map(|change| change.history_distance.unsigned_abs());
+        let behind = self.entries_behind_the_documents_shown();
         let removed = match behind {
             Some(behind) => self.session_history.push_diff_ahead(diff, behind),
             None => self.session_history.push_diff(diff),
@@ -646,7 +728,9 @@ pub(crate) struct OngoingHistoryTraversalRequest {
 mod tests {
     use std::time::Duration;
 
-    use embedder_traits::{EventLoopWaker, MouseMoveEvent, PaintHitTestResult, WebViewPoint};
+    use embedder_traits::{
+        EventLoopWaker, MouseMoveEvent, PaintHitTestResult, TouchAction, WebViewPoint,
+    };
     use euclid::Point2D;
     use paint_api::CrossProcessPaintApi;
     use preck_broker::ProcessRecord;
@@ -721,6 +805,7 @@ mod tests {
                     pipeline_id,
                     point_in_viewport: point,
                     external_scroll_id: ExternalScrollId(0, pipeline_id.into()),
+                    touch_action: TouchAction::Auto,
                 }),
                 pressed_mouse_buttons: Default::default(),
                 active_keyboard_modifiers: Default::default(),

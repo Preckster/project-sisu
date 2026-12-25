@@ -19,7 +19,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::connector::{CACertificates, VerifierChoice, choose_verifier};
-use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route};
+use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route, SystemProxy, system_proxy};
 use net::embedder::NetToEmbedderMsg;
 use net::fetch::methods::{FetchContext, WebSocketChannel};
 use net::http_loader::change_proxy;
@@ -765,6 +765,56 @@ fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
         }
     }
     assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_a_proxy_that_is_not_there_is_named_as_such() {
+    // The window says that the proxy did not answer by these words, not that the site did not.
+    let words = "Nothing was sent, because the proxy could not be reached.";
+    for proxy in [nothing_listens(), format!("socks5://{}", nothing_listens())] {
+        for url in ["http://page.invalid/", "https://page.invalid/"] {
+            let response = get(manual(&proxy, ""), url);
+            assert_eq!(
+                response.get_network_error(),
+                Some(&NetworkError::HttpError(words.into())),
+                "{proxy} {url}"
+            );
+        }
+    }
+}
+
+/// What the page of settings shows of the environment (section 5 of the design).
+#[test]
+fn test_proxy_of_the_system_for_the_page_of_settings() {
+    let read = |variables: &[(&str, &str)]| {
+        system_proxy(|name| {
+            variables
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+    };
+    assert_eq!(read(&[]), None);
+    assert_eq!(
+        read(&[("all_proxy", "http://user:secret@proxy.example:3128")]),
+        Some(SystemProxy {
+            servers: vec!["proxy.example:3128".to_owned()],
+            unusable: false,
+            star: false,
+        })
+    );
+    assert_eq!(
+        read(&[
+            ("http_proxy", "socks4://proxy.example"),
+            ("https_proxy", "proxy.example:1"),
+            ("no_proxy", "a.example, *"),
+        ]),
+        Some(SystemProxy {
+            servers: vec!["proxy.example:1".to_owned()],
+            unusable: true,
+            star: true,
+        })
+    );
 }
 
 #[test]

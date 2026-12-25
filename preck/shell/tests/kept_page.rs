@@ -23,6 +23,9 @@ use dpi::PhysicalSize;
 use preck_shell::engine::{Engine, forget_websites};
 use url::Url;
 
+#[path = "support/processes.rs"]
+mod processes;
+
 const TEST: &str = "what_a_site_keeps_is_there_in_the_next_run_and_clearing_reaches_it";
 const RUN: &str = "PRECK_KEPT_RUN";
 const FOLDER: &str = "PRECK_KEPT_FOLDER";
@@ -113,11 +116,13 @@ fn one_run(run: &str, folder: &Path, base: &str) {
     if run == "start-and-forget" {
         forget_websites(folder);
     }
+    processes::as_asked();
     let engine = Engine::with_storage(
         || {},
         PhysicalSize::new(800, 600),
         1.0,
         Url::parse(&start).expect("an address"),
+        None,
         None,
         false,
         Some(folder.to_owned()),

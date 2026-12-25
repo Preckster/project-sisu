@@ -455,6 +455,76 @@ fn every_line_with_a_caret_is_as_high_as_a_target() {
 }
 
 #[test]
+fn every_stop_of_downloads_draws_one_ring() {
+    use crate::download::{Entry, State};
+    use crate::download_page::Screen;
+    use crate::download_view;
+
+    let mut list = crate::download_list::List::in_memory();
+    for (name, state) in [("a.zip", State::Finished), ("b.pdf", State::Running)] {
+        list.add(Entry {
+            id: 0,
+            name: name.to_owned(),
+            folder: "/tmp".to_owned(),
+            url: format!("https://example.org/{name}"),
+            ask_url: String::new(),
+            host: "example.org".to_owned(),
+            state,
+            received: 10,
+            total: Some(100),
+            accepts_ranges: true,
+            validator: Some("\"v\"".to_owned()),
+            referrer: None,
+            repeatable: true,
+            started: 0,
+        });
+    }
+    let zone = jiff::tz::TimeZone::system();
+    let around = || download_view::Around {
+        narrow: false,
+        scale: 1.0,
+        close: (),
+    };
+    let finished = list
+        .all()
+        .find(|entry| entry.state == State::Finished)
+        .map(|entry| entry.id);
+    for menu in [None, finished] {
+        let mut page = Screen::page(&list).arranged("", &zone, 1_800_000_000);
+        page.menu = menu;
+        let mut panel = Screen::panel(&list);
+        panel.menu = menu;
+        for paint in looks() {
+            for index in 0..page.stops().len() {
+                let count = lit(|| {
+                    drop(download_view::page(
+                        paint,
+                        &page,
+                        Some(index),
+                        |_| (),
+                        None,
+                        around(),
+                    ));
+                });
+                assert_eq!(count, 1, "page, stop {index}, menu {menu:?}");
+            }
+            for index in 0..panel.stops().len() {
+                let count = lit(|| {
+                    drop(download_view::panel(
+                        paint,
+                        &panel,
+                        Some(index),
+                        |_| (),
+                        around(),
+                    ));
+                });
+                assert_eq!(count, 1, "panel, stop {index}, menu {menu:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_stop_of_bookmarks_draws_one_ring() {
     let mut bookmarks = Bookmarks::default();
     bookmarks.add_link(&[], "Example", "https://example.org/", 1);

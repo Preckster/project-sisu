@@ -346,7 +346,7 @@ What is in a process's environment is in its memory: whoever can read that memor
 | `GST_PLUGIN_PATH`, `GST_PLUGIN_SYSTEM_PATH`, `GST_PLUGIN_SCANNER`, `GST_REGISTRY`, each also with `_1_0` | all | Where GStreamer finds its plug-ins, on an installation that has to say it. |
 | `SystemRoot`, `SystemDrive`, `windir` | Windows | Windows and its libraries find their own files through them. |
 
-`PRECK_WINDOWS_LOCKDOWN` is not on the list: it is not inherited but set by the lockdown's `prepare`, which runs after the list is applied.
+`PRECK_WINDOWS_LOCKDOWN` is not on the list: it is not inherited but set by the lockdown's `prepare`, which runs after the list is applied, and `--sandbox` does not read the first process's own.
 
 One Windows lockdown adds a variable there too. In an AppContainer that has a profile (`appcontainer` or `lpac` with `profile`, which `--sandbox` does not use), `CreateProcessW` fails with error 203 without `LOCALAPPDATA`, so `prepare` passes it for these; Windows points it at the container's folder. That path holds the user's name, which an AppContainer as a later layer has to take into account.
 

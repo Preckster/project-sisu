@@ -75,9 +75,9 @@ pub enum EmbedderToConstellationMessage {
     NoLongerWaitingOnAsynchronousImageUpdates(Vec<PipelineId>),
     /// Dispatch a webdriver command
     WebDriverCommand(WebDriverCommandMsg),
-    /// Reload a top-level browsing context.
+    /// Reload a WebView.
     Reload(WebViewId),
-    /// The person asked to stop what a top-level browsing context is loading.
+    /// Stop the load in a WebView.
     Stop(WebViewId),
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
@@ -250,7 +250,17 @@ pub struct PortMessageTask {
     /// The origin of this task.
     pub origin: ImmutableOrigin,
     /// A data-holder for serialized data and transferred objects.
+    #[serde(serialize_with = "serialize_port_data")]
     pub data: StructuredSerializedData,
+}
+
+/// Says that this is a message of a port, to the queue that may hold it for a content process.
+fn serialize_port_data<S: serde::Serializer>(
+    data: &StructuredSerializedData,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    servo_base::generic_channel::note_port_message();
+    data.serialize(serializer)
 }
 
 /// The information needed by a global to process the transfer of a port.
@@ -286,7 +296,12 @@ pub enum MessagePortMsg {
 pub struct ScrollStateUpdate {
     /// The [`ExternalScrollId`] of the node that that was scrolled.
     pub scrolled_node: ExternalScrollId,
-    /// A map containing the scroll offsets of the entire scroll tree. This is necessary,
-    /// because scroll events can cause other nodes to scroll due to sticky positioning.
+    /// The offset of the scrolled node, and of no other: a report arrives later than it was
+    /// made, and would put back a node that script has moved in between.
     pub offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
+    /// Whether the node is still on its way, so that its scroll has not ended yet.
+    pub unfinished: bool,
+    /// Whether this answers a script that stopped a glide of the node. What was reported
+    /// of the node before this answer is older than what the script did.
+    pub stopped: bool,
 }

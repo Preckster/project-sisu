@@ -6,28 +6,58 @@
 
 //! The `preck-shell` command line.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use preck_shell::cli::{self, Command, Options};
 use preck_shell::data_folder::{self, Held, Nothing, Opened};
-use preck_shell::{address, content_process, drawing, licences, limit};
+use preck_shell::{address, content_process, drawing, first_run, licences, limit};
+
+/// The folder of this run, or why there is none. Looking writes nothing.
+fn folder_of(options: &Options) -> Result<PathBuf, Nothing> {
+    if options.no_profile || (options.profile.is_none() && options.has_time_limit()) {
+        return Err(Nothing::Asked);
+    }
+    options
+        .profile
+        .clone()
+        .or_else(|| data_folder::default_folder(|name| std::env::var_os(name)))
+        .ok_or(Nothing::NoPlace)
+}
+
+/// Whether the first-run screen comes before the window: it was asked for (or is on by default,
+/// [`first_run::SHOWN_BY_DEFAULT`]), the folder has no record of it, and the run opens a window
+/// that a person is left with. A run that ends by itself, a check or a picture, goes without,
+/// except the check of the screen.
+fn first_run_is_due(options: &Options) -> bool {
+    if options.first_run_screen ||
+        options.check_location ||
+        options.check_system_location ||
+        options.write_licences.is_some()
+    {
+        return false;
+    }
+    options.check_first_run ||
+        ((options.first_run || first_run::SHOWN_BY_DEFAULT) &&
+            !options.has_time_limit() &&
+            !folder_of(options).is_ok_and(|folder| first_run::is_finished(&folder)))
+}
+
+/// Runs the screen as a program of its own, with the same command line, and waits for it. Until
+/// it has ended with a mode, this program writes nothing, starts no engine and sends nothing
+/// (rule FR2).
+fn show_first_run() -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .arg(first_run::SCREEN_OPTION)
+        .status()
+}
 
 /// Takes the folder that this run keeps things in (rules DF1 to DF9), and tells `options` which
 /// it is, or why there is none. `None`: another window has the folder and took the address, and
 /// this program has nothing left to do.
 fn take_folder(options: &mut Options) -> Option<Option<Held>> {
-    let asked = options.no_profile || (options.profile.is_none() && options.has_time_limit());
-    let folder = if asked {
-        Err(Nothing::Asked)
-    } else {
-        options
-            .profile
-            .take()
-            .or_else(|| data_folder::default_folder(|name| std::env::var_os(name)))
-            .ok_or(Nothing::NoPlace)
-    };
-    let opened = match folder {
+    let opened = match folder_of(options) {
         Ok(folder) => {
             // A run that ends by itself, and a page that belongs to this start, stay here.
             let own = options.has_time_limit() || options.licences || options.welcome;
@@ -62,11 +92,26 @@ fn take_folder(options: &mut Options) -> Option<Option<Held>> {
 }
 
 fn main() -> ExitCode {
+    let code = run();
+    // A check fails when a thread panicked while it ran (`panics.rs`).
+    preck_shell::panics::verdict(code)
+}
+
+fn run() -> ExitCode {
     // Before anything else: a program that was started to run pages for another one opens no
     // window and no profile, and reads no other argument (`content_process.rs`).
     if let Some(code) = content_process::run_if_asked() {
         return code;
     }
+
+    // The process that only tries the card for another one (`drawing.rs`).
+    if let Some(code) = drawing::run_probe_if_asked() {
+        return code;
+    }
+
+    // Before any child is started. Pages run in this process unless asked otherwise, and a
+    // library may then start one itself, such as the file window (issue #1269).
+    preck_process::take_back_child_signal();
 
     let options = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(options)) => options,
@@ -84,9 +129,45 @@ fn main() -> ExitCode {
         },
     };
 
+    // Before any other thread starts, so that no panic of a check is missed.
+    if options.has_time_limit() || options.check_location || options.check_system_location {
+        preck_shell::panics::watch();
+    }
+
+    // Before anything else is done, written or started (`first_run.rs`).
+    let mut finished = None;
+    if first_run_is_due(&options) {
+        match show_first_run() {
+            Ok(status) => match status.code().and_then(first_run::mode_of_exit) {
+                Some(mode) => finished = Some(mode),
+                // The person quit: an address that was given is dropped (rule FN10).
+                None if status.success() => return ExitCode::SUCCESS,
+                None => {
+                    eprintln!("preck-shell: the first-run screen ended with {status}");
+                    return ExitCode::from(2);
+                },
+            },
+            Err(error) => {
+                eprintln!("preck-shell: the first-run screen could not be started: {error}");
+                return ExitCode::from(2);
+            },
+        }
+    }
+
     // What draws the window, which Iced reads from the environment.
     // SAFETY: the program has started no thread yet.
     unsafe { drawing::choose(options.software) };
+
+    // What the engine draws with: before the first display is initialised, which on Linux is
+    // when that is settled.
+    let on_the_card =
+        drawing::pages_on_the_card(options.card_for_pages, drawing::card_starts, || {
+            // SAFETY: the program has started no thread yet.
+            unsafe { servo::SoftwareRenderingContext::ask_for_software_rendering() }
+        });
+    if on_the_card {
+        preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+    }
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.
@@ -94,9 +175,25 @@ fn main() -> ExitCode {
         limit::start(limit::CHECK_LIMIT, "reading what was asked for");
     }
 
+    if options.first_run_screen {
+        let mut options = options;
+        options.profile = folder_of(&options).ok();
+        options.no_profile = options.profile.is_none();
+        return match preck_shell::first_run_window::run(options) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("preck-shell: the first-run screen could not be opened: {error}");
+                ExitCode::from(2)
+            },
+        };
+    }
+
     // Before the engine starts, whichever of the runs below starts it.
     if options.multiprocess {
         preck_shell::engine::run_pages_in_content_processes(None);
+    }
+    if options.sandbox {
+        preck_shell::engine::lock_down_content_processes();
     }
 
     // `--check-location` starts the engine with no window and prints what each step showed.
@@ -184,9 +281,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
+    // After the screen: the window opens on the welcome page (rule FH1), and an address that was
+    // given opens in a second tab, in front (rule FH3). A check of the screen opens what it was
+    // given and nothing else.
+    options.mode = finished;
+    if finished.is_some() && !options.check_first_run {
+        options.welcome = true;
+        options.then_open = options.address.take();
+    }
+
     // Two frames are shown first, so that the loss is one of a window that was being drawn.
     let lose_card = options.lose_card;
     if lose_card {
+        preck_shell::panics::card_is_lost_on_purpose();
         iced_wgpu::loss::lose_after(2);
     }
 

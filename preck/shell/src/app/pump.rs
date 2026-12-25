@@ -21,7 +21,7 @@ impl App {
             // A new document ends what the engine said of the last one, for the line (NM5): on a
             // page of the web. The engine's blank page, which starts a document under the new
             // tab page, is not what an address given at the start was sent from.
-            if matches!(seen, Seen::NewDocument) {
+            if matches!(seen, Seen::NewDocument(_)) {
                 let on_start_page = self.tabs.active().content != Content::Web;
                 self.notice.document_started(on_start_page);
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
@@ -61,12 +61,18 @@ impl App {
         if let Some(frame) = engine.take_frame() {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
+            let after_the_clock = frame.after_the_clock;
             self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
             self.frames += 1;
             let image = started.elapsed();
             self.stats.record(timing, image, width, height);
             if let Some(run) = self.smooth.as_deref_mut() {
-                run.page((width, height), timing.paint, timing.read_back + image);
+                run.page(
+                    (width, height),
+                    timing.paint,
+                    timing.read_back + image,
+                    after_the_clock,
+                );
             }
         }
 
@@ -443,7 +449,7 @@ impl App {
                     mouse::ScrollDelta::Pixels { x, y } => PageWheel::Pixels { x, y },
                 };
                 if let Some(engine) = &self.engine {
-                    engine.wheel(wheel, point.x * scale, point.y * scale, self.less_motion);
+                    engine.wheel(wheel, point.x * scale, point.y * scale);
                 }
             },
         }
@@ -456,6 +462,10 @@ impl App {
             return;
         };
         let scale = self.pixel_scale();
+        // A minimised window has no size: the page keeps the one it had.
+        if size.width < 1.0 || size.height < 1.0 {
+            return;
+        }
         let width = (size.width * scale).round().max(1.0) as u32;
         let height = (size.height * scale).round().max(1.0) as u32;
         engine.resize(PhysicalSize::new(width, height), scale);

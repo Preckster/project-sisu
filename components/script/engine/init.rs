@@ -183,6 +183,7 @@ pub fn init() -> JSEngineSetup {
                 js::jsapi::DisableJitBackend();
             }
         }
+        proxyhandler::set_document_shadow_check(crate::dom::document::document_shadow_check);
         proxyhandler::init();
     }
 

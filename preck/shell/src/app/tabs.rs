@@ -16,6 +16,7 @@
 //! another tab is shown.
 
 use iced::widget::scrollable::AbsoluteOffset;
+use servo::LinkLoad;
 
 use super::*;
 use crate::group_row::{self, Hit, Sizes, Strip};
@@ -43,10 +44,9 @@ pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
     }
 }
 
-/// The room and the sizes of the row of tabs in a window of this width, inside a border of
-/// `edge` on each side.
-fn row_sizes(window_width: f32, own_buttons: bool, edge: f32) -> Sizes {
-    let width = window_width - 2.0 * (look::GAP + edge);
+/// The room and the sizes of the row of tabs in a window of this width.
+fn row_sizes(window_width: f32, own_buttons: bool) -> Sizes {
+    let width = window_width - 2.0 * look::GAP;
     // The window's own buttons take their room at the right of the row.
     let taken = if own_buttons {
         title_bar::BUTTONS_ROOM
@@ -88,7 +88,7 @@ impl App {
                 .find(|label| label.group == id)
                 .map(|label| (label.width, label.folded))
         });
-        let sizes = row_sizes(self.window_width, self.chrome.is_some(), self.window_edge());
+        let sizes = row_sizes(self.window_width, self.chrome.is_some());
         Strip::new(&entries, sizes)
     }
 
@@ -274,6 +274,8 @@ impl App {
         ) else {
             return Task::none();
         };
+        // A proxy server that was typed is taken before its page is left.
+        self.take_settings_draft();
         self.leave_row_menus();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
@@ -289,6 +291,15 @@ impl App {
     /// Opens a tab after the last, and shows it if `show` (rule TB4). `web` is the address that it
     /// loads; without one it shows the new tab page.
     pub(super) fn open_tab(&mut self, web: Option<Url>, show: bool) -> Task<Message> {
+        self.add_tab(web, None, show)
+    }
+
+    /// Opens a tab behind for the link `url` of a page, which the request says.
+    pub(super) fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> Task<Message> {
+        self.add_tab(Some(url), Some(link), false)
+    }
+
+    fn add_tab(&mut self, web: Option<Url>, link: Option<LinkLoad>, show: bool) -> Task<Message> {
         let Some(engine) = &mut self.engine else {
             return Task::none();
         };
@@ -307,7 +318,10 @@ impl App {
                     .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"))
             },
         };
-        engine.open_tab(load);
+        match link {
+            Some(link) => engine.open_link_tab(load, link),
+            None => engine.open_tab(load),
+        };
         let place = self.tabs.open(tab);
         if let Some(id) = self.tabs.get(place).map(|tab| tab.id) {
             self.permissions.open_tab(id);
@@ -334,29 +348,7 @@ impl App {
         }
         let mut tasks = Vec::new();
         for address in addresses {
-            tasks.push(self.open_tab(None, true));
-            if address.is_empty() {
-                tasks.push(self.set_focus(Focus::Address));
-            } else {
-                // What the command line would refuse is refused here too, and not searched for
-                // as words typed in the field are.
-                match parse_address(&address) {
-                    Ok(_) => {
-                        self.tabs.active_mut().address = address;
-                        tasks.push(self.submit_address());
-                    },
-                    Err(error @ AddressError::CannotOpen(_)) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        self.notice.sent_to(address);
-                    },
-                    Err(error) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        let tab = self.tabs.active_mut();
-                        tab.address = address;
-                        tab.refuse_address(&error);
-                    },
-                }
-            }
+            tasks.push(self.open_in_front(address));
         }
         tasks.push(
             window::oldest()
@@ -365,8 +357,41 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Opens a tab in front on an address that was given from outside the window; with an empty
+    /// one, the new tab page with the cursor in the address field.
+    pub(super) fn open_in_front(&mut self, address: String) -> Task<Message> {
+        let opened = self.open_tab(None, true);
+        let given = if address.is_empty() {
+            self.set_focus(Focus::Address)
+        } else {
+            // What the command line would refuse is refused here too, and not searched for as
+            // words typed in the field are.
+            match parse_address(&address) {
+                Ok(_) => {
+                    self.tabs.active_mut().address = address;
+                    self.submit_address()
+                },
+                Err(error @ AddressError::CannotOpen(_)) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    self.notice.sent_to(address);
+                    Task::none()
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    let tab = self.tabs.active_mut();
+                    tab.address = address;
+                    tab.refuse_address(&error);
+                    Task::none()
+                },
+            }
+        };
+        Task::batch([opened, given])
+    }
+
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
     pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
+        // A proxy server that was typed is taken before its page can go.
+        self.take_settings_draft();
         if self.tabs.len() < 2 {
             return exit();
         }
@@ -468,13 +493,18 @@ impl App {
 
     /// Moves what goes with a tab that the list has moved.
     pub(super) fn follow_move(&mut self, from: usize, to: usize) -> Task<Message> {
+        self.carry_move(from, to);
+        self.reveal_active()
+    }
+
+    /// The same without scrolling the row.
+    pub(super) fn carry_move(&mut self, from: usize, to: usize) {
         if let Some(engine) = &mut self.engine {
             engine.move_tab(from, to);
         }
         if self.focus == Focus::Tab(from) {
             self.focus = Focus::Tab(to);
         }
-        self.reveal_active()
     }
 
     /// Moves the shown tab one step, as the keys do (rules TB7 and GR6).
@@ -528,25 +558,14 @@ impl App {
 
     // ---------- the pointer on the row ----------
 
-    /// The pointer moved over the row: a tab that is held is dragged along it (rule TB7). While
-    /// no tab is held it moves nothing.
+    /// The pointer moved over the row: what is held is dragged along it (rules TB7 and GR5 to
+    /// GR7). While nothing is held it moves nothing.
     pub(super) fn tabs_moved(&mut self, point: Point) -> Task<Message> {
-        if !self.hand.is_down() {
-            return Task::none();
-        }
-        let strip = self.strip_now();
-        let scroll = self.tab_scroll;
-        let tabs = &self.tabs;
-        match self.hand.pointer(point.x, |from| {
-            strip.place_at(point.x, scroll, from, |id| tabs.span(id))
-        }) {
-            Some((from, to)) => self.move_tab(from, to),
-            None => Task::none(),
-        }
+        self.drag_to(point.x)
     }
 
     /// The left button was pressed on the row. A tab is shown, and it can be dragged; a label
-    /// waits for the button to be let go.
+    /// can be dragged too, and folds its group when the button is let go on it.
     pub(super) fn tabs_pressed(&mut self) -> Task<Message> {
         self.label_pressed = None;
         self.tabs_said = None;
@@ -557,22 +576,25 @@ impl App {
             Some(Hit::Tab(index)) => index,
             Some(Hit::Label(id)) => {
                 self.label_pressed = Some(id);
+                self.hold_group(id, x);
                 return Task::none();
             },
             None => return Task::none(),
         };
         let shown = self.show_tab(index);
-        self.hand.press(index, x);
+        self.hold_tab(index, x);
         shown
     }
 
-    /// The left button was let go over the row: on the label that it was pressed on, that
-    /// folds or opens the group.
+    /// The left button was let go over the row: a dragged tab joins what is marked, and on the
+    /// label that it was pressed on, without a drag, that folds or opens the group.
     pub(super) fn tabs_released(&mut self) -> Task<Message> {
-        self.hand.release();
+        let (dragged, joined) = self.drop_held();
         match self.label_pressed.take() {
-            Some(id) if self.pointed_at() == Some(Hit::Label(id)) => self.toggle_group(id),
-            _ => Task::none(),
+            Some(id) if !dragged && self.pointed_at() == Some(Hit::Label(id)) => {
+                self.toggle_group(id)
+            },
+            _ => joined,
         }
     }
 
@@ -582,13 +604,6 @@ impl App {
             Some(index) => self.close_tab(index),
             None => Task::none(),
         }
-    }
-
-    /// Escape while a tab is dragged puts it back where it was picked up (rule TB7). Says whether
-    /// there was a drag to end.
-    pub(super) fn cancel_drag(&mut self) -> Option<Task<Message>> {
-        let (at, from) = self.hand.cancel()?;
-        Some(self.move_tab(at, from))
     }
 
     // ---------- the tabs that are behind ----------
@@ -617,7 +632,7 @@ impl App {
             let id = tab.id;
             let parked = self.parked.entry(id).or_default();
             for seen in seen {
-                if matches!(seen, Seen::NewDocument) {
+                if matches!(seen, Seen::NewDocument(_)) {
                     parked.notice.document_started(tab.content != Content::Web);
                     parked.new_document = true;
                 }
@@ -639,7 +654,7 @@ impl App {
                 tab.content == Content::Web,
                 pending,
                 address.as_deref(),
-                tab.page.failure.is_some(),
+                tab.page.failure.is_some() || tab.page.crashed.is_some(),
             );
             let loads = tab.page.loads;
             // A page that a page of the window's own stands in front of is the same document
@@ -903,21 +918,18 @@ mod tests {
     }
 
     #[test]
-    fn a_full_row_leaves_room_for_the_windows_border() {
+    fn a_full_row_is_as_wide_as_the_window() {
         let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
-        for edge in [0.0, look::EDGE_WIDTH] {
-            let entries = group_row::entries((0..40).map(|_| None), |_| None);
-            let row = Strip::new(&entries, row_sizes(600.0, true, edge));
-            let used =
-                2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
-            assert_eq!(used, 600.0, "{edge}");
-        }
+        let entries = group_row::entries((0..40).map(|_| None), |_| None);
+        let row = Strip::new(&entries, row_sizes(600.0, true));
+        let used = 2.0 * look::GAP + row.seen_width() + button + title_bar::BUTTONS_ROOM;
+        assert_eq!(used, 600.0);
     }
 
     #[test]
     fn the_windows_buttons_take_their_room_from_the_row() {
-        let with = row_sizes(600.0, true, 0.0).room;
-        let without = row_sizes(600.0, false, 0.0).room;
+        let with = row_sizes(600.0, true).room;
+        let without = row_sizes(600.0, false).room;
         assert_eq!(without - with, title_bar::BUTTONS_ROOM);
     }
 

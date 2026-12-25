@@ -6,8 +6,30 @@
 
 //! Where the keyboard is in the window, and what a key does there (`docs/design/ux/commands.md`).
 
+use super::reveal::Reveal;
 use super::*;
 use crate::group_row::Hit;
+
+/// The scroll that brings the place in the question which has the keyboard into view.
+pub(super) fn question_reveal(stop: QuestionStop) -> Reveal {
+    let id = match stop {
+        QuestionStop::Sentence => widget::Id::new(question_view::SENTENCE_ID),
+        QuestionStop::Answer(answer) => question_view::answer_id(answer),
+    };
+    Reveal::new(id.clone(), id, widget::Id::new(question_view::SCROLL_ID))
+}
+
+/// How far a key scrolls a site's question: Up and Down, while the keyboard is in it.
+pub(super) fn question_step(focus: Focus, shortcut: Shortcut) -> Option<f32> {
+    if !matches!(focus, Focus::Question(_)) || shortcut.ctrl || shortcut.alt {
+        return None;
+    }
+    match shortcut.key {
+        Key::Up => Some(-look::TARGET),
+        Key::Down => Some(look::TARGET),
+        _ => None,
+    }
+}
 
 impl App {
     /// Gives the keyboard to a control, and says so to Iced's own field: it is given the keyboard
@@ -23,7 +45,12 @@ impl App {
             self.leave_tab_menu();
             self.question_from = self.access_state().focus;
         }
+        // The menu of a row of downloads closes when the keyboard goes past it.
+        let focus = self.leave_downloads_menu(focus);
         self.focus = focus;
+        if focus != Focus::Page {
+            self.take_settings_draft();
+        }
         // The menu of a tab is closed when the keyboard goes anywhere else.
         if !matches!(focus, Focus::TabMenu(_) | Focus::GroupMenu(_)) {
             self.tab_menu = None;
@@ -32,7 +59,7 @@ impl App {
         let scrolled = match focus {
             Focus::Tab(index) => self.reveal_in_row(Hit::Tab(index)),
             Focus::Group(id) => self.reveal_in_row(Hit::Label(id)),
-            _ => Task::none(),
+            _ => self.reveal_question(),
         };
         // The suggestions close when the keyboard leaves the address field (rule G3).
         if focus != Focus::Address {
@@ -51,6 +78,22 @@ impl App {
         } else {
             moved
         }
+    }
+
+    /// Scrolls a site's question, in a window too low for all of it, to the answer or the
+    /// sentence that has the keyboard (issue #1188).
+    pub(super) fn reveal_question(&self) -> Task<Message> {
+        let Focus::Question(stop) = self.focus else {
+            return Task::none();
+        };
+        widget::operate(question_reveal(stop))
+    }
+
+    /// Up and Down in a site's question scroll it, so that the lines which hold no control (the
+    /// last one says where the answer can be changed) can be read with the keyboard.
+    pub(super) fn question_key(&self, shortcut: Shortcut) -> Option<Task<Message>> {
+        let by = question_step(self.focus, shortcut)?;
+        Some(widget::operate(question_view::scrolling(by)))
     }
 
     /// If the control that was meant to have the keyboard has gone (a button that was disabled
@@ -77,6 +120,9 @@ impl App {
         }
         // The keys that open the menu of a tab, and those of the open one.
         if let Some(task) = self.tab_menu_key(shortcut) {
+            return task;
+        }
+        if let Some(task) = self.question_key(shortcut) {
             return task;
         }
         // The keys that the field of the find bar has for itself: Enter, Shift+Enter and Escape.
@@ -157,6 +203,14 @@ impl App {
             {
                 return task;
             }
+        }
+        // In the search field of the page of downloads Space is a character.
+        if !shortcut.ctrl &&
+            !shortcut.alt &&
+            shortcut.key == Key::Space &&
+            self.downloads_search_has_the_keyboard()
+        {
+            return self.downloads_input(SettingsInput::Text(" ".to_owned()));
         }
         // Down with the panel closed and text that was not sent opens it again (section 7.1).
         if self.suggestions.is_none() &&

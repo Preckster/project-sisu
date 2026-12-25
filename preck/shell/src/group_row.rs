@@ -178,6 +178,11 @@ impl Strip {
         }
     }
 
+    /// The width that the row has.
+    pub fn room(&self) -> f32 {
+        self.room
+    }
+
     /// How wide all of it is.
     pub fn content_width(&self) -> f32 {
         self.content
@@ -212,36 +217,6 @@ impl Strip {
             Entry::Label { group, .. } => Hit::Label(group),
             Entry::Tab { index, .. } => Hit::Tab(index),
         })
-    }
-
-    /// The place in the list that the tab in the place `from`, dragged to `x`, takes: that of
-    /// the tab under the pointer, or of the nearest one past either end. Over the label of an
-    /// open group it stays where it is. A folded group is passed whole: `span` answers the
-    /// first and the last place of its tabs.
-    pub fn place_at(
-        &self,
-        x: f32,
-        scroll: f32,
-        from: usize,
-        span: impl Fn(GroupId) -> Option<(usize, usize)>,
-    ) -> usize {
-        let at = (x + scroll).max(0.0);
-        let Some(placed) = self.placed_at(at).or(self.items.last()) else {
-            return from;
-        };
-        match placed.entry {
-            Entry::Tab { index, .. } => index,
-            Entry::Label {
-                group,
-                folded: true,
-                ..
-            } => match span(group) {
-                Some((first, last)) if from < first => last,
-                Some((first, last)) if from > last => first,
-                _ => from,
-            },
-            Entry::Label { .. } => from,
-        }
     }
 
     /// How far to scroll to have a thing in view, moving as little as possible from where the

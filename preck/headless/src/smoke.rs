@@ -30,10 +30,14 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
+#[cfg(target_os = "linux")]
+use crate::load::collect_text_when;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
 #[cfg(target_os = "linux")]
 use crate::server::Hit;
 use crate::server::{Server, THIRD_SITE};
+#[cfg(windows)]
+use crate::shell::handles_held;
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
@@ -41,12 +45,18 @@ use crate::shell::{
     running_content_processes, take_broker_passes, take_broker_refusals,
 };
 use crate::webdriver::Client;
+#[cfg(windows)]
+use crate::windows_handle_list::not_on_the_list;
 
 /// How long a page is given to finish after its load event, before its rules are held against
-/// it. A page that is right at once costs none of it. The longest honest one is `gallery.html`:
-/// its 400 fetches go to one site, which has 64 connections at most (#743), so they are answered
-/// in seven turns of 1.5 seconds.
-const PAGE_PATIENCE: Duration = Duration::from_secs(30);
+/// it. A page that is right at once costs none of it. The longest honest one is
+/// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
+const PAGE_PATIENCE: Duration = Duration::from_secs(70);
+
+/// The same for the heavy pages of issue #532, and the bound of their load event: they need many
+/// rounds of answers, and the work of a debug build.
+#[cfg(target_os = "linux")]
+const HEAVY_PATIENCE: Duration = Duration::from_secs(600);
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -63,6 +73,8 @@ pub struct SmokeOptions {
     pub out_dir: Option<PathBuf>,
     /// Leave out the isolation check.
     pub skip_isolation: bool,
+    /// If not empty, run these pages and no other check.
+    pub only_pages: Vec<String>,
 }
 
 /// The pages of the smoke test that hold text, which have to be drawn the same under the token
@@ -109,6 +121,13 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         results.push(result);
     };
 
+    if !options.only_pages.is_empty() {
+        for (index, page) in named_pages(&pages, &options.only_pages)?.iter().enumerate() {
+            server.set_run(index + 1);
+            report(check_page(&server, page, options));
+        }
+        return Ok(results);
+    }
     for (index, page) in pages.iter().enumerate() {
         server.set_run(index + 1);
         report(check_page(&server, page, options));
@@ -151,6 +170,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
     report(check_sandbox_after_back(&server, &options.load));
     report(check_ancestors_on_several_levels(&server, &options.load));
+    report(check_frames_of_each_other(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -162,6 +182,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_new_addresses_over_two_frames(&server, &options.load));
     // In both modes, so that what WebDriver does in several processes is what it does in one.
     report(check_webdriver_cookies(&server, &options.load));
+    // The built programs on Windows have no GStreamer.
+    #[cfg(not(windows))]
+    report(check_click_on_a_video(&server, &options.load));
     if options.load.shell.multiprocess {
         report(check_multiprocess(&server, &pages[0], &options.load));
         #[cfg(target_os = "linux")]
@@ -169,6 +192,28 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &server,
             &options.load,
         ));
+        #[cfg(target_os = "linux")]
+        report(check_heavy_frames_of_other_sites(
+            &server,
+            &options.pages_dir,
+            &options.load,
+            "400 fetches",
+            "total=400",
+            [400; 4].as_slice(),
+        ));
+        #[cfg(target_os = "linux")]
+        report(check_heavy_frames_of_other_sites(
+            &server,
+            &options.pages_dir,
+            &options.load,
+            "1,500 images",
+            "load=images&total=1500&delay=500",
+            [1500; 3].as_slice(),
+        ));
+        #[cfg(target_os = "linux")]
+        for result in check_heavy_pages(&server, &options.load) {
+            report(result);
+        }
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
@@ -196,6 +241,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     #[cfg(windows)]
     if options.load.shell.sandbox {
         report(check_windows_pieces(&server, &pages[0], &options.load));
+        report(check_windows_handles(&server, &pages[0], &options.load));
         if options.load.shell.multiprocess {
             for page in TEXT_PAGES {
                 report(check_text_under_the_lockdown(&server, page, options));
@@ -476,6 +522,52 @@ fn check_webdriver_cookies(server: &Server, options: &LoadOptions) -> CheckResul
             .push(format!("the first process refused: {refusals:?}"));
     }
     result
+}
+
+/// What a person clicks is played although every media player is taken (issue #797). Only a
+/// real click gives the page the activation that this needs, so WebDriver makes it.
+#[cfg(not(windows))]
+fn check_click_on_a_video(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clicked video plays when every player is taken".to_owned(),
+        problems: Vec::new(),
+    };
+    let outcome = Run::start(options).and_then(|mut run| {
+        let outcome = click_on_a_video(&mut run.client, server);
+        run.finish();
+        outcome
+    });
+    match outcome {
+        Ok(said) if said == "media click: all right" || said == "nothing is decoded here" => {},
+        Ok(said) => result.problems.push(format!("the page said {said:?}")),
+        Err(error) => result.problems.push(format!("the click failed: {error}")),
+    }
+    result
+}
+
+/// Loads `media-click.html`, clicks its button and returns what the page says then.
+#[cfg(not(windows))]
+fn click_on_a_video(client: &mut Client, server: &Server) -> Result<String> {
+    client.navigate(&server.url("/media-click.html"))?;
+    let out = client.find_element("#out")?;
+    let button = client.find_element("#play")?;
+    let wait_while = |client: &mut Client, waiting: &str| -> Result<String> {
+        let mut said = client.element_text(&out)?;
+        for _ in 0..300 {
+            if said != waiting {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            said = client.element_text(&out)?;
+        }
+        Ok(said)
+    };
+    let said = wait_while(client, "loading")?;
+    if said != "ready" {
+        return Ok(said);
+    }
+    client.click_element(&button)?;
+    wait_while(client, "ready")
 }
 
 /// The names of the cookies in the answer to Get All Cookies.
@@ -1631,6 +1723,52 @@ fn check_ancestors_on_several_levels(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// How often the page of two sites that hold frames of each other is loaded. Where one script
+/// thread asked the other, about every second load stopped for good.
+const EACH_OTHER_LOADS: usize = 25;
+
+/// Pages of two sites that hold frames of each other, all opened at once: every load ends, and the
+/// last frame of each chain names the pages above it (issue #1260). One engine loads the page
+/// again and again; the first load that does not end, ends the check.
+fn check_frames_of_each_other(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!(
+            "frames: two sites that hold frames of each other answer, {EACH_OTHER_LOADS} times"
+        ),
+        problems: Vec::new(),
+    };
+    let wanted = "each other: all 6 right.";
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = (1..=EACH_OTHER_LOADS).try_for_each(|load| {
+            let url = server.url(&format!("/each-other.html?load={load}"));
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            })
+            .map_err(|error| Error::new(format!("load {load}: {error}")))?;
+            if page.text.contains(wanted) {
+                return Ok(());
+            }
+            Err(Error::new(format!(
+                "load {load}: expected {wanted:?}, got {:?}; the log ends:\n{}",
+                page.text.trim(),
+                run.log_tail()
+            )))
+        });
+        run.finish();
+        outcome
+    });
+    if let Err(error) = outcome {
+        result.problems.push(error.to_string());
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
 /// The origin of a sandboxed frame is opaque. A frame below it that says `frame-ancestors 'self'`
 /// is refused, and asking does not crash the engine (issue #659).
 fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -> CheckResult {
@@ -1704,6 +1842,21 @@ fn list_pages(dir: &Path) -> Result<Vec<String>> {
         )));
     }
     Ok(names)
+}
+
+/// The pages that were asked for, each with or without `.html`.
+fn named_pages(pages: &[String], wanted: &[String]) -> Result<Vec<String>> {
+    wanted
+        .iter()
+        .map(|given| {
+            let name = given.strip_suffix(".html").unwrap_or(given);
+            pages
+                .iter()
+                .find(|page| *page == name)
+                .cloned()
+                .ok_or_else(|| Error::new(format!("there is no page {given:?}")))
+        })
+        .collect()
 }
 
 fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResult {
@@ -2026,6 +2179,154 @@ fn check_first_process_raises_its_descriptor_limit(
     result
 }
 
+/// Several frames of other sites that are heavy at once (issue #532): all content
+/// processes together take from one budget of descriptors of the first process, and honest
+/// heavy pages must fit in it. Each frame is `gallery.html` on a loopback address of its own, so
+/// in a process of its own.
+#[cfg(target_os = "linux")]
+fn check_heavy_frames_of_other_sites(
+    server: &Server,
+    pages_dir: &Path,
+    options: &LoadOptions,
+    what: &str,
+    query: &str,
+    totals: &[usize],
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!(
+            "multi-process: {} frames of other sites with {what} each load at once",
+            totals.len()
+        ),
+        problems: Vec::new(),
+    };
+    let sites: Result<Vec<Server>> = (2..)
+        .take(totals.len())
+        .map(|host| Server::start_on(Ipv4Addr::new(127, 0, 0, host), pages_dir))
+        .collect();
+    let sites = match sites {
+        Ok(sites) => sites,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not serve the frames: {error}"));
+            return result;
+        },
+    };
+    let frames: Vec<String> = sites
+        .iter()
+        .map(|site| site.url(&format!("/gallery.html?{query}")))
+        .collect();
+    let url = server.url(&format!("/gallery-frames.html#{}", frames.join(",")));
+    // The load event waits for every frame's images, and three frames can take a debug build
+    // longer than one page may take. The check is that all arrive, not how fast.
+    let options = LoadOptions {
+        page_load_timeout: HEAVY_PATIENCE,
+        ..options.clone()
+    };
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let all = format!("{0} of {0} fetched, 0 failed", totals[0]);
+    let all_say = |text: &str| text.matches(&all).count() == totals.len();
+    // (The load event has a bound of its own, `page_load_timeout`, set above.)
+    let page = collect_text_when(&mut run, &url, HEAVY_PATIENCE, all_say);
+    let content = run.content_processes();
+    run.finish();
+    match page {
+        Ok(text) if all_say(&text) => {},
+        Ok(text) => result.problems.push(format!(
+            "not every frame says that all its fetches arrived: {:?}",
+            text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    // The page's own process and one for each of the four sites.
+    match content {
+        Ok(content) if content.len() > totals.len() => {},
+        Ok(content) => result.problems.push(format!(
+            "the page and its frames ran in only {} content processes",
+            content.len()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not list the content processes: {error}")),
+    }
+    result
+}
+
+/// Heavy pages (issue #532), each of which asks for more at once than the first process answers
+/// into for one process (1,024): all of it arrives, because the content process has at most 100
+/// requests under way and the others wait in it.
+#[cfg(target_os = "linux")]
+fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult> {
+    [
+        ("1,500 fetches", "total=1500&delay=500", 1500),
+        ("1,500 images", "load=images&total=1500&delay=500", 1500),
+        (
+            "1,500 keepalive fetches",
+            "load=keepalive&total=1500&delay=500",
+            1500,
+        ),
+    ]
+    .into_iter()
+    .map(|(what, query, total)| {
+        let name = format!("multi-process: a page of {what} at once loads them all");
+        let url = server.url(&format!("/gallery.html?{query}"));
+        check_all_arrive(options, name, &url, total, 1)
+    })
+    .collect()
+}
+
+/// Load `url` and wait until it says `frames` times that all `total` arrived.
+#[cfg(target_os = "linux")]
+fn check_all_arrive(
+    options: &LoadOptions,
+    name: String,
+    url: &str,
+    total: usize,
+    frames: usize,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name,
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let all = format!("{total} of {total} fetched, 0 failed");
+    let all_say = |text: &str| text.matches(&all).count() == frames;
+    // Up to 100 rounds, and the work of a debug build.
+    let started = Instant::now();
+    let page = collect_text_when(&mut run, url, HEAVY_PATIENCE, all_say);
+    println!("        {}: {} s", result.name, started.elapsed().as_secs());
+    run.finish();
+    match page {
+        Ok(text) if all_say(&text) => {},
+        Ok(text) => result.problems.push(format!(
+            "the page does not say that all arrived: {:?}",
+            text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    result
+}
+
 /// What the server saw of the 400 fetches of `gallery.html`: which of them never reached it, and
 /// which it got and did not answer. With what the page says, that tells on which side of the
 /// server a missing fetch was lost (issue #1067).
@@ -2134,12 +2435,12 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 }
 
 /// With `--sandbox` on Windows, the content processes must run under the pieces of the Windows
-/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md), or under
-/// the pieces that the environment names. The engine checks this itself when it starts a content
-/// process; here Windows is asked from outside, by a program that is no part of the engine, for
-/// what it tells anybody about a process: its integrity level, which must be that of the pieces
-/// and below servoshell's, which is what stops it from opening servoshell; and its mitigation
-/// policies, of which every one that a named piece turns on must be on.
+/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md). The engine
+/// checks this itself when it starts a content process; here Windows is asked from outside, by a
+/// program that is no part of the engine, for what it tells anybody about a process: its integrity
+/// level, which must be that of the pieces and below servoshell's, which is what stops it from
+/// opening servoshell; and its mitigation policies, of which every one that a piece turns on must
+/// be on.
 ///
 /// The job of a content process cannot be asked about from here: Windows gives a job's limits
 /// to the process itself or to whoever holds the job's handle. The probe of `preck-process` is
@@ -2150,8 +2451,8 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 #[cfg(windows)]
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
-        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, loaded_libraries,
-        policies_that_are_on, window_system_in, windows_level_under, windows_policies_under,
+        WINDOWS_PIECES_TURNED_ON, integrity_level, loaded_libraries, policies_that_are_on,
+        window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -2160,19 +2461,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
             .to_owned(),
         problems: Vec::new(),
     };
-    // servoshell inherits the variable from this program, so the pieces are the same for both.
-    let pieces = match std::env::var(WINDOWS_PIECES_VARIABLE) {
-        Ok(named) => named,
-        Err(std::env::VarError::NotPresent) => WINDOWS_PIECES_TURNED_ON.to_owned(),
-        Err(error) => {
-            result
-                .problems
-                .push(format!("{WINDOWS_PIECES_VARIABLE} cannot be read: {error}"));
-            return result;
-        },
-    };
-    let expected_level = windows_level_under(&pieces);
-    let expected_policies = windows_policies_under(&pieces);
+    let pieces = WINDOWS_PIECES_TURNED_ON;
+    let expected_level = windows_level_under(pieces);
+    let expected_policies = windows_policies_under(pieces);
 
     let mut run = match Run::start(options) {
         Ok(run) => run,
@@ -2258,7 +2549,103 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
-/// A page of text is drawn the same, to the byte, under the plainest piece and under the pieces
+/// What a content process of servoshell may hold a handle of besides what is on the written
+/// list of `preck-process` (`windows_handle_list.rs`), which is that of the probe's child: what
+/// the engine itself holds when it has drawn a page.
+#[cfg(windows)]
+const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
+    // The engine's own threads. A thread of another process is not covered.
+    ("Thread", "of its own"),
+    ("Mutant", ""),
+    // Memory with no name, which the engine shares to pass large data.
+    ("Section", ""),
+    ("WaitCompletionPacket", "(cannot be copied)"),
+    // What is left of a channel of the engine whose receiving end is gone.
+    ("File", "(a pipe whose other end is closed)"),
+];
+
+/// What such a process may hold that is an object of servoshell too, besides the directories
+/// that the written list names.
+#[cfg(windows)]
+const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
+    // The engine's channels: an end that sends is copied from one process to the other.
+    ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    // Such a copy when the receiving end is closed: Windows gives no name for it then.
+    ("File", "(a pipe whose other end is closed)"),
+    ("Section", ""),
+];
+
+/// With `--sandbox` on Windows, every handle that a content process of servoshell holds after it
+/// has drawn a page is on the written list (issue #945): a handle that is already open gives a
+/// process what its token would refuse it.
+#[cfg(windows)]
+fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "lockdown: every handle of each content process is on the written list".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let read = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let engine = run
+            .engine_process()
+            .ok_or_else(|| Error::new("servoshell is not running"))?;
+        let mut content = Vec::new();
+        for pid in run.content_processes()? {
+            content.push((pid, handles_held(pid, engine)?));
+        }
+        Ok(content)
+    });
+    run.finish();
+    let content = match read {
+        Ok(content) => content,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not read the handles: {error}"));
+            return result;
+        },
+    };
+    if content.is_empty() {
+        result
+            .problems
+            .push("servoshell has no content process to look at".to_owned());
+    }
+    for (pid, held) in content {
+        let shared = held
+            .iter()
+            .filter(|held| !held.shared_with.is_empty())
+            .count();
+        println!(
+            "        handles of content process {pid}: {}, of objects of servoshell too: {shared}",
+            held.len()
+        );
+        // The questions work: the process has its pipes, and a directory of Windows that
+        // servoshell has open too.
+        if shared == 0 || !held.iter().any(|held| held.kind == "File") {
+            result.problems.push(format!(
+                "content process {pid}: the list of its handles shows no file, or nothing that \
+                 servoshell holds too"
+            ));
+        }
+        result.problems.extend(not_on_the_list(
+            &format!("content process {pid}"),
+            &held,
+            MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
+            MORE_SHARED_WITH_SERVOSHELL,
+        ));
+    }
+    result
+}
+
+/// A page of text is drawn the same, to the byte, without `--sandbox` and under the pieces
 /// that are turned on, in which the content process can open no file and load no library
 /// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
 /// do not pass, and each content process of the second run must be at untrusted integrity, so
@@ -2269,10 +2656,7 @@ fn check_text_under_the_lockdown(
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
-    use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
-        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
-    };
+    use crate::shell::{UNTRUSTED_INTEGRITY, integrity_level, loaded_libraries, window_system_in};
 
     let mut result = CheckResult {
         name: format!("lockdown: {name}.html is drawn the same as without the lockdown"),
@@ -2289,13 +2673,9 @@ fn check_text_under_the_lockdown(
         },
     };
     let url = server.url(&format!("/{name}.html"));
-    let load = |shape: Option<&str>| -> Result<_> {
+    let load = |sandbox: bool| -> Result<_> {
         let mut load = options.load.clone();
-        if let Some(shape) = shape {
-            load.shell
-                .environment
-                .push((WINDOWS_PIECES_VARIABLE.to_owned(), shape.to_owned()));
-        }
+        load.shell.sandbox = sandbox;
         let mut run = Run::start(&load)?;
         let read = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
             expectation
@@ -2314,10 +2694,7 @@ fn check_text_under_the_lockdown(
         run.finish();
         read
     };
-    // Without the variable the second run has what the engine itself turns on. A variable that a
-    // person has set, to try other pieces, must not decide what this check compares with.
-    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
-    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
+    let (plain, locked) = match (load(false), load(true)) {
         (Ok((plain, ..)), Ok((locked, levels, windows))) => {
             result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
@@ -2529,6 +2906,21 @@ mod tests {
     fn an_empty_pages_directory_is_an_error() {
         let dir = tempfile::tempdir().expect("temp dir");
         assert!(list_pages(dir.path()).is_err());
+    }
+
+    #[test]
+    fn pages_that_are_asked_for_by_name() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+        let pages = list_pages(&dir).expect("the pages of the smoke test");
+        let wanted = [
+            "media-reclaim.html".to_owned(),
+            "media-reclaim-waits".to_owned(),
+        ];
+        assert_eq!(
+            named_pages(&pages, &wanted).expect("both pages"),
+            ["media-reclaim", "media-reclaim-waits"]
+        );
+        assert!(named_pages(&pages, &["media-reclai".to_owned()]).is_err());
     }
 
     #[test]

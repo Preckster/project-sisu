@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::data_folder::Nothing;
 use crate::look::{Choice, Scheme};
+use crate::settings::tree::Mode;
 
 pub const USAGE: &str = concat!(
     "\
@@ -21,10 +22,14 @@ Usage:
 ADDRESS is a web address, or the path of a file. With none, the window opens on the new tab page.
 
 Options:
-  --welcome            Open the welcome page in the first tab, as the first-run screen will when
-                       it is finished. That screen is not built yet, so this option stands in for
-                       its hand-over. It cannot be combined with an address or with --check: the
-                       window has one tab, and the welcome page is the first of two.
+  --welcome            Open the welcome page in the first tab, as the first-run screen does when
+                       it is finished. It cannot be combined with an address or with --check.
+  --first-run          Show the first-run screen before the window, if the profile has no record
+                       of it. The screen is not yet shown without this option.
+  --check-first-run    Show the first-run screen, go through it with the keys, choose \"Privacy
+                       first\" and go on to the window. Needs --screenshot FILE: a picture of
+                       each view of the screen is saved beside FILE. Nothing of the screen is
+                       written.
   --check              Run the self-check: load two test pages, type the address of the second,
                        go back, go forward and reload, then press Tab through every control
                        and F6 between the interface and the page, and compare what the engine
@@ -114,10 +119,14 @@ Options:
                        took.
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
+  --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
+                       them. A card that is lost is not yet survived by the pages.
   --lose-card          With --check: take the graphics device away under the window, which must
                        go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
-                       without it. The processes are not locked down.
+                       without it. The processes are not locked down without --sandbox.
+  --sandbox            With --multiprocess: put the content processes under the system's
+                       lockdown (Windows and Linux). A test tool, not a security boundary.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
                        the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
@@ -160,6 +169,18 @@ pub struct Options {
     pub check: bool,
     /// Open the welcome page in the first tab.
     pub welcome: bool,
+    /// Show the first-run screen if the profile has no record of it.
+    pub first_run: bool,
+    /// Show the first-run screen and go through it with the keys (`first_run_window.rs`).
+    pub check_first_run: bool,
+    /// This program is the first-run screen. The program adds the option when it starts itself.
+    pub first_run_screen: bool,
+    /// The address that waits for the first-run screen (rule FR8), to be opened in a tab in
+    /// front of the welcome page. Set at the start.
+    pub then_open: Option<String>,
+    /// The mode that the first-run screen ended with, for a run that keeps nothing. Set at the
+    /// start.
+    pub mode: Option<Mode>,
     /// Run the check that opening the window's own pages causes no network request.
     pub check_start_pages: bool,
     /// Run the page test of the tabs, or its second half, which is the start after it
@@ -217,8 +238,12 @@ pub struct Options {
     pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
+    /// `--sandbox`: content processes run under the system's lockdown. Only with `multiprocess`.
+    pub sandbox: bool,
     /// `--software`: the processor draws the window (`drawing.rs`).
     pub software: bool,
+    /// `--card-for-pages`: the engine draws the pages on the system's graphics adapter.
+    pub card_for_pages: bool,
     /// `--lose-card`: with `--check`, the graphics device is destroyed under the window, which
     /// must go on with a new one.
     pub lose_card: bool,
@@ -230,6 +255,11 @@ impl Default for Options {
             address: None,
             check: false,
             welcome: false,
+            first_run: false,
+            check_first_run: false,
+            first_run_screen: false,
+            then_open: None,
+            mode: None,
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
@@ -258,7 +288,9 @@ impl Default for Options {
             check_smooth: false,
             check_stop: false,
             multiprocess: false,
+            sandbox: false,
             software: false,
+            card_for_pages: false,
             lose_card: false,
         }
     }
@@ -278,7 +310,8 @@ impl Options {
             self.check_downloads ||
             self.check_place ||
             self.check_smooth ||
-            self.check_stop
+            self.check_stop ||
+            self.check_first_run
     }
 }
 
@@ -325,10 +358,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.downloads_folder = Some(PathBuf::from(path));
             },
             "--multiprocess" => options.multiprocess = true,
+            "--sandbox" => options.sandbox = true,
             "--software" => options.software = true,
+            "--card-for-pages" => options.card_for_pages = true,
             "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
+            "--first-run" => options.first_run = true,
+            "--check-first-run" => options.check_first_run = true,
+            crate::first_run::SCREEN_OPTION => options.first_run_screen = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
                 let path = args
@@ -380,6 +418,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             },
         }
     }
+    if options.card_for_pages && options.software {
+        return Err("give --card-for-pages or --software, not both".to_string());
+    }
     if options.lose_card && (!options.check || options.software) {
         return Err(
             "--lose-card tries the graphics card during --check: give --check, without --software"
@@ -390,6 +431,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Err(
             "--no-profile keeps nothing and --profile names a folder: give one of them".to_string(),
         );
+    }
+    if options.check_first_run && options.screenshot.is_none() {
+        return Err("--check-first-run ends by itself: give --screenshot".to_string());
     }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());
@@ -547,10 +591,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             );
         }
     }
+    if options.sandbox && !options.multiprocess {
+        return Err(
+            "--sandbox locks down content processes, and there are none without \
+             --multiprocess: add it"
+                .to_string(),
+        );
+    }
     if options.check_location {
         let alone = Options {
             check_location: true,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             ..Options::default()
         };
         if options != alone {
@@ -565,6 +617,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         let alone = Options {
             check_system_location: true,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             ..Options::default()
         };
         if options != alone {
@@ -585,13 +638,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             colours: options.colours,
             palette: options.palette,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             software: options.software,
+            card_for_pages: options.card_for_pages,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
-                 --lists, --colours, --palette, --system-title-bar, --software and --multiprocess"
+                 --lists, --colours, --palette, --system-title-bar, --software, \
+                 --card-for-pages and --multiprocess"
                     .to_string(),
             );
         }
@@ -666,6 +722,19 @@ mod tests {
     }
 
     #[test]
+    fn the_lockdown_needs_content_processes() {
+        let asked = |args: &[&str]| match parse_all(args) {
+            Ok(Command::Run(options)) => options.sandbox,
+            other => panic!("{other:?}"),
+        };
+        assert!(!asked(&["--multiprocess"]));
+        assert!(asked(&["--multiprocess", "--sandbox"]));
+        assert!(asked(&["--sandbox", "--multiprocess", "--check-location"]));
+        let refused = parse_all(&["--sandbox"]).unwrap_err();
+        assert!(refused.contains("--multiprocess"), "{refused}");
+    }
+
+    #[test]
     fn no_arguments_open_a_blank_window() {
         assert_eq!(parse_all(&[]), Ok(Command::Run(Options::default())));
     }
@@ -679,6 +748,17 @@ mod tests {
         assert_eq!(options.address.as_deref(), Some("example.org"));
         assert!(options.stats);
         assert_eq!(options.size, (800, 600));
+    }
+
+    #[test]
+    fn the_card_draws_the_pages_only_when_asked() {
+        let Ok(Command::Run(options)) = parse_all(&["--card-for-pages"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.card_for_pages);
+        assert!(!Options::default().card_for_pages);
+        assert!(parse_all(&["--check-smooth", "--card-for-pages"]).is_ok());
+        assert!(parse_all(&["--card-for-pages", "--software"]).is_err());
     }
 
     #[test]

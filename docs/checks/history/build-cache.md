@@ -71,7 +71,7 @@ Read from the runs of `dev` and of pull requests from 22 December 2026, 05:35, t
 
 So GitHub does not always keep the cache that was saved last. The time between a save and the deleting was 8 to 68 minutes for the 13 saves before 09:30 on 23 December whose older caches were deleted, and 31 seconds to 5 minutes for the 7 saves after, as the wait for a runner shrank. A short time makes a loss less likely but does not rule it out. For two caches of each system to fit in 10 GB, one Linux and one Windows cache together would have to stay under 5 GB, against 8.8 GB now; a higher limit costs money. Neither was done.
 
-Two other kinds of miss have nothing to do with the deleting. On 23 December between 08:30 and 09:30, 11 Linux jobs found the cache, gave up downloading it (`Failed to restore: The operation was aborted`) and compiled without one, while other jobs restored it. And one Windows job on 22 December at 07:06 found none, although others did around that time. Why was not looked into. Since then every restore is tried once more when it found no key: a download that is given up only warns, so the next step, "Restore the build cache, second try", asks again before the job compiles without a cache. It also runs when there is no cache at all, which then costs a few seconds; a second try that is given up too adds what the first one took (the 11 downloads of that hour ended after 20 to 57 s). On 24 December a job run by hand waited 10 minutes for a download that then ended with `Server failed to authenticate the request` and no cache (run 51546452404). The `Style` check fails if a restore has no second try.
+Two other kinds of miss have nothing to do with the deleting. On 23 December between 08:30 and 09:30, 11 Linux jobs found the cache, gave up downloading it (`Failed to restore: The operation was aborted`) and compiled without one, while other jobs restored it. And one Windows job on 22 December at 07:06 found none, although others did around that time. Why was not looked into. Since then every restore is tried once more when it found no key: a download that is given up only warns, so the next step, "Restore the build cache, second try", asks again before the job compiles without a cache. It also runs when there is no cache at all, which then costs a few seconds; a second try that is given up too adds what the first one took (the 11 downloads of that hour ended after 20 to 57 s). On 24 December a job run by hand waited 10 minutes for a download that then ended with `Server failed to authenticate the request` and no cache (run 51546452404). The `Style` check failed if a restore had no second try.
 
 **Five pull requests before and after jobs stopped waiting.** From about 10:00 on 23 December jobs started almost at once (median wait for a runner 22 seconds in that hour, against 10 to 52 minutes in each of the seven hours before). The rows are the last five pull requests whose runs of both systems started before 09:00 and passed, and the first five that started after 10:00 and passed. The rates are `sccache`'s "Cache hits rate (Rust)" in percent. "Longest part" is the time of the slowest part of a run, without waiting; "result" is from the start of the run to the end of its last job; both are in minutes. The Boa parts are left out of the rates (nothing of a Boa build is saved; 0% on Linux, 3% on Windows). "-" is a part that could not download the cache.
 
@@ -186,3 +186,54 @@ The longest part did not get shorter: more was added to it than the stores took 
 - Run the three smoke runs side by side in one step. They take 452 s one after another, and the longest is about 160 s, so at most 4.9 minutes less. Most of a check is waiting, and each run looks only for the content processes of its own engine; whether four cores are enough for all three at once has to be measured.
 - Or give the browser window a part of its own (its build, 198 s, and the steps that run it). That needs no change to any test but one more runner for each push. By the figures of eight later runs (51557524602 to 51560501583) it does not pay: the new part would set itself up and compile the engine itself, about 12 minutes on that runner (worked out, not tried: its set-up, plus the time of `./mach build`, plus the window's checks), to take about 5 minutes off the check (median 316 s). It would use about 6 minutes more runner time than the window takes now.
 - Either way the whole check gets shorter by less than the part does when another part becomes the longest. In the five runs after, the unit tests took 16 to 29.5 minutes, the engine tests 14 to 18 and the page tests 14 to 21.
+
+## The stores with their limits (issue #592)
+
+Read on 25 December 2026 from runs of 24 December (UTC), after each part had its own store on `dev`. No run was started for this.
+
+**Runs in quick succession.** From 22:38:21 to 22:47:15, seven pushes to `dev` (`66f58f98d7` to `ee8c623269`): in both build workflows each waiting run was cancelled when the next push came.
+
+**The stores after three pushes.** The Linux push runs 51657287871, 51669066250 and 51676530487 each ended with the older stores deleted. Afterwards the repository held one store of each of the nine parts, 19.3 GB together (and for some minutes a second one of a part whose next run was under way).
+
+**Linux push runs.** The Rust hits of the `build` part were 87.9, 90.8 and 93.2%, of the `boa` part 88.2, 92.9 and 95.0%, and fetching took 30 to 63 s. Before the limit they were 88.6% and 88.8 to 89.8%: the limits of these two stay.
+
+**Five pull requests** (1158, 1212, 1220, 1236 and 1342; the runs of both systems passed). Rust hits in percent, "longest part" in minutes without waiting.
+
+| Pull request (runs) | Linux: build, unit, engines, pages, boa | Windows: build, window, unit, boa | Longest part: Linux, Windows |
+| --- | --- | --- | --- |
+| 1158 (51670396124, 51670396148) | 90.8, 93.7, 96.4, 94.1, 97.5 | (93.2), 94.3, 98.0, 97.7 | 27.3, 31.4 |
+| 1212 (51670303324, 51670303341) | 90.8, 93.7, 96.4, 94.1, 99.9 | (93.2), 94.3, 99.7, 99.5 | 23.9, 30.7 |
+| 1220 (51671039998, 51671039973) | 99.8, 99.9, 100, 99.9, 99.9 | (93.2), 94.3, 99.7, 99.5 | 20.8, 30.3 |
+| 1236 (51670386048, 51670385916) | 90.6, 93.5, 100, 94.0, 99.5 | 75.2, 94.1, 94.2, 99.2 | 25.4, 28.1 |
+| 1342 (51670385875, 51670385721) | 90.8, 93.8, 100, 94.1, 99.5 | 75.5, 94.3, 94.3, 93.6 | 26.2, 30.4 |
+| **Median** | | | **25.4, 30.4** |
+
+The figures in brackets are not of the whole job: 487 compile requests of about 2,290, those after the smoke tests. The two smoke steps before them took more than 10 minutes together, after which the `sccache` server ends by itself and a new one counts from nothing. In the other two runs they took less, and the report is whole.
+
+Fetching a store took 16 to 144 s on Linux and 21 to 99 s on Windows.
+
+**The Windows `build` part on `dev` gained nothing from its store.** In the push runs 51667897611 and 51677264814 it fetched a store, and `.\mach build` took 950 and 1,104 s, against 877 s in run 51657287949, which had no store, and 298 to 485 s in the five pull requests, which had the store of that run. The report of these two runs covers only what was compiled after the smoke tests (about 700 requests of 2,500: the browser window and the tests of the crates); of that, 0.00% of the Rust compiles hit (491 misses each). A push to `dev` also builds the browser window there, so it writes more than a pull request does, and the folder ended at its limit of 2 GiB. The likely cause, read from this and not tried: `sccache` drops the files that were used longest ago first, which are the ones that the next build asks for first, so each miss drops what the next compile needs. A pull request has a wider limit and drops nothing: it missed only what the store had lost already (253 and 256 Rust compiles in the two whole reports). In all five the folder ended at 2.5 GiB, which is about what a push to `dev` needs. The limit of this part is now 3500 MiB. That it brings the hits back has not been run: a push to `dev` shows it from the second run after the change.
+
+**The Windows `build` part with the 3500 MiB limit** (25 December 2026). It gains from its store again. The first two push runs of `dev` that finished this part after the change:
+
+| Windows `build, smoke tests, crates` on `dev` | First: run 51700333036 (`de271b2e3d`) | Second: run 51715768816 (`79059590f7`) |
+| --- | --- | --- |
+| Store fetched | of run 51696055753, made under 2 GiB (2.2 GB, 91 s) | of the first run (3.7 GB, 149 s) |
+| Rust hits, of the whole job | 50.93% | 99.51% (6 misses in all, C and C++ included) |
+| `.\mach build` | 444 s | 125 s |
+
+So both figures that issue #592 expected of the second run hold: Rust hits well above 0, and `.\mach build` under 500 s instead of about 1,000. The first run hit less and built more slowly than the second; the merge of Servo in it changed `Cargo.lock`. The second is a favourable case, with no change to `Cargo.lock` since the first, and it is one run. The store it uploaded is 3.6 GB, about the limit, so there is little or no room to spare.
+
+**The longest Linux part now.** Medians of the same five runs. Of `build, smoke tests, window`, the three largest steps are `./mach build` (320 s), the three smoke runs side by side (295 s) and `./mach build -p preck-shell` (173 s); the check of what leaves past a proxy takes 165 s and the typing check about 60 s. Of the unit tests, which were the longest in two of the five runs, they are `./mach test-unit` (796 s), the tests of `preck-broker` (229 s) and `./mach bootstrap` (163 s). What could take time off the first, not tried: run the proxy and typing checks beside the smoke runs, at most about 3.7 minutes. Five minutes need a step moved to another part as well, and the check as a whole gets shorter by less when another part is then the longest.
+
+**The proxy and typing checks beside the smoke runs** (25 December 2026). They now run in one step with the three smoke runs, and the browser window is built before it.
+
+| Seconds, Linux `build, smoke tests, window` | Before: median of 14 jobs | After: run 51700247131 |
+| --- | --- | --- |
+| Check of what leaves past a proxy | 166 | with the next line |
+| The three smoke runs side by side | 342 | 357 for all five |
+| Typing check | 58 | with the line above |
+
+Before is the 14 jobs that passed in runs started from 00:29 to 01:14 UTC (51694271426 to 51700098712); the three steps together took about 566 s. So about 3.5 minutes less, as worked out above. After is one run. In it the smoke runs took 302 to 355 s each, the proxy check 172 s and the typing check 110 s, about twice its time alone, which costs nothing because it ends long before the smoke runs.
+
+In that run the longest step of the part is still this one (357 s), then fetching the store (189 s, unusually slow), `./mach build` (145 s) and `./mach bootstrap` (132 s). The longest Linux part is now the unit tests (1,187 s); `build, smoke tests, window` took 1,113 s, the Boa part 1,087 s, the engine tests 1,065 s and the page tests 973 s.

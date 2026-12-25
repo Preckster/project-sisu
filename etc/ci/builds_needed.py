@@ -19,7 +19,7 @@ stops with an error, the required check fails (the workflows see to that).
 
 For a draft pull request into `dev` without the label `full-checks` it also writes `short=true`: the job that the
 rulesets require then carries another name, so a short run never counts for it. With SYSTEM=linux or SYSTEM=windows it
-writes `parts`, the matrix of the parts to run: all of them, or for a draft the unit tests and the build with its smoke
+writes `parts`, the list of the parts to run: all of them, or for a draft the unit tests and the build with its smoke
 test on Linux, and on Windows the unit tests, and only when the change concerns Windows. DRAFT and LABELS (a JSON list)
 say what the pull request is.
 
@@ -71,13 +71,14 @@ ONLY_NAMED = (
     ("etc/ci/licence_pages.py", "README.md"),
 )
 
-# The checks that read documents and run in the Style check, which always runs, and this file.
+# The checks that read documents and run in the Style or the Dependencies check, which always run, and this file.
 RUN_BY_STYLE = (
     ".github/workflows/style.yml",
     "etc/ci/builds_needed.py",
     "etc/ci/check_accessibility_claims.py",
     "etc/ci/check_checks_doc.py",
     "etc/ci/check_licence_headers.py",
+    "etc/ci/check_native_code.py",
     "etc/ci/check_repository_address.py",
 )
 
@@ -125,8 +126,8 @@ def decide(event: str, base: str, head: str, changed: list[str]) -> tuple[bool, 
 # The label with which a draft gets the whole.
 FULL_LABEL = "full-checks"
 
-# The matrix of the job `parts` of each build workflow: (group, title), and on Windows also whether the part installs
-# GStreamer.
+# The parts of each build workflow: (group, title). Each is a job of its own there, with the group as its id and
+# the title in its name (etc/ci/check_checks_doc.py compares them).
 LINUX_PARTS = [
     {"group": "build", "title": "(build, smoke tests, window)"},
     {"group": "unit", "title": "(unit tests)"},
@@ -135,10 +136,10 @@ LINUX_PARTS = [
     {"group": "boa", "title": "(servoshell on Boa)"},
 ]
 WINDOWS_PARTS = [
-    {"group": "build", "title": "(build, smoke tests, crates)", "gstreamer": False},
-    {"group": "window", "title": "(browser window, UI Automation)", "gstreamer": False},
-    {"group": "unit", "title": "(unit tests)", "gstreamer": True},
-    {"group": "boa", "title": "(servoshell on Boa)", "gstreamer": False},
+    {"group": "build", "title": "(build, smoke tests, crates)"},
+    {"group": "window", "title": "(browser window, UI Automation)"},
+    {"group": "unit", "title": "(unit tests)"},
+    {"group": "boa", "title": "(servoshell on Boa)"},
 ]
 PARTS = {"linux": LINUX_PARTS, "windows": WINDOWS_PARTS}
 LINUX_DRAFT = {"build", "unit"}
@@ -186,7 +187,7 @@ def concerns_windows(path: str, read) -> bool:
 
 
 def parts_to_run(system: str, short: bool, changed: list[str], read) -> list[dict]:
-    """The matrix of the job `parts`."""
+    """The parts that run."""
     if not short or not changed:
         return PARTS[system]
     if system == "linux":
@@ -202,6 +203,11 @@ def parts_to_run(system: str, short: bool, changed: list[str], read) -> list[dic
                 elif path.startswith("preck/"):
                     groups.add("build")
     return [part for part in PARTS[system] if part["group"] in groups]
+
+
+def parts_text(parts: list[dict]) -> str:
+    """The output `parts`. The jobs of the parts look for `"group":"<id>"` in it, so it has no spaces."""
+    return json.dumps(parts, separators=(",", ":"))
 
 
 def git(*arguments: str) -> str:
@@ -241,7 +247,7 @@ def run_decide() -> int:
     system = os.environ.get("SYSTEM")
     if system:
         parts = parts_to_run(system, short, changed, before_and_after)
-        outputs["parts"] = json.dumps(parts, separators=(",", ":"))
+        outputs["parts"] = parts_text(parts)
         if short and build:
             groups = ", ".join(part["group"] for part in parts) or "none"
             said += f" A draft, so only these parts run: {groups}. Mark it ready, or add the label `{FULL_LABEL}`."
@@ -466,7 +472,10 @@ def self_test() -> int:
     expect("the check of UI Automation", groups("windows", ["preck/uia-check/src/windows.rs"]), ["window", "unit"])
     expect("another crate of ours", groups("windows", ["preck/process/src/windows.rs"]), ["build", "unit"])
     expect("a crate of ours that does not concern Windows", groups("windows", ["preck/x/README.md"]), [])
-    expect("GStreamer for the unit tests", parts_to_run("windows", True, [split], texts_of)[0]["gstreamer"], True)
+    for system, rows in PARTS.items():
+        for row in rows:
+            looked_for = f'"group":"{row["group"]}"'
+            expect(f"{system}: the job of {row['group']} finds itself", looked_for in parts_text(rows), True)
 
     documents = [spec, "docs/design/ux/tabs.md", "docs/a/notes.md"]
 

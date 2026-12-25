@@ -67,13 +67,15 @@ pub fn card<'a, M: Clone + 'a>(
         lines = lines.push(text(waiting).size(look::SMALL_TEXT).width(Fill));
     }
     let close = container(
-        container(
+        container(crate::animate::button(
+            paint,
             button(text(words::N_CLOSE).size(look::TEXT))
                 .height(look::TARGET)
                 .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
                 .on_press(close),
-        )
+            paint.button(),
+            true,
+        ))
         .id(Id::new(CLOSE_ID)),
     )
     .padding(look::RING_WIDTH + look::RING_GAP)

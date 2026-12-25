@@ -27,6 +27,8 @@
 
 #![cfg(windows)]
 
+#[path = "../test-support/windows_handle_list.rs"]
+mod windows_handle_list;
 #[path = "../test-support/windows_handles.rs"]
 mod windows_handles;
 #[path = "../test-support/windows_lockdown_probe.rs"]
@@ -49,11 +51,13 @@ use preck_process::{
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, MSGFLT_ALLOW, WS_OVERLAPPED,
 };
 
+use crate::windows_handle_list::not_on_the_list;
 use crate::windows_lockdown_probe::{
     A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_MESSAGE,
     A_MESSAGE_FROM_THE_USERS_DESKTOP, A_MESSAGE_TO_THE_FIRST_PROCESS, A_TOKEN, Answer,
@@ -842,13 +846,6 @@ fn microseconds_for_a_channel_of_this_process() -> u128 {
 /// The probe. It prints what every child found, and requires what the design relies on.
 #[test]
 fn what_a_child_can_still_do_under_each_piece() {
-    // One child is started as `--sandbox` starts it. With pieces named in the environment that
-    // would be those pieces, and what is required below would be required of something else.
-    assert!(
-        std::env::var_os(WindowsLockdown::VARIABLE).is_none(),
-        "the probe is to be run without {} in the environment",
-        WindowsLockdown::VARIABLE
-    );
     let stage = Stage::new();
     print(
         "the first process",
@@ -936,6 +933,7 @@ fn what_a_child_can_still_do_under_each_piece() {
         &all,
         &without_the_token,
     ));
+    wrong.extend(not_as_required_of_a_held_clipboard(stage.window));
     for line in &wrong {
         println!("probe-requirement|{line}");
     }
@@ -944,6 +942,58 @@ fn what_a_child_can_still_do_under_each_piece() {
         "{} answers are not as required: {wrong:#?}",
         wrong.len()
     );
+}
+
+/// What is not as required of a child that opens the clipboard while this process has it open
+/// (issue #1426), in words; nothing, if everything is. A clipboard that is let go after a moment
+/// is opened, and one that is held until the child has ended is refused. This process holds it
+/// with `window`, and changes nothing in it. The probe runs this itself, after its children, so
+/// that no two tests want the clipboard at once.
+fn not_as_required_of_a_held_clipboard(window: usize) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (held, for_a_moment, required) in [
+        ("for a moment", true, "works"),
+        ("until the child has ended", false, "refused (error 5)"),
+    ] {
+        let deadline = Instant::now() + PATIENCE;
+        // SAFETY: the window is one of this process.
+        #[allow(unsafe_code)]
+        while unsafe { OpenClipboard(window as _) } == 0 {
+            assert!(Instant::now() < deadline, "the clipboard stays taken");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut child = Command::new(CHILD)
+            .arg("--open-the-clipboard")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a child starts");
+        let mut said = BufReader::new(child.stdout.take().expect("its output")).lines();
+        let trying = said.next().and_then(Result::ok);
+        let mut answer = None;
+        if for_a_moment {
+            // Much less than the child's patience, and enough for its first try.
+            thread::sleep(Duration::from_millis(100));
+        } else {
+            answer = said.next().and_then(Result::ok);
+        }
+        // SAFETY: a plain call; this thread has the clipboard open.
+        #[allow(unsafe_code)]
+        let closed = unsafe { CloseClipboard() };
+        assert_ne!(closed, 0, "{}", io::Error::last_os_error());
+        if for_a_moment {
+            answer = said.next().and_then(Result::ok);
+        }
+        let _ = child.wait();
+        println!("probe|the first process||a clipboard held {held}|{answer:?}");
+        if trying.as_deref() != Some("trying") || answer.as_deref() != Some(required) {
+            wrong.push(format!(
+                "a held clipboard|held {held}|the child said {trying:?} and {answer:?}, and \
+                 not {required:?}"
+            ));
+        }
+    }
+    wrong
 }
 
 /// What is not as required of the plainest piece, of the job by itself and of the two shapes
@@ -1022,6 +1072,17 @@ fn not_as_required_of_the_pieces_and_the_shapes(all: &[(&str, Findings, Findings
             }
             the_job.require(findings, how, description, "start a program", a_program);
             the_job.require(findings, how, description, "make a desktop", a_desktop);
+            // The child tries for a while to open the clipboard (issue #1426): the job's
+            // refusal stays one.
+            if *description == "low,job,job-ui" {
+                the_job.require(
+                    findings,
+                    how,
+                    description,
+                    "open the clipboard and ask for its text",
+                    refused,
+                );
+            }
         }
     }
 
@@ -1384,122 +1445,6 @@ impl Lockdown for Held {
     // The child does not use this: it takes its lockdown from the environment.
 }
 
-/// The written list (issue #944, item 10 of the work list): what a content process may hold a
-/// handle of when it has entered and started. An entry is a type of object and the name of the
-/// object as [`as_written`] writes it; a name that ends in `*` is what a name begins with. A
-/// handle that no entry covers fails the test, and so a new one is looked at before it is
-/// written here.
-///
-/// There is no process, no thread and no token among them.
-const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
-    // What the program's start-up and Windows' own libraries make, with no name.
-    ("Event", ""),
-    ("IoCompletion", ""),
-    ("IRTimer", ""),
-    ("TpWorkerFactory", ""),
-    ("WaitCompletionPacket", ""),
-    ("SchedulerSharedData", ""),
-    // The connection to Windows' own server process, and what reports events to Windows'
-    // tracing. Neither can be asked for a name from outside.
-    ("ALPC Port", ""),
-    ("EtwRegistration", "(cannot be copied)"),
-    // Where Windows keeps the libraries that are loaded already, and the names of the session.
-    ("Directory", r"\KnownDlls"),
-    ("Directory", r"\Sessions\N\BaseNamedObjects"),
-    (
-        "Mutant",
-        r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N",
-    ),
-    (
-        "Semaphore",
-        r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N_p*",
-    ),
-    // Keys of the registry that were opened before the token could refuse it.
-    ("Key", r"\REGISTRY\MACHINE"),
-    (
-        "Key",
-        r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
-    ),
-    ("Key", r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Ole"),
-    (
-        "Key",
-        r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Nls\Sorting\Versions",
-    ),
-    (
-        "Key",
-        r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Session Manager",
-    ),
-    (
-        "Key",
-        r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings",
-    ),
-    (
-        "Key",
-        r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings\Software\Microsoft",
-    ),
-    // The random numbers of the system.
-    ("File", r"\Device\CNG"),
-    // Windows Server 2022 alone: semaphores with no name, and the device of the part of
-    // Windows' kernel that does its cryptography for programs.
-    ("Semaphore", ""),
-    ("File", r"\Device\KsecDD"),
-    // The control pipe and the channels of the launcher.
-    ("File", r"\Device\NamedPipe\rust-ipc-*"),
-    // The folder that the process was started in, which every process holds.
-    ("File", "(the working directory)"),
-];
-
-/// What a child may hold that the first process holds too: the object itself, and not one like
-/// it: the two directories, which are Windows' own and which every process opens. A child's
-/// standard output and standard error are pipes that the launcher makes for it (issue #936). No
-/// pipe of the launcher is among what may be shared: each end of a pipe is an object of its own,
-/// and the launcher keeps none of the ends that it puts into the child. Everything else on the
-/// list above has to be the child's own: an entry there is a type and a name, which an object of
-/// the first process can have as well.
-const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
-    ("Directory", r"\KnownDlls"),
-    ("Directory", r"\Sessions\N\BaseNamedObjects"),
-];
-
-/// Standard output and standard error, which are pipes of the child's own: the question for
-/// their names is not answered. Such an answer says nothing about the file, so these are
-/// counted, and a child holds no more than the two.
-const FILES_THAT_CANNOT_BE_NAMED: usize = 2;
-
-/// The two directories of Windows that are on the list. A child holds no more than one handle
-/// of each: a second one would be of the same object, and pass as the first does.
-const DIRECTORIES_HELD_ONCE: [&str; 2] = [r"\KnownDlls", r"\Sessions\N\BaseNamedObjects"];
-
-/// A name as the written list has it: each run of digits as `N`, and the folder that this
-/// process is in, which a child is started in, in words.
-fn as_written(name: &str) -> String {
-    let here = std::env::current_dir().expect("the working directory");
-    let here = here.to_string_lossy();
-    // Without the drive: the name of a file begins with the device that it is on.
-    let here = here.split_once(':').map_or(&*here, |(_, path)| path);
-    if name.starts_with(r"\Device\HarddiskVolume") && name.ends_with(here) {
-        return "(the working directory)".to_owned();
-    }
-    let mut written = String::new();
-    let mut in_a_number = false;
-    for character in name.chars() {
-        if !character.is_ascii_digit() {
-            written.push(character);
-        } else if !in_a_number {
-            written.push('N');
-        }
-        in_a_number = character.is_ascii_digit();
-    }
-    written
-}
-
-/// Whether the entry of the written list covers a name.
-fn covers(entry: &str, name: &str) -> bool {
-    entry
-        .strip_suffix('*')
-        .map_or(name == entry, |beginning| name.starts_with(beginning))
-}
-
 /// The handles of a content process that the launcher started under `description`, when it has
 /// entered and started.
 fn held_by_a_content_process(description: &str) -> Vec<windows_handles::Held> {
@@ -1639,49 +1584,7 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                 "no handle of type {kind} under {description}"
             );
         }
-        for directory in DIRECTORIES_HELD_ONCE {
-            let handles = held
-                .iter()
-                .filter(|handle| {
-                    handle.kind == "Directory" && as_written(&handle.name) == directory
-                })
-                .count();
-            if handles > 1 {
-                not_listed.push(format!(
-                    "{description}: {handles} handles of the directory {directory:?}, and not one"
-                ));
-            }
-        }
-        let mut not_named = 0;
-        for handle in held {
-            let name = as_written(&handle.name);
-            if !handle.shared_with.is_empty() &&
-                !SHARED_WITH_THE_FIRST_PROCESS
-                    .iter()
-                    .any(|(kind, entry)| handle.kind == *kind && covers(entry, &name))
-            {
-                not_listed.push(format!(
-                    "{description}: {} {name:?} is an object of the first process",
-                    handle.kind
-                ));
-            }
-            if handle.kind == "File" && ["(cannot be asked)", "(no answer)"].contains(&&*name) {
-                not_named += 1;
-                continue;
-            }
-            if !THE_HANDLES_OF_A_CONTENT_PROCESS
-                .iter()
-                .any(|(kind, entry)| handle.kind == *kind && covers(entry, &name))
-            {
-                not_listed.push(format!("{description}: {} {name:?}", handle.kind));
-            }
-        }
-        if not_named > FILES_THAT_CANNOT_BE_NAMED {
-            not_listed.push(format!(
-                "{description}: {not_named} files that cannot be named, and not \
-                 {FILES_THAT_CANNOT_BE_NAMED}"
-            ));
-        }
+        not_listed.extend(not_on_the_list(description, &held, &[], &[]));
     }
     assert!(
         not_listed.is_empty(),
@@ -1867,30 +1770,25 @@ fn not_as_required_as_sandbox(
     wrong
 }
 
-/// `--sandbox` with pieces named in the environment: a name that is no piece starts nothing,
-/// and says which name. Without the variable it is the pieces that are turned on (issue #270).
+/// `--sandbox` is the pieces that are turned on, whatever the environment of the first process
+/// says (issue #945): a variable that names less, or nothing that is a piece, changes nothing.
 #[test]
-fn a_name_that_is_no_piece_starts_nothing() {
-    let ask = |value: Option<&str>| {
+fn the_environment_does_not_change_what_sandbox_asks_for() {
+    for value in [None, Some("low"), Some("low,sandbox")] {
         let mut command = Command::new(CHILD);
-        command.arg("--what-the-environment-names");
+        command.arg("--what-sandbox-asks-for");
         match value {
             Some(value) => command.env(WindowsLockdown::VARIABLE, value),
             None => command.env_remove(WindowsLockdown::VARIABLE),
         };
         let output = command.output().expect("the child runs");
-        (
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        )
-    };
-
-    let (started, said) = ask(Some("low,sandbox"));
-    assert!(!started, "{said}");
-    assert!(
-        said.contains("\"sandbox\" is no piece of the Windows lockdown"),
-        "{said}"
-    );
-    assert_eq!(ask(Some("low,job,policies")), (true, "ok".to_owned()));
-    assert_eq!(ask(None), (true, "ok".to_owned()));
+        assert_eq!(
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).trim()
+            ),
+            (true, WindowsLockdown::TURNED_ON),
+            "with {value:?}"
+        );
+    }
 }

@@ -35,6 +35,7 @@ from mach.decorators import (
     CommandProvider,
 )
 
+import servo.command_base_tests
 import servo.devtools_tests
 import servo.try_parser
 from servo.command_base import BuildType, CommandBase, call, check_call
@@ -275,6 +276,9 @@ class MachCommands(CommandBase):
             args += ["--no-fail-fast"]
 
         env = self.build_env()
+        # The tests draw in software, which Mesa has to be told before a display is initialised.
+        if sys.platform.startswith(("linux", "freebsd")):
+            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
         crown_cargo_command: List[str] = ["cargo"]
         cargo_command: str
@@ -387,6 +391,9 @@ class MachCommands(CommandBase):
 
         print("Running tests of --features...")
         passed = feature_tests.run_tests() and passed
+
+        print("Running command_base tests...")
+        passed = servo.command_base_tests.run_tests() and passed
 
         print("Running WPT tests...")
         passed = wpt.run_tests() and passed

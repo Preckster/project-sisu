@@ -141,32 +141,7 @@ where
         None,
         None,
     )
-}
-
-/// [`gate_answering`] and [`gate_late`] together.
-pub(crate) fn gate_answering_late<T, R>(
-    record: &Arc<ProcessRecord>,
-    channel: &'static str,
-    target: GenericSender<T>,
-    rule: R,
-    turned_away: TurnedAway<T>,
-    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
-) -> GenericSender<T>
-where
-    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
-    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
-{
-    gate_direct_inner(
-        record,
-        channel,
-        target,
-        rule,
-        |_, _| {},
-        || {},
-        Some(turned_away),
-        Some(Box::new(late)),
-        None,
-    )
+    .expect("the content process's own gate")
 }
 
 /// Whether a message that was read after the record was closed, and was turned away because a
@@ -199,6 +174,7 @@ where
         Some(Box::new(late)),
         None,
     )
+    .expect("the content process's own gate")
 }
 
 /// The claim on a `blob` URL that a message carries, if it carries one.
@@ -228,6 +204,37 @@ where
         Some(Box::new(late)),
         Some(claim_of),
     )
+    .expect("the content process's own gate")
+}
+
+/// [`gate_answering`] and [`gate_late`] together, and `passed` runs as in
+/// [`gate_direct_notify`].
+pub(crate) fn gate_answering_notify<T, R, N>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    turned_away: TurnedAway<T>,
+    late: impl Fn(&ProcessRecord, &mut T) -> bool + Send + 'static,
+    passed: N,
+) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    N: Fn() + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        |_, _| {},
+        passed,
+        Some(turned_away),
+        Some(Box::new(late)),
+        None,
+    )
+    .expect("the content process's own gate")
 }
 
 /// [`gate_direct_then`], and `passed` runs on the gate's thread after each message that was sent
@@ -249,8 +256,39 @@ where
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
+    // For the gates that a process is admitted with, before it has sent anything.
     gate_direct_inner(
         record, channel, target, rule, finish, passed, None, None, None,
+    )
+    .expect("the content process's own gate")
+}
+
+/// [`gate_direct_then`] for a gate that is made **because of a message of the process** (its
+/// gates for file tokens and canvases): the process chooses when, so a first process that has no
+/// descriptor or thread left says so and does not panic (#532).
+pub(crate) fn try_gate_direct_then<T, R, F>(
+    record: &Arc<ProcessRecord>,
+    channel: &'static str,
+    target: GenericSender<T>,
+    rule: R,
+    finish: F,
+    late: Option<Late<T>>,
+) -> Result<GenericSender<T>, String>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
+    F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
+{
+    gate_direct_inner(
+        record,
+        channel,
+        target,
+        rule,
+        finish,
+        || {},
+        None,
+        late,
+        None,
     )
 }
 
@@ -266,15 +304,16 @@ pub(crate) fn gate_direct_inner<T, R, F, N>(
     turned_away: Option<TurnedAway<T>>,
     late: Option<Late<T>>,
     claim_of: Option<ClaimOf<T>>,
-) -> GenericSender<T>
+) -> Result<GenericSender<T>, String>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     R: Fn(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
     F: FnOnce(&Arc<ProcessRecord>, &GenericSender<T>) + Send + 'static,
     N: Fn() + Send + 'static,
 {
-    let (sender, receiver) =
-        generic_channel::channel().expect("a channel for the content process's own gate");
+    let (sender, receiver) = generic_channel::channel().ok_or_else(|| {
+        format!("the first process could not make a channel for the {channel} gate")
+    })?;
     let record = Arc::clone(record);
     let answers = record.answers().channel(channel);
     thread::Builder::new()
@@ -345,8 +384,10 @@ where
             }
             finish(&record, &target);
         })
-        .expect("a thread for the content process's own gate");
-    sender
+        .map_err(|error| {
+            format!("the first process could not start a thread for the {channel} gate: {error}")
+        })?;
+    Ok(sender)
 }
 
 #[cfg(test)]

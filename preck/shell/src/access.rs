@@ -262,9 +262,14 @@ const GROUP_MENU_STOP: u64 = 870_000;
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
-const DOWNLOADS_PAGE_LIST: NodeId = NodeId(87);
 const DOWNLOADS_PANEL_EMPTY: NodeId = NodeId(88);
 const DOWNLOADS_PAGE_EMPTY: NodeId = NodeId(89);
+const DOWNLOADS_PAGE_TITLE: NodeId = NodeId(72);
+const DOWNLOADS_PAGE_SENTENCE: NodeId = NodeId(73);
+const DOWNLOADS_PANEL_NOTE: NodeId = NodeId(74);
+/// The headings of the page of downloads and the lists under them, by their number.
+const DOWNLOAD_PAGE_HEADING: u64 = 870_000;
+const DOWNLOAD_PAGE_LIST: u64 = 880_000;
 const DOWNLOAD_PANEL_ROW: u64 = 800_000;
 const DOWNLOAD_PANEL_TEXT: u64 = 810_000;
 const DOWNLOAD_PANEL_STOP: u64 = 820_000;

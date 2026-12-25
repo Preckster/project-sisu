@@ -413,7 +413,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
-    fn ServiceWorker(&self, cx: &mut js::context::JSContext) -> DomRoot<ServiceWorkerContainer> {
+    fn ServiceWorker(&self, cx: &mut JSContext) -> DomRoot<ServiceWorkerContainer> {
         self.service_worker
             .or_init(|| ServiceWorkerContainer::new(cx, &self.global()))
     }
@@ -595,7 +595,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
                     headers.insert(header::CONTENT_TYPE, content_type_header_value);
                 }
             }
-            request_body = Some(extracted_body.into_net_request_body(cx).0);
+            request_body = Some(extracted_body.into_net_request_body(cx, true).0);
         }
         // Step 7.1. Let req be a new request, initialized as follows:
         let request = RequestBuilder::new(
