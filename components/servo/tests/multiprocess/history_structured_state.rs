@@ -30,6 +30,8 @@ tests![
     test_structured_history_state_of_a_page_let_go_in_several_processes,
     test_no_history_state_after_a_redirect_to_another_origin_in_one_process,
     test_no_history_state_after_a_redirect_to_another_origin_in_several_processes,
+    test_history_states_beside_a_replaced_entry_in_one_process,
+    test_history_states_beside_a_replaced_entry_in_several_processes,
 ];
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
@@ -306,11 +308,38 @@ fn redirected(case: &Case) {
     case.wait("w.location.hostname", "127.0.0.1");
     case.wait_for_path("/elsewhere");
     case.wait("w.atLoad + ' ' + w.history.state", "null null");
+    // The entry before is still of the page that was left: it is loaded again, with its state.
     case.run("w.history.back()");
-    case.wait(
-        "w.location.pathname + ' ' + w.history.state",
-        "/pushed null",
-    );
+    case.wait("w.location.hostname", "localhost");
+    case.wait_for_path("/pushed");
+    case.wait("w.atLoad", "state");
+    case.state_is_whole();
+}
+
+/// `location.replace` leads to another origin. The entry behind the replaced one, and then the
+/// one ahead of it, load the page before again, each with its state.
+fn replaced(case: &Case) {
+    let elsewhere = "w.location.replace('http://127.0.0.1:' + w.location.port + '/other')";
+    case.push("/pushed");
+    case.run("w.history.pushState('second', '', '/second')");
+    case.run(elsewhere);
+    case.wait("w.location.hostname", "127.0.0.1");
+    case.wait_for_path("/other");
+    case.run("w.history.back()");
+    case.wait("w.location.hostname", "localhost");
+    case.wait_for_path("/pushed");
+    case.wait("w.atLoad", "state");
+    case.state_is_whole();
+
+    case.run("w.history.pushState('ahead', '', '/ahead'); w.history.back()");
+    case.wait_for_path("/pushed");
+    case.run(elsewhere);
+    case.wait("w.location.hostname", "127.0.0.1");
+    case.wait_for_path("/other");
+    case.run("w.history.forward()");
+    case.wait("w.location.hostname", "localhost");
+    case.wait_for_path("/ahead");
+    case.wait("w.atLoad + ' ' + w.history.state", "state ahead");
 }
 
 fn test_structured_history_state(
@@ -426,4 +455,12 @@ fn test_no_history_state_after_a_redirect_to_another_origin_in_one_process() {
 
 fn test_no_history_state_after_a_redirect_to_another_origin_in_several_processes() {
     test_structured_history_state(true, 0, true, redirected);
+}
+
+fn test_history_states_beside_a_replaced_entry_in_one_process() {
+    test_structured_history_state(false, 0, true, replaced);
+}
+
+fn test_history_states_beside_a_replaced_entry_in_several_processes() {
+    test_structured_history_state(true, 0, true, replaced);
 }

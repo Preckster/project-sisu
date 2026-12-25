@@ -112,6 +112,7 @@ pub struct NewPipelineInfo {
 /// The history state of the entry that a document is loaded again for.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct RestoredHistoryState {
+    /// The number that the entry names the state by.
     pub id: HistoryStateId,
     /// The structured data, as `pushState` or `replaceState` stored it.
     pub data: Vec<u8>,

@@ -109,6 +109,12 @@ impl History {
         // Steps 5
         let document = self.window.Document();
         let old_url = document.url();
+        // The entry is not one of this document: its address is never put on it, and its state
+        // is not asked for.
+        if !old_url.can_be_rewritten_to(&url) {
+            warn!("Ignoring a history entry that is not of this document");
+            return;
+        }
         document.set_url(url.clone());
 
         // Step 6
@@ -121,8 +127,7 @@ impl History {
 
         // Step 11
         self.state_id.set(state_id);
-        // A document that took the place of the entry's page, of another origin, gets nothing.
-        let serialized_data = match state_id.filter(|_| self.may_have_state_of(&url)) {
+        let serialized_data = match state_id {
             Some(_) if sent_data.is_some() => sent_data,
             Some(state_id) => {
                 let (tx, rx) =
@@ -163,17 +168,6 @@ impl History {
                 .upcast::<Event>()
                 .fire(cx, self.window.upcast::<EventTarget>());
         }
-    }
-
-    /// Whether this window's document may have the state of an entry of the address `url`.
-    fn may_have_state_of(&self, url: &ServoUrl) -> bool {
-        // The origin covers a document that inherited it (`about:blank`); the address that the
-        // document was made with covers one whose origin is opaque (a sandboxed one).
-        *self.window.Document().origin().immutable() == url.origin() ||
-            self.window
-                .as_global_scope()
-                .creation_url()
-                .may_have_history_state_of(url)
     }
 
     /// Give a document that history loaded again the state of its entry. No event tells of it.
@@ -266,8 +260,8 @@ impl History {
         // Step 4. Let serializedData be StructuredSerializeForStorage(data). Rethrow any exceptions.
         let serialized_data = structuredclone::write(cx, data, None)?;
         // All of it is stored: the bytes of the engine name objects that are kept beside them.
-        let stored_data =
-            postcard::to_stdvec(&serialized_data).map_err(|_| Error::DataClone(None))?;
+        let stored_data = postcard::to_stdvec(&serialized_data)
+            .map_err(|_| Error::DataClone(Some("The state could not be stored".into())))?;
 
         // Step 5. Let newURL be document's URL.
         let new_url: ServoUrl = match url {
@@ -284,7 +278,7 @@ impl History {
 
                 // Step 6.3 If document cannot have its URL rewritten to newURL,
                 // then throw a "SecurityError" DOMException.
-                if !Self::can_have_url_rewritten(&document_url, &url) {
+                if !document_url.can_be_rewritten_to(&url) {
                     return Err(Error::Security(Some(
                         "Document cannot have URL rewritten".into(),
                     )));
@@ -343,42 +337,6 @@ impl History {
         // https://github.com/servo/servo/issues/19158
 
         Ok(())
-    }
-
-    /// <https://html.spec.whatwg.org/multipage/#can-have-its-url-rewritten>
-    /// Step 2-6
-    fn can_have_url_rewritten(document_url: &ServoUrl, target_url: &ServoUrl) -> bool {
-        // Step 2. If targetURL and documentURL differ in their scheme, username,
-        // password, host, or port components, then return false.
-        if target_url.scheme() != document_url.scheme() ||
-            target_url.username() != document_url.username() ||
-            target_url.password() != document_url.password() ||
-            target_url.host() != document_url.host() ||
-            target_url.port() != document_url.port()
-        {
-            return false;
-        }
-
-        // Step 3. If targetURL's scheme is an HTTP(S) scheme, then return true.
-        if target_url.scheme() == "http" || target_url.scheme() == "https" {
-            return true;
-        }
-
-        // Step 4. If targetURL's scheme is "file", then:
-        if target_url.scheme() == "file" {
-            // Step 4.1 If targetURL and documentURL differ in their path component, then return false.
-            // Step 4.2 Return true.
-            return target_url.path() == document_url.path();
-        }
-
-        // Step 5. If targetURL and documentURL differ in their path component
-        // or query components, then return false.
-        if target_url.path() != document_url.path() || target_url.query() != document_url.query() {
-            return false;
-        }
-
-        // Step 6. Return true.
-        true
     }
 }
 
