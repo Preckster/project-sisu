@@ -92,6 +92,8 @@ fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
     // And asks for another load when the test says so.
     let asks_again = "fetch('/wait/ask').then(() => { location.href = '/land'; \
                       setTimeout(() => fetch('/wait/asked'), 100); });";
+    // The test cannot run a script in the tab while it is loading, so the tab's page asks.
+    let blocks_when_told = "fetch('/wait/block').then(() => block());";
     // The page of the tab. `block` keeps its event loop from answering until the test says so.
     let tab = |frame: String, script: String| {
         html(format!(
@@ -108,33 +110,35 @@ fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
         "/tab/sends-its-frame" => tab(
             format!("http://127.0.0.1:{port}/asks"),
             format!(
-                "onmessage = () => {{ onmessage = (event) => said = event.data; \
-                 frame.src = 'http://127.0.0.2:{third}/held'; block(); }};"
+                "onmessage = (event) => {{ said = event.data; if (said === 'ready') {{ \
+                 frame.src = 'http://127.0.0.2:{third}/held'; block(); }} }};"
             ),
         ),
-        "/asks" => html(format!(
+        "/asks" if names.ask("asks-page") == 1 => html(format!(
             "<script>{where_it_is} parent.postMessage('ready', '*'); {asks_again}</script>"
         )),
         // The frame goes on by itself, and asks again later.
         "/tab/waits" => tab(
             format!("http://127.0.0.1:{port}/goes-on"),
-            "onmessage = (event) => said = event.data;".to_owned(),
+            format!("onmessage = (event) => said = event.data; {blocks_when_told}"),
         ),
-        "/goes-on" => html(format!(
+        "/goes-on" if names.ask("goes-on-page") == 1 => html(format!(
             "<script>{where_it_is} location.href = 'http://127.0.0.2:{third}/held'; \
-             {asks_again}</script>"
+             setTimeout(() => {{ {asks_again} }}, 200);</script>"
         )),
+        // Either page, when it is loaded again after going back.
+        "/asks" | "/goes-on" => html(format!("<script>{where_it_is}</script>")),
         // The frame shows a page that history is to load again.
         "/tab/history" => tab(
             format!("http://127.0.0.2:{third}/once"),
-            format!(
-                "onmessage = (event) => {{ said = event.data; if (said === 'once') \
-                 frame.src = 'http://127.0.0.1:{port}/asks'; }};"
-            ),
+            format!("onmessage = (event) => said = event.data; {blocks_when_told}"),
         ),
-        "/once" if names.ask("once") == 1 => {
-            html("<script>parent.postMessage('once', '*');</script>".to_owned())
-        },
+        // It goes on by itself once it has loaded, so that history keeps it. (The `src` of a
+        // frame of another site replaces the entry.)
+        "/once" if names.ask("once") == 1 => html(format!(
+            "<script>onload = () => setTimeout(() => \
+             location.href = 'http://127.0.0.1:{port}/asks', 100);</script>"
+        )),
         "/once" | "/held" => redirect(),
         "/land" => html(format!("<title>land</title><script>{where_it_is}</script>")),
         _ => match path.strip_prefix("/wait/") {
@@ -315,12 +319,7 @@ fn test_a_load_asked_for_after_the_redirect_leaves_nothing_pending() {
     let test = GivenUpTest::open("/tab/waits");
     test.wait_until_asked("redirect");
     // The tab's page has answered for the redirected page. Now it stops answering.
-    evaluate_javascript(
-        &test.servo_test,
-        test.webview.clone(),
-        "setTimeout(block, 0); 'run'",
-    )
-    .expect("the script runs");
+    test.names.release("block");
     test.wait_until_asked("tab");
     test.names.release("redirect");
     test.settle();
@@ -339,12 +338,7 @@ fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
     test.assert_frame_is_at("/asks");
     test.webview.go_back(1);
     test.wait_until_asked("redirect");
-    evaluate_javascript(
-        &test.servo_test,
-        test.webview.clone(),
-        "setTimeout(block, 0); 'run'",
-    )
-    .expect("the script runs");
+    test.names.release("block");
     test.wait_until_asked("tab");
     test.names.release("ask");
     test.wait_until_asked("asked");
