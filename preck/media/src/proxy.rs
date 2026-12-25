@@ -245,7 +245,17 @@ impl Connection {
             Event::EnoughData => PlayerEvent::EnoughData,
             Event::Error(text) => PlayerEvent::Error(text),
             Event::MetadataUpdated(metadata) => {
-                proxy.local().duration = metadata.duration;
+                let mut local = proxy.local();
+                local.duration = metadata.duration;
+                // The ranges come only with the next `Buffered`, and a page may seek as soon
+                // as it has the metadata (issue #1488). The GStreamer player's own rule.
+                if metadata.is_seekable {
+                    let end = metadata
+                        .duration
+                        .map_or(f64::INFINITY, |duration| duration.as_secs_f64());
+                    local.seekable = vec![(0.0, end)];
+                }
+                drop(local);
                 PlayerEvent::MetadataUpdated(metadata)
             },
             Event::DurationChanged(duration) => {

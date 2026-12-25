@@ -33,6 +33,8 @@ The length is unknown (`duration` Infinity) in two cases:
 - For a moment, when the engine has the tracks before it has the length: on a busy computer. If the server answers range requests, `seekable` then runs from 0 to Infinity, as in Chromium, so the seek is kept and carried out. `TimeRanges.end()` can therefore answer Infinity. No server can make this moment last, so a unit test holds the rule (`seekable_range`).
 - For good, for a live stream. A server without range requests leaves only the buffered ranges, as before.
 
+With the media process (`media_process_enabled`) the ranges come from it at most every 250 ms. The content process therefore sets `seekable` from the metadata itself, so that a seek on `loadedmetadata` is not dropped.
+
 A WebM that names no length is different here: the length is the end of what has arrived and grows, as in Firefox.
 
 A WebM without an index (`Cues`, as what a browser records) cannot be sought at all by the GStreamer demuxer: a seek in it ends playback with an error, whether its length is known or not.
