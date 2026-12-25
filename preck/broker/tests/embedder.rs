@@ -379,7 +379,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         ),
         (
             "SetFavicon",
-            EmbedderMsg::SetFavicon(webview, Some(image())),
+            EmbedderMsg::SetFavicon(
+                webview,
+                Some((url("http://www.own.example/page.html").into_url(), image())),
+            ),
         ),
         (
             "ClearCursors",
