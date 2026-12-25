@@ -480,6 +480,14 @@ pub(crate) fn gate(
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
         CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    // As a gate does (`gate.rs`): the process that sent it is at fault.
+                    record.refuse(CHANNEL, "(unreadable)", error.to_string());
+                    return None;
+                },
+            };
             if carries_channels(&message) &&
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {

@@ -103,6 +103,10 @@ fn run() -> ExitCode {
     // SAFETY: the program has started no thread yet.
     unsafe { drawing::choose(options.software) };
 
+    if options.card_for_pages {
+        preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+    }
+
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.
     if options.has_time_limit() {

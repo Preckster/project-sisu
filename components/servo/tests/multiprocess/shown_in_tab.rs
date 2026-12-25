@@ -293,6 +293,9 @@ fn test_records_are_told_what_a_tab_shows() {
     let [process] = new[..] else {
         panic!("the page should have a process of its own: {before:?} then {after:?}");
     };
+    // Nothing that these pages did was refused, also while they were left.
+    assert_eq!(trail::refusals(), Vec::<String>::new());
+    let lost_process = process_of(lost);
     trail.begin();
     step("its process is lost");
     kill(*process);
@@ -313,8 +316,12 @@ fn test_records_are_told_what_a_tab_shows() {
     trail.assert_order((lost, Step::LeftTab), (in_its_place, Step::MadeActive));
     trail.assert_pages_wake_in_their_tab();
 
-    // Nothing that these pages did was refused, also while they were left.
-    assert_eq!(trail::refusals(), Vec::<String>::new());
+    // Nothing was refused since then either. A process that is killed while it sends something
+    // leaves a message that cannot be read, which the log has as a refusal: that is not meant.
+    let of_the_lost_process = format!("content process {lost_process}: ");
+    let mut refusals = trail::refusals();
+    refusals.retain(|line| !line.contains(&of_the_lost_process));
+    assert_eq!(refusals, Vec::<String>::new());
     assert_eq!(delegate.crashes.get(), 0);
     step("all is as it should be, and the engine shuts down");
 }

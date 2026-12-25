@@ -19,6 +19,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
 use crate::dom::node::Node;
 use crate::dom::types::AccessibilityUpdateResult;
+use crate::navigation::state_no_sandboxing_flags;
 
 pub(crate) struct ServoTestUtils;
 
@@ -74,6 +75,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
 
     fn KeptBlobCount(global: &GlobalScope) -> u32 {
         global.kept_blob_count() as u32
+    }
+
+    fn StateNoSandboxingFlags(_: &GlobalScope) {
+        state_no_sandboxing_flags();
     }
 
     fn Panic(_: &GlobalScope) {
