@@ -17,6 +17,12 @@ publish = false
 
 [workspace]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 mzstd = { version = "=0.2.19", default-features = false, features = ["decompression", "std"] }
 ruzstd = "=0.9.1"

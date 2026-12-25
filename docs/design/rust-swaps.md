@@ -57,7 +57,7 @@ No independent audit was found for any of them. The tests and proofs are what th
 
 **The trial** ([program](rust-swaps/zstd-trial/src/main.rs)) gives all four and the C library the same input, in pieces as the network does.
 
-One run of 24 December 2026, on a Linux machine of GitHub's:
+Two runs of 24 December 2026, on Linux machines of GitHub's. The damaged frames in the table are those of the first; the speeds are of both:
 
 | | `mzstd` | `zrip` | `ruzstd` | `structured-zstd` |
 | --- | --- | --- | --- | --- |
@@ -69,11 +69,11 @@ One run of 24 December 2026, on a Linux machine of GitHub's:
 | Slowest damaged frame, the C library and the candidate one after the other | 1.1 ms | 1.0 ms | 1.8 ms | 1.0 ms |
 | Window over 8 MiB | Refused | Refused | Refused | Refused |
 | Memory for a frame of ten bytes that names a window of 8 MiB | 320 KiB | 332 KiB | 328 KiB | 8.3 MiB |
-| Speed, the C library being 100 (six text files, levels 3 and 19) | 80 to 100, **once 15** | 70 to 97 | 17 to 28 | 46 to 90 |
+| Speed, the C library being 100 (six text files, levels 3 and 19) | 73 to 100, **one file 15 and 21** | 69 to 98 | 17 to 32 | 31 to 96 |
 
-- **Refusing more than the C library is not a fault by itself.** The library's fast path does not check that each Huffman stream ends where it should; `mzstd` says so in its tests and copies it on purpose. [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878#section-4.2.2) calls such a stream faulty. That is probably most of the 144,829, but this run did not record the reasons. The program now counts them (`zstd-trial why`).
-- **The 30 of `mzstd`** were not looked at one by one. The shortest is a frame in a format from before Zstandard 1.0. The trial's C library could read those; the browser's cannot, and the trial now leaves them out too.
-- **The slow result of `mzstd`** is one file, the licence page at level 3: 776 MB a second, against 5,203 for C. The same file at level 19 gave 4,200. The cause is not known. It is still far faster than a network.
+- **Refusing more than the C library is not a fault by itself.** The library's fast path does not check that each Huffman stream ends where it should; `mzstd` says so in its tests and copies it on purpose. [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878#section-4.2.2) calls such a stream faulty. The first run did not record the reasons. The second counted them on 12.2 million other damaged frames (`zstd-trial why`): `zrip` refused 84,246 that the C library takes, every one as a "corrupt Huffman stream", and `structured-zstd` refused as many, all for the end of such a stream. `mzstd` refused none of them.
+- **The 30 of `mzstd`** were not looked at one by one. The shortest is a frame in a format from before Zstandard 1.0. The C library of the first run could read those; the browser's cannot, and the trial now leaves them out too. In the second run, without them, `mzstd` refused one frame of 4.8 million that the C library takes. It is in today's format, and why it was refused is not known.
+- **The slow result of `mzstd`** is one file, the licence page at level 3: 776 MB a second, against 5,203 for C. The same file at level 19 gave 4,200. The second run shows the same (787 against 3,703), so it is no accident of the measurement. The cause is not known. It is still far faster than a network.
 - **Not done: the fuzzer.** The damaged frames above are made at random, without a fuzzer's search for new paths. The fuzz target is written and has given no result yet.
 
 **Recommendation:** `mzstd`. Of the four it is the closest to the C library in what it takes and in speed, so a page that works today keeps working, and it has no `unsafe` of its own. Against it: it is the youngest, and mostly one person's work. So its version is pinned, the fuzzer runs before the swap lands, and the adapter keeps the crate in one place. If `mzstd` fails there or is given up, `zrip` takes its place: it is nearly as fast, has no `unsafe` of its own either, and made no wrong answer. `ruzstd` is out for taking damaged frames and for its speed, `structured-zstd` for its `unsafe` and its memory.
@@ -174,7 +174,7 @@ One issue is proposed. The other small one, zlib, is open as #1251.
 > - [ ] A small answer that unpacks to very much takes no more memory than the window and the buffers. A test measures it.
 > - [ ] The trial's fuzzer has run on `mzstd` for 24 hours in all, and each find is mended or explained. If one cannot be, the swap uses `zrip`.
 > - [ ] `zstd-sys`, `zstd-safe` and `zstd` are out of the published builds, `etc/ci/native_code.txt`, `licences-native.md` and the licence pages.
-> - [ ] The time to unpack a large page is measured before and after, at several levels. The one slow result of the trial (the licence page at level 3) is explained or does not come back.
+> - [ ] The time to unpack a large page is measured before and after, at several levels. The slow result of the trial (the licence page at level 3, about a fifth of the C library's speed in both runs) is explained, and mended if it can be.
 
 ## What was not looked at
 

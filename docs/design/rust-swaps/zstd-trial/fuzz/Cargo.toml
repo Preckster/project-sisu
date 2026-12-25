@@ -18,9 +18,18 @@ cargo-fuzz = true
 
 [workspace]
 
+[workspace.dependencies]
+zstd-trial = { path = ".." }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 libfuzzer-sys = "0.4"
-zstd-trial = { path = ".." }
+zstd-trial = { workspace = true }
 
 [[bin]]
 name = "compare"
