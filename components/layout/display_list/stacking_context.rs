@@ -578,7 +578,16 @@ impl StackingContext {
         }
     }
 
-    /// Whether a direct child of this [`StackingContext`] blends with what is painted before it.
+    /// Whether this [`StackingContext`] was established by the root element. That is not the root
+    /// [`StackingContext`], but a child of it.
+    pub(crate) fn is_for_root_element(&self) -> bool {
+        self.fragment().is_some_and(|fragment| {
+            let flags = fragment.base.flags;
+            flags.contains(FragmentFlags::IS_ROOT_ELEMENT)
+        })
+    }
+
+    /// Whether a direct child of this [`StackingContext`] blends with what is painted below it.
     pub(crate) fn has_child_with_mix_blend_mode(&self) -> bool {
         self.children.iter().any(|child| {
             child.fragment().is_some_and(|fragment| {
