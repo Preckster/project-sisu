@@ -103,7 +103,7 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_id);
+            .handle_embedder_scroll_event(scroll_id, false);
     }
 
     fn FireBeforeUnloadInFrames(global: &GlobalScope) {

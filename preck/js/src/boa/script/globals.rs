@@ -22,19 +22,29 @@
 
 /// Re-exported by `js::jsapi`.
 pub mod jsapi {
-    use crate::boa::context::RawJSContext;
+    use crate::boa::context::{RawJSContext, with_thread_context};
+    use crate::boa::dom::wrapper_world;
     use crate::boa::jsapi::JSObject;
+    use crate::boa::object::object_to_raw;
 
-    /// The global of the script that is running, or null if no script is: SpiderMonkey's answer when the stack of
-    /// scripts is empty or hidden (`HideScriptedCaller`, which does nothing on Boa for the same reason). Boa gives
-    /// no view of the stack of the script that is running yet, and none runs until milestone 5; so the incumbent
-    /// global (`settings_stack.rs`) is what the settings stack of `script` says, as it is on SpiderMonkey
-    /// whenever script does not run.
+    /// The global of the script that is running: that of the realm of the innermost call of script, not of a
+    /// native function that it has called. Null if no script is running, or if every call of it is hidden
+    /// (`HideScriptedCaller`), or if that realm is not a DOM object's; the incumbent global is then what the
+    /// settings stack of `script` says.
     ///
     /// # Safety
     /// As on SpiderMonkey: `cx` is the thread's context.
     pub unsafe fn GetScriptedCallerGlobal(_cx: *mut RawJSContext) -> *mut JSObject {
-        std::ptr::null_mut()
+        let hidden = crate::boa::callbacks::hidden_calls();
+        // SAFETY: the stack is read; nothing runs script.
+        let found = unsafe {
+            with_thread_context(|ctx| {
+                ctx.scripted_caller_global(hidden)
+                    .filter(|global| wrapper_world(global).is_some())
+                    .map(|global| object_to_raw(&global))
+            })
+        };
+        found.flatten().unwrap_or(std::ptr::null_mut())
     }
 
     /// Runs a full collection, for the raw context (`js::jsapi::JS_GC` of `mozjs`; `js::rust::wrappers2::JS_GC`
