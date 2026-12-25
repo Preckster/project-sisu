@@ -449,7 +449,7 @@ target/debug/preck-headless smoke --single-process
 
 **How it is kept away from the other tests.** The ban cannot be lifted, so the test starts its own test program again as a child process and applies the ban there. The test runner is not affected. The child test, `child_checks`, is marked `#[ignore]` and does nothing unless the parent asks for it, so it shows as "ignored" in a run. The parent fails unless the child exits cleanly and prints its closing line, so a child that ran no checks cannot pass by mistake.
 
-**When it is skipped.** On a system that is not Linux, and on a Linux kernel older than 6.3 (the first with `PR_SET_MDWE`), the test passes after printing why to standard error (visible with `-- --nocapture`). The runner of the `Linux build and test` job is `ubuntu-24.04`, which has a kernel newer than 6.3, so the test runs there. The job prints `uname -r` and runs the test with `--nocapture`, so its log shows the kernel and every check, and tells a run from a skip. It is not run on Windows, where it would only skip.
+**When it is skipped.** On a system that is not Linux, and on a Linux kernel older than 6.3 (the first with `PR_SET_MDWE`), the test passes after printing why to standard error (visible with `-- --nocapture`). The `Linux build and test` workflow runs it on `ubuntu-24.04`, which has a kernel newer than 6.3, so the test is not skipped there. The part that runs it prints `uname -r` and runs the test with `--nocapture`, so its log shows the kernel and every check, and tells a run from a skip. It is not run on Windows, where it would only skip.
 
 **Run it yourself,** on Linux, from the root of a checkout (this builds Boa and Wasmtime, which a default build does not):
 
@@ -906,7 +906,6 @@ Neither uses a third-party action.
 
   Until issue #592 every push had a group of its own, so that no badge turned red (issue #162), and on 22 December 2026 nine Linux and Windows runs of `dev` waited or ran at once while pull requests waited behind them.
   A push or a pull request starts 5 short jobs (`Style`, `Dependencies`, `Sign-off`, and the first job of the Linux and of the Windows workflow) and then 10 that build (`Clippy`, five Linux parts and four Windows parts): 15.
-  with the two jobs that close the Linux and the Windows workflow that is 17.
   About 60 jobs ran at once around noon that day (107 in the evening, [Jobs by hand](#jobs-by-hand)), so at least three runs go on at the same time before jobs wait for a runner.
   If bursts grow, merge fewer pull requests at a time (GitHub documents the rule that a waiting run is replaced in its page on `concurrency`).
 - **Downloads that break off.** Every workflow that runs Cargo sets `CARGO_NET_RETRY` to 10, so that Cargo tries a request that broke off ten times more (its default is 3). A git source can break off with an error that Cargo does not try again: a `Clippy` run failed with "failed to get `boa_engine`", an SSL error. So `Style`, `Dependencies`, `Clippy` and the Linux parts fetch the crates in a step of their own, `python3 etc/ci/cargo_fetch.py`, which runs `cargo fetch --locked` and, if that fails, once more after 15 seconds (`--self-test` tries this; `Dependencies` runs it). `Clippy` and the Linux parts fetch for Linux only (`--target`).

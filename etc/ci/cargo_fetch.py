@@ -24,6 +24,7 @@ WAIT_SECONDS = 15
 
 
 def fetch(command: list[str], run=subprocess.call, sleep=time.sleep, say=print) -> int:
+    code = 1
     for attempt in range(1, TRIES + 1):
         code = run(command)
         if code == 0:

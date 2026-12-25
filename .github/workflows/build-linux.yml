@@ -71,7 +71,7 @@ jobs:
 
       # The parts show only as skipped, so the reason is said here.
       - name: Say that nothing is built
-        if: ${{ steps.decide.outputs.build == 'false' }}
+        if: ${{ steps.decide.outputs.build == 'false' || steps.decide.outputs.parts == '[]' }}
         env:
           REASON: ${{ steps.decide.outputs.reason }}
         run: |
