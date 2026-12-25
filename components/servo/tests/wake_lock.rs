@@ -348,6 +348,12 @@ fn busy_page_does_not_keep_the_system_awake(end: fn(Tab<'_>) -> Option<Tab<'_>>)
     let (servo_test, system) = servo_test();
     let (_server, url) = server();
     let tab = Tab::open(&servo_test, &url);
+    // A page to go back to.
+    tab.webview.load(url.join("page?second").unwrap());
+    tab.wait(
+        "location.search + ' ' + document.readyState",
+        "?second complete",
+    );
     tab.lock("window", "one");
     wait_for_system(&servo_test, &system, "acquire", LONG);
     tab.string(
@@ -368,6 +374,14 @@ fn busy_page_does_not_keep_the_system_awake(end: fn(Tab<'_>) -> Option<Tab<'_>>)
 fn a_busy_page_in_a_hidden_tab_does_not_keep_the_system_awake() {
     busy_page_does_not_keep_the_system_awake(|tab| {
         tab.webview.hide();
+        Some(tab)
+    });
+}
+
+#[test]
+fn a_busy_page_that_is_left_does_not_keep_the_system_awake() {
+    busy_page_does_not_keep_the_system_awake(|tab| {
+        tab.webview.go_back(1);
         Some(tab)
     });
 }
