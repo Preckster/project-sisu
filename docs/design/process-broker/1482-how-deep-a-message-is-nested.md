@@ -29,7 +29,7 @@ The three caps of the script are under the limit, so that an honest page gets an
 
 ## A value that is kept as bytes
 
-A value of IndexedDB reaches the first process and storage as bytes, which the reader of the message does not look into. The script decodes them later, in whichever process reads the record. It does so with `StructuredSerializedData::from_stored_bytes` (`components/shared/constellation/structured_data/mod.rs`), which reads them with the same limit as a message. A value above the limit is a `DataError`.
+A value of IndexedDB reaches the first process and storage as bytes, which the reader of the message does not look into. The script decodes them later, in whichever process reads the record. It does so with `StructuredSerializedData::from_stored_bytes` (`components/shared/constellation/structured_data/mod.rs`), which reads them with the same limit as a message. A value above the limit cannot be read: the request gets a `NotReadableError`.
 
 ## Measured
 
