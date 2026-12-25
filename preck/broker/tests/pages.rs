@@ -3249,6 +3249,8 @@ fn check_61_the_answer_of_a_script_that_was_not_asked_for_is_refused_and_counted
     assert!(passes(world.page, 1));
     // A page that has gone: the constellation does not use its late answer.
     assert!(passes(pipeline(1, 2), 1));
+    // Nor is it counted when its number is no longer pending.
+    assert!(passes(pipeline(1, 2), 3));
     assert_eq!(world.record.refused(), 0);
     assert!(!passes(world.page, 2));
     assert_eq!(world.record.refused(), 1);
