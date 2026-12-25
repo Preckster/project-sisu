@@ -430,17 +430,6 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Whether `message` is sent for a page that the process had and the constellation has closed,
-/// and for a web view that the process once held a page of: its refusal does not count (check
-/// 50). A worker's global that names no web view (`TEST_WEBVIEW_ID`) names the page alone.
-fn is_for_a_closed_page(record: &ProcessRecord, message: &Message) -> bool {
-    let (webview, pipeline) = (message.0, message.1);
-    match webview == TEST_WEBVIEW_ID {
-        true => record.has_gone(pipeline),
-        false => record.has_gone_from(pipeline, webview),
-    }
-}
-
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -473,7 +462,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
         )
-        .asked_by_a_page_if(is_for_a_closed_page(record, message)));
+        .asked_by_a_page_if(record.has_gone_from(pipeline, webview)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -1093,7 +1082,7 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     if worker_may_send(&message.2) {
         // A shared worker goes on to speak for the page that made it after that page has gone.
         // It is refused, and that is not the manager's fault (check 50).
-        let breaks_a_rule = !is_for_a_closed_page(record, &message);
+        let breaks_a_rule = !record.has_gone_from(message.1, message.0);
         return rule_as(record, message, breaks_a_rule);
     }
     record.refuse(

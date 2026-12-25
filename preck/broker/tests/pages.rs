@@ -719,9 +719,8 @@ fn check_50_a_closed_page_with_a_window_that_was_never_the_processs_counts() {
 
     for page in closed {
         assert_eq!(counts_at_both_gates(world.foreign_webview, page), [true; 3]);
-        // A worker's global names the page and no window.
-        let of_a_worker = constellation::check(record, &title(TEST_WEBVIEW_ID, page));
-        assert!(!of_a_worker.expect_err("a closed page").counts, "{page:?}");
+        // The placeholder is no window of the process's: every worker names its own window.
+        assert_eq!(counts_at_both_gates(TEST_WEBVIEW_ID, page), [true; 3]);
         // The page's own window.
         assert_eq!(counts_at_both_gates(world.webview, page), [false; 3]);
     }
