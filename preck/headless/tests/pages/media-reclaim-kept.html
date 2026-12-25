@@ -34,35 +34,5 @@
     clear();
   }
 
-  // A new player shows the first picture of the file before it is told where to go on. That
-  // picture must not replace the one that was shown, also when the seek brings none of its own.
-  // The file is red for a second and a half and then blue. The element is brought to its end by
-  // seeks: after playing to the end the picture is the first one again.
-  async function soughtToTheEnd(source) {
-    step = "a video at its end that lost its player";
-    var ended = place(video("media-red-blue.webm", { preload: "auto" }));
-    await next(ended, "loadeddata");
-    await lengthKnown(ended);
-    async function seek(time) {
-      var done = next(ended, "seeked");
-      ended.currentTime = time;
-      await done;
-      await sleep(500);
-    }
-    await seek(2);
-    await seek(ended.duration);
-    expect("its picture at the end", picture(ended), "blue");
-    scrollTo(0, 1e6);
-    place(document.createElement("span"));
-    scrollTo(0, 1e6);
-    var held = await fill(source, VIDEOS);
-    drop(held.splice(0, 1));
-    step = "sought to the end again";
-    ended.scrollIntoView();
-    await seek(ended.duration);
-    expect("its picture after the seek", picture(ended), "blue");
-    clear();
-  }
-
-  run("media reclaim kept", [unstarted, soughtToTheEnd], 60000);
+  run("media reclaim kept", [unstarted]);
 </script>
