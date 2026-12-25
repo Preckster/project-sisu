@@ -17,6 +17,7 @@ use iced::advanced::{Shell, clipboard};
 use iced::widget::Space;
 use iced::{Event, Padding, Pixels, Point, Vector, mouse};
 
+use super::motion::Drawn;
 use super::view::{address_box, icon_button, toolbar_box};
 use super::*;
 use crate::icons::{Icon, Picture};
@@ -525,6 +526,27 @@ fn an_app() -> App {
         contrast: appearance::contrast(),
     };
     App::without_engine(Options::default(), system).0
+}
+
+/// A question that has come is just there wherever it is put, as when a low window moves it.
+#[test]
+fn a_question_that_has_come_does_not_come_again_elsewhere() {
+    let mut app = an_app();
+    app.permissions.show(Some("https://example.org/"));
+    app.permissions.click_on_page();
+    let _ = app.permissions.request(Feature::Geolocation);
+    let _ = app.update(Message::Input);
+    let start = Instant::now();
+    let mut drawn = Drawn::new();
+    assert!(drawn.picture(&app, start).0, "it comes");
+    let (asks, said) = drawn.picture(&app, start + crate::motion::COME);
+    assert!(!asks);
+    for message in said {
+        let _ = app.update(message);
+    }
+    // Widgets that are new, as they are at another place.
+    let later = start + Duration::from_secs(1);
+    assert!(!Drawn::new().picture(&app, later).0);
 }
 
 /// The window notices that the question it shows is another one.

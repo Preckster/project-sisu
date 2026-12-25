@@ -23,10 +23,10 @@ A movement shows what happened: where a tab went, where a menu came from. It is 
 | A tab that opens | It grows from nothing where it stands | 150 ms | ease-out |
 | A tab that closes | Its face shrinks to nothing while the others close over it | 150 ms | ease-out |
 | Tabs, group labels and bands, the button that opens a tab | They slide to their new places | 150 ms | ease-out |
-| A menu, the menu of a tab, the site panel, the downloads panel, a question, a notification, the suggestions | Comes down 8 px and unrolls; goes back up | 120 ms in, 80 ms out | ease-out |
+| A menu, the menu of a tab or of a tab group, the site panel, the downloads panel, a question, a notification, the suggestions | Comes down 8 px and unrolls; goes back up | 120 ms in, 80 ms out | ease-out |
 | The find bar | Slides down from under the toolbar, and back | 150 ms in, 100 ms out | ease-out |
 | The sidebar of Bookmarks, History and Downloads | Slides in from the left, and out | 180 ms in, 150 ms out | ease-out |
-| A switch in Settings | The knob slides and the colour changes with it | 120 ms | ease-out |
+| A switch in Settings and in the site panel | The knob slides and the colour changes with it | 120 ms | ease-out |
 | The line while a page loads | It crosses the toolbar | 2 s for one trip, over and over | even, by the clock |
 
 Nothing else moves. Choosing a tab, going to another page and resizing the window change at once, as in Firefox, Chrome and Edge. Nothing that a person starts is over 200 ms (a test of `motion.rs` holds each length to that).
@@ -38,7 +38,7 @@ Nothing else moves. Choosing a tab, going to another page and resizing the windo
 3. **Less motion.** When the system asks for it (read on Windows only), or with the setting `accessibility.motion` at "Reduce motion", nothing moves: every change is made at once and the loading line stands still. The setting `accessibility.motion_pages`, which tells web pages, is another thing and does not change the window.
 4. **High contrast.** Colours change at once, because a mix of the two colours of a change can be hard to read. Things still slide.
 5. **A window in which nothing happens draws nothing.** A widget asks for another picture only while something of it is moving.
-6. **Going to a tab moves nothing** of that tab: its find bar and sidebar are just there. A sidebar that is already seen, on Settings or as rows, is just there as a column too.
+6. **Going to a tab moves nothing** of that tab: its find bar and sidebar are just there. A question comes once: in a low window it changes its place without coming again. A sidebar that is already seen, on Settings or as rows, is just there as a column too.
 7. **The page is sized once.** The find bar slides into a row that has its height at once, so that the web page is not sized again for every picture.
 
 ## Why these, and not more
@@ -48,5 +48,3 @@ The window is drawn by the graphics card where there is one, else by the process
 ## Not moved
 
 The caption buttons' own menu and tooltips (the system's and the toolkit's), the sidebar as rows in a narrow window, the pages of the window itself, and scrolling, which is a matter of its own.
-
-The menu of a group opens and closes at once for now.

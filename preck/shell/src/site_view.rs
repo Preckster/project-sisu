@@ -18,6 +18,7 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Length};
 
+use crate::animate::Switch;
 use crate::focus::Focus;
 use crate::icons::{Icon, Picture};
 use crate::paint::Paint;
@@ -181,21 +182,28 @@ fn switch<'a, M: Clone + 'a>(
     let face = row![
         names,
         text(state).size(look::TEXT),
-        // With no action of its own: the press is the row's.
-        toggler(on).size(look::SWITCH_HEIGHT).style(paint.switch()),
+        // With no action of its own: the press is the row's. The panel has one switch.
+        Switch::new(
+            toggler(on).size(look::SWITCH_HEIGHT).style(paint.switch()),
+            on,
+            paint,
+            0,
+        ),
     ]
     .spacing(look::GAP)
     .align_y(iced::Center)
     .width(Fill);
     ring(
         paint,
-        container(
+        container(crate::animate::button(
+            paint,
             button(face)
                 .width(Fill)
                 .padding(paint.row_button_padding())
-                .style(paint.tool_button(look::BUTTON_RADIUS))
                 .on_press(press(Control::Switch)),
-        )
+            paint.tool_button(look::BUTTON_RADIUS),
+            true,
+        ))
         .id(control_id(Control::Switch)),
         focus == Focus::Panel(Control::Switch),
     )
