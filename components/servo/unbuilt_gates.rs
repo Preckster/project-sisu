@@ -27,11 +27,6 @@ const UNBUILT_GATES: &[UnbuiltGate] = &[
         rows: "F11, F21, F43",
     },
     UnbuiltGate {
-        preference: "dom_testing_html_input_element_select_files_enabled",
-        feature: "files chosen by their paths, as WebDriver does",
-        rows: "F24",
-    },
-    UnbuiltGate {
         preference: "dom_webgpu_enabled",
         feature: "WebGPU",
         rows: "F35",
@@ -106,7 +101,6 @@ mod tests {
     /// Each preference of the list, with the rows that its line names.
     const EXPECTED: &[(&str, &str)] = &[
         ("dom_serviceworker_enabled", "F11, F21, F43"),
-        ("dom_testing_html_input_element_select_files_enabled", "F24"),
         ("dom_webgpu_enabled", "F35"),
         ("dom_webxr_test", "F42"),
     ];

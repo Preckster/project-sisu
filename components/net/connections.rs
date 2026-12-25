@@ -815,6 +815,16 @@ impl ConnectionLimits {
         self.place_for(site, Asker::default()).await
     }
 
+    /// Tell every open connection to end, as when one of them has to make room.
+    #[cfg(test)]
+    pub(crate) fn close_all(&self) {
+        let mut state = self.state.lock();
+        let open: Vec<u64> = state.open.keys().copied().collect();
+        for id in open {
+            state.close(id);
+        }
+    }
+
     /// Wait for a place for a connection to `site`. Dropping the future gives up the wait.
     pub(crate) async fn place_for(self: Arc<Self>, site: Arc<str>, asker: Asker) -> Place {
         let (admitted, mut wait) = oneshot::channel();

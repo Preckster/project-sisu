@@ -105,7 +105,7 @@ Give `mach` a smaller number of jobs, for example `./mach build -j 4`. The figur
 
 - **The licence pages.** A program shows the licences of the packages it is built from. How those pages are made, and what to do when `Cargo.lock` changes, is under [How the licence pages are made](#how-the-licence-pages-are-made) below.
 - **The style checks** that every pull request must pass, and the builds and tests that the automated checks run, with their times, are in [checks.md](checks.md).
-- **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
+- **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks/what-runs.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
 
 ## What a build costs
 
@@ -249,7 +249,7 @@ The window, `preck-shell`, runs its pages in its own process unless it is starte
 target/debug/preck-shell --multiprocess
 ```
 
-With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. With `--sandbox` as well, the content processes run under the system's lockdown, on Windows and Linux, as servoshell's do; without it they are **not locked down**. Either way nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are locked down only with `--sandbox`, which implies `--multiprocess` ([what it holds](shell.md#the-lockdown-of-content-processes---sandbox-issue-1171)); nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks/window-processes.md#the-window-with-pages-in-content-processes)).
 
 ## Building with GStreamer
 

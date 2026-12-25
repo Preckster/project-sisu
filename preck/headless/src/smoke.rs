@@ -46,7 +46,11 @@ use crate::shell::{
 };
 use crate::webdriver::Client;
 #[cfg(windows)]
-use crate::windows_handle_list::not_on_the_list;
+use crate::windows_handle_list::{
+    looked_at_again_if_wrongly_shared, not_on_the_list_of_each, wrongly_shared,
+};
+#[cfg(windows)]
+use crate::windows_handles::{Held, PipeEnd};
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it. The longest honest one is
@@ -133,6 +137,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // Only on Linux is the engine built with a media library, and only under `--sandbox` for now.
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox {
+        report(check_video_plays(&server, &options.load));
+    }
     report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
@@ -296,14 +305,19 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
             return result;
         },
     };
-    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
-        Ok((
-            run.content_processes()?,
-            run.content_processes_locked_down(),
-        ))
-    });
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| {
+            Ok((
+                run.content_processes()?,
+                run.content_processes_locked_down(),
+            ))
+        })
+        .map(|(content, locked_down)| {
+            let unwritten = run.without_the_log_of_files(&content);
+            (content, locked_down, unwritten)
+        });
     run.finish();
-    let (content, locked_down) = match found {
+    let (content, locked_down, unwritten) = match found {
         Ok(found) => found,
         Err(error) => {
             result.problems.push(format!(
@@ -316,6 +330,12 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
         result
             .problems
             .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    if !unwritten.is_empty() {
+        result.problems.push(format!(
+            "the files that content processes {unwritten:?} are refused are not written down, so \
+             the check for refusals cannot see them: servoshell needs debug assertions for that"
+        ));
     }
     for pid in content {
         if !locked_down.contains(&pid) {
@@ -443,8 +463,9 @@ fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> Chec
 /// With the test lockdown on, no content process may have been refused anything in any run above:
 /// every file, program and socket that a page needs reaches it through the first process
 /// (issues #93 and #94, `docs/design/process-other-files.md`). The few files that describe the
-/// machine are opened for a content process by the lockdown itself and are not refusals. A refusal
-/// that is new fails this check and names what was asked for; the lines are in the log above, and
+/// machine are on the list of the lockdown's rule over paths and are not refusals; any other file
+/// that a content process opens is written down by the first process (`PRECK_LOCKDOWN_LOG=files`,
+/// issue #938). A refusal that is new fails this check and names what was asked for; the lines are in the log above, and
 /// `docs/design/process-split/probe/refusals.py` sorts them by kind.
 #[cfg(target_os = "linux")]
 fn check_no_refusals() -> CheckResult {
@@ -1031,6 +1052,57 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A short clip begins to play, with the events and the size that it should have, and its frame
+/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
+/// report it (issue #1270). It plays in a media process, under `--sandbox`. Without the lockdown
+/// the content process now and then ends with a memory fault while the video plays (issue #1487),
+/// so the check does not run there until that is mended.
+#[cfg(target_os = "linux")]
+fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clip plays and its frame is shown".to_owned(),
+        problems: Vec::new(),
+    };
+    let expectation = Expectation {
+        contains: vec!["video 2x2: loadedmetadata canplay playing".to_owned()],
+        // The clip's green as the decoder turns it back into RGB.
+        pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
+        ..Expectation::default()
+    };
+    let mut options = options.clone();
+    options
+        .shell
+        .preferences
+        .push("media_process_enabled=true".to_owned());
+    let url = server.url("/video-plays.html");
+    let loaded = Run::start(&options).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        // Read before the engine ends: its log is gone with the run.
+        let log = run.log_tail();
+        run.finish();
+        page.map(|page| (page, log))
+    });
+    match loaded {
+        Ok((page, log)) => {
+            result.problems = expectation.check(&page.text, &page.screenshot_png);
+            if !result.problems.is_empty() {
+                result.problems.push(format!(
+                    "the page text was {:?}; the log ends:\n{log}",
+                    shortened(&page.text)
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }
@@ -2626,15 +2698,17 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
 /// list of `preck-process` (`windows_handle_list.rs`), which is that of the probe's child: what
 /// the engine itself holds when it has drawn a page.
 #[cfg(windows)]
-const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
+const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
     // The engine's own threads. A thread of another process is not covered.
-    ("Thread", "of its own"),
-    ("Mutant", ""),
+    ("Thread", "of its own", 0x1f_ffff),
+    ("Mutant", "", 0x1f_0001),
     // Memory with no name, which the engine shares to pass large data.
-    ("Section", ""),
-    ("WaitCompletionPacket", "(cannot be copied)"),
+    ("Section", "", 0xf_0007),
+    ("WaitCompletionPacket", "(cannot be copied)", 0xf_0001),
+    // Besides the right of the list's entry, which a packet of the engine's has more than.
+    ("WaitCompletionPacket", "", 0xf_0001),
     // What is left of a channel of the engine whose receiving end is gone.
-    ("File", "(a pipe whose other end is closed)"),
+    ("File", "(a pipe whose other end is closed)", 0x12_019f),
 ];
 
 /// What such a process may hold that is an object of servoshell too, besides the directories
@@ -2648,9 +2722,49 @@ const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
     ("Section", ""),
 ];
 
-/// With `--sandbox` on Windows, every handle that a content process of servoshell holds after it
-/// has drawn a page is on the written list (issue #945): a handle that is already open gives a
-/// process what its token would refuse it.
+/// The handles of the content processes of servoshell at one moment.
+#[cfg(windows)]
+struct Look {
+    /// Each process with the listings of its handles, compared with those of servoshell.
+    content: Vec<(u32, Vec<Vec<Held>>)>,
+    /// Each pair of processes with the handles of the second, compared with those of the first.
+    between: Vec<(u32, u32, Vec<Held>)>,
+}
+
+#[cfg(windows)]
+fn look_at_the_handles(run: &Run) -> Result<Look> {
+    let engine = run
+        .engine_process()
+        .ok_or_else(|| Error::new("servoshell is not running"))?;
+    let pids = run.content_processes()?;
+    let mut content = Vec::new();
+    let mut between = Vec::new();
+    // The other process's handles are listed before the content process's. A channel end that is
+    // on its way there at that moment looks shared, so what looks wrongly shared is listed
+    // again.
+    let held_with = |pid, first, other: &str| {
+        looked_at_again_if_wrongly_shared(other, MORE_SHARED_WITH_SERVOSHELL, || {
+            handles_held(pid, first)
+        })
+    };
+    for (number, &pid) in pids.iter().enumerate() {
+        content.push((pid, held_with(pid, engine, "the first process")?));
+        for &other in &pids[..number] {
+            let name = format!("content process {other}");
+            // Only what is shared counts here, and the last listing says that.
+            if let Some(held) = held_with(pid, other, &name)?.pop() {
+                between.push((other, pid, held));
+            }
+        }
+    }
+    Ok(Look { content, between })
+}
+
+/// With `--sandbox` on Windows, every handle that a content process of servoshell holds is on
+/// the written list (issue #945): a handle that is already open gives a process what its token
+/// would refuse it. They are looked at when a page is drawn, and again after a navigation to a
+/// page with a frame of another site, when the content processes are also compared with each
+/// other (issue #1566). The whole list of each is printed.
 #[cfg(windows)]
 fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     let mut result = CheckResult {
@@ -2666,19 +2780,20 @@ fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> 
             return result;
         },
     };
-    let read = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
-        let engine = run
-            .engine_process()
-            .ok_or_else(|| Error::new("servoshell is not running"))?;
-        let mut content = Vec::new();
-        for pid in run.content_processes()? {
-            content.push((pid, handles_held(pid, engine)?));
+    let looks = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let first = look_at_the_handles(&run)?;
+        let url = server.url("/cross-site-frame.html");
+        let shown = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            !page.text.contains("waiting")
+        })?;
+        if !shown.text.contains("the frame of another site loaded") {
+            return Err(Error::new("the frame of another site did not load"));
         }
-        Ok(content)
+        Ok([first, look_at_the_handles(&run)?])
     });
     run.finish();
-    let content = match read {
-        Ok(content) => content,
+    let looks = match looks {
+        Ok(looks) => looks,
         Err(error) => {
             result
                 .problems
@@ -2686,34 +2801,86 @@ fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> 
             return result;
         },
     };
-    if content.is_empty() {
+    // The frame of another site is in a process that the first look cannot have seen. There
+    // are several processes already at the first look, so their number says nothing.
+    let [first, second] = &looks;
+    if second
+        .content
+        .iter()
+        .all(|(pid, _)| first.content.iter().any(|(seen, _)| seen == pid))
+    {
+        result.problems.push(
+            "with a frame of another site servoshell has no content process that it did not \
+             have before"
+                .to_owned(),
+        );
+    }
+    if second.between.is_empty() {
         result
             .problems
-            .push("servoshell has no content process to look at".to_owned());
+            .push("with a frame of another site no two content processes were compared".to_owned());
     }
-    for (pid, held) in content {
-        let shared = held
-            .iter()
-            .filter(|held| !held.shared_with.is_empty())
-            .count();
-        println!(
-            "        handles of content process {pid}: {}, of objects of servoshell too: {shared}",
-            held.len()
-        );
-        // The questions work: the process has its pipes, and a directory of Windows that
-        // servoshell has open too.
-        if shared == 0 || !held.iter().any(|held| held.kind == "File") {
+    for (number, look) in (1..).zip(looks) {
+        if look.content.is_empty() {
             result.problems.push(format!(
-                "content process {pid}: the list of its handles shows no file, or nothing that \
-                 servoshell holds too"
+                "look {number}: servoshell has no content process to look at"
             ));
         }
-        result.problems.extend(not_on_the_list(
-            &format!("content process {pid}"),
-            &held,
-            MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
-            MORE_SHARED_WITH_SERVOSHELL,
-        ));
+        for (pid, listings) in look.content {
+            for (listing, held) in (1..).zip(&listings) {
+                for handle in held {
+                    println!(
+                        "        handle|look {number}.{listing}|{pid}|{}|{}|{:#x}|{}|{:?}|{:?}",
+                        handle.kind,
+                        handle.name,
+                        handle.access,
+                        if handle.shared_with.is_empty() {
+                            "own"
+                        } else {
+                            "shared"
+                        },
+                        handle.pipe_end,
+                        handle.memory_only,
+                    );
+                }
+            }
+            let under = format!("look {number}, content process {pid}");
+            // The questions work: the process has its pipes, a directory of Windows that
+            // servoshell has open too, and a sending end of a channel to it.
+            if !listings.last().is_some_and(|held| {
+                held.iter().any(|held| held.kind == "File") &&
+                    held.iter().any(|held| {
+                        !held.shared_with.is_empty() && held.pipe_end == Some(PipeEnd::Client)
+                    })
+            }) {
+                result.problems.push(format!(
+                    "{under}: the list of its handles shows no file, or no sending end of a \
+                     channel to servoshell"
+                ));
+            }
+            result.problems.extend(not_on_the_list_of_each(
+                &under,
+                &listings,
+                MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
+                MORE_SHARED_WITH_SERVOSHELL,
+            ));
+        }
+        for (first, pid, held) in look.between {
+            let under = format!("look {number}, content process {pid}");
+            let other = format!("content process {first}");
+            // The comparison works: the two hold a directory of Windows that is one object.
+            if !held.iter().any(|held| !held.shared_with.is_empty()) {
+                result.problems.push(format!(
+                    "{under}: nothing is seen to be held by {other} too"
+                ));
+            }
+            result.problems.extend(wrongly_shared(
+                &under,
+                &held,
+                &other,
+                MORE_SHARED_WITH_SERVOSHELL,
+            ));
+        }
     }
     result
 }

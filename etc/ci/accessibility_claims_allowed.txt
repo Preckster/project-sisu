@@ -21,7 +21,7 @@ docs/design/accessibility-page-content.md | Where the statement is, and who revi
 docs/design/accessibility-page-content.md | No document of the project says "screen-reader ready" | issue 5 as it was written: the acceptance criterion this check enforces
 docs/design/accessibility-page-content/census/expected-tree.txt | "screen-reader ready" or | the note for the monthly merge, naming the words that this check looks for
 docs/design/accessibility-page-content/census/expected-tree.txt | # "accessible". | the same sentence, on the next line
-docs/checks.md | "screen-reader ready" | the description of this check, naming the words it looks for
+docs/checks/style-steps.md | "screen-reader ready" | the description of this check, naming the words it looks for
 
 # Names that are not claims.
 docs/design/accessibility-page-content.md | steps of the accessible-name computation | the "accessible name computation" is the name of a part of a standard (what a control is called), and says nothing of any page

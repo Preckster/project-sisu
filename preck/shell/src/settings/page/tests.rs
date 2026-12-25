@@ -378,6 +378,24 @@ fn the_button_that_shows_what_can_send_something_shows_twenty() {
 }
 
 #[test]
+fn the_keyboard_stays_in_a_list_that_the_window_made_shorter() {
+    let mut profile = fresh();
+    profile.lists.off_sites = vec!["a.example".into(), "b.example".into()];
+    let mut p = at(
+        page(profile, OpenAt::OpenSettings),
+        Stop::Thing("blocking.off_for_sites"),
+    );
+    // "Remove", "Remove", "Remove all": the keyboard is on the last.
+    keys(&mut p, &["Down", "Down"]);
+    let mut lists = p.profile.lists.clone();
+    lists.off_sites.pop();
+    assert!(p.take_window_lists(&lists));
+    assert_eq!(p.inside, p.buttons_of("blocking.off_for_sites").len() - 1);
+    // The same lists again change nothing.
+    assert!(!p.take_window_lists(&lists));
+}
+
+#[test]
 fn a_list_removes_a_row_at_once_and_asks_before_it_removes_all() {
     let mut profile = fresh();
     profile.lists.off_sites = vec!["example.net".into(), "example.org".into()];
@@ -778,6 +796,53 @@ fn a_private_window_has_the_same_setting() {
     assert!(!crate::settings::window::asks_less_motion(
         &p.profile, &p.context
     ));
+}
+
+#[test]
+fn a_server_typed_with_its_port_fills_both_fields() {
+    let profile = fresh().with_own(&[
+        (proxy::CHOICE, proxy::MANUAL),
+        (proxy::SERVER, "http://old.example:80"),
+    ]);
+    let mut p = page(profile, OpenAt::Proxy);
+    p.focus = Stop::Field(ServerField::Host);
+    p.type_server("proxy.example:3128");
+    p.take_draft();
+    assert_eq!(p.server_text(ServerField::Host), "proxy.example");
+    assert_eq!(p.server_text(ServerField::Port), "3128");
+    // A server typed alone leaves the port as it is.
+    p.type_server("other.example");
+    p.take_draft();
+    assert_eq!(p.server_text(ServerField::Host), "other.example");
+    assert_eq!(p.server_text(ServerField::Port), "3128");
+}
+
+#[test]
+fn with_one_kind_of_address_served_the_system_s_proxy_says_which() {
+    for (only, other) in [("http:", "https:"), ("https:", "http:")] {
+        let mut context = Context::model();
+        context.system.named = Some(proxy::Named {
+            servers: vec!["proxy.example:3128".to_owned()],
+            unusable: true,
+            star: false,
+            only: Some(only),
+        });
+        let profile = fresh().with_own(&[(proxy::CHOICE, proxy::SYSTEM)]);
+        let p = Page::open(
+            context,
+            Keymap::model(),
+            profile,
+            Facts::default(),
+            OpenAt::Proxy,
+        );
+        let lines = p.lines_of(thing(proxy::CHOICE));
+        let says = format!(
+            "Your system's proxy proxy.example:3128 can be used only for {only} addresses. \
+             Nothing is sent to {other} addresses, so those pages will not load."
+        );
+        assert!(lines.contains(&says), "{lines:?}");
+        assert!(!lines.iter().any(|line| line == words::SYSTEM_UNREADABLE));
+    }
 }
 
 /// The two states in which the value of the proxy in force is not one of the list: a settings

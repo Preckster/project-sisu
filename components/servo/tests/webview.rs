@@ -2513,8 +2513,45 @@ fn test_stop_drops_a_traversal_asked_for_as_it_arrives() {
     server.close();
 }
 
-// `test_stop_as_the_headers_arrive_leaves_no_load_going` is out until it is mended: it failed
-// now and then on Linux (issue 1539).
+/// The next page has taken the tab and none of its body has come when Stop is pressed. Stopping
+/// it ends its parser, which puts a body in. That is not reported.
+#[test]
+fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
+    let servo_test = ServoTest::new();
+    let server = HeldServer::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(server.url("/a"))
+        .build();
+    answer_page(&servo_test, &server, "/a", 1);
+    wait_for_page(&servo_test, &webview, &server.url("/a"));
+
+    let next = server.url("/next");
+    delegate.load_statuses.borrow_mut().clear();
+    webview.load(next.clone());
+    server.wait_for_requests(&servo_test, "/next", 1);
+    server.answer_headers("/next", 100_000);
+    spin_for(&servo_test, "the next page to take the tab", || {
+        webview.url().as_ref() == Some(&next)
+    });
+    let statuses = delegate.load_statuses.take();
+    assert!(
+        !statuses.contains(&LoadStatus::HeadParsed),
+        "a body before Stop: {statuses:?}"
+    );
+    webview.stop();
+    delegate.load_statuses.borrow_mut().clear();
+
+    spin_a_while(&servo_test);
+    // No start of a load and no body, not even for a short time.
+    let statuses = delegate.load_statuses.borrow();
+    assert!(
+        !statuses.contains(&LoadStatus::Started) && !statuses.contains(&LoadStatus::HeadParsed),
+        "reported after Stop: {statuses:?}"
+    );
+    assert_eq!(webview.url(), Some(next));
+}
 
 /// The page that follows a stopped one is reported as started, although the stopped one never got
 /// further than that.
