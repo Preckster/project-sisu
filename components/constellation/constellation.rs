@@ -6672,7 +6672,15 @@ where
             _ => return,
         }
         if self.is_top_level_pipeline_in_webview(webview_id, pipeline_id) {
-            self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+            if self.is_crash_page(pipeline_id) {
+                self.report_load_status_of_crash_page(
+                    webview_id,
+                    pipeline_id,
+                    LoadStatus::HeadParsed,
+                );
+            } else {
+                self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+            }
         }
     }
 
@@ -6699,6 +6707,16 @@ where
             // A link ended this load, and the embedder has not said yet whether it may be
             // followed. Its answer leads to a new page or to the end of the navigation.
             if aborted && self.pending_approval_navigations.contains_key(&pipeline_id) {
+                return;
+            }
+            if !aborted && self.is_crash_page(pipeline_id) {
+                if !self.webview_is_navigating(webview_id) {
+                    self.report_load_status_of_crash_page(
+                        webview_id,
+                        pipeline_id,
+                        LoadStatus::Complete,
+                    );
+                }
                 return;
             }
             self.finish_webview_navigation_if_idle(webview_id, aborted);
@@ -8900,7 +8918,9 @@ where
         // leaves it there (`PendingLoadChanged` tells of the wait). Said before the new
         // address is, so that this is not taken for loaded (issue #1112).
         if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.set_embedder_load_status(webview_id, LoadStatus::Started);
+            // The start of the page shown for a crash may not end a reload either (issue #1538).
+            let is_crash_page = self.is_crash_page(pipeline_id);
+            self.send_embedder_load_status(webview_id, LoadStatus::Started, is_crash_page);
         }
 
         self.change_session_history(change);
@@ -8918,7 +8938,47 @@ where
         self.set_embedder_load_status(webview_id, load_status);
     }
 
+    fn is_crash_page(&self, pipeline_id: PipelineId) -> bool {
+        self.pipelines
+            .get(&pipeline_id)
+            .is_some_and(|pipeline| pipeline.load_data.crash.is_some())
+    }
+
+    /// Tells how far the load of the page shown for a crash is. It is not what a reload asked
+    /// for: once something has been asked for in its place it says nothing more, and what it
+    /// has said before may not end a reload that the embedder asked for meanwhile (issue #1538).
+    fn report_load_status_of_crash_page(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        load_status: LoadStatus,
+    ) {
+        let top_level = BrowsingContextId::from(webview_id);
+        let is_being_left = self.reloads_asked_for.contains(&pipeline_id) ||
+            self.pending_approval_navigations.contains_key(&pipeline_id) ||
+            self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == top_level)
+            });
+        if is_being_left {
+            return;
+        }
+        self.send_webdriver_load_status(webview_id, load_status);
+        self.send_embedder_load_status(webview_id, load_status, true /* may_be_outdated */);
+    }
+
     fn set_embedder_load_status(&mut self, webview_id: WebViewId, load_status: LoadStatus) {
+        self.send_embedder_load_status(webview_id, load_status, false /* may_be_outdated */);
+    }
+
+    fn send_embedder_load_status(
+        &mut self,
+        webview_id: WebViewId,
+        load_status: LoadStatus,
+        may_be_outdated: bool,
+    ) {
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return;
         };
@@ -8937,7 +8997,7 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
-                false, /* shown_again */
+                may_be_outdated,
             ));
     }
 
@@ -8963,7 +9023,7 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
-                true, /* shown_again */
+                true, /* may_be_outdated */
             ));
     }
 
