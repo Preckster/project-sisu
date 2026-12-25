@@ -111,6 +111,8 @@ enum Case {
     Around,
     /// A maker that keeps the hosts of the page before it, for where the blob's page goes.
     Hosts,
+    /// The same hosts, handed on by a `blob:` page to the address that it makes.
+    Again,
     /// A maker without a policy.
     Plain,
     /// A policy that the maker gets after it has made the address does not count.
@@ -122,7 +124,7 @@ enum Case {
 fn blob_page(servo_test: &ServoTest, case: Case) -> (&'static str, Option<String>) {
     let (port, log) = serve();
     let path = match case {
-        Case::Tab | Case::Frame | Case::Hosts => "/csp",
+        Case::Tab | Case::Frame | Case::Hosts | Case::Again => "/csp",
         Case::Around => "/around",
         Case::Plain | Case::Later => "/plain",
     };
@@ -147,7 +149,7 @@ fn blob_page(servo_test: &ServoTest, case: Case) -> (&'static str, Option<String
         "document.readyState === 'complete'"
     };
     assert!(comes_true(servo_test, &maker, loaded), "{case:?}");
-    if matches!(case, Case::Hosts) {
+    if matches!(case, Case::Hosts | Case::Again) {
         // Another host is not upgraded, and its page keeps the first one among its hosts.
         let gone = evaluate_javascript(
             servo_test,
@@ -162,7 +164,7 @@ fn blob_page(servo_test: &ServoTest, case: Case) -> (&'static str, Option<String
         ));
     }
 
-    let next = if matches!(case, Case::Hosts) {
+    let next = if matches!(case, Case::Hosts | Case::Again) {
         format!("<script>location.href = 'http://localhost:{port}/next'</script>")
     } else {
         format!("<img src='http://localhost:{port}/picture'>")
@@ -172,6 +174,25 @@ fn blob_page(servo_test: &ServoTest, case: Case) -> (&'static str, Option<String
          try {{ eval('1'); document.title = 'eval' }} catch {{ document.title = 'no eval' }}\
          </script>{next}"
     );
+    let maker = if matches!(case, Case::Again) {
+        let made = evaluate_javascript(
+            servo_test,
+            maker.clone(),
+            "URL.createObjectURL(new Blob(['<!DOCTYPE html>'], {type: 'text/html'}))",
+        );
+        let Ok(JSValue::String(address)) = made else {
+            panic!("{case:?}: no first address: {made:?}");
+        };
+        let tab = build(Url::parse(&address).expect("a blob address"));
+        assert!(comes_true(
+            servo_test,
+            &tab,
+            "location.protocol === 'blob:' && document.readyState === 'complete'"
+        ));
+        tab
+    } else {
+        maker
+    };
     log.lock().expect("not poisoned").clear();
     let window = if around { "frames[0]" } else { "window" };
     let made = evaluate_javascript(
@@ -223,7 +244,7 @@ fn blob_page(servo_test: &ServoTest, case: Case) -> (&'static str, Option<String
         let tab = build(Url::parse(&address).expect("a blob address"));
         spin_for_at_most(servo_test, Duration::from_secs(10), || asked().is_none());
         // A page that has gone on to `/next` has no title to ask for.
-        if matches!(case, Case::Hosts) {
+        if matches!(case, Case::Hosts | Case::Again) {
             let _ = secure.close();
             return ("gone", asked());
         }
@@ -255,6 +276,7 @@ fn blob_policy(multiprocess: bool) {
         (Case::Frame, "no eval", "https"),
         (Case::Around, "eval", "https"),
         (Case::Hosts, "gone", "https"),
+        (Case::Again, "gone", "https"),
         (Case::Plain, "eval", "/picture"),
         (Case::Later, "eval", "/picture"),
     ];

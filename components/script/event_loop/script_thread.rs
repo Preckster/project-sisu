@@ -4529,6 +4529,25 @@ impl ScriptThread {
             ))
             .unwrap();
 
+        // Where a tab or frame goes is upgraded by the hosts that the constellation keeps for
+        // it, so it needs the maker's too. After the activation: before it, a new tab or frame
+        // has nothing to keep them in.
+        for tuple in blob_policy
+            .iter()
+            .flat_map(|blob_policy| &blob_policy.upgrade_insecure_navigations_set)
+        {
+            self.senders
+                .pipeline_to_constellation_sender
+                .send((
+                    webview_id,
+                    incomplete.pipeline_id,
+                    ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(
+                        tuple.clone(),
+                    ),
+                ))
+                .unwrap();
+        }
+
         // Notify devtools that a new script global exists.
         #[cfg(feature = "devtools")]
         {
