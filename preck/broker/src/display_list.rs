@@ -6,7 +6,7 @@
 
 //! **Check 18, the display list itself** (issue #1014). Before painting has a list from a content
 //! process, the gate goes through it: it is whole, as layout makes it, and it refers only to what it
-//! defines itself.
+//! defines itself. The images that it names are its process's (issue #1421).
 //!
 //! The rules are written down in `docs/design/process-broker/1014-whole-display-lists.md`. The
 //! numbers in a list are given by WebRender's `DisplayListBuilder`, which counts up. The checks
@@ -23,7 +23,7 @@ use paint_api::scene_work::SceneWork;
 use webrender_api::units::{LayoutRect, LayoutSize};
 use webrender_api::{
     BorderDetails, BuiltDisplayList, ClipChainId, ClipId, CommonItemProperties, DisplayItem,
-    DisplayItemRef, ExternalScrollId, FilterOp, MAX_TEXT_RUN_LENGTH, MixBlendMode,
+    DisplayItemRef, ExternalScrollId, FilterOp, ImageKey, MAX_TEXT_RUN_LENGTH, MixBlendMode,
     NinePatchBorderSource, PipelineId, PrimitiveFlags, PropertyBinding, PropertyBindingKey,
     RasterSpace, ReferenceFrameKind, ReferenceTransformBinding, SpatialId, SpatialTreeItem,
     TransformStyle,
@@ -40,6 +40,7 @@ const NOT_LAYOUTS: &str = "asks for something that layout never makes";
 const OUTSIDE: &str = "has something outside the reference frame of what it is in";
 const CLIP_OUTSIDE: &str = "has a clip in another reference frame than what it clips";
 const MASK_IN_3D: &str = "has a mask or an embedded page directly in a 3D context";
+const NOT_ITS_IMAGE: &str = "names an image that its process was not given";
 /// This fault and the next are the ones here that a page's script can bring about, or nearly.
 pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
 /// Layout stops before this, so that the rest of its page is painted.
@@ -48,15 +49,17 @@ pub(crate) const TOO_LARGE: &str = "makes a scene that is too large";
 type Checked<T = ()> = Result<T, &'static str>;
 
 /// How deep `list` goes and which pages its items embed, or what is wrong with the list, which is
-/// for `page`. `each` is given every item that keeps to the rules.
+/// for `page`. `has_image` says whether the process that sent it was given an image key. `each` is
+/// given every item that keeps to the rules.
 ///
 /// Panics, as WebRender's own reader does, if the bytes are no display list.
 pub(crate) fn read(
     list: &BuiltDisplayList,
     page: PipelineId,
+    has_image: &dyn Fn(ImageKey) -> bool,
     mut each: impl FnMut(&DisplayItemRef<'_, '_>),
 ) -> Checked<DisplayListDepth> {
-    let mut reader = Reader::new(page);
+    let mut reader = Reader::new(page, has_image);
     let mut checked = Ok(());
     list.iter_spatial_tree(|node| {
         if checked.is_ok() {
@@ -322,8 +325,9 @@ struct Clip {
 }
 
 /// What a list has defined up to the item that is read.
-struct Reader {
+struct Reader<'a> {
     page: PipelineId,
+    has_image: &'a dyn Fn(ImageKey) -> bool,
     spatial_nodes: Vec<SpatialNode>,
     /// The place in here is the clip's number.
     clips: Vec<Clip>,
@@ -342,10 +346,11 @@ struct Reader {
     work: SceneWork,
 }
 
-impl Reader {
-    fn new(page: PipelineId) -> Self {
+impl<'a> Reader<'a> {
+    fn new(page: PipelineId, has_image: &'a dyn Fn(ImageKey) -> bool) -> Self {
         Self {
             page,
+            has_image,
             spatial_nodes: (1..=ROOT_SPATIAL_NODES)
                 .map(|depth| SpatialNode {
                     depth,
@@ -426,6 +431,14 @@ impl Reader {
     fn space(&self, id: SpatialId) -> Checked {
         if id.pipeline_id() != self.page || id.0 >= self.spatial_nodes.len() {
             return Err("names a spatial node that it does not define");
+        }
+        Ok(())
+    }
+
+    /// WebRender finds an image by its key among those of all pages of the window.
+    fn own_image(&self, key: ImageKey) -> Checked {
+        if !(self.has_image)(key) {
+            return Err(NOT_ITS_IMAGE);
         }
         Ok(())
     }
@@ -607,7 +620,7 @@ impl Reader {
                         return Err("has a border of an image without a size");
                     }
                     match patch.source {
-                        NinePatchBorderSource::Image(..) => {},
+                        NinePatchBorderSource::Image(key, _) => self.own_image(key)?,
                         NinePatchBorderSource::Gradient(_) |
                         NinePatchBorderSource::RadialGradient(_) |
                         NinePatchBorderSource::ConicGradient(_) => enough_stops(self.stops)?,
@@ -630,10 +643,14 @@ impl Reader {
                 enough_stops(self.stops)?;
                 tiles(&gradient.bounds, gradient.tile_size, gradient.tile_spacing)?;
             },
-            DisplayItem::Image(image) => self.common(&image.common)?,
+            DisplayItem::Image(image) => {
+                self.common(&image.common)?;
+                self.own_image(image.image_key)?;
+            },
             DisplayItem::RepeatingImage(image) => {
                 self.common(&image.common)?;
                 tiles(&image.bounds, image.stretch_size, image.tile_spacing)?;
+                self.own_image(image.image_key)?;
             },
             DisplayItem::BackdropFilter(backdrop) => {
                 self.common(&backdrop.common)?;
@@ -645,7 +662,10 @@ impl Reader {
             DisplayItem::RoundedRectClip(clip) => {
                 self.define_clip(clip.id, clip.spatial_id, false)?
             },
-            DisplayItem::ImageMaskClip(clip) => self.define_clip(clip.id, clip.spatial_id, true)?,
+            DisplayItem::ImageMaskClip(clip) => {
+                self.own_image(clip.image_mask.image)?;
+                self.define_clip(clip.id, clip.spatial_id, true)?
+            },
             DisplayItem::ClipChain(chain) => {
                 self.define_clip_chain(chain.id, chain.parent, item.clip_chain_items().iter())?
             },
