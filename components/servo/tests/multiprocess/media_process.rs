@@ -197,10 +197,16 @@ fn samples_of(file: &Path) -> Vec<f32> {
 
 /// Waits until the clip of a page has ended, and returns how long it took.
 fn seconds_to_the_end(servo_test: &ServoTest, webview: &servo::WebView) -> (f64, f64) {
-    assert!(
-        comes_true(servo_test, webview, "window.seconds > 0"),
-        "The clip should play to its end"
-    );
+    if !comes_true(servo_test, webview, "window.seconds > 0") {
+        let state = evaluate_javascript(
+            servo_test,
+            webview.clone(),
+            "`at ${video.currentTime} of ${video.duration}, readyState ${video.readyState}, \
+             paused ${video.paused}, ended ${video.ended}, seeking ${video.seeking}, \
+             error ${video.error && video.error.code}`",
+        );
+        panic!("The clip should play to its end: {state:?}");
+    }
     let number = |script: &str| match evaluate_javascript(servo_test, webview.clone(), script) {
         Ok(JSValue::Number(number)) => number,
         other => panic!("{script} should be a number: {other:?}"),

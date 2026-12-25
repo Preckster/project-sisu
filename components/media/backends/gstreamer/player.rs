@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, Once};
 use std::{thread, time};
@@ -52,6 +52,43 @@ const DISPOSE_PATIENCE: time::Duration = time::Duration::from_secs(1);
 /// How often a `seek_data` that waits for the script thread looks whether its
 /// player is being dropped.
 const SEEK_POLL: time::Duration = time::Duration::from_millis(10);
+
+/// How long the end of a stream is held back for a pipeline that has not prerolled.
+const PREROLL_PATIENCE: time::Duration = time::Duration::from_secs(2);
+
+/// Calls `push_end`, which ends the stream, once `pipeline` has prerolled.
+///
+/// A small file is in GStreamer's queues as a whole before the preroll. When the end
+/// follows it there, the sinks now and then never get it, and the media element waits
+/// for its end for ever (GStreamer 1.24, issue #1455).
+///
+/// A pipeline that cannot preroll without the end gets it after `patience`. A seek for
+/// other data or a stop meanwhile changes `resets`, and then this end is dropped: the
+/// new data has an end of its own.
+fn end_once_prerolled(
+    pipeline: gstreamer::Element,
+    resets: Arc<AtomicU64>,
+    patience: time::Duration,
+    push_end: impl FnOnce() -> Result<(), PlayerError> + Send + 'static,
+) -> Result<(), PlayerError> {
+    if pipeline.state(gstreamer::ClockTime::ZERO).0 != Ok(gstreamer::StateChangeSuccess::Async) {
+        return push_end();
+    }
+    let resets_before = resets.load(Ordering::SeqCst);
+    thread::Builder::new()
+        .name("PlayerEndOfStream".to_owned())
+        .spawn(move || {
+            // Returns as soon as the pipeline has prerolled, failed or stopped.
+            let _ = pipeline.state(gstreamer::ClockTime::from_mseconds(
+                patience.as_millis() as u64
+            ));
+            if resets.load(Ordering::SeqCst) == resets_before && push_end().is_err() {
+                log::warn!("The end of a media stream could not be pushed");
+            }
+        })
+        .map(|_| ())
+        .map_err(|_| PlayerError::EOSFailed)
+}
 
 fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Result<Metadata, ()> {
     let dur = media_info.duration();
@@ -168,6 +205,9 @@ struct PlayerInner {
     /// Set when the player is being dropped. No `seek_data` waits from then on.
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
+    /// Counts the seeks for other data and the stops. See `end_once_prerolled`.
+    #[ignore_malloc_size_of = "A counter"]
+    resets: Arc<AtomicU64>,
     audio_track: TrackChoice,
     video_track: TrackChoice,
 }
@@ -246,6 +286,7 @@ impl PlayerInner {
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
+        self.resets.fetch_add(1, Ordering::SeqCst);
         self.player.stop();
         self.audio_track.player_stopped();
         self.video_track.player_stopped();
@@ -279,10 +320,18 @@ impl PlayerInner {
         match self.source {
             Some(ref mut source) => {
                 if let PlayerSource::Seekable(source) = source {
-                    source
-                        .push_end_of_stream()
-                        .map(|_| ())
-                        .map_err(|_| PlayerError::EOSFailed)
+                    let source = source.clone();
+                    end_once_prerolled(
+                        self.player.pipeline(),
+                        self.resets.clone(),
+                        PREROLL_PATIENCE,
+                        move || {
+                            source
+                                .push_end_of_stream()
+                                .map(|_| ())
+                                .map_err(|_| PlayerError::EOSFailed)
+                        },
+                    )
                 } else {
                     Ok(())
                 }
@@ -748,6 +797,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             closing: Arc::new(AtomicBool::new(false)),
+            resets: Arc::new(AtomicU64::new(0)),
             audio_track: TrackChoice::first(true),
             // Disabled above if there is nothing to show video with.
             video_track: TrackChoice::first(self.video_renderer.is_some()),
@@ -997,6 +1047,7 @@ impl GStreamerPlayer {
                         let enough_data_ = inner.enough_data.clone();
                         let enough_data__ = inner.enough_data.clone();
                         let closing = inner.closing.clone();
+                        let resets = inner.resets.clone();
                         let seek_channel = Arc::new(Mutex::new(SeekChannel::new(closing.clone())));
                         inner.seek_lock = Some(seek_channel.lock().unwrap().sender());
                         servosrc.set_callbacks(
@@ -1026,6 +1077,7 @@ impl GStreamerPlayer {
                                         return false;
                                     };
                                     let (ret, ack_channel) = if servosrc_.set_seek_offset(offset) {
+                                        resets.fetch_add(1, Ordering::SeqCst);
                                         let _ = notify!(
                                             observer___,
                                             PlayerEvent::SeekData(
@@ -1293,6 +1345,72 @@ mod tests {
             done.recv_timeout(time::Duration::from_secs(10)),
             Ok([true, true])
         );
+    }
+
+    /// A pipeline that waits for its first buffer to preroll, and a receiver that
+    /// hears when its end is pushed.
+    fn end_of_a_pipeline_without_data(
+        resets: Arc<AtomicU64>,
+        patience: time::Duration,
+    ) -> (
+        gstreamer::Pipeline,
+        gstreamer_app::AppSrc,
+        mpsc::Receiver<()>,
+    ) {
+        gstreamer::init().unwrap();
+        let pipeline = gstreamer::Pipeline::new();
+        let source = gstreamer_app::AppSrc::builder().build();
+        let sink = gstreamer::ElementFactory::make("fakesink").build().unwrap();
+        pipeline.add_many([source.upcast_ref(), &sink]).unwrap();
+        source.link(&sink).unwrap();
+        pipeline.set_state(gstreamer::State::Paused).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        end_once_prerolled(pipeline.clone().upcast(), resets, patience, move || {
+            let _ = sender.send(());
+            Ok(())
+        })
+        .unwrap();
+        (pipeline, source, receiver)
+    }
+
+    #[test]
+    fn the_end_waits_for_the_preroll() {
+        let (pipeline, source, ended) =
+            end_of_a_pipeline_without_data(Default::default(), time::Duration::from_secs(60));
+        assert!(
+            ended
+                .recv_timeout(time::Duration::from_millis(200))
+                .is_err()
+        );
+        source
+            .push_buffer(gstreamer::Buffer::with_size(1).unwrap())
+            .unwrap();
+        assert_eq!(ended.recv_timeout(time::Duration::from_secs(10)), Ok(()));
+        pipeline.set_state(gstreamer::State::Null).unwrap();
+    }
+
+    #[test]
+    fn a_pipeline_that_does_not_preroll_gets_its_end() {
+        let (pipeline, _source, ended) =
+            end_of_a_pipeline_without_data(Default::default(), time::Duration::from_millis(100));
+        assert_eq!(ended.recv_timeout(time::Duration::from_secs(10)), Ok(()));
+        pipeline.set_state(gstreamer::State::Null).unwrap();
+    }
+
+    #[test]
+    fn a_seek_or_stop_drops_the_held_end() {
+        let resets = Arc::new(AtomicU64::new(0));
+        let (pipeline, source, ended) =
+            end_of_a_pipeline_without_data(resets.clone(), time::Duration::from_secs(60));
+        resets.fetch_add(1, Ordering::SeqCst);
+        source
+            .push_buffer(gstreamer::Buffer::with_size(1).unwrap())
+            .unwrap();
+        assert_eq!(
+            ended.recv_timeout(time::Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        pipeline.set_state(gstreamer::State::Null).unwrap();
     }
 
     #[test]
