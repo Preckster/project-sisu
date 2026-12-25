@@ -268,6 +268,9 @@ impl SharedWorkerThread {
             .name(format!("SWW:{}", start.creation.url.debug_compact()))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 let _finished = ThreadFinished {
                     worker_id,
                     events,
