@@ -27,7 +27,12 @@ impl App {
         let Some(screen) = self.ours() else {
             return Task::none();
         };
-        let address = self.tabs.active().page.url.clone().unwrap_or_default();
+        // The page of a failure can stand a moment longer than its address is the tab's.
+        let page = &self.tabs.active().page;
+        let address = match &page.failure {
+            Some(failure) if page.crashed.is_none() => failure.address.clone(),
+            _ => page.url.clone().unwrap_or_default(),
+        };
         match self.notice.press(&screen, index, &address) {
             // "Details" and "More" open in place, and the keyboard stays on the button (NK3).
             NoticePressed::Nothing => Task::none(),

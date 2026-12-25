@@ -149,7 +149,8 @@ impl App {
             tab.content == Content::Web,
             pending,
             tab.page.url.as_deref(),
-            self.ours().is_some(),
+            // A page for a failure that stays while the next page loads does not hide the load.
+            self.ours().is_some() && !(loading && tab.page.failure.is_some()),
         );
         let loads = tab.page.loads;
         let before = self.load;

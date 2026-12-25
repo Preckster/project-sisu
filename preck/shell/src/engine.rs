@@ -189,12 +189,9 @@ struct Shared {
     /// Whether a title was not taken because the page had crashed: the title is read from the
     /// engine again when the next document has loaded.
     title_held: Cell<bool>,
-    /// What the engine's own page for a load that failed says, while that page is on screen
-    /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
+    /// What the engine's own page for a load that failed says (`LoadFailure`), from the
+    /// delegate's reading of the page until the next page has something to show.
     failure: RefCell<Option<LoadFailure>>,
-    /// The reading that a load asked for by the window put away, until a new document starts:
-    /// a load that is stopped before then leaves that page on screen.
-    replaced_failure: RefCell<Option<LoadFailure>>,
     /// The address of the page that is waited for (`WebView::pending_load_url`).
     pending: RefCell<Option<String>>,
     /// The press of Escape that the page was given while it loaded and has not answered, and
@@ -410,6 +407,27 @@ fn engine_feature(kind: Kind) -> Option<PermissionFeature> {
 }
 
 impl Shared {
+    /// Forgets the failure when the document at hand has something to show and is not one of
+    /// the engine's pages for a failure. Not on `Started`: a reload says that at once, with the
+    /// old page still there, and a new document says it before it has a body.
+    fn settle_failure(&self) {
+        let shows = matches!(
+            self.status.get(),
+            Some(LoadStatus::HeadParsed | LoadStatus::Complete | LoadStatus::Stopped)
+        );
+        if shows && !self.titled_as_failure() {
+            *self.failure.borrow_mut() = None;
+        }
+    }
+
+    /// Whether the title is that of one of the engine's pages for a failure.
+    fn titled_as_failure(&self) -> bool {
+        self.title
+            .borrow()
+            .as_deref()
+            .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE)
+    }
+
     fn changed(&self) {
         self.changes.set(self.changes.get() + 1);
     }
@@ -518,6 +536,11 @@ impl WebViewDelegate for Delegate {
         // is another page, which something other than the window asked for.
         if self.0.url.borrow().as_ref() != Some(&url) {
             *self.0.crashed.borrow_mut() = None;
+            // A page kept in the history comes back with no word of its load. A new document
+            // says `Started` before its address, and has nothing to show yet.
+            if self.0.status.get() != Some(LoadStatus::Started) {
+                *self.0.failure.borrow_mut() = None;
+            }
         }
         *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
@@ -530,6 +553,7 @@ impl WebViewDelegate for Delegate {
             return;
         }
         *self.0.title.borrow_mut() = title;
+        self.0.settle_failure();
         self.0.changed();
         read_failure(&self.0, &webview);
     }
@@ -545,21 +569,13 @@ impl WebViewDelegate for Delegate {
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if status == LoadStatus::Started {
-            // The engine's page for a failure belongs to the document that it replaced.
             self.0.document.set(self.0.document.get() + 1);
-            *self.0.failure.borrow_mut() = None;
-            *self.0.replaced_failure.borrow_mut() = None;
             // The field of the old document has gone with it.
             *self.0.input_method.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
             self.0.seen.borrow_mut().push(Seen::NewDocument);
             // What the old document was told of the place goes with it (rule LQ3).
             self.0.location.new_document(&webview);
-        }
-        // A document has arrived, so a reading that was put away is of a page that has gone. The
-        // engine's own page for a failure reports no `Started`, only these two.
-        if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
-            *self.0.replaced_failure.borrow_mut() = None;
         }
         // What was asked for after a crash has a document now. Not `Stopped`: nothing came.
         if matches!(
@@ -582,6 +598,7 @@ impl WebViewDelegate for Delegate {
             *self.0.title.borrow_mut() = webview.page_title();
         }
         self.0.status.set(Some(status));
+        self.0.settle_failure();
         self.0.changed();
         read_failure(&self.0, &webview);
     }
@@ -713,6 +730,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         *self.0.crashed.borrow_mut() = Some(reason);
+        *self.0.failure.borrow_mut() = None;
         self.0.asked_after_crash.set(false);
         self.0.changed();
     }
@@ -759,11 +777,7 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
     if shared.status.get() != Some(LoadStatus::Complete) {
         return;
     }
-    let titled = shared
-        .title
-        .borrow()
-        .as_deref()
-        .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE);
+    let titled = shared.titled_as_failure();
     // One reading for each finished load, however many times the title changed.
     let loads = Some(shared.loads.get());
     if !titled || shared.failure_read_at.replace(loads) == loads {
@@ -779,14 +793,18 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if shared.document.get() != document {
             return;
         }
-        if let Ok(JSValue::String(text)) = result &&
-            let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
-        {
+        // The answer takes the place of what was read of the page before, also when it is
+        // that this is no page of the engine's.
+        if let Ok(JSValue::String(text)) = result {
+            let failure = interpret_failure(&text, shared.url.borrow().as_ref());
             let wanted = std::env::var_os(PRINT_LOAD_ERRORS).is_some();
-            if let Some(line) = load_error_line(&failure, wanted) {
+            if let Some(line) = failure
+                .as_ref()
+                .and_then(|failure| load_error_line(failure, wanted))
+            {
                 eprintln!("{line}");
             }
-            *shared.failure.borrow_mut() = Some(failure);
+            *shared.failure.borrow_mut() = failure;
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not
         // the engine's page is a page again (rule HI1).
@@ -974,11 +992,7 @@ impl View {
         shared.status.get() == Some(LoadStatus::Complete) &&
             shared.failure.borrow().is_none() &&
             shared.failure_read_done.get() != loads &&
-            shared
-                .title
-                .borrow()
-                .as_deref()
-                .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE)
+            shared.titled_as_failure()
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.
@@ -1578,23 +1592,13 @@ impl Engine {
         self.servo.forward_accessibility_action(request);
     }
 
-    /// Loads `url`. It becomes a new entry in the history. The reading of the engine's page for
-    /// a failure belongs to the document that is replaced, so it is forgotten now and not only
-    /// when the engine reports that the new load has started.
+    /// Loads `url`. It becomes a new entry in the history.
     pub fn load(&self, url: Url) {
         self.view()
             .shared
             .requested
             .borrow_mut()
             .push(url.to_string());
-        self.view()
-            .shared
-            .document
-            .set(self.view().shared.document.get() + 1);
-        let replaced = self.view().shared.failure.borrow_mut().take();
-        if replaced.is_some() {
-            *self.view().shared.replaced_failure.borrow_mut() = replaced;
-        }
         self.ask_after_crash();
         self.forget_escape();
         self.view().webview.load(url);

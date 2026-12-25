@@ -460,17 +460,15 @@ impl State {
         url
     }
 
-    /// The page of ours for the engine's page: the one for a page whose process ended, or, if the
-    /// engine's page is one for a failed load of the address that is on screen, the one for that.
+    /// The page of ours for the engine's page: the one for a page whose process ended, or the one
+    /// for a load that failed. The engine side keeps the failure until the next page has
+    /// something to show, which can be after that page's address is known.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
         // The engine's reason is what the crash left behind, which is for no page (NR12).
         if page.crashed.is_some() {
             return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
         }
         let failure = page.failure.as_ref()?;
-        if page.url.as_deref() != Some(failure.address.as_str()) {
-            return None;
-        }
         let typed_bare = self.page.bare.as_deref() == Some(failure.address.as_str());
         Some(screen_for(
             failure,
@@ -897,23 +895,20 @@ mod tests {
         assert!(!is_typed_bare("http://example.org", &http));
     }
 
-    /// The page that is shown comes from the engine's page for a failure of the address that is
-    /// on screen, and from no other.
+    /// The engine side says how long a failure holds (`engine.rs`): its page is shown also when
+    /// the address is the next page's already, which has nothing to show yet (issue #1467).
     #[test]
-    fn the_page_is_shown_only_for_the_address_on_screen() {
+    fn the_page_stays_while_the_tab_has_the_next_address() {
         let state = State::default();
         let failure = error("https://example.org/", CONNECT);
-        assert!(
-            state
-                .screen(&page_at("https://example.org/", Some(failure.clone())))
-                .is_some()
-        );
-        // The engine has moved on to another address: the failure is of the old document.
-        assert!(
-            state
-                .screen(&page_at("https://example.com/", Some(failure)))
-                .is_none()
-        );
+        for address in ["https://example.org/", "https://example.com/"] {
+            assert!(
+                state
+                    .screen(&page_at(address, Some(failure.clone())))
+                    .is_some(),
+                "{address}"
+            );
+        }
         assert!(
             state
                 .screen(&page_at("https://example.org/", None))
