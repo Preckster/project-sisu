@@ -70,9 +70,7 @@ MATCHERS = {word: re.compile(r"(?<!fn )(?:" + pattern + ")") for word, pattern i
 
 def aliases_in(text: str) -> dict[str, str]:
     """The other names that a Rust source text gives to the two types, as name and type."""
-    return {
-        match[1] or match[4]: match[2] or match[3] for match in ALIAS.finditer(code_of(text))
-    }
+    return {match[1] or match[4]: match[2] or match[3] for match in ALIAS.finditer(code_of(text))}
 
 
 def uses_in(text: str, aliases: dict[str, str] | None = None) -> dict[str, list[int]]:
