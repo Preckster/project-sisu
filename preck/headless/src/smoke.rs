@@ -879,6 +879,8 @@ fn check_service_worker_font_channel_is_a_gate(
     options.shell.preferences.extend([
         "dom_serviceworker_enabled=true".to_owned(),
         "dom_fontface_enabled=true".to_owned(),
+        // Without it there is no storage key, and `register` rejects before a worker starts.
+        "dom_indexeddb_enabled=true".to_owned(),
     ]);
     let url = server.url("/service-worker.html");
     let _ = take_broker_passes();
