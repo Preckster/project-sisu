@@ -41,6 +41,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFram
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
+use crate::dom::console::Console;
 use crate::dom::document::{AbortReason, Document};
 use crate::dom::element::Element;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
@@ -315,6 +316,32 @@ pub(crate) fn determine_the_origin(
     MutableOrigin::new(url.origin())
 }
 
+/// Whether the page of `source` may make the load: every load but one of a `file:` address, which
+/// only a local file may ask for, as in Chrome and Firefox. A web page's link, frame, form or
+/// script does not open a file. The origin of a `file:` page goes on to its `about:blank` and
+/// `about:srcdoc` pages; a sandboxed one has another, and is known by its address. A load that
+/// no page made is the constellation's own or WebDriver's.
+///
+/// With the process split, the first process also refuses such a load from a process that holds no
+/// `file:` page (`preck-broker`).
+pub(crate) fn may_load_a_file(load_data: &LoadData, source: &Document) -> bool {
+    load_data.url.scheme() != "file" ||
+        source.url().scheme() == "file" ||
+        match &load_data.load_origin {
+            LoadOrigin::Script(initiator) => initiator.immutable().is_file_origin(),
+            LoadOrigin::Constellation | LoadOrigin::WebDriver => true,
+        }
+}
+
+/// Says in the console of `window` why nothing happened.
+pub(crate) fn refuse_the_file(cx: &mut JSContext, window: &Window, url: &ServoUrl) {
+    Console::internal_warn(
+        cx,
+        window.upcast(),
+        format!("Not allowed to load local resource: {url}"),
+    );
+}
+
 /// <https://html.spec.whatwg.org/multipage/#navigate-fragid>
 fn navigate_to_fragment(
     cx: &mut JSContext,
@@ -415,6 +442,11 @@ pub(crate) fn navigate(
                 "Navigation prevented by sandbox".into(),
             )));
         }
+    }
+
+    if !may_load_a_file(&load_data, source_document.unwrap_or(&document)) {
+        refuse_the_file(cx, window, &load_data.url);
+        return Ok(());
     }
 
     // Step 10. If navigable's active document's unload counter is greater than 0, then invoke
