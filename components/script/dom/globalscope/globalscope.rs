@@ -1805,7 +1805,10 @@ impl GlobalScope {
                         let range = rel_pos.to_abs_range(bytes.len());
                         BlobResult::Bytes(bytes.index(range).to_vec())
                     },
-                    res => res,
+                    BlobResult::File(id, _, size) => {
+                        let len = rel_pos.to_abs_range(size).len();
+                        BlobResult::File(id, rel_pos, len)
+                    },
                 }
             },
             None => self.get_blob_bytes_non_sliced_or_file_id(blob_id),
@@ -1821,7 +1824,9 @@ impl GlobalScope {
         match *self.get_blob_data(blob_id) {
             BlobData::File(ref f) => match f.get_cache() {
                 Some(bytes) => BlobResult::Bytes(bytes.to_vec()),
-                None => BlobResult::File(f.get_id(), f.get_size() as usize),
+                None => {
+                    BlobResult::File(f.get_id(), RelativePos::full_range(), f.get_size() as usize)
+                },
             },
             BlobData::Memory(ref s) => BlobResult::Bytes(s.to_vec()),
             BlobData::Sliced(_, _) => panic!("This blob doesn't have a parent."),
@@ -1865,6 +1870,7 @@ impl GlobalScope {
     }
 
     pub(crate) fn get_blob_url_id(&self, blob_id: &BlobId) -> Uuid {
+        let size = self.get_blob_size(blob_id);
         let mut blob_state = self.blob_state.borrow_mut();
         let parent = {
             let blob_info = blob_state
@@ -1885,16 +1891,10 @@ impl GlobalScope {
                     .get_mut(&parent_id)
                     .expect("Parent of blob whose url is requested is unknown.");
                 let parent_file_id = self.promote(parent_info, /* set_valid is */ false);
-                let parent_size = match parent_info.blob_impl.blob_data() {
-                    BlobData::File(f) => f.get_size(),
-                    BlobData::Memory(v) => v.len() as u64,
-                    BlobData::Sliced(_, _) => panic!("Blob ancestry should be only one level."),
-                };
-                let parent_size = rel_pos.to_abs_range(parent_size as usize).len() as u64;
                 let blob_info = blob_state
                     .get_mut(blob_id)
                     .expect("Blob whose url is requested is unknown.");
-                self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, parent_size)
+                self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, size)
             },
             None => {
                 let blob_info = blob_state
@@ -1911,7 +1911,7 @@ impl GlobalScope {
         blob_info: &mut BlobInfo,
         parent_file_id: &Uuid,
         rel_pos: &RelativePos,
-        parent_len: u64,
+        size: u64,
     ) -> Uuid {
         match self.resource_threads().add_sliced_blob_url_entry(
             *parent_file_id,
@@ -1921,12 +1921,8 @@ impl GlobalScope {
             self.time_profiler_chan().clone(),
         ) {
             Some(new_id) => {
-                *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
-                    new_id,
-                    None,
-                    None,
-                    rel_pos.to_abs_range(parent_len as usize).len() as u64,
-                ));
+                *blob_info.blob_impl.blob_data_mut() =
+                    BlobData::File(FileBlob::new(new_id, None, None, size));
 
                 // Return the indirect id reference
                 new_id
@@ -2027,12 +2023,12 @@ impl GlobalScope {
         cx: &mut JSContext,
         blob_id: &BlobId,
     ) -> Fallible<DomRoot<ReadableStream>> {
-        let (file_id, size) = match self.get_blob_bytes_or_file_id(blob_id) {
+        let (file_id, rel_pos, size) = match self.get_blob_bytes_or_file_id(blob_id) {
             BlobResult::Bytes(bytes) => {
                 // If we have all the bytes in memory, queue them and close the stream.
                 return ReadableStream::new_from_bytes_with_byte_reading_support(cx, self, bytes);
             },
-            BlobResult::File(id, size) => (id, size),
+            BlobResult::File(id, rel_pos, size) => (id, rel_pos, size),
         };
 
         let stream = ReadableStream::new_with_external_underlying_byte_source(
@@ -2054,7 +2050,7 @@ impl GlobalScope {
         })
         .expect("Couldn't create get_blob_stream callback");
 
-        self.send_msg(file_id, chan);
+        self.send_msg(file_id, rel_pos, chan);
 
         Ok(stream)
     }
@@ -2079,17 +2075,18 @@ impl GlobalScope {
         })
         .expect("Couldn't create read_file_async callback");
 
-        self.send_msg(id, chan);
+        self.send_msg(id, RelativePos::full_range(), chan);
     }
 
     fn send_msg(
         &self,
         id: Uuid,
+        rel_pos: RelativePos,
         chan: profile_generic_callback::GenericCallback<FileManagerResult<ReadFileProgress>>,
     ) {
         let resource_threads = self.resource_threads();
         let origin = self.origin().immutable().clone();
-        let msg = FileManagerThreadMsg::ReadFile(chan, id, origin);
+        let msg = FileManagerThreadMsg::ReadFile(chan, id, rel_pos, origin);
         let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
     }
 
