@@ -194,6 +194,12 @@ impl HttpState {
                 kind: ReportKind::ExplicitJemallocHeapSize,
                 size: self.http_cache.size_of(ops),
             },
+            // The bytes of the states that pages keep with entries of their history.
+            Report {
+                path: path!["history-states", suffix],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size: self.history_states.read().values().map(Vec::len).sum(),
+            },
             Report {
                 path: path!["hsts-list", suffix],
                 kind: ReportKind::ExplicitJemallocHeapSize,

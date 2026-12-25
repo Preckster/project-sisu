@@ -4,9 +4,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the constellation keeps of history states for the pages that history loads again
-//! (issue #1454). Such a page did not store them, so it is sent them, and only if its origin is
-//! the one of the document that stored them.
+//! What the constellation keeps of the history states that documents have stored.
+//!
+//! It knows each of them, so that the data of one that nothing can lead to any more is deleted
+//! (issue #1463). A page that history loads again did not store its states, so it is sent them,
+//! and only if its origin is the one of the document that stored them (issue #1454).
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -27,22 +29,29 @@ pub(crate) fn origin_to_keep(
     origin.filter(|origin| origin.is_tuple()).cloned()
 }
 
-/// The history states of one web view. It holds no more than the entries of its history name.
+/// The history states of one web view. It holds no more than the entries of its history and
+/// the pages there are name.
 #[derive(Debug, Default)]
 pub(crate) struct KeptHistoryStates {
-    /// The origin of the document that stored each state. A state that is not here is sent to
-    /// no document.
-    origins: FxHashMap<HistoryStateId, ImmutableOrigin>,
+    /// Each stored state, with the origin of the document that stored it. A state without one
+    /// is sent to no document.
+    stored: FxHashMap<HistoryStateId, Option<ImmutableOrigin>>,
     /// The state that each page which history let go had then.
     of_let_go: FxHashMap<PipelineId, HistoryStateId>,
 }
 
 impl KeptHistoryStates {
     pub(crate) fn stored(&mut self, id: HistoryStateId, origin: Option<ImmutableOrigin>) {
-        match origin {
-            Some(origin) => self.origins.insert(id, origin),
-            None => self.origins.remove(&id),
-        };
+        self.stored.insert(id, origin);
+    }
+
+    pub(crate) fn has(&self, id: HistoryStateId) -> bool {
+        self.stored.contains_key(&id)
+    }
+
+    /// All the states there are, for a web view that is closed.
+    pub(crate) fn all(&self) -> Vec<HistoryStateId> {
+        self.stored.keys().copied().collect()
     }
 
     pub(crate) fn let_go(&mut self, pipeline_id: PipelineId, state: HistoryStateId) {
@@ -63,21 +72,34 @@ impl KeptHistoryStates {
         if flags.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG) {
             return None;
         }
-        self.origins.get(&id)
+        self.stored.get(&id)?.as_ref()
     }
 
     /// Keep only what `history` can still lead to, and the states `shown` of the pages there
-    /// are.
-    pub(crate) fn retain(&mut self, history: &JointSessionHistory, shown: Vec<HistoryStateId>) {
-        if self.origins.is_empty() && self.of_let_go.is_empty() {
-            return;
+    /// are. Returns the states that are gone: their data is to be deleted.
+    #[must_use]
+    pub(crate) fn retain(
+        &mut self,
+        history: &JointSessionHistory,
+        shown: Vec<HistoryStateId>,
+    ) -> Vec<HistoryStateId> {
+        if self.stored.is_empty() && self.of_let_go.is_empty() {
+            return Vec::new();
         }
         let (discarded, mut named) = history.names();
         self.of_let_go.retain(|page, _| discarded.contains(page));
         named.extend(shown);
         named.extend(self.of_let_go.values().copied());
         let named: FxHashSet<_> = named;
-        self.origins.retain(|state, _| named.contains(state));
+        let mut gone = Vec::new();
+        self.stored.retain(|state, _| {
+            let stays = named.contains(state);
+            if !stays {
+                gone.push(*state);
+            }
+            stays
+        });
+        gone
     }
 }
 
@@ -157,11 +179,11 @@ mod tests {
         let mut history = JointSessionHistory::new();
         history.push_diff(left(page(1)));
         let mut states = kept(page(1), id);
-        states.retain(&history, vec![]);
+        let _ = states.retain(&history, vec![]);
         assert_eq!(holds(&states, page(1), id), (true, true));
 
         history.remove_entries_for_browsing_context(frame());
-        states.retain(&history, vec![]);
+        let _ = states.retain(&history, vec![]);
         assert_eq!(holds(&states, page(1), id), (false, false));
     }
 
@@ -172,11 +194,11 @@ mod tests {
         let mut history = JointSessionHistory::new();
         history.future.push(left(page(1)));
         let mut states = kept(page(1), id);
-        states.retain(&history, vec![]);
+        let _ = states.retain(&history, vec![]);
         assert_eq!(holds(&states, page(1), id), (true, true));
 
         history.push_diff(left(page(2)));
-        states.retain(&history, vec![]);
+        let _ = states.retain(&history, vec![]);
         assert_eq!(holds(&states, page(1), id), (false, false));
     }
 
@@ -189,7 +211,7 @@ mod tests {
         let mut states = KeptHistoryStates::default();
         states.stored(entry, Some(url().origin()));
         states.stored(shown, Some(url().origin()));
-        states.retain(&history, vec![shown]);
+        let _ = states.retain(&history, vec![shown]);
         for id in [entry, shown] {
             assert!(
                 states
@@ -197,6 +219,20 @@ mod tests {
                     .is_some()
             );
         }
+    }
+
+    /// Each state that goes is named once, also one that no document may be sent.
+    #[test]
+    fn test_states_that_are_gone_are_returned() {
+        let (entry, unnamed) = (state(1), state(2));
+        let mut history = JointSessionHistory::new();
+        history.push_diff(pushed(NeedsToReload::No(page(1)), entry));
+        let mut states = KeptHistoryStates::default();
+        states.stored(entry, None);
+        states.stored(unnamed, None);
+        assert_eq!(states.retain(&history, vec![]), vec![unnamed]);
+        assert_eq!(states.retain(&history, vec![]), vec![]);
+        assert_eq!(states.all(), vec![entry]);
     }
 
     #[test]

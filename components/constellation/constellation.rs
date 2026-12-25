@@ -5646,6 +5646,7 @@ where
         let mut was_private = false;
         if let Some(mut webview) = self.webviews.remove(&webview_id) {
             was_private = webview.is_private;
+            self.delete_history_states(was_private, webview.kept_history_states.all());
             // Any queued history traversal requests are never going to finish at this point,
             // so notify the embedder that they are now finished.
             if let Some(ongoing_request) = webview.ongoing_history_traversal_request {
@@ -8731,6 +8732,7 @@ where
                 (pipeline.webview_id, old_history_state_id, old_url)
             },
             None => {
+                self.delete_state_of_a_gone_page(history_state_id);
                 return warn!(
                     "{}: Push history state {} for closed pipeline",
                     pipeline_id, history_state_id,
@@ -8863,6 +8865,9 @@ where
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
+        if !self.pipelines.contains_key(&pipeline_id) {
+            self.delete_state_of_a_gone_page(history_state_id);
+        }
         self.note_history_state(pipeline_id, history_state_id);
         self.replace_current_entry(pipeline_id, Some(history_state_id), url);
     }
@@ -8904,9 +8909,43 @@ where
         let shown: Vec<_> = pages
             .filter_map(|id| self.pipelines.get(&id)?.history_state_id)
             .collect();
-        webview
+        let gone = webview
             .kept_history_states
             .retain(&webview.session_history, shown);
+        let is_private = webview.is_private;
+        self.delete_history_states(is_private, gone);
+    }
+
+    /// Delete the stored data of history states that nothing can lead to any more.
+    fn delete_history_states(&self, is_private: bool, states: Vec<HistoryStateId>) {
+        if states.is_empty() {
+            return;
+        }
+        let resource_threads = if is_private {
+            &self.private_resource_threads
+        } else {
+            &self.public_resource_threads
+        };
+        if let Err(error) = generic_channel::GenericSend::send(
+            resource_threads,
+            CoreResourceMsg::RemoveHistoryStates(states),
+        ) {
+            warn!("Could not delete history states: {error}");
+        }
+    }
+
+    /// The page that stored the state `id` was gone when the constellation heard of it. If no
+    /// web view knows the state, from an earlier entry of that page, nothing leads to it.
+    fn delete_state_of_a_gone_page(&self, id: HistoryStateId) {
+        if self
+            .webviews
+            .values()
+            .any(|webview| webview.kept_history_states.has(id))
+        {
+            return;
+        }
+        self.delete_history_states(false, vec![id]);
+        self.delete_history_states(true, vec![id]);
     }
 
     /// The document of `pipeline_id` replaced the entry it is on, by `replaceState` or by a
@@ -9894,9 +9933,7 @@ where
             Some(old_pipeline_id) => {
                 // Deactivate the old pipeline, and activate the new one.
                 let mut frames_left_ahead = None;
-                let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
-                    change.replace
-                {
+                let pipelines_to_close = if let Some(replace_reloader) = change.replace {
                     if let Some(load_data) = left_behind {
                         let neighbour_states = webview.session_history.leave_other_entries(
                             change.browsing_context_id,
@@ -9926,13 +9963,10 @@ where
                     }
 
                     match replace_reloader {
-                        NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),
+                        NeedsToReload::No(pipeline_id) => Some(vec![pipeline_id]),
                         // The page shown until now stays if the history holds it.
-                        NeedsToReload::Yes(..) => (
-                            (!webview.session_history.holds(old_pipeline_id))
-                                .then(|| vec![old_pipeline_id]),
-                            None,
-                        ),
+                        NeedsToReload::Yes(..) => (!webview.session_history.holds(old_pipeline_id))
+                            .then(|| vec![old_pipeline_id]),
                     }
                 } else {
                     // A page lost to a crash has to be loaded again if it is gone back to.
@@ -9947,7 +9981,6 @@ where
                     };
 
                     let mut pipelines_to_close = vec![];
-                    let mut states_to_close = FxHashMap::default();
 
                     let (diffs_to_close, ahead) = webview.add_history_entry(diff);
                     let top_level = BrowsingContextId::from(change.webview_id);
@@ -9977,28 +10010,13 @@ where
                                     pipelines_to_close.push(pipeline_id);
                                 }
                             },
-                            SessionHistoryDiff::Pipeline {
-                                pipeline_reloader,
-                                new_history_state_id,
-                                ..
-                            } |
-                            SessionHistoryDiff::Hash {
-                                pipeline_reloader,
-                                new_history_state_id,
-                                ..
-                            } => {
-                                if let Some(new_history_state_id) = new_history_state_id &&
-                                    let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id()
-                                {
-                                    let states =
-                                        states_to_close.entry(pipeline_id).or_insert(Vec::new());
-                                    states.push(new_history_state_id);
-                                }
-                            },
+                            // Their states go when nothing names them: `trim_history`.
+                            SessionHistoryDiff::Pipeline { .. } |
+                            SessionHistoryDiff::Hash { .. } => {},
                         }
                     }
 
-                    (Some(pipelines_to_close), Some(states_to_close))
+                    Some(pipelines_to_close)
                 };
 
                 if let Some(page) = frames_left_ahead {
@@ -10007,19 +10025,6 @@ where
                 self.tell_processes_what_the_tab_shows(change.webview_id);
                 self.update_activity(old_pipeline_id);
                 self.update_activity(change.new_pipeline_id);
-
-                if let Some(states_to_close) = states_to_close {
-                    for (pipeline_id, states) in states_to_close {
-                        let msg = ScriptThreadMessage::RemoveHistoryStates(pipeline_id, states);
-                        if !self.send_message_to_pipeline(
-                            pipeline_id,
-                            msg,
-                            "Removed history states after closure",
-                        ) {
-                            return;
-                        }
-                    }
-                }
 
                 if let Some(pipelines_to_close) = pipelines_to_close {
                     for pipeline_id in pipelines_to_close {
