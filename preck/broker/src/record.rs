@@ -2356,12 +2356,12 @@ impl ProcessRecord {
         url: &ServoUrl,
     ) -> impl Iterator<Item = &'a String> {
         let origin = url.origin();
-        std::iter::successors(held.blank_pages.get(&pipeline), |blank| {
+        std::iter::successors(held.blank_pages.get(&pipeline), move |blank| {
             held.blank_pages.get(&blank.maker)
         })
         .take(MOST_BLANK_PAGES_ABOVE)
         .take_while(move |blank| blank.origin == origin)
-        .flat_map(|blank| Self::own_addresses(held, blank.maker))
+        .flat_map(move |blank| Self::own_addresses(held, blank.maker))
     }
 
     /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
