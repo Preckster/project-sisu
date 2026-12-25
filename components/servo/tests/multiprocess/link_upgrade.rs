@@ -1,0 +1,292 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `upgrade-insecure-requests` of a page holds for its links, also in a new tab (issue #1436).
+
+use std::cell::{Cell, RefCell};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use servo::{
+    CreateNewWebViewRequest, InputEvent, Key, KeyState, KeyboardEvent, LinkLoad, LoadStatus,
+    MouseButton, NamedKey, WebView, WebViewBuilder, WebViewDelegate,
+};
+use servo_config::opts;
+use url::Url;
+use webrender_api::units::DevicePoint;
+
+use crate::common::{ServoTest, click_at_point, wait_for_webview_scene_to_be_up_to_date};
+use crate::spin_for_at_most;
+
+tests![
+    test_link_upgrade_in_one_process,
+    test_link_upgrade_in_several_processes,
+];
+
+/// Keeps the pages that a page opens. As `window` it is an embedder that opens a middle-clicked
+/// link itself, as the browser's window does, and gives a page no `WebView`.
+struct Opener {
+    window: Cell<bool>,
+    middle_links: RefCell<Vec<(Url, LinkLoad)>>,
+    servo_test: Rc<ServoTest>,
+    opened: RefCell<Vec<WebView>>,
+}
+
+impl WebViewDelegate for Opener {
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        if self.window.get() {
+            return;
+        }
+        let webview = request
+            .builder(self.servo_test.rendering_context.clone())
+            .delegate(Rc::new(Painter))
+            .build();
+        self.opened.borrow_mut().push(webview);
+    }
+
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        _document_url: Url,
+        link: LinkLoad,
+    ) {
+        if self.window.get() {
+            self.middle_links.borrow_mut().push((url, link));
+        }
+    }
+
+    /// A screenshot, which the test waits for before a click, is taken only after a paint.
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+}
+
+/// Only paints, for a page that a page opened.
+struct Painter;
+
+impl WebViewDelegate for Painter {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+}
+
+/// Answers one connection and notes what came: `https` for a TLS handshake, which this server
+/// cannot go on with, else `http <path>`.
+///
+/// `/from?<csp>&<target>&<to>` has one link, over all of it: to `/to/x` of its own address
+/// (`same`), of another host (`elsewhere`), or to `/return` of another host (`back`). `/return`
+/// links to `/to/x` of the first host.
+fn answer(mut stream: TcpStream, port: u16, log: &Mutex<Vec<String>>) {
+    let mut request = Vec::new();
+    let mut buffer = [0; 1024];
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        let Ok(read @ 1..) = stream.read(&mut buffer) else {
+            return;
+        };
+        request.extend_from_slice(&buffer[..read]);
+        // The first byte of a TLS handshake.
+        if request[0] == 0x16 {
+            log.lock().expect("not poisoned").push("https".to_owned());
+            return;
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    let target = request.split(' ').nth(1).unwrap_or_default();
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    log.lock()
+        .expect("not poisoned")
+        .push(format!("http {path}"));
+
+    let mut header = "";
+    let parts: Vec<_> = query.split('&').collect();
+    let link = match (path, &parts[..]) {
+        ("/from", &[csp, target, to]) => {
+            if csp == "upgrade" {
+                header = "Content-Security-Policy: upgrade-insecure-requests\r\n";
+            }
+            let href = match to {
+                "elsewhere" => format!("http://127.0.0.1:{port}/to/x"),
+                "back" => format!("http://127.0.0.1:{port}/return"),
+                _ => "/to/x".to_owned(),
+            };
+            Some((href, target.to_owned()))
+        },
+        ("/return", _) => Some((format!("http://localhost:{port}/to/x"), String::new())),
+        _ => None,
+    };
+    // The icon keeps the page from asking for one, which would be upgraded as well.
+    let mut body = "<!DOCTYPE html><link rel=icon href='data:,'>".to_owned();
+    if let Some((href, target)) = link {
+        body = format!(
+            "{body}<a href='{href}' target='{target}' style='position:fixed;inset:0'>link</a>"
+        );
+    }
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+         Connection: close\r\n{header}\r\n{body}",
+        body.len()
+    );
+}
+
+/// A server for one case, so that nothing late from another case is noted.
+fn serve() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("0.0.0.0:0").expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let server_log = log.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = server_log.clone();
+            thread::spawn(move || answer(stream, port, &log));
+        }
+    });
+    (port, log)
+}
+
+#[derive(Clone, Copy)]
+enum Click {
+    Left,
+    Middle,
+    WithControl,
+    /// A middle click whose link the embedder opens itself.
+    Window,
+}
+
+fn link_upgrade(multiprocess: bool) {
+    let servo_test = Rc::new(ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        builder.opts(opts)
+    }));
+    servo_test.set_deadline(Duration::from_secs(60));
+
+    let delegate = Rc::new(Opener {
+        servo_test: servo_test.clone(),
+        window: Default::default(),
+        middle_links: Default::default(),
+        opened: Default::default(),
+    });
+    let loaded = |webview: &WebView, at: &str| {
+        spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+            webview.url().is_none_or(|url| url.path() != at) ||
+                webview.load_status() != LoadStatus::Complete
+        });
+        wait_for_webview_scene_to_be_up_to_date(&servo_test, webview);
+    };
+    let press_control = |webview: &WebView, state: KeyState| {
+        webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+            state,
+            Key::Named(if cfg!(target_os = "macos") {
+                NamedKey::Meta
+            } else {
+                NamedKey::Control
+            }),
+        )));
+    };
+
+    use Click::{Left, Middle, Window, WithControl};
+    let mut found = Vec::new();
+    let mut expected = Vec::new();
+    for private in [false, true] {
+        for (csp, target, to, click, asked) in [
+            ("upgrade", "", "same", Left, "https"),
+            ("upgrade", "", "same", Middle, "https"),
+            ("upgrade", "", "same", WithControl, "https"),
+            ("upgrade", "_blank", "same", Left, "https"),
+            ("upgrade", "", "same", Window, "https"),
+            // Another host is not upgraded, in a new tab as in the same one.
+            ("upgrade", "", "elsewhere", Left, "http /to/x"),
+            ("upgrade", "", "elsewhere", Middle, "http /to/x"),
+            ("upgrade", "", "elsewhere", Window, "http /to/x"),
+            ("", "", "same", Middle, "http /to/x"),
+            ("", "", "same", Window, "http /to/x"),
+            // The new tab keeps the hosts for what it loads next.
+            ("upgrade", "", "back", Left, "https"),
+            ("upgrade", "", "back", Middle, "https"),
+            ("upgrade", "", "back", Window, "https"),
+        ] {
+            let (port, log) = serve();
+            let from = Url::parse(&format!("http://localhost:{port}/from?{csp}&{target}&{to}"))
+                .expect("an address");
+            delegate.window.set(matches!(click, Window));
+            let webview =
+                WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+                    .delegate(delegate.clone())
+                    .private(private)
+                    .url(from)
+                    .build();
+            loaded(&webview, "/from");
+            let button = match click {
+                Middle | Window => MouseButton::Auxiliary,
+                Left | WithControl => MouseButton::Primary,
+            };
+            if matches!(click, WithControl) {
+                press_control(&webview, KeyState::Down);
+            }
+            click_at_point(&webview, DevicePoint::new(50., 50.), button);
+            if matches!(click, WithControl) {
+                press_control(&webview, KeyState::Up);
+            }
+
+            let mut tab = None;
+            if matches!(click, Window) {
+                spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+                    delegate.middle_links.borrow().is_empty()
+                });
+                let (url, link) = delegate.middle_links.borrow_mut().pop().expect("a link");
+                tab = Some(
+                    WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+                        .delegate(delegate.clone())
+                        .private(private)
+                        .opened_by_link(link)
+                        .url(url)
+                        .build(),
+                );
+            }
+            if to == "back" {
+                if matches!(click, Middle) {
+                    spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+                        delegate.opened.borrow().is_empty()
+                    });
+                    tab = delegate.opened.borrow_mut().pop();
+                }
+                let next = tab.as_ref().unwrap_or(&webview);
+                loaded(next, "/return");
+                click_at_point(next, DevicePoint::new(50., 50.), MouseButton::Primary);
+            }
+
+            // What the server was asked for by the last link.
+            let last = || {
+                log.lock()
+                    .expect("not poisoned")
+                    .iter()
+                    .find(|asked| *asked == "https" || *asked == "http /to/x")
+                    .cloned()
+            };
+            spin_for_at_most(&servo_test, Duration::from_secs(10), || last().is_none());
+            let case = (private, csp, target, to, click as u8);
+            found.push((case, last()));
+            expected.push((case, Some(asked.to_owned())));
+            delegate.opened.borrow_mut().clear();
+        }
+    }
+
+    assert_eq!(found, expected);
+}
+
+fn test_link_upgrade_in_one_process() {
+    link_upgrade(false);
+}
+
+fn test_link_upgrade_in_several_processes() {
+    link_upgrade(true);
+}

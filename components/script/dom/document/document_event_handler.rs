@@ -31,7 +31,7 @@ use log::warn;
 use net_traits::image_cache::{
     Image, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
 };
-use net_traits::request::{InternalRequest, Referrer};
+use net_traits::request::{InsecureRequestsPolicy, InternalRequest, Referrer};
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
@@ -3602,13 +3602,23 @@ impl DocumentEventHandler {
     }
 
     /// What the load of `link` says of this page, for an embedder that opens the link itself. A
-    /// private window says nothing.
+    /// private window says only which requests are upgraded.
     fn link_load(&self, link: &Element, url: ServoUrl) -> LinkLoad {
-        if ScriptThread::is_private() {
-            return LinkLoad::default();
-        }
         let relations = LinkRelations::for_element(link);
         let load = hyperlink_load_data(link, relations, url, &self.window, false);
+        let upgrade_only = LinkLoad {
+            upgrade_insecure_requests: load.inherited_insecure_requests_policy ==
+                Some(InsecureRequestsPolicy::Upgrade),
+            upgrade_insecure_hosts: load
+                .inherited_upgrade_insecure_navigations_set
+                .into_iter()
+                .map(|tuple| (tuple.host, tuple.port))
+                .collect(),
+            ..Default::default()
+        };
+        if ScriptThread::is_private() {
+            return upgrade_only;
+        }
         LinkLoad {
             origin: match load.load_origin {
                 LoadOrigin::Script(origin) => Some(origin),
@@ -3619,6 +3629,7 @@ impl DocumentEventHandler {
                 Referrer::Client(url) | Referrer::ReferrerUrl(url) => Some(url),
             },
             referrer_policy: load.referrer_policy.to_string(),
+            ..upgrade_only
         }
     }
 
@@ -3655,14 +3666,20 @@ impl DocumentEventHandler {
 
         let target_window = target_document.window();
         let target = Trusted::new(target_window);
-        // A web address is loaded as a click on the link would load it. A private window, and
-        // other schemes, say nothing of the page.
-        let load_data = if !ScriptThread::is_private() && matches!(url.scheme(), "http" | "https") {
+        // A web address is loaded as a click on the link would load it. A private window says
+        // only which requests are upgraded, and other schemes say nothing of the page.
+        let mut load_data = LoadData::new_for_no_page(url.clone());
+        if matches!(url.scheme(), "http" | "https") {
             let relations = LinkRelations::for_element(subject);
-            hyperlink_load_data(subject, relations, url, target_window, true)
-        } else {
-            LoadData::new_for_no_page(url)
-        };
+            let of_the_page = hyperlink_load_data(subject, relations, url, target_window, true);
+            if ScriptThread::is_private() {
+                // The set of hosts is the new window's, which has it from this one.
+                load_data.inherited_insecure_requests_policy =
+                    of_the_page.inherited_insecure_requests_policy;
+            } else {
+                load_data = of_the_page;
+            }
+        }
         let task = task!(open_link_in_new_webview: move |cx| {
             let window = target.root();
             let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);

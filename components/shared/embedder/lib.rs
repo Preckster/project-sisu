@@ -1413,7 +1413,7 @@ impl ScriptToEmbedderChan {
 
 /// What the load of a link says of the page that has it, for an embedder that opens the link in a
 /// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says
-/// nothing of the page.
+/// nothing of the page. A private window's page only says which requests are upgraded.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct LinkLoad {
     /// The origin of the page: `Sec-Fetch-Site` and `Origin` are by it.
@@ -1422,6 +1422,10 @@ pub struct LinkLoad {
     pub referrer: Option<ServoUrl>,
     /// The `Referrer-Policy` of that request, as the header writes it.
     pub referrer_policy: String,
+    /// Whether the page has `upgrade-insecure-requests`, by its own policy or an inherited one.
+    pub upgrade_insecure_requests: bool,
+    /// The hosts and ports that a navigation is upgraded for, by the same directive.
+    pub upgrade_insecure_hosts: Vec<(String, u16)>,
 }
 
 /// Used for communicating the details of a new `WebView` created by the embedder

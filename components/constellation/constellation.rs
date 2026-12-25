@@ -134,7 +134,7 @@ use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
-use net_traits::request::{Referrer, UpgradeInsecureNavigations};
+use net_traits::request::{InsecureRequestsPolicy, Referrer, UpgradeInsecureNavigations};
 use net_traits::{self, AsyncRuntime, FetchThread, ReferrerPolicy, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
@@ -4972,6 +4972,15 @@ where
             None => load_data.user_navigation = true,
             // A tab for a link of a page is that page's doing, not the person's.
             Some(link) if matches!(load_data.url.scheme(), "http" | "https") => {
+                if link.upgrade_insecure_requests {
+                    load_data.inherited_insecure_requests_policy =
+                        Some(InsecureRequestsPolicy::Upgrade);
+                }
+                load_data.inherited_upgrade_insecure_navigations_set = link
+                    .upgrade_insecure_hosts
+                    .into_iter()
+                    .map(|(host, port)| UpgradeInsecureNavigations { host, port })
+                    .collect();
                 if let Some(origin) = link.origin {
                     load_data.load_origin = LoadOrigin::Script(origin);
                 }
@@ -5002,7 +5011,10 @@ where
                 parent_pipeline_id: None,
                 is_private,
                 inherited_secure_context: None,
-                upgrade_insecure_navigations_set: HashSet::new(),
+                // Kept by the tab, as a window that a page opens keeps its opener's.
+                upgrade_insecure_navigations_set: load_data
+                    .inherited_upgrade_insecure_navigations_set
+                    .clone(),
             }),
             viewport_details,
             history_distance: 0,
