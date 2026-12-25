@@ -97,10 +97,14 @@ location.href = '/a';
 setTimeout(() => location.href = '/b', 500);
 </script>"#;
 
-/// A first page of the frame that asks for one answered with 204 in its `load` handler, so
-/// that its own `load` ends while that question waits for its answer.
+/// A first page of the frame that asks for one answered with 204 in its `load` handler, and
+/// whose own `load` ends only after the question was asked, while that waits for its answer.
 const LOADS_WHILE_ASKING: &str = r#"<!DOCTYPE html><title>frame</title><script>
-addEventListener('load', () => location.href = '/nothing');
+addEventListener('load', () => {
+  location.href = '/nothing';
+  const end = Date.now() + 1000;
+  while (Date.now() < end);
+});
 </script>"#;
 
 /// Answers a message of the page around it.
