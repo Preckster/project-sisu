@@ -219,7 +219,13 @@ fn optional_window_held(
     message: &'static str,
     webview: Option<WebViewId>,
 ) -> Result<(), Refused> {
-    webview.map_or(Ok(()), |webview| window_held(record, message, webview))
+    webview.map_or(Ok(()), |webview| {
+        // A service worker logs and notifies for the window of the page that registered it, for
+        // as long as it runs (check 50).
+        window_held(record, message, webview).map_err(|refused| {
+            refused.asked_by_a_page_if(record.service_worker_outlived_window(webview))
+        })
+    })
 }
 
 /// **Check 26, for a control.** A control of the window (a dialog, a menu, a picker) names the
@@ -629,12 +635,22 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         },
         // A permission (check 11, and what follows it, check 29).
         EmbedderMsg::RequestPermission(webview, _feature, source, _) => {
+            // A service worker asks in the name of the page that registered it, for as long as
+            // it runs (check 50).
+            // Only for the window of that page, and for a site that the process holds.
+            let outlived = |refused: Refused| {
+                refused.asked_by_a_page_if(
+                    record.service_worker_outlived_in(source.pipeline_id, *webview) &&
+                        record.holds_site_of_serialised_origin(&source.origin),
+                )
+            };
             window_held(record, name, *webview)
-                .map_err(not_counted_if_closed(record, source.pipeline_id))?;
-            document_that_asks(record, name, *webview, source)?;
+                .map_err(not_counted_if_closed(record, source.pipeline_id))
+                .and_then(|()| document_that_asks(record, name, *webview, source))
+                .map_err(outlived)?;
             // One that is too late is not asked, so it opens no question.
             let shown = record.shown_page(source.pipeline_id, *webview);
-            if shown_now(name, *webview, shown)? == Timing::TooLate {
+            if shown_now(name, *webview, shown).map_err(outlived)? == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {

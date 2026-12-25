@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
+use fonts_traits::{FontIdentifier, ProcessFontRequest, SystemFontServiceMessage};
 use paint_api::{unused_font_instance_key, unused_font_key};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PainterId;
@@ -65,7 +65,9 @@ fn painter_held(
     Err(Refused::new(
         message,
         format!("it asked for the fonts of {painter}, a window that it holds no page of"),
-    ))
+    )
+    // A service worker asks for the window of the page that registered it (check 50).
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// What the rule would do with `message`, with nothing used up: [`rule`] is what passes it on.
@@ -116,6 +118,9 @@ pub fn check(record: &ProcessRecord, message: &SystemFontServiceMessage) -> Resu
             first_process_only("CollectMemoryReport")
         },
         SystemFontServiceMessage::Exit(_) => first_process_only("Exit"),
+        // The number says which process is asking, so only the first process may write it.
+        SystemFontServiceMessage::ForProcess(..) => first_process_only("ForProcess"),
+        SystemFontServiceMessage::ProcessEnded(_) => first_process_only("ProcessEnded"),
     }
 }
 
@@ -142,7 +147,10 @@ fn answer_refusal(message: SystemFontServiceMessage) {
         SystemFontServiceMessage::PrefetchFontKeys(_) |
         SystemFontServiceMessage::CollectMemoryReport(_) |
         SystemFontServiceMessage::Exit(_) |
-        SystemFontServiceMessage::Ping => {},
+        SystemFontServiceMessage::Ping |
+        // What is inside is not answered: no process that keeps the rules sends one.
+        SystemFontServiceMessage::ForProcess(..) |
+        SystemFontServiceMessage::ProcessEnded(_) => {},
     }
 }
 
@@ -188,7 +196,9 @@ pub fn rule(
             SystemFontServiceMessage::PrefetchFontKeys(_) |
             SystemFontServiceMessage::CollectMemoryReport(_) |
             SystemFontServiceMessage::Exit(_) |
-            SystemFontServiceMessage::Ping => None,
+            SystemFontServiceMessage::Ping |
+            SystemFontServiceMessage::ForProcess(..) |
+            SystemFontServiceMessage::ProcessEnded(_) => None,
         },
         Err(refused) => Some(refused),
     };
@@ -219,7 +229,10 @@ fn no_channel_for_a_key<T>(record: &ProcessRecord, message: SystemFontServiceMes
 /// instance (`GetFontKey`, `GetFontInstanceKey`, #1028), or the instance of a system font
 /// (`GetFontInstance`), with which its display lists may then draw text (#1238). The key is noted
 /// on the record **before** the process has it, so that painting's rule knows it when the process
-/// names it. Any other message is given back, to be passed on as it is.
+/// names it. Any other message is given back, to be passed on.
+///
+/// What the service answers by the process (which fonts it has named to it, and its instances) is
+/// sent on with `process`, the number of this gate (#1357).
 ///
 /// It waits for the service, on the gate's own thread: the service answers one request at a time
 /// in any case, and a thread for each request would need a bound that an honest page could reach.
@@ -227,6 +240,7 @@ fn no_channel_for_a_key<T>(record: &ProcessRecord, message: SystemFontServiceMes
 /// The service adds the instance of a system font to painting itself, so the process is given no
 /// right to add or delete anything under its key.
 pub(crate) fn note_given_key(
+    process: u64,
     record: &ProcessRecord,
     service: &GenericSender<SystemFontServiceMessage>,
     message: SystemFontServiceMessage,
@@ -287,20 +301,35 @@ pub(crate) fn note_given_key(
                 );
             };
             service
-                .send(SystemFontServiceMessage::GetFontInstance(
-                    painter,
-                    identifier,
-                    size,
-                    options,
-                    platform_options,
-                    variations,
-                    sender,
+                .send(SystemFontServiceMessage::ForProcess(
+                    process,
+                    ProcessFontRequest::GetFontInstance(
+                        painter,
+                        identifier,
+                        size,
+                        options,
+                        platform_options,
+                        variations,
+                        sender,
+                    ),
                 ))
                 .ok()?;
             // No answer: the service does not make this instance, and dropping `reply` says so.
             let key = receiver.recv().ok()?;
             record.hold_system_font_instance(key);
             let _ = reply.send(key);
+        },
+        SystemFontServiceMessage::GetFontTemplates(descriptor, family, reply) => {
+            return Some(SystemFontServiceMessage::ForProcess(
+                process,
+                ProcessFontRequest::GetFontTemplates(descriptor, family, reply),
+            ));
+        },
+        SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
+            return Some(SystemFontServiceMessage::ForProcess(
+                process,
+                ProcessFontRequest::GetFontData(identifier, result_sender),
+            ));
         },
         message => return Some(message),
     }

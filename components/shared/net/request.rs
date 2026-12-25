@@ -1115,6 +1115,10 @@ pub struct Request {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    /// Servo internal: the names of the headers that fetch added by itself, as the page had not
+    /// set them. They are not the page's, so CORS does not judge them.
+    #[ignore_malloc_size_of = "Standard names, which own no memory"]
+    pub headers_added_by_fetch: Vec<HeaderName>,
 }
 
 impl Request {
@@ -1167,7 +1171,21 @@ impl Request {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            headers_added_by_fetch: Vec::new(),
         }
+    }
+
+    /// The [CORS-unsafe request-header names] of the headers that the page set. `Accept` and
+    /// `Accept-Language` of fetch's own do not count towards the 1,024 bytes, as the web platform
+    /// tests have it.
+    ///
+    /// [CORS-unsafe request-header names]: https://fetch.spec.whatwg.org/#cors-unsafe-request-header-names
+    pub fn cors_unsafe_header_names(&self) -> Vec<HeaderName> {
+        let mut headers = self.headers.clone();
+        for name in &self.headers_added_by_fetch {
+            headers.remove(name);
+        }
+        get_cors_unsafe_header_names(&headers)
     }
 
     /// <https://fetch.spec.whatwg.org/#concept-request-url>
@@ -1560,6 +1578,21 @@ mod kept_body_tests {
     use ipc_channel::ipc;
 
     use super::{BodySource, KEPT_BODY_LIMIT, RequestBody};
+
+    #[test]
+    fn keep_takes_a_body_of_64_kib_and_not_one_byte_more() {
+        // Written out, so that a change of the constant is seen too.
+        for (length, is_kept) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            body.keep(&vec![0; length]);
+            assert_eq!(
+                body.kept().map(<[u8]>::len),
+                is_kept.then_some(length),
+                "{length} bytes"
+            );
+        }
+    }
 
     #[test]
     fn a_kept_body_over_the_limit_is_not_kept_when_read_from_a_message() {
