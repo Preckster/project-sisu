@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Who may open a local file (issue #1356), with one process. The same with several is in
-//! `multiprocess/local_file_loads.rs`.
+//! `multiprocess/opened_local_files.rs`.
 
 mod common;
 #[path = "local_file_loads/scenario.rs"]

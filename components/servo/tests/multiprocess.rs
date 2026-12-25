@@ -52,13 +52,13 @@ mod multiprocess {
     pub(crate) mod left_page_frames;
     pub(crate) mod link_in_new_tab;
     pub(crate) mod load_without_page;
-    pub(crate) mod local_file_loads;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
     pub(crate) mod opened_documents;
+    pub(crate) mod opened_local_files;
     pub(crate) mod page_zoom;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
