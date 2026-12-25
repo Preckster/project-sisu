@@ -93,6 +93,8 @@ async function fill(source, count) {
     element.style.position = "fixed";
     element.style.left = "-1000px";
     await element.play();
+    // The caller may pause one and expect its player to be free.
+    await lengthKnown(element);
   }
   return held;
 }
