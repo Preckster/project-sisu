@@ -7,11 +7,11 @@ use std::cell::Cell;
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use rustc_hash::FxHashMap;
+use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::reflect_dom_object;
 use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::{WebGLBufferId, WebGLCommand, webgl_channel};
 
-use crate::dom::bindings::cell::DomRefCell;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::webgl::webglobject::WebGLObject;
