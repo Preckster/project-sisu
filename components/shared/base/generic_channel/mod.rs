@@ -301,6 +301,8 @@ impl<T: Serialize> MallocSizeOf for GenericSender<T> {
 pub enum SendError {
     Disconnected,
     SerializationError(String),
+    /// The process that was to receive could not be started, and why.
+    NotStarted(String),
 }
 
 impl From<IpcError> for SendError {
