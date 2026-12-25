@@ -126,6 +126,7 @@ mod notices;
 mod page_area;
 mod page_input;
 mod permissions;
+mod places;
 mod program;
 mod pump;
 #[cfg(test)]
