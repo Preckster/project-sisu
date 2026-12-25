@@ -17,6 +17,7 @@ use iced::widget::column;
 use iced::{Pixels, Rectangle};
 
 use super::*;
+use crate::app::view::gone_find_bar;
 use crate::broken::line;
 use crate::look::{Colours, Scheme, System, Variant};
 use crate::notice::Row;
@@ -81,8 +82,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
     let mut page: Element<'_, Message> = column![element].padding(look::GAP).width(Fill).into();
     let renderer = crate::drawing::processor_renderer(crate::fonts::REGULAR, Pixels(16.0));
     let mut tree = Tree::new(&page);
-    // The window's edge, where it draws its own title bar.
-    let room = Size::new(width - 2.0 * look::EDGE_WIDTH, 2000.0);
+    let room = Size::new(width, 2000.0);
     let node =
         page.as_widget_mut()
             .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, room));
@@ -94,7 +94,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
 
 /// The control is in the window, with the panel's room to its right.
 fn inside(width: f32, place: Rectangle, what: &str) {
-    let right = width - 2.0 * look::EDGE_WIDTH - look::GAP - look::PANEL_PADDING;
+    let right = width - look::GAP - look::PANEL_PADDING;
     assert!(
         place.x >= look::GAP && place.x + place.width <= right + 0.5,
         "{what} at {width}: {place:?} ends after {right}"
@@ -163,6 +163,24 @@ fn seven_above_and_below(row: Rectangle, control: Rectangle, width: f32) {
         (above - 7.0).abs() < 0.5 && (below - 7.0).abs() < 0.5,
         "at {width}: {above} above and {below} below"
     );
+}
+
+/// The bar that is going lies where the open one stood (issue #1223).
+#[test]
+fn the_going_find_bar_has_the_places_of_the_open_one() {
+    let facts = crate::find::Facts {
+        query: "needle".to_owned(),
+        count: "No matches".to_owned(),
+    };
+    for width in WIDTHS {
+        let open = bar(width);
+        let going = find_bar(paint(), &facts, Focus::Find, [true; 3], width, 1.0);
+        let going = laid_out(width, gone_find_bar(paint(), going, |bar| bar));
+        for id in [BAR_ID, FIELD_ID] {
+            let (open, going) = (open.of(Id::new(id)), going.of(Id::new(id)));
+            assert_eq!(open, going, "{id} at {width}");
+        }
+    }
 }
 
 #[test]
@@ -237,12 +255,13 @@ fn the_question_of_a_site_is_in_the_window() {
                 Focus::Page,
                 |_| Message::CloseMenu,
                 stacked,
+                false,
+                Message::CloseMenu,
             ),
         );
         let card = places.of(Id::new(question_view::QUESTION_ID));
         assert!(
-            card.x + card.width <= width - 2.0 * look::EDGE_WIDTH - look::GAP + 0.5 &&
-                card.width <= look::QUESTION_WIDTH,
+            card.x + card.width <= width - look::GAP + 0.5 && card.width <= look::QUESTION_WIDTH,
             "the question at {width}: {card:?}"
         );
         for answer in Answer::ALL {
