@@ -70,6 +70,7 @@ impl App {
         }
         let moved = self
             .report_focus_task(focus)
+            .or_else(|| self.password_focus_task(focus))
             .or_else(|| self.side_focus_task(focus))
             .unwrap_or_else(|| focus_task(focus));
         let moved = scrolled.chain(moved);
@@ -248,6 +249,11 @@ impl App {
         let command = Command::for_shortcut(shortcut).filter(|command| {
             !settings_window::keys_left(&self.loaded.profile, *command, &shortcut.describe())
         });
+        if command == Some(Command::GoToAddress) &&
+            let Some(task) = self.submit_password()
+        {
+            return task;
+        }
         match command {
             None => Task::none(),
             // Enter belongs to the address field, which sends the command itself when it has the

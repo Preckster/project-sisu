@@ -320,6 +320,8 @@ impl App {
                     stop,
                     self.pixel_scale(),
                     Message::NoticePressed,
+                    self.notice.password(),
+                    |typed| Message::ProxyPassword(Secret(typed)),
                 ),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())

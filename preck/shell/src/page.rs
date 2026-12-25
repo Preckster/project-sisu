@@ -33,6 +33,28 @@ pub struct PageState {
     pub reading_failure: bool,
     /// The site's own icon, once the engine has handed one over for this page.
     pub icon: Option<crate::site_icon::SiteIcon>,
+    /// The proxy wanted a password for a load of this tab, and the window had none to give
+    /// (`docs/design/proxy.md`, rule XP9).
+    pub proxy_asks: Option<ProxyAsk>,
+}
+
+/// The question that the proxy's refusal brings up.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProxyAsk {
+    /// The user name of the proxy that is set.
+    pub user: String,
+    /// A password that the person typed was refused.
+    pub refused: bool,
+}
+
+/// A password, or a part of one, which no `Debug` shows.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Secret(..)")
+    }
 }
 
 /// What the window learns of a failed load from the engine's own page for it, which is all the

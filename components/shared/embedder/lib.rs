@@ -326,12 +326,19 @@ pub trait RefreshDriver {
 }
 
 /// Credentials to use in an HTTP authentication challenge.
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Default, Deserialize, PartialEq, Serialize)]
 pub struct AuthenticationResponse {
     /// Username for HTTP request authentication
     pub username: String,
     /// Password for HTTP request authentication
     pub password: String,
+}
+
+/// The password is not printed.
+impl std::fmt::Debug for AuthenticationResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AuthenticationResponse(..)")
+    }
 }
 
 /// A response to a request to allow or deny an action.
