@@ -3,13 +3,15 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use malloc_size_of::malloc_size_of_is_0;
+use profile_traits::generic_channel as profile_generic_channel;
+use profile_traits::time::ProfilerChan;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, GenericSend, GenericSender, SendResult};
 use servo_url::ImmutableOrigin;
 
 use crate::cache_storage::CacheStorageThreadMessage;
 use crate::client_storage::{ClientStorageThreadHandle, ClientStorageThreadMessage};
-use crate::indexeddb::IndexedDBThreadMsg;
+use crate::indexeddb::{IndexedDBThreadMsg, IndexedDBTxnMode, SyncOperation};
 use crate::webstorage_thread::{OriginDescriptor, WebStorageThreadMsg, WebStorageType};
 
 pub mod cache_storage;
@@ -77,13 +79,37 @@ impl StorageThreads {
         self.client_storage_thread.clone().into()
     }
 
+    /// The serial number of a new IndexedDB transaction. `None` if the database is not there
+    /// (the end of a private session forgets it), or if no answer comes.
+    pub fn create_indexeddb_transaction(
+        &self,
+        origin: ImmutableOrigin,
+        db_name: String,
+        mode: IndexedDBTxnMode,
+        scope: Vec<String>,
+        time_profiler: ProfilerChan,
+    ) -> Option<u64> {
+        let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
+        let _ = self
+            .idb_thread
+            .send(IndexedDBThreadMsg::Sync(SyncOperation::CreateTransaction {
+                sender,
+                origin,
+                db_name,
+                mode,
+                scope,
+            }));
+        receiver.recv().ok()?.ok()
+    }
+
     // TODO: Consider changing to `webstorage_sites`
     pub fn webstorage_origins(&self, storage_type: WebStorageType) -> Vec<OriginDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
         let _ = self
             .web_storage_thread
             .send(WebStorageThreadMsg::ListOrigins(sender, storage_type));
-        receiver.recv().unwrap()
+        // Nothing from a thread that has left with its private session.
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_webstorage_for_sites(&self, storage_type: WebStorageType, sites: &[&str]) {

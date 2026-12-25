@@ -273,6 +273,7 @@ where
                     storage_key,
                     client,
                 } => self.add_client_storage_connection(storage_key, client),
+                ClientStorageThreadMessage::EndPrivateSession => self.engine.forget(),
                 ClientStorageThreadMessage::Exit(sender) => {
                     let _ = sender.send(());
                     break;

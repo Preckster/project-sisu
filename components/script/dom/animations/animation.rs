@@ -272,7 +272,7 @@ impl Animation {
             .and_then(|effect| effect.element_target())
             .is_some_and(|target| {
                 let node = target.upcast::<Node>();
-                node.is_connected() && node.is_being_rendered_or_delegates_rendering(None)
+                node.is_connected() && node.is_rendered_for_animations(None)
             })
     }
 
@@ -473,7 +473,7 @@ impl Animation {
         }
     }
 
-    fn queue_event(&self, name: Atom, current_time: Option<f64>) {
+    pub(crate) fn queue_event(&self, name: Atom, current_time: Option<f64>) {
         self.document().script_animations().queue_event(
             self,
             name,

@@ -70,7 +70,7 @@ use serde::de::{DeserializeOwned, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::generic_channel::{
-    GenericReceiver, GenericReceiverVariants, SendError, SendResult, answers, use_ipc,
+    GenericReceiver, GenericReceiverVariants, RouterGroup, SendError, SendResult, answers, use_ipc,
 };
 
 /// The callback type of our messages.
@@ -128,10 +128,28 @@ impl<T> GenericCallback<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
 {
+    /// A callback that does nothing, for when the one that was wanted could not be made: in
+    /// several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        GenericCallback(GenericCallbackVariants::InProcess(Arc::new(Mutex::new(
+            |_: Result<T, SendError>| {},
+        ))))
+    }
+
     /// Creates a new GenericCallback.
     ///
     /// The callback should not do any heavy work and not block.
     pub fn new<F: FnMut(Result<T, SendError>) + Send + 'static>(
+        callback: F,
+    ) -> Result<Self, SendError> {
+        Self::new_in_group(RouterGroup::default(), callback)
+    }
+
+    /// [`new`](Self::new), for a callback that one content process sends its messages to: what
+    /// the router keeps of an unfinished message of the process counts against `group`. In
+    /// single-process mode there is no router, and `group` says nothing.
+    pub fn new_in_group<F: FnMut(Result<T, SendError>) + Send + 'static>(
+        group: RouterGroup,
         mut callback: F,
     ) -> Result<Self, SendError> {
         let generic_callback = if use_ipc() {
@@ -140,7 +158,7 @@ where
             let new_callback = move |msg: Result<T, ipc_channel::SerDeError>| {
                 callback(msg.map_err(|error| error.into()))
             };
-            ROUTER.add_typed_route(ipc_receiver, Box::new(new_callback));
+            ROUTER.add_typed_route_in_group(ipc_receiver, group, Box::new(new_callback));
             GenericCallback(GenericCallbackVariants::CrossProcess(ipc_sender))
         } else {
             let callback = Arc::new(Mutex::new(callback));

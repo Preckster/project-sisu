@@ -336,6 +336,7 @@ DOMClass {
     malloc_size_of: malloc_size_of_including_raw_self::<D::TestUnforgeable> as unsafe fn(&mut _, _) -> _,
     global: Globals::EMPTY,
     downgrade_weak: None,
+    override_builtins: false,
 },
     };
     crate::init::init_domjs_class(&CLASS_OPS, js_class_config, &Class, domjs_class_config);

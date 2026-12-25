@@ -30,7 +30,7 @@ on:
         description: "The system to run on"
         required: true
         type: choice
-        options: [linux, windows]
+        options: [linux, linux-arm, windows]
       minutes:
         description: "Time limit of the script in minutes (at most 300)"
         required: false
@@ -44,6 +44,10 @@ on:
 
 permissions:
   contents: read
+
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
 
 jobs:
   plan:
@@ -86,8 +90,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # To fetch a store of compiled crates, an artifact of a run of the checks. Nothing here can write.
+    permissions:
+      actions: read
+      contents: read
     # At most 16 of these jobs at once, over all runs, so that the checks of pull requests keep their
-    # places: 16 groups, one running job in each, and the others wait in the group.
+    # places: 16 groups, one running job in each, and the others wait in the group. Jobs on Linux arm64
+    # have one group of their own beside these, so one of them runs at a time.
     concurrency:
       group: job-slot-${{ matrix.slot }}
       cancel-in-progress: false
@@ -153,8 +162,19 @@ jobs:
           NEXTEST_SHA256: 4ee9aaa0d0171a985a5d0eb735b87355894c1c455972e9674fb9fdbd1387c9a3
           BINSTALL_SHA256: b2e4b70fcddc5bd6fd90c5cf8dc17b4cf0ea54a3db16c65ee0307f42c9bd3187
           SCCACHE_SHA256: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80
+          UV_SHA256_ARM64: 8c9d0f0ee98166ae6ab198747519ba6f25db29d185bd2ae5960ecebc91a5c22a
+          NEXTEST_SHA256_ARM64: 8b3f4d4560b6b0f83774fecc6be07e47716dbad0eb0bb6c3890f478f4affe4b6
+          BINSTALL_SHA256_ARM64: 84f2afefd325e52c92702a1f2a396902301ccdafd7614270cbbf46b9cff3accf
+          SCCACHE_SHA256_ARM64: 3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918
         run: |
           set -euo pipefail
+          arch="$(uname -m)"
+          if [ "$arch" = aarch64 ]; then
+            UV_SHA256="$UV_SHA256_ARM64"
+            NEXTEST_SHA256="$NEXTEST_SHA256_ARM64"
+            BINSTALL_SHA256="$BINSTALL_SHA256_ARM64"
+            SCCACHE_SHA256="$SCCACHE_SHA256_ARM64"
+          fi
           bin="$HOME/.local/bin"
           tmp="$(mktemp -d)"
           mkdir -p "$bin" "$RUNNER_TEMP/sccache"
@@ -163,14 +183,14 @@ jobs:
             curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/$1" "$2"
             echo "$3  $tmp/$1" | sha256sum -c -
           }
-          fetch uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" "$UV_SHA256"
-          tar -xzf "$tmp/uv.tar.gz" -C "$bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
-          fetch nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz" "$NEXTEST_SHA256"
+          fetch uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${arch}-unknown-linux-gnu.tar.gz" "$UV_SHA256"
+          tar -xzf "$tmp/uv.tar.gz" -C "$bin" --strip-components=1 uv-${arch}-unknown-linux-gnu/uv
+          fetch nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-${arch}-unknown-linux-gnu.tar.gz" "$NEXTEST_SHA256"
           tar -xzf "$tmp/nextest.tar.gz" -C "$bin" cargo-nextest
-          fetch binstall.tgz "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-x86_64-unknown-linux-musl.tgz" "$BINSTALL_SHA256"
+          fetch binstall.tgz "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-${arch}-unknown-linux-musl.tgz" "$BINSTALL_SHA256"
           tar -xzf "$tmp/binstall.tgz" -C "$bin" cargo-binstall
-          fetch sccache.tar.gz "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" "$SCCACHE_SHA256"
-          tar -xzf "$tmp/sccache.tar.gz" -C "$bin" --strip-components=1 "sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache"
+          fetch sccache.tar.gz "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl.tar.gz" "$SCCACHE_SHA256"
+          tar -xzf "$tmp/sccache.tar.gz" -C "$bin" --strip-components=1 "sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl/sccache"
 
           echo "$bin" >> "$GITHUB_PATH"
           {
@@ -216,27 +236,15 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value 'LIBCLANG_PATH=C:\Program Files\LLVM\bin'
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTUP_WINDOWS_PATH_ADD_BIN=1'
 
-      # Restore only: this workflow has no step that saves (etc/ci/check_build_cache.py). The paths are
-      # written as the build workflows write them, or the cache is not found.
-      - name: Restore the build cache of the checks (Linux)
-        if: ${{ runner.os == 'Linux' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/sccache
-          key: sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ inputs.commit }}
-          restore-keys: |
-            sccache-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-linux-
-
-      - name: Restore the build cache of the checks (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\sccache
-          key: sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ inputs.commit }}
-          restore-keys: |
-            sccache-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            sccache-windows-
+      # Fetch only: this workflow uploads no store (etc/ci/check_build_cache.py). The store is the one of the
+      # unit tests' part. The checks build for x86-64 only, so there is nothing to take for an arm64 machine.
+      - name: Fetch a store of compiled crates of the checks (etc/ci/build_store.py)
+        if: ${{ runner.os == 'Windows' || runner.arch == 'X64' }}
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ${{ runner.os == 'Windows' && 'python etc/ci/build_store.py fetch windows-unit' || 'python3 etc/ci/build_store.py fetch linux-unit' }}
 
       - name: Install the system packages and the Rust toolchain (Linux, ./mach bootstrap)
         if: ${{ runner.os == 'Linux' }}

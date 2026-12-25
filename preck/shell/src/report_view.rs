@@ -16,12 +16,14 @@
 
 use iced::advanced::widget;
 use iced::widget::{
-    button, checkbox, column, container, radio, row, scrollable, text, text_editor, text_input,
+    button, column, container, radio, row, scrollable, text, text_editor, text_input,
 };
 use iced::{Element, Fill};
 
 use crate::access::{Part, State};
+use crate::check_box::check_box;
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::report_page::{Screen, Stop};
 use crate::strings::broken as words;
 use crate::{fonts, look};
@@ -118,6 +120,7 @@ pub fn page<'a, M: Clone + 'a>(
     focus: Option<usize>,
     report: &'a text_editor::Content,
     handlers: Handlers<M>,
+    scale: f32,
 ) -> Element<'a, M> {
     let Handlers {
         choose,
@@ -197,12 +200,7 @@ pub fn page<'a, M: Clone + 'a>(
                 part = part.push(stop(
                     paint,
                     index,
-                    checkbox(ticked)
-                        .label(which.words())
-                        .size(look::SMALL_TARGET)
-                        .text_size(look::TEXT)
-                        .style(paint.checkbox())
-                        .on_toggle(move |_| tick(which)),
+                    check_box(paint, scale, ticked, which.words(), move |_| tick(which)),
                     focus,
                 ));
                 body = body.push(part);
@@ -233,11 +231,15 @@ pub fn page<'a, M: Clone + 'a>(
                 let mut line = row![stop(
                     paint,
                     index,
-                    button(text(label).size(look::TEXT))
-                        .height(look::TARGET)
-                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                        .style(paint.button())
-                        .on_press(press(index)),
+                    crate::animate::button(
+                        paint,
+                        button(text(label).size(look::TEXT))
+                            .height(look::TARGET)
+                            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                            .on_press(press(index)),
+                        paint.button(),
+                        true
+                    ),
                     focus,
                 )]
                 .spacing(look::GAP)
@@ -255,17 +257,18 @@ pub fn page<'a, M: Clone + 'a>(
         }
     }
 
-    scrollable(
-        container(
-            container(body)
-                .max_width(look::PAGE_COLUMN)
-                .id(widget::Id::new(REPORT_ID)),
+    repainted(
+        scrollable(
+            container(
+                container(body)
+                    .max_width(look::PAGE_COLUMN)
+                    .id(widget::Id::new(REPORT_ID)),
+            )
+            .padding(look::PAGE_PADDING)
+            .width(Fill),
         )
-        .padding(look::PAGE_PADDING)
-        .width(Fill),
+        .id(scroll_id())
+        .width(Fill)
+        .height(Fill),
     )
-    .id(scroll_id())
-    .width(Fill)
-    .height(Fill)
-    .into()
 }

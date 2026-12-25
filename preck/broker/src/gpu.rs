@@ -17,17 +17,21 @@
 //! The state is kept apart from [`ProcessRecord`]'s `Held`, so that this file and that one do not
 //! change together.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread;
 
+use paint_api::ImageUpdate;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericSender};
+use servo_base::id::PainterId;
 use servo_canvas_traits::canvas::CanvasMsg;
 use servo_canvas_traits::webgl::WebGLMsg;
 use webrender_api::ImageKey;
 
 use crate::Refused;
+use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, HeldDescriptors};
+use crate::images::{ForCanvas, Images};
 use crate::record::ProcessRecord;
 
 /// How many answers from the first process's threads (a new canvas, a new WebGL context) a
@@ -64,10 +68,10 @@ pub const MOST_WEBGL_AREA: u64 = 1 << 26;
 /// The most pixels that all of one process's WebGL contexts hold together (check 34).
 pub const MOST_WEBGL_PIXELS: u64 = 1 << 27;
 
-/// How many image keys the first process records as given to one process (check 33). A key is
-/// one number of 8 bytes in the first process's memory; a page keeps one for each image, canvas
-/// and video frame that it shows, and keys that the process is given after this many are not
-/// recorded, so that the process cannot name them for a canvas.
+/// How many image keys the first process records as given to one process (check 33), without
+/// those whose image is deleted. A key is one number of 8 bytes in the first process's memory; a
+/// page keeps one for each image, canvas and video frame that it shows, and keys that the process
+/// is given after this many are not recorded, so that the process cannot use them.
 pub const MOST_IMAGE_KEYS: usize = 1 << 20;
 
 /// What the record keeps for these.
@@ -75,14 +79,17 @@ pub const MOST_IMAGE_KEYS: usize = 1 << 20;
 pub(crate) struct Gpu {
     /// The process is gone (or going): nothing more is granted, and the gates are let go.
     closed: bool,
-    /// The image keys that the first process gave this process: the answers to its
-    /// `GenerateImageKey` and the batches of `GenerateImageKeysForPipeline` that the constellation
-    /// sent to its pages. A canvas or a WebGL context may be given only one of these (checks 33
-    /// and 34): a key of the same window that is another process's is that process's image.
-    image_keys: HashSet<ImageKey>,
-    /// What `image_keys` held when the process ended, for a message that names one and is read
-    /// afterwards: it is late, not a fault. At most [`MOST_IMAGE_KEYS`].
-    image_keys_at_end: HashSet<ImageKey>,
+    /// The image keys that the first process gave this process, and what became of each: the
+    /// answers to its `GenerateImageKey` and the batches of `GenerateImageKeysForPipeline` that
+    /// the constellation sent to its pages. It may add an image only for one of these (check 18),
+    /// or give it to a canvas or a WebGL context (checks 33 and 34): a key of the same window that
+    /// is another process's is that process's image. They stay when the process ends, for a
+    /// message that is read afterwards: it is late, not a fault.
+    images: Images,
+    /// The key that each canvas was given last.
+    canvas_images: HashMap<u64, ImageKey>,
+    /// The key that each WebGL context was given last.
+    context_images: HashMap<u64, ImageKey>,
     /// How many threads of the first process wait for an answer for this process.
     pending_replies: usize,
     /// The 2D canvases that the canvas thread made for this process, with the pixels of each
@@ -100,6 +107,37 @@ pub(crate) struct Gpu {
     webgl_gate: Option<GenericSender<WebGLMsg>>,
 }
 
+impl Gpu {
+    fn image_key_for_canvas(&self, key: ImageKey) -> ForCanvas {
+        if self.closed && self.images.knows(key) {
+            return ForCanvas::Late;
+        }
+        self.images.for_canvas(key)
+    }
+
+    /// Give each canvas or context its key: all of them, or none if one may not be given. The
+    /// thread deletes the image that it had before.
+    fn give_keys(
+        &mut self,
+        keys: &[(u64, ImageKey)],
+        given: impl Fn(&mut Gpu) -> &mut HashMap<u64, ImageKey>,
+    ) -> ForCanvas {
+        for (_, key) in keys {
+            match self.image_key_for_canvas(*key) {
+                ForCanvas::Free => {},
+                not_free => return not_free,
+            }
+        }
+        for (id, key) in keys {
+            self.images.draw(*key);
+            if let Some(before) = given(self).insert(*id, *key) {
+                self.images.delete(before);
+            }
+        }
+        ForCanvas::Free
+    }
+}
+
 impl ProcessRecord {
     fn gpu(&self) -> MutexGuard<'_, Gpu> {
         self.gpu.lock().unwrap_or_else(PoisonError::into_inner)
@@ -109,8 +147,6 @@ impl ProcessRecord {
     pub(crate) fn close_gpu(&self) {
         let mut gpu = self.gpu();
         gpu.closed = true;
-        let keys = std::mem::take(&mut gpu.image_keys);
-        gpu.image_keys_at_end.extend(keys);
         gpu.canvas_gate = None;
         gpu.webgl_gate = None;
     }
@@ -142,28 +178,80 @@ impl ProcessRecord {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Image keys (checks 33 and 34).
+    // Image keys (checks 18, 33 and 34).
 
     /// The first process gave the process these image keys (a pipeline's batch, or an answer to
     /// its request). Keys past [`MOST_IMAGE_KEYS`] are not recorded.
     pub fn hold_image_keys(&self, keys: impl IntoIterator<Item = ImageKey>) {
         let mut gpu = self.gpu();
         for key in keys {
-            if gpu.closed || gpu.image_keys.len() >= MOST_IMAGE_KEYS {
-                return;
-            }
-            gpu.image_keys.insert(key);
+            gpu.images.give(key);
         }
     }
 
-    /// Whether the first process gave the process `key`.
+    /// Whether the first process gave the process `key`, and the image of it is not deleted. A
+    /// process that has ended holds none.
     pub fn holds_image_key(&self, key: ImageKey) -> bool {
-        self.gpu().image_keys.contains(&key)
+        let gpu = self.gpu();
+        !gpu.closed && gpu.images.holds(key)
     }
 
-    /// Whether the process held `key` when it ended.
-    pub(crate) fn held_image_key_at_end(&self, key: ImageKey) -> bool {
-        self.gpu().image_keys_at_end.contains(&key)
+    /// Whether the first process gave the process `key`, whatever became of its image: the
+    /// process's display lists may name it (#1421). The lock is taken for this one question, as
+    /// for the text ([`ProcessRecord::may_draw_with`]).
+    pub(crate) fn knows_image_key(&self, key: ImageKey) -> bool {
+        self.gpu().images.knows(key)
+    }
+
+    /// Whether a canvas or a WebGL context of the process may be given `key`.
+    pub(crate) fn image_key_for_canvas(&self, key: ImageKey) -> ForCanvas {
+        self.gpu().image_key_for_canvas(key)
+    }
+
+    /// Give each canvas its key: all of them, or none if one may not be given.
+    pub(crate) fn give_keys_to_canvases(&self, keys: &[(u64, ImageKey)]) -> ForCanvas {
+        self.gpu().give_keys(keys, |gpu| &mut gpu.canvas_images)
+    }
+
+    /// Give the WebGL context `id` its key, if it may be given.
+    pub(crate) fn give_key_to_context(&self, id: u64, key: ImageKey) -> ForCanvas {
+        self.gpu()
+            .give_keys(&[(id, key)], |gpu| &mut gpu.context_images)
+    }
+
+    /// Whether the process may send `updates` to the window of `painter` (check 18).
+    pub(crate) fn may_update_images(
+        &self,
+        painter: PainterId,
+        updates: &[ImageUpdate],
+    ) -> Result<(), Refused> {
+        self.gpu().images.plan(painter, updates).map(|_| ())
+    }
+
+    /// The same, and the record says what the process has in painting from now on. Returns, for
+    /// each of `updates`, whether it is passed on: a late one is not.
+    pub(crate) fn update_images(
+        &self,
+        painter: PainterId,
+        updates: &[ImageUpdate],
+    ) -> Result<Vec<bool>, Refused> {
+        let mut gpu = self.gpu();
+        let plan = gpu.images.plan(painter, updates)?;
+        Ok(gpu.images.commit(plan))
+    }
+
+    /// The images that `updates` add do not reach painting (#744).
+    pub(crate) fn lose_images(&self, updates: &[ImageUpdate]) {
+        self.gpu().images.lose(updates);
+    }
+
+    /// Those of `keys` whose next picture painting may wait for (check 18).
+    pub(crate) fn images_to_wait_for(
+        &self,
+        painter: PainterId,
+        keys: &[ImageKey],
+    ) -> Result<Vec<ImageKey>, Refused> {
+        self.gpu().images.to_wait_for(painter, keys)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -215,6 +303,9 @@ impl ProcessRecord {
     /// The canvas `id` is destroyed. Says whether the process held it.
     pub(crate) fn release_canvas(&self, id: u64) -> bool {
         let mut gpu = self.gpu();
+        if let Some(key) = gpu.canvas_images.remove(&id) {
+            gpu.images.delete(key);
+        }
         match gpu.canvases.remove(&id) {
             Some(pixels) => {
                 gpu.canvas_pixels = gpu.canvas_pixels.saturating_sub(pixels);
@@ -259,16 +350,20 @@ impl ProcessRecord {
         gpu.canvases.drain().map(|(id, _)| id).collect()
     }
 
-    /// The gate to the canvas thread, made with `make` the first time.
+    /// The gate to the canvas thread, made with `make` the first time. `None` if the process is
+    /// gone or `make` could not.
     pub(crate) fn canvas_gate(
         &self,
-        make: impl FnOnce() -> GenericSender<CanvasMsg>,
+        make: impl FnOnce() -> Option<GenericSender<CanvasMsg>>,
     ) -> Option<GenericSender<CanvasMsg>> {
         let mut gpu = self.gpu();
         if gpu.closed {
             return None;
         }
-        Some(gpu.canvas_gate.get_or_insert_with(make).clone())
+        if gpu.canvas_gate.is_none() {
+            gpu.canvas_gate = make();
+        }
+        gpu.canvas_gate.clone()
     }
 
     // -----------------------------------------------------------------------------------------
@@ -323,6 +418,9 @@ impl ProcessRecord {
     /// The context `id` is removed. Says whether the process held it.
     pub(crate) fn release_context(&self, id: u64) -> bool {
         let mut gpu = self.gpu();
+        if let Some(key) = gpu.context_images.remove(&id) {
+            gpu.images.delete(key);
+        }
         match gpu.contexts.remove(&id) {
             Some(pixels) => {
                 gpu.context_pixels = gpu.context_pixels.saturating_sub(pixels);
@@ -378,15 +476,22 @@ impl ProcessRecord {
 /// until it ends, whichever way it ends.
 pub(crate) struct PendingReply {
     record: Arc<ProcessRecord>,
+    /// Those of the channel that the answer comes back on, in the budget until then.
+    _descriptors: HeldDescriptors,
 }
 
 impl PendingReply {
     /// Count one more thread that waits for an answer, if the process may have one, or say why
     /// not.
     pub(crate) fn begin(record: &Arc<ProcessRecord>) -> Result<PendingReply, String> {
+        // The channel that the answer comes back on is the first process's (#532).
+        let descriptors = record
+            .answers()
+            .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
         record.begin_reply()?;
         Ok(PendingReply {
             record: Arc::clone(record),
+            _descriptors: descriptors,
         })
     }
 }
@@ -418,17 +523,18 @@ where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     F: FnOnce(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
 {
-    record.begin_reply().map_err(|reason| {
-        Refused::new(
+    let pending = PendingReply::begin(record).map_err(|reason| {
+        Refused::asked_by_a_page(
             message,
             format!("it asked for something more, and {reason}"),
         )
     })?;
-    let pending = PendingReply {
-        record: Arc::clone(record),
+    let Some((sender, receiver)) = generic_channel::channel::<T>() else {
+        return Err(Refused::asked_by_a_page(
+            message,
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
     };
-    let (sender, receiver) =
-        generic_channel::channel::<T>().expect("a channel for an answer to a content process");
     let record = Arc::clone(record);
     let spawned = thread::Builder::new()
         .name("Gate:reply".to_owned())
@@ -445,7 +551,7 @@ where
         Ok(_) => Ok(sender),
         // The system would not give the first process another thread: the request is refused
         // and the first process goes on (`pending` went with the closure).
-        Err(error) => Err(Refused::new(
+        Err(error) => Err(Refused::asked_by_a_page(
             message,
             format!("the first process could not start a thread for it: {error}"),
         )),

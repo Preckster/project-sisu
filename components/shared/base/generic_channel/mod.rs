@@ -13,6 +13,11 @@ use std::time::Duration;
 use std::{fmt, io};
 
 use crossbeam_channel::RecvTimeoutError;
+/// Whom an unfinished message of a route counts against (issue #645): the process that writes the
+/// channel. The router keeps a message whose rest has not come and reads its other channels, and
+/// the bounds on what it keeps hold for each group, so that one process cannot push out the
+/// messages of another. Linux so far: on Windows the router still waits for the rest.
+pub use ipc_channel::ipc::Group as RouterGroup;
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, SerDeError};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -23,8 +28,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
-    LaterScope, StreamOf, answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream,
-    read_answers_through,
+    LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream, measure_answer,
+    note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;
@@ -142,23 +147,18 @@ fn serialize_generic_sender_variants<T: Serialize, S: Serializer>(
     }
 }
 
-impl<T: Serialize> Serialize for GenericSender<T> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        serialize_generic_sender_variants(&self.0, s)
+impl<T: Serialize> GenericSender<T> {
+    /// A sender that leads nowhere, for when the channel that was wanted could not be made: a
+    /// send fails, and in several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        let (sender, _) = crossbeam_channel::unbounded();
+        GenericSender(GenericSenderVariants::Crossbeam(sender))
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> GenericSender<T> {
-    /// For a sender that a thread of the first process read **without** a scope (a gate that
-    /// reads through the IPC router, as the paint gate does, whose timing the page depends on):
-    /// the sender that the first process answers into instead, which never waits for the
-    /// process (F31, [`proxy_ipc_sender`]). A sender that is not between processes is itself.
-    pub fn proxied(self, scope: &std::sync::Arc<dyn AnswerScope>) -> Result<Self, String> {
-        match self.0 {
-            GenericSenderVariants::Ipc(sender) => proxy_ipc_sender(scope, sender)
-                .map(|sender| GenericSender(GenericSenderVariants::Ipc(sender))),
-            other @ GenericSenderVariants::Crossbeam(_) => Ok(GenericSender(other)),
-        }
+impl<T: Serialize> Serialize for GenericSender<T> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        serialize_generic_sender_variants(&self.0, s)
     }
 }
 
@@ -462,6 +462,21 @@ impl<T> GenericReceiver<T>
 where
     T: for<'de> Deserialize<'de> + Serialize,
 {
+    /// A receiver for a channel to another process, an IPC one in every mode. A plain
+    /// `IpcReceiver` cannot be in an answer that the first process queues (see `answers`); this
+    /// can.
+    pub fn from_ipc(receiver: ipc_channel::ipc::IpcReceiver<T>) -> Self {
+        GenericReceiver(GenericReceiverVariants::Ipc(receiver))
+    }
+
+    /// The IPC receiver, or `None` if the channel stays within this process.
+    pub fn into_ipc(self) -> Option<ipc_channel::ipc::IpcReceiver<T>> {
+        match self.0 {
+            GenericReceiverVariants::Ipc(receiver) => Some(receiver),
+            GenericReceiverVariants::Crossbeam(_) => None,
+        }
+    }
+
     #[inline]
     pub fn recv(&self) -> ReceiveResult<T> {
         match &self.0 {

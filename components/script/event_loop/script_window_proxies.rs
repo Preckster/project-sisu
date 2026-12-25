@@ -23,6 +23,9 @@ use crate::messaging::ScriptThreadSenders;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct ScriptWindowProxies {
     map: DomRefCell<HashMapTracedValues<BrowsingContextId, Dom<WindowProxy>, FxBuildHasher>>,
+    /// What `window.opener` gave for a browsing context that `map` does not hold. A page may
+    /// keep such a handle, so it must be found when the opener's tab is severed.
+    openers: DomRefCell<HashMapTracedValues<BrowsingContextId, Dom<WindowProxy>, FxBuildHasher>>,
 }
 
 impl ScriptWindowProxies {
@@ -31,6 +34,44 @@ impl ScriptWindowProxies {
             .borrow()
             .get(&id)
             .map(|context| DomRoot::from_ref(&**context))
+    }
+
+    pub(crate) fn find_opener_proxy(&self, id: BrowsingContextId) -> Option<DomRoot<WindowProxy>> {
+        self.openers
+            .borrow()
+            .get(&id)
+            .map(|context| DomRoot::from_ref(&**context))
+    }
+
+    pub(crate) fn insert_opener_proxy(
+        &self,
+        no_gc: &NoGC,
+        id: BrowsingContextId,
+        proxy: &WindowProxy,
+    ) {
+        self.openers
+            .safe_borrow_mut(no_gc)
+            .insert(id, Dom::from_ref(proxy));
+    }
+
+    /// Make every handle to a browsing context of the tab `webview_id` report `closed`, and
+    /// forget it, so that no name finds it. A later page of the tab is in another thread.
+    pub(crate) fn sever(&self, no_gc: &NoGC, webview_id: WebViewId) {
+        for map in [&self.map, &self.openers] {
+            let severed: Vec<BrowsingContextId> = map
+                .borrow()
+                .0
+                .iter()
+                .filter(|(_, proxy)| proxy.webview_id() == webview_id)
+                .map(|(id, proxy)| {
+                    proxy.discard_browsing_context();
+                    *id
+                })
+                .collect();
+            for id in severed {
+                map.safe_borrow_mut(no_gc).remove(&id);
+            }
+        }
     }
 
     pub(crate) fn top_level_window_proxies(&self) -> Vec<DomRoot<WindowProxy>> {
@@ -58,24 +99,42 @@ impl ScriptWindowProxies {
     // get the browsing context for the parent if there is one,
     // construct a new dissimilar-origin browsing context, add it
     // to the `window_proxies` map, and return it.
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn remote_window_proxy(
         &self,
         cx: &mut js::context::JSContext,
         senders: &ScriptThreadSenders,
         global_to_clone: &GlobalScope,
         webview_id: WebViewId,
+        asking_pipeline_id: PipelineId,
         pipeline_id: PipelineId,
         opener: Option<BrowsingContextId>,
     ) -> Option<DomRoot<WindowProxy>> {
-        let (browsing_context_id, parent_pipeline_id) =
-            self.ask_constellation_for_browsing_context_info(senders, webview_id, pipeline_id)?;
+        let (browsing_context_id, parent_pipeline_id) = self
+            .ask_constellation_for_browsing_context_info(
+                senders,
+                webview_id,
+                asking_pipeline_id,
+                pipeline_id,
+            )?;
         if let Some(window_proxy) = self.find_window_proxy(browsing_context_id) {
             return Some(window_proxy);
         }
 
-        let parent_browsing_context = parent_pipeline_id.and_then(|parent_id| {
-            self.remote_window_proxy(cx, senders, global_to_clone, webview_id, parent_id, opener)
-        });
+        let parent_browsing_context = match parent_pipeline_id {
+            // Without an answer the page that asks is being closed. A proxy without its parent
+            // would stay in the map, and other pages would take it for a top-level one.
+            Some(parent_id) => Some(self.remote_window_proxy(
+                cx,
+                senders,
+                global_to_clone,
+                webview_id,
+                asking_pipeline_id,
+                parent_id,
+                opener,
+            )?),
+            None => None,
+        };
 
         let opener_browsing_context = opener.and_then(|id| self.find_window_proxy(id));
 
@@ -128,6 +187,7 @@ impl ScriptWindowProxies {
                 senders,
                 window.upcast(),
                 webview_id,
+                pipeline_id,
                 parent_id,
                 opener,
             ),
@@ -156,17 +216,20 @@ impl ScriptWindowProxies {
         window_proxy
     }
 
+    /// Ask about the page `pipeline_id`, which may be in another process, for the page
+    /// `asking_pipeline_id` of this script thread: the constellation answers for the pages above it.
     fn ask_constellation_for_browsing_context_info(
         &self,
         senders: &ScriptThreadSenders,
         webview_id: WebViewId,
+        asking_pipeline_id: PipelineId,
         pipeline_id: PipelineId,
     ) -> Option<(BrowsingContextId, Option<PipelineId>)> {
         let (result_sender, result_receiver) = generic_channel::channel().unwrap();
         let msg = ScriptToConstellationMessage::GetBrowsingContextInfo(pipeline_id, result_sender);
         senders
             .pipeline_to_constellation_sender
-            .send((webview_id, pipeline_id, msg))
+            .send((webview_id, asking_pipeline_id, msg))
             .expect("Failed to send to constellation.");
         result_receiver
             .recv()

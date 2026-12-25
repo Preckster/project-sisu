@@ -6,6 +6,8 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+#[cfg(feature = "multiprocess")]
+use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -31,6 +33,10 @@ use paint::{InitialPaintState, Paint};
 pub use paint_api::rendering_context::RenderingContext;
 use paint_api::{CrossProcessPaintApi, PaintMessage, PaintProxy};
 use pixels::{DefaultImageCodec, ImageCodec};
+#[cfg(feature = "multiprocess")]
+use preck_media::{Channels, MediaProcessRequest, RemoteBackend, Starter, Timeouts};
+#[cfg(feature = "multiprocess")]
+use preck_process::{ChildKind, Lockdown};
 use profile::{mem as profile_mem, time as profile_time};
 use profile_traits::mem::MemoryReportResult;
 #[cfg(feature = "multiprocess")]
@@ -42,9 +48,9 @@ use script::JSEngineSetup;
 use script::ServiceWorkerManager;
 #[cfg(feature = "multiprocess")]
 use servo_background_hang_monitor::HangMonitorRegister;
-#[cfg(feature = "bluetooth")]
+#[cfg(any(feature = "bluetooth", feature = "multiprocess"))]
 use servo_base::generic_channel::GenericSender;
-use servo_base::generic_channel::{GenericCallback, RoutedReceiver, SendError};
+use servo_base::generic_channel::{self, GenericCallback, RoutedReceiver, SendError};
 pub use servo_base::id::WebViewId;
 use servo_base::id::{EMBEDDER_PIPELINE_NAMESPACE_ID, PipelineId, PipelineNamespace};
 #[cfg(feature = "bluetooth")]
@@ -58,9 +64,12 @@ use servo_config::{opts, pref, prefs};
 use servo_constellation::UnprivilegedContent;
 use servo_constellation::{
     Constellation, ConstellationToEmbedderMsg, FromEmbedderLogger, InitialConstellationState,
+    NewPrivateSessionThreads, PrivateSessionThreads,
 };
 #[cfg(feature = "multiprocess")]
 use servo_constellation::{FromScriptLogger, NewScriptEventLoopProcessInfo};
+#[cfg(feature = "multiprocess")]
+use servo_constellation::{MediaProcessContent, MediaProcessInfo, MediaProcessSetup};
 use servo_constellation_traits::EmbedderToConstellationMessage;
 #[cfg(feature = "multiprocess")]
 use servo_constellation_traits::ScriptToConstellationSender;
@@ -70,11 +79,13 @@ use servo_geometry::{
 use servo_media::ServoMedia;
 use servo_media::player::context::GlContext;
 use servo_wakelock::DefaultWakeLockDelegate;
-use storage::{DataDirectory, new_storage_threads};
+use storage::{DataDirectory, new_private_storage_threads, new_storage_threads};
 use storage_traits::StorageThreads;
 #[cfg(feature = "multiprocess")]
 use style::global_style_data::StyleThreadPool;
+#[cfg(feature = "storage-sql-conformance")]
 use vedro_sql::Provider;
+#[cfg(feature = "storage-sql-conformance")]
 use vedro_sqlite::SqliteProvider;
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
@@ -89,6 +100,7 @@ use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
+use crate::unbuilt_gates;
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
 use crate::webview_delegate::{
     AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, EmbedderControl,
@@ -135,6 +147,83 @@ mod media_platform {
     pub fn init() {
         ServoMedia::init::<GStreamerBackend>();
     }
+
+    /// What the first process makes before any media process: the registry, by way of the
+    /// library's scanner, and the table of `canPlayType`. No plug-in is loaded into it.
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_setup() -> Result<servo_constellation::MediaProcessSetup, String> {
+        let (containers, codecs) = servo_media_gstreamer::type_table_without_loading()?;
+        let registry = registry_path().ok_or("the media library's registry is not there")?;
+        Ok(servo_constellation::MediaProcessSetup {
+            types: preck_media::TypeTable { containers, codecs },
+            registry,
+            #[cfg(target_os = "linux")]
+            sound_device: sound_device(servo_config::pref!(media_process_audio_sink)),
+        })
+    }
+
+    /// The device that the sound of a media process is played on, in this, the first process.
+    #[cfg(all(feature = "multiprocess", target_os = "linux"))]
+    fn sound_device(
+        sink: String,
+    ) -> std::sync::Arc<dyn Fn() -> Result<Box<dyn preck_media::sound::Device>, String> + Send + Sync>
+    {
+        std::sync::Arc::new(move || {
+            let sink = if sink.is_empty() {
+                "autoaudiosink"
+            } else {
+                &sink
+            };
+            let device = servo_media_gstreamer::OutputDevice::open(sink)?;
+            Ok(Box::new(device) as Box<dyn preck_media::sound::Device>)
+        })
+    }
+
+    /// In a media process: its players' sound goes into the pipe that the lockdown kept.
+    #[cfg(all(
+        feature = "multiprocess",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub fn take_sound_pipe() -> Result<(), String> {
+        let pipe = preck_process::media_sound_pipe().ok_or("there is no pipe for the sound")?;
+        let mixer = preck_media::sound::Mixer::start(pipe).map_err(|error| error.to_string())?;
+        servo_media_gstreamer::set_sound_output(mixer);
+        Ok(())
+    }
+
+    /// Where the library keeps its registry: where the user's environment says, or in the
+    /// user's cache directory.
+    #[cfg(feature = "multiprocess")]
+    fn registry_path() -> Option<std::path::PathBuf> {
+        use std::path::PathBuf;
+
+        let variable = |name| std::env::var_os(name).map(PathBuf::from);
+        let path = variable("GST_REGISTRY_1_0")
+            .or_else(|| variable("GST_REGISTRY"))
+            .or_else(|| {
+                let cache = variable("XDG_CACHE_HOME")
+                    .filter(|path| path.is_absolute())
+                    .or_else(|| Some(variable("HOME")?.join(".cache")))?;
+                Some(cache.join(format!(
+                    "gstreamer-1.0/registry.{}.bin",
+                    std::env::consts::ARCH
+                )))
+            })?;
+        path.is_file().then_some(path)
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn load_for_media_process() -> Result<(), String> {
+        servo_media_gstreamer::load_for_media_process()
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_backend() -> Option<Box<dyn servo_media::Backend>> {
+        use servo_media::BackendInit;
+
+        Some(GStreamerBackend::init())
+    }
 }
 
 #[cfg(target_env = "ohos")]
@@ -144,6 +233,21 @@ mod media_platform {
     use super::ServoMedia;
     pub fn init() {
         ServoMedia::init::<OhosBackend>();
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_setup() -> Result<servo_constellation::MediaProcessSetup, String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn load_for_media_process() -> Result<(), String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_backend() -> Option<Box<dyn servo_media::Backend>> {
+        None
     }
 }
 
@@ -155,6 +259,21 @@ mod media_platform {
     use super::ServoMedia;
     pub fn init() {
         ServoMedia::init::<servo_media_dummy::DummyBackend>();
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_setup() -> Result<servo_constellation::MediaProcessSetup, String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn load_for_media_process() -> Result<(), String> {
+        Err("this build has no media library for a media process".to_owned())
+    }
+
+    #[cfg(feature = "multiprocess")]
+    pub fn media_process_backend() -> Option<Box<dyn servo_media::Backend>> {
+        None
     }
 }
 
@@ -244,8 +363,10 @@ struct ServoInner {
     site_data_manager: SiteDataManager,
     /// The [`DataDirectory`] that tracks the target of persistent storage. This serves to keep
     /// temporary directories alive in the case that storage is not meant to persist.
+    #[cfg_attr(not(feature = "storage-sql-conformance"), allow(dead_code))]
     storage_directory: DataDirectory,
     /// The SQL implementation used for storage.
+    #[cfg(feature = "storage-sql-conformance")]
     sql_provider: Arc<dyn Provider>,
     /// The [`DataDirectory`] that tracks the target caches. This serves to keep temporary
     /// directories alive in the case that caches are not meant to persist.
@@ -277,6 +398,9 @@ struct ServoInner {
     /// This thread needs to be joined when exiting to prevent us initializing the RNG
     /// during shutdown, which caused aborts.
     tls_prewarm_thread: Option<JoinHandle<()>>,
+    /// Whether the embedder gave a [`WakeLockDelegate`]. Without one nothing keeps the system
+    /// awake, so a page's request for a screen wake lock is refused.
+    has_wake_lock_delegate: bool,
 }
 
 impl ServoInner {
@@ -344,7 +468,18 @@ impl ServoInner {
         while let Some(message) = selector.try_recv_one_message() {
             match message {
                 Message::FromUnknown(message) => self.handle_embedder_message(message),
-                Message::FromNet(message) => self.handle_net_embedder_message(message),
+                Message::FromNet(message) => {
+                    // The channels are read in no order. What was said before a request is heard
+                    // before it, so that a frame's request comes after the announcement of the
+                    // page that the frame is in.
+                    for _ in 0..self.embedder_receiver.len() {
+                        let Ok(queued) = self.embedder_receiver.try_recv() else {
+                            break;
+                        };
+                        self.handle_embedder_message(queued);
+                    }
+                    self.handle_net_embedder_message(message)
+                },
                 Message::FromConstellation(message) => {
                     self.handle_constellation_embedder_message(message)
                 },
@@ -645,6 +780,11 @@ impl ServoInner {
                         .get_text(webview, StringRequest::new(result_sender, reader));
                 }
             },
+            EmbedderMsg::ClipboardReadRefused(webview_id, source) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.clipboard_delegate().read_refused(webview, source);
+                }
+            },
             EmbedderMsg::SetClipboardText(webview_id, string) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.clipboard_delegate().set_text(webview, string);
@@ -660,6 +800,20 @@ impl ServoInner {
                     webview.set_cursor(cursor);
                 }
             },
+            EmbedderMsg::UnusedMiddlePress(webview_id, press) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_unused_middle_press(webview, press);
+                }
+            },
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url, link) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_middle_clicked_link(webview, url, document_url, link);
+                }
+            },
             EmbedderMsg::SetFavicon(webview_id, image) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_favicon(image);
@@ -670,9 +824,14 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status) => {
+            EmbedderMsg::NotifyNewDocument(webview_id, pipeline_id) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_load_status(load_status);
+                    webview.delegate().notify_new_document(webview, pipeline_id);
+                }
+            },
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, may_be_outdated) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.page_says_load_status(load_status, may_be_outdated);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {
@@ -691,7 +850,13 @@ impl ServoInner {
                 }
             },
             EmbedderMsg::RequestPermission(webview_id, requested_feature, source, callback) => {
-                if let Some(webview) = self.get_webview_handle(webview_id) {
+                if matches!(requested_feature, PermissionFeature::ScreenWakeLock(_)) &&
+                    !self.has_wake_lock_delegate
+                {
+                    if let Err(error) = callback.send(PermissionAnswer::Deny) {
+                        warn!("Failed to refuse a screen wake lock: {error}");
+                    }
+                } else if let Some(webview) = self.get_webview_handle(webview_id) {
                     let permission_request = PermissionRequest {
                         requested_feature,
                         source,
@@ -883,6 +1048,7 @@ impl ServoInner {
             ConstellationToEmbedderMsg::AllowNavigationRequest(
                 webview_id,
                 pipeline_id,
+                number,
                 servo_url,
                 is_top_level,
             ) => {
@@ -891,6 +1057,7 @@ impl ServoInner {
                         url: servo_url.into_url(),
                         is_top_level,
                         pipeline_id,
+                        number,
                         constellation_proxy: self.constellation_proxy.clone(),
                         response_sent: false,
                     };
@@ -954,6 +1121,11 @@ impl ServoInner {
                     webview
                         .delegate()
                         .notify_crashed(webview, reason, backtrace);
+                }
+            },
+            ConstellationToEmbedderMsg::PendingLoadChanged(webview_id, url) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.set_pending_load_url(url.map(|url| url.into_url()));
                 }
             },
             ConstellationToEmbedderMsg::PipelineExited(pipeline_id) => {
@@ -1043,14 +1215,19 @@ impl Servo {
         // standard error: the default log level shows errors only, and this is not one.
         if opts.multiprocess && opts.sandbox {
             let mut off = opts.off_in_locked_down_content_processes();
-            off.push(
-                "media (no audio or video is decoded in a content process; a media element \
-                 gets an error event at once)",
-            );
+            // With the preference, media plays in a process of its own (issue #460).
+            if !(cfg!(target_os = "linux") && pref!(media_process_enabled)) {
+                off.push(
+                    "media (no audio or video is decoded in a content process; a media \
+                     element gets an error event at once)",
+                );
+            }
             eprintln!(
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
             );
+            // Features whose checks are not built (issue #1403).
+            unbuilt_gates::say(&prefs::get());
         }
 
         // Reserving a namespace to create WebViewId.
@@ -1123,22 +1300,44 @@ impl Servo {
             Some(cache_directory) => DataDirectory::from_path(cache_directory.clone()),
             None => DataDirectory::temporary_with_fallback(None),
         };
-        let (public_resource_threads, private_resource_threads, async_runtime) =
-            new_resource_threads(
-                devtools_sender.clone(),
-                time_profiler_chan.clone(),
-                mem_profiler_chan.clone(),
-                net_embedder_proxy,
-                storage_directory.path(),
-                cache_directory.path(),
-                opts.certificate_path.clone(),
-                opts.ignore_certificate_errors,
-                protocols.clone(),
-            );
+        let (
+            public_resource_threads,
+            private_resource_threads,
+            mut private_resource_thread_factory,
+            async_runtime,
+        ) = new_resource_threads(
+            devtools_sender.clone(),
+            time_profiler_chan.clone(),
+            mem_profiler_chan.clone(),
+            net_embedder_proxy,
+            storage_directory.path(),
+            cache_directory.path(),
+            opts.certificate_path.clone(),
+            opts.ignore_certificate_errors,
+            protocols.clone(),
+        );
 
         let (private_storage_threads, public_storage_threads) =
             new_storage_threads(mem_profiler_chan.clone(), &storage_directory);
 
+        let private_session_threads = PrivateSessionThreads::new(
+            private_resource_threads.clone(),
+            private_storage_threads.clone(),
+        );
+        let new_private_session_threads: NewPrivateSessionThreads = {
+            let mem_profiler_chan = mem_profiler_chan.clone();
+            Box::new(move |session| {
+                (
+                    private_resource_thread_factory.spawn(),
+                    new_private_storage_threads(mem_profiler_chan.clone(), session),
+                )
+            })
+        };
+
+        let has_wake_lock_delegate = builder.wake_lock_delegate.is_some();
+        let wake_lock_delegate = builder
+            .wake_lock_delegate
+            .unwrap_or_else(|| Box::new(DefaultWakeLockDelegate));
         create_constellation(
             embedder_to_constellation_receiver,
             &paint.borrow(),
@@ -1151,20 +1350,26 @@ impl Servo {
             devtools_sender,
             protocols,
             public_resource_threads.clone(),
-            private_resource_threads.clone(),
+            private_resource_threads,
             async_runtime,
             public_storage_threads.clone(),
-            private_storage_threads.clone(),
+            private_storage_threads,
+            private_session_threads.clone(),
+            new_private_session_threads,
             builder.image_decoder,
+            wake_lock_delegate,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
 
         prefs::add_observer(Box::new(ProxyPreferences(constellation_proxy.clone())));
 
-        #[cfg(feature = "multiprocess")]
-        if opts::get().multiprocess {
-            prefs::add_observer(Box::new(constellation_proxy.clone()));
+        // Also with one process: there the event loops share the preferences, but their
+        // documents still have to be told of a change.
+        prefs::add_observer(Box::new(constellation_proxy.clone()));
+
+        if opts::get().multiprocess && opts::get().sandbox {
+            prefs::add_observer(Box::new(unbuilt_gates::SayWhenTurnedOn));
         }
 
         Servo(Rc::new(ServoInner {
@@ -1172,19 +1377,19 @@ impl Servo {
             paint,
             network_manager: Rc::new(RefCell::new(NetworkManager::new(
                 public_resource_threads.clone(),
-                private_resource_threads.clone(),
+                private_session_threads.clone(),
                 constellation_proxy.clone(),
             ))),
             site_data_manager: SiteDataManager::new(
                 public_resource_threads,
-                private_resource_threads,
                 public_storage_threads,
-                private_storage_threads,
+                private_session_threads,
             ),
             storage_directory,
             // TODO: Let embedders choose the SQL implementation used for storage,
             // for example OpenHarmony's RDB, with a `ServoBuilder::sql_provider`
             // method. SQLite is the default.
+            #[cfg(feature = "storage-sql-conformance")]
             sql_provider: Arc::new(SqliteProvider),
             _cache_directory: cache_directory,
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
@@ -1202,6 +1407,7 @@ impl Servo {
             event_loop_waker,
             geolocation_watches: Default::default(),
             tls_prewarm_thread,
+            has_wake_lock_delegate,
         }))
     }
 
@@ -1240,11 +1446,10 @@ impl Servo {
     /// Runs the conformance checks of the SQL implementation used for storage on a
     /// separate thread and logs the results. Call it once logging is set up (for
     /// example after [`Servo::setup_logging`]), otherwise the results are lost.
-    pub fn check_storage_sql_conformance(&self) {
-        storage::check_sql_conformance(
-            self.0.storage_directory.path(),
-            self.0.sql_provider.clone(),
-        );
+    /// Join the returned handle to wait for the checks to finish.
+    #[cfg(feature = "storage-sql-conformance")]
+    pub fn check_storage_sql_conformance(&self) -> std::thread::JoinHandle<()> {
+        storage::check_sql_conformance(self.0.storage_directory.path(), self.0.sql_provider.clone())
     }
 
     pub fn setup_logging(&self) {
@@ -1275,6 +1480,16 @@ impl Servo {
     pub fn set_preference(&self, name: &str, value: PrefValue) {
         let mut preferences = prefs::get().clone();
         preferences.set_value(name, value);
+        prefs::set(preferences);
+    }
+
+    /// Like [`Servo::set_preference`] for several at once, so that nothing ever sees one of them
+    /// changed without the others, as with the three of the proxy (`docs/design/proxy.md`, XP10).
+    pub fn set_preferences(&self, values: Vec<(&str, PrefValue)>) {
+        let mut preferences = prefs::get().clone();
+        for (name, value) in values {
+            preferences.set_value(name, value);
+        }
         prefs::set(preferences);
     }
 
@@ -1413,7 +1628,10 @@ fn create_constellation(
     async_runtime: Box<dyn net_traits::AsyncRuntime>,
     public_storage_threads: StorageThreads,
     private_storage_threads: StorageThreads,
+    private_session_threads: PrivateSessionThreads,
+    new_private_session_threads: NewPrivateSessionThreads,
     image_codec: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Box<dyn WakeLockDelegate>,
 ) {
     // Global configuration options, parsed from the command line.
     let opts = opts::get();
@@ -1442,6 +1660,8 @@ fn create_constellation(
         private_resource_threads,
         public_storage_threads,
         private_storage_threads,
+        private_session_threads,
+        new_private_session_threads,
         time_profiler_chan,
         mem_profiler_chan,
         #[cfg(feature = "webxr")]
@@ -1456,8 +1676,10 @@ fn create_constellation(
         async_runtime,
         privileged_urls,
         connection_is_direct: net::door::configured_as_direct(),
-        wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+        wake_lock_provider: wake_lock_delegate,
         image_codec,
+        #[cfg(feature = "multiprocess")]
+        media_process: media_process_setup(),
     };
 
     let layout_factory = Arc::new(LayoutFactoryImpl());
@@ -1518,13 +1740,131 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 /// players say so when they are made, so that a media element fires `error` at once, and a page
 /// that asks for `canPlayType` gets the answer "no"; the page does not wait for a library that is
 /// not there (issue #454). Upstream Servo starts the library in every content process; where media
-/// decoding should live is in `docs/design/process-broker.md` (section 8).
+/// decoding should live is in `docs/design/process-broker/454-media-process.md`.
 #[cfg(feature = "multiprocess")]
-fn init_media_in_content_process() {
-    if opts::get().sandbox {
+fn init_media_in_content_process(media: Option<MediaProcessInfo>) {
+    if let Some(media) = media {
+        // The players run in a media process, which the first process starts at the first one.
+        let requests = Mutex::new(media.requests);
+        ServoMedia::init_with_backend(move || {
+            use servo_media::BackendInit;
+
+            Box::new(RemoteBackend::starting(
+                Arc::new(FirstProcessStarter(Mutex::new(
+                    requests
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone(),
+                ))),
+                media.types.clone(),
+                servo_media_dummy::DummyBackend::init(),
+                Timeouts::default(),
+            ))
+        });
+    } else if opts::get().sandbox {
         ServoMedia::init::<servo_media_dummy::DummyBackend>();
     } else {
         media_platform::init();
+    }
+}
+
+/// Asks the first process for this process's media processes.
+#[cfg(feature = "multiprocess")]
+struct FirstProcessStarter(Mutex<GenericSender<MediaProcessRequest>>);
+
+#[cfg(feature = "multiprocess")]
+impl FirstProcessStarter {
+    fn send(&self, request: MediaProcessRequest) -> Option<()> {
+        let requests = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.send(request).ok()
+    }
+}
+
+#[cfg(feature = "multiprocess")]
+impl Starter for FirstProcessStarter {
+    fn start(&self) -> Option<Channels> {
+        let (reply, answer) = generic_channel::channel()?;
+        // The first process writes which event loop this is and which media process.
+        self.send(MediaProcessRequest::Start {
+            event_loop: None,
+            number: 0,
+            reply,
+        })?;
+        let (to_media, from_media) = answer.recv().ok().flatten()?;
+        Some((to_media, from_media.into_ipc()?))
+    }
+
+    fn lost(&self) {
+        let _ = self.send(MediaProcessRequest::Lost {
+            event_loop: None,
+            number: 0,
+        });
+    }
+}
+
+/// What media processes are started with, if this browser is to have them: the preference, a
+/// content process of its own that is locked down, and a system that has the media process's
+/// lockdown. `None` leaves content processes without media, as before.
+#[cfg(feature = "multiprocess")]
+fn media_process_setup() -> Option<MediaProcessSetup> {
+    let opts = opts::get();
+    // The systems that `media_lockdown` in the constellation has a lockdown for.
+    let has_lockdown = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    if !(has_lockdown && opts.multiprocess && opts.sandbox && pref!(media_process_enabled)) {
+        return None;
+    }
+    let setup = media_platform::media_process_setup();
+    if let Err(error) = &setup {
+        log::warn!("No media process: {error}");
+    }
+    setup.ok()
+}
+
+/// How a child locks itself down: what it cannot load any more afterwards is loaded first, while
+/// the process has one thread and has been sent nothing. A media process loads the media library
+/// and its plug-ins. A process that draws text loads DirectWrite on Windows
+/// (`fonts::load_before_lockdown`).
+#[cfg(feature = "multiprocess")]
+struct LoadThenLock(Arc<dyn Lockdown>);
+
+#[cfg(feature = "multiprocess")]
+impl Lockdown for LoadThenLock {
+    fn enter(&self, kind: ChildKind) -> std::io::Result<()> {
+        if kind == ChildKind::Media {
+            media_platform::load_for_media_process().map_err(std::io::Error::other)?;
+        }
+        #[cfg(windows)]
+        if kind.needs_fonts() {
+            fonts::load_before_lockdown();
+        }
+        self.0.enter(kind)
+    }
+}
+
+/// Serve the players of one content process until it closes the channel.
+#[cfg(feature = "multiprocess")]
+fn run_media_process(content: MediaProcessContent) {
+    let _ = env_logger::try_init();
+    #[cfg(all(
+        feature = "media-gstreamer",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Err(error) = media_platform::take_sound_pipe() {
+        // The players then fail at their first use, and say why.
+        log::error!("No sound in this media process: {error}");
+    }
+    match media_platform::media_process_backend() {
+        Some(backend) => preck_media::serve(
+            &*backend,
+            content.from_content,
+            content.to_content,
+            Default::default(),
+        ),
+        None => log::error!("This build has no media library for a media process"),
     }
 }
 
@@ -1550,12 +1890,15 @@ impl Default for ContentProcessParameters {
 /// preferences and the channels of what this process is to run (`docs/design/process-launch.md`).
 #[cfg(feature = "multiprocess")]
 pub fn run_content_process(token: String, parameters: ContentProcessParameters) {
-    let bootstrap = preck_process::enter::<UnprivilegedContent>(token)
+    let lockdown = preck_process::lockdown_for_this_system()
+        .map(|lockdown| Arc::new(LoadThenLock(lockdown)) as Arc<dyn Lockdown>);
+    let bootstrap = preck_process::enter_with::<UnprivilegedContent>(token, lockdown.as_deref())
         .expect("Failed to start this process as a content process.");
     opts::initialize_options(bootstrap.payload().opts());
     prefs::set(bootstrap.payload().prefs().clone());
 
-    let _js_engine_setup = script::init();
+    // A media process runs no script.
+    let _js_engine_setup = (bootstrap.kind() != ChildKind::Media).then(script::init);
 
     // Tell the constellation that this process is up. If the process does not get this far it
     // ends, and the constellation sees that the channel is closed.
@@ -1564,8 +1907,8 @@ pub fn run_content_process(token: String, parameters: ContentProcessParameters) 
         .expect("Failed to tell the constellation that this content process has started.");
 
     match unprivileged_content {
-        UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
-            init_media_in_content_process();
+        UnprivilegedContent::ScriptEventLoop(mut new_event_loop_info) => {
+            init_media_in_content_process(new_event_loop_info.media.take());
 
             set_logger(
                 new_event_loop_info
@@ -1618,7 +1961,8 @@ pub fn run_content_process(token: String, parameters: ContentProcessParameters) 
             FetchThread::exit();
         },
         UnprivilegedContent::SharedWorker(content) => {
-            init_media_in_content_process();
+            // A shared worker manager is given no media process.
+            init_media_in_content_process(None);
             content
                 .start::<script::ScriptThread>(Arc::new(ImageCacheFactoryImpl::new(
                     parameters.image_decoder,
@@ -1628,6 +1972,7 @@ pub fn run_content_process(token: String, parameters: ContentProcessParameters) 
                 .expect("Failed to join on the shared worker manager thread.");
             FetchThread::exit();
         },
+        UnprivilegedContent::Media(content) => run_media_process(content),
     }
 }
 
@@ -1648,6 +1993,7 @@ pub struct ServoBuilder {
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
     image_decoder: Arc<dyn ImageCodec>,
+    wake_lock_delegate: Option<Box<dyn WakeLockDelegate>>,
 }
 
 impl Default for ServoBuilder {
@@ -1658,6 +2004,7 @@ impl Default for ServoBuilder {
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
             image_decoder: Arc::new(DefaultImageCodec),
+            wake_lock_delegate: None,
         }
     }
 }
@@ -1691,6 +2038,13 @@ impl ServoBuilder {
     /// mode, you must also pass the same encoder in [`ContentProcessParameters`].
     pub fn image_decoder(mut self, image_decoder: Arc<dyn ImageCodec>) -> Self {
         self.image_decoder = image_decoder;
+        self
+    }
+
+    /// Set what keeps the system awake while a page holds a screen wake lock. Without one,
+    /// a page's request for a lock is refused.
+    pub fn wake_lock_delegate(mut self, wake_lock_delegate: Box<dyn WakeLockDelegate>) -> Self {
+        self.wake_lock_delegate = Some(wake_lock_delegate);
         self
     }
 }

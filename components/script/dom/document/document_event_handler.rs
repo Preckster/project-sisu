@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{
     Cursor, CursorMetadata, EditingAction, EmbedderMsg, ImeEvent, InputEvent, InputEventId,
-    InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    InputEventOutcome, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent, LinkLoad,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
     TouchEvent as EmbedderTouchEvent, TouchEventType, TouchId, TouchPointerType,
     WheelEvent as EmbedderWheelEvent,
 };
@@ -31,7 +31,7 @@ use log::warn;
 use net_traits::image_cache::{
     Image, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
 };
-use net_traits::request::InternalRequest;
+use net_traits::request::{InternalRequest, Referrer};
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
@@ -52,9 +52,9 @@ use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::CursorId;
 use servo_config::pref;
 use servo_constellation_traits::{
-    KeyboardScroll, LoadData, NavigationHistoryBehavior, ScriptToConstellationMessage,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior, ScriptToConstellationMessage,
 };
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use style::Atom;
 use style::values::computed::Image as StyleImage;
 use style_traits::CSSPixel;
@@ -76,14 +76,17 @@ use crate::dom::event::{EventBubbles, EventCancelable, EventComposed, EventFlags
 use crate::dom::gamepad::gamepad::{Gamepad, contains_user_gesture};
 #[cfg(feature = "gamepad")]
 use crate::dom::gamepad::gamepadevent::GamepadEventType;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::htmldialogelement::HTMLDialogElement;
 use crate::dom::html::htmlelement::HTMLElement;
+use crate::dom::html::links::relations::{LinkRelations, hyperlink_load_data};
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::layout_image::fetch_image_for_layout;
 use crate::dom::links::htmlhyperlinkelementutils::HyperlinkElement;
+use crate::dom::links::relations::can_open_in_new_webview;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::pointerevent::{PointerEvent, PointerId};
@@ -91,10 +94,13 @@ use crate::dom::types::{
     Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLImageElement,
     HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList, WheelEvent, Window,
 };
-use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement, ScrollingBoxAxis};
+use crate::dom::window::scrolling_box::{
+    ScrollAxisState, ScrollRequirement, ScrollingBoxAxis, ScrollingBoxSource,
+};
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
-use crate::navigation::navigate;
+use crate::event_loop::script_thread::ScriptThread;
+use crate::navigation::{may_open, navigate, refuse_the_file};
 use crate::realms::enter_auto_realm;
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
@@ -1478,6 +1484,20 @@ impl DocumentEventHandler {
                     );
                 }
 
+                // The default action of the middle button, unless the page took the press: on a
+                // link it waits for the click, elsewhere the embedder may scroll with it.
+                if mouse_button_event.button == MouseButton::Auxiliary &&
+                    result &&
+                    pointer_event_result &&
+                    !is_compatibility_event_for_touch &&
+                    Self::link_at(cx, node).is_none()
+                {
+                    self.window.send_to_embedder(EmbedderMsg::UnusedMiddlePress(
+                        self.window.webview_id(),
+                        input_event.event.id,
+                    ));
+                }
+
                 // Step 9. If mbutton is the secondary mouse button, then
                 // Maybe show context menu with native, target.
                 if let MouseButton::Secondary = mouse_button_event.button {
@@ -2145,10 +2165,14 @@ impl DocumentEventHandler {
         // > must interpret the key being pressed down as the close request, instead of the key being
         // > released. Thus, in the above algorithm, the "relevant events" that are fired must be the
         // > single keydown event.
+        // A close request that closed something has used the key, so the embedder is told.
+        let mut consumed = InputEventResult::empty();
         if keyboard_event.event.state == KeyState::Down &&
             keyboard_event.event.key == Key::Named(NamedKey::Escape)
         {
-            self.close_request_steps(cx, Some((event, target)));
+            if self.close_request_steps(cx, Some((event, target))) {
+                consumed = InputEventResult::Consumed;
+            }
         } else {
             event.fire(cx, target);
         }
@@ -2159,7 +2183,7 @@ impl DocumentEventHandler {
         // > input (and keypress if supported) events from being generated.
         let mut flags = event.flags();
         if keyboard_event.event.state != KeyState::Down || flags.contains(EventFlags::Canceled) {
-            return flags.into();
+            return consumed | flags.into();
         }
 
         // From <https://w3c.github.io/uievents/#keypress-event-order>:
@@ -2182,20 +2206,21 @@ impl DocumentEventHandler {
         // If the event was canceled or consumed during event propagation do not run the
         // default keydown event handler.
         if flags.intersects(EventFlags::Handled | EventFlags::Canceled) {
-            return flags.into();
+            return consumed | flags.into();
         }
 
-        self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
+        consumed | self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#close-request-steps>
     ///
     /// `event` is the event to fire for this close request, along with its target, if any.
+    /// Answers whether something was closed.
     pub(crate) fn close_request_steps(
         &self,
         cx: &mut JSContext,
         event: Option<(&Event, &EventTarget)>,
-    ) {
+    ) -> bool {
         // Step 1. If document's fullscreen element is not null:
         let document = self.window.Document();
         if document.overlay_handler().fullscreen_element().is_some() {
@@ -2204,7 +2229,7 @@ impl DocumentEventHandler {
             document.overlay_handler().fully_exit_fullscreen(cx);
 
             // Step 1.2. Return.
-            return;
+            return true;
         }
 
         // Step 2. Optionally, skip to the step labeled alternative processing.
@@ -2221,22 +2246,21 @@ impl DocumentEventHandler {
 
         // Step 5. If event is not null, and its canceled flag is set, then return.
         if event.is_some_and(|event| event.flags().contains(EventFlags::Canceled)) {
-            return;
+            return false;
         }
 
         // Step 6. If document is not fully active, then return.
         if !document.is_fully_active() {
-            return;
+            return false;
         }
 
         // Step 7. Let closedSomething be the result of processing close watchers on document's
         // relevant global object.
-        self.window.process_close_watchers(cx);
-
         // Step 8. If closedSomething is true, then return.
         // Step 9. Alternative processing: Otherwise, there was nothing watching for a close request.
         // The user agent may instead interpret this interaction as some other action, instead of
         // interpreting it as a close request.
+        self.window.process_close_watchers(cx)
     }
 
     fn handle_ime_event(&self, cx: &mut JSContext, event: ImeEvent) -> InputEventResult {
@@ -2617,7 +2641,11 @@ impl DocumentEventHandler {
     }
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
-    pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
+    pub(crate) fn handle_embedder_scroll_event(
+        &self,
+        scrolled_node: ExternalScrollId,
+        unfinished: bool,
+    ) {
         // If it is a viewport scroll.
         let document = self.window.Document();
         if scrolled_node.is_root() {
@@ -2638,6 +2666,11 @@ impl DocumentEventHandler {
             };
 
             element.handle_scroll_event();
+            if unfinished {
+                element
+                    .owner_document()
+                    .expect_more_scrolling(element.upcast());
+            }
         }
     }
 
@@ -2700,6 +2733,12 @@ impl DocumentEventHandler {
         }
 
         node.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+        // A key that a script made up is not the person's.
+        if event.upcast::<Event>().IsTrusted() &&
+            let Some(button) = node.downcast::<HTMLButtonElement>()
+        {
+            button.resend_the_form_of_a_notice();
+        }
         event.upcast::<Event>().mark_as_handled();
     }
 
@@ -2764,11 +2803,16 @@ impl DocumentEventHandler {
             return input_event_result;
         }
 
-        self.do_keyboard_scroll(cx, scroll);
+        self.do_keyboard_scroll(cx, scroll, event.repeat);
         input_event_result | InputEventResult::Consumed
     }
 
-    pub(crate) fn do_keyboard_scroll(&self, cx: &mut JSContext, scroll: KeyboardScroll) {
+    pub(crate) fn do_keyboard_scroll(
+        &self,
+        cx: &mut JSContext,
+        scroll: KeyboardScroll,
+        repeat: bool,
+    ) {
         // The page's own handler may have removed the frame before the default action runs.
         if !self.window.Document().is_fully_active() {
             return;
@@ -2801,43 +2845,40 @@ impl DocumentEventHandler {
             scrolling_box = parent;
         }
 
-        let calculate_current_scroll_offset_and_delta = |cx: &mut JSContext| {
+        let calculate_delta = |cx: &mut JSContext| {
             const LINE_HEIGHT: f32 = 76.0;
             const LINE_WIDTH: f32 = 76.0;
+            // Farther than any page goes: the area's end stops it, wherever the node is on
+            // its way now.
+            const TO_THE_END: f32 = 1e9;
 
-            let current_scroll_offset = scrolling_box.scroll_position(cx);
-            (
-                current_scroll_offset,
-                match scroll {
-                    KeyboardScroll::Home => Vector2D::new(0.0, -current_scroll_offset.y),
-                    KeyboardScroll::End => Vector2D::new(
-                        0.0,
-                        -current_scroll_offset.y + scrolling_box.content_size(cx).height -
-                            scrolling_box.size(cx).height,
-                    ),
-                    KeyboardScroll::PageDown => {
-                        Vector2D::new(0.0, scrolling_box.size(cx).height - 2.0 * LINE_HEIGHT)
-                    },
-                    KeyboardScroll::PageUp => {
-                        Vector2D::new(0.0, 2.0 * LINE_HEIGHT - scrolling_box.size(cx).height)
-                    },
-                    KeyboardScroll::Up => Vector2D::new(0.0, -LINE_HEIGHT),
-                    KeyboardScroll::Down => Vector2D::new(0.0, LINE_HEIGHT),
-                    KeyboardScroll::Left => Vector2D::new(-LINE_WIDTH, 0.0),
-                    KeyboardScroll::Right => Vector2D::new(LINE_WIDTH, 0.0),
+            match scroll {
+                KeyboardScroll::Home => Vector2D::new(0.0, -TO_THE_END),
+                KeyboardScroll::End => Vector2D::new(0.0, TO_THE_END),
+                KeyboardScroll::PageDown => {
+                    Vector2D::new(0.0, scrolling_box.size(cx).height - 2.0 * LINE_HEIGHT)
                 },
-            )
+                KeyboardScroll::PageUp => {
+                    Vector2D::new(0.0, 2.0 * LINE_HEIGHT - scrolling_box.size(cx).height)
+                },
+                KeyboardScroll::Up => Vector2D::new(0.0, -LINE_HEIGHT),
+                KeyboardScroll::Down => Vector2D::new(0.0, LINE_HEIGHT),
+                KeyboardScroll::Left => Vector2D::new(-LINE_WIDTH, 0.0),
+                KeyboardScroll::Right => Vector2D::new(LINE_WIDTH, 0.0),
+            }
         };
 
         // If trying to scroll the viewport of this `Window` and this is the root `Document`
         // of the `WebView`, then send the srolling operation to the renderer, so that it
         // can properly pan any pinch zoom viewport.
         let parent_pipeline = self.window.parent_info();
-        if scrolling_box.is_viewport() && parent_pipeline.is_none() {
-            let (_, delta) = calculate_current_scroll_offset_and_delta(cx);
+        let viewport_of_webview = scrolling_box.is_viewport() && parent_pipeline.is_none();
+        if viewport_of_webview {
+            let delta = calculate_delta(cx);
+            self.window.viewport_scrolled_by_key();
             self.window
                 .paint_api()
-                .scroll_viewport_by_delta(self.window.webview_id(), delta);
+                .scroll_viewport_by_key(self.window.webview_id(), delta, repeat);
         }
 
         // If this is the viewport and we cannot scroll, try to ask a parent viewport to scroll,
@@ -2855,20 +2896,39 @@ impl DocumentEventHandler {
                 iframe_window
                     .Document()
                     .event_handler()
-                    .do_keyboard_scroll(cx, scroll);
+                    .do_keyboard_scroll(cx, scroll, repeat);
             } else if let Some(parent_pipeline) = parent_pipeline {
                 // Otherwise, if we have a parent (presumably from a different origin)
                 // asynchronously ask the Constellation to forward the event to the parent
                 // pipeline, if we have one.
                 document.window().send_to_constellation(
-                    ScriptToConstellationMessage::ForwardKeyboardScroll(parent_pipeline, scroll),
+                    ScriptToConstellationMessage::ForwardKeyboardScroll(
+                        parent_pipeline,
+                        scroll,
+                        repeat,
+                    ),
                 );
             };
             return;
         }
 
-        let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta(cx);
-        scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
+        // The renderer has the viewport of the `WebView` already.
+        if viewport_of_webview {
+            return;
+        }
+
+        // Where the page is drawn, the box glides there.
+        let delta = calculate_delta(cx);
+        match scrolling_box.target() {
+            ScrollingBoxSource::Element(element) => {
+                element
+                    .owner_window()
+                    .scroll_by_key(cx, Some(element), delta, repeat);
+            },
+            ScrollingBoxSource::Viewport(document) => {
+                document.window().scroll_by_key(cx, None, delta, repeat);
+            },
+        }
     }
 
     /// Get or create a pointer ID for the given touch identifier.
@@ -3513,27 +3573,75 @@ impl DocumentEventHandler {
         *self.drag_gesture.borrow_mut() = Some(drag_gesture);
     }
 
+    /// The link that this node is in, if it is in one, and its address.
+    fn link_at(cx: &mut JSContext, node: &Node) -> Option<(DomRoot<Element>, ServoUrl)> {
+        node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
+            .find_map(|node| {
+                let element = node.downcast::<Element>()?;
+                let url = element
+                    .as_maybe_hyperlink()?
+                    .full_href_url_for_user_interface()?;
+                Some((DomRoot::from_ref(element), url))
+            })
+    }
+
     /// Maybe activate a link in this node or one of its ancestors when it is the target
     /// of an auxiliary click.
     fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
-        let no_gc = cx.no_gc();
-        let Some(url) = node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-            .find_map(|node| {
-                node.downcast::<Element>()
-                    .and_then(|element| element.as_maybe_hyperlink())
-                    .and_then(|hyperlink| hyperlink.full_href_url_for_user_interface())
-            })
-        else {
+        let Some((link, url)) = Self::link_at(cx, node) else {
             return;
         };
-        self.open_url_in_new_webview(cx, url);
+        self.window.send_to_embedder(EmbedderMsg::MiddleClickedLink(
+            self.window.webview_id(),
+            self.window.pipeline_id(),
+            url.clone().into_url(),
+            self.window.get_url().into_url(),
+            self.link_load(&link, url.clone()),
+        ));
+        self.open_url_in_new_webview(cx, &link, url);
     }
 
-    /// Open the URL in a new WebView, if possible.
+    /// What the load of `link` says of this page, for an embedder that opens the link itself. A
+    /// private window says nothing.
+    fn link_load(&self, link: &Element, url: ServoUrl) -> LinkLoad {
+        if ScriptThread::is_private() {
+            return LinkLoad::default();
+        }
+        let relations = LinkRelations::for_element(link);
+        let load = hyperlink_load_data(link, relations, url, &self.window, false);
+        LinkLoad {
+            origin: match load.load_origin {
+                LoadOrigin::Script(origin) => Some(origin),
+                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+            },
+            referrer: match load.referrer {
+                Referrer::NoReferrer => None,
+                Referrer::Client(url) | Referrer::ReferrerUrl(url) => Some(url),
+            },
+            referrer_policy: load.referrer_policy.to_string(),
+        }
+    }
+
+    /// Open the URL of the link or picture `subject` in a new WebView, if possible.
     ///
-    /// TODO: This should be sending a referrer and not setting `noopener`.
-    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
+    /// TODO: This should not always be setting `noopener`.
+    pub(crate) fn open_url_in_new_webview(
+        &self,
+        cx: &mut JSContext,
+        subject: &Element,
+        url: ServoUrl,
+    ) {
+        // Asked before a WebView is, so that no empty one is left behind.
+        if !can_open_in_new_webview(&url) {
+            return;
+        }
+        // The new WebView names no page as its initiator, so what may open a local file is
+        // decided here, by the page of the link.
+        let opens_a_file = url.scheme() == "file";
+        if !may_open(&url, &self.window.Document()) {
+            refuse_the_file(cx, &self.window, &url);
+            return;
+        }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {
             return;
@@ -3554,9 +3662,24 @@ impl DocumentEventHandler {
 
         let target_window = target_document.window();
         let target = Trusted::new(target_window);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        // A web address is loaded as a click on the link would load it. A private window, and
+        // other schemes, say nothing of the page.
+        let load_data = if !ScriptThread::is_private() && matches!(url.scheme(), "http" | "https") {
+            let relations = LinkRelations::for_element(subject);
+            hyperlink_load_data(subject, relations, url, target_window, true)
+        } else {
+            let mut load_data = LoadData::new_for_no_page(url);
+            if opens_a_file {
+                // Nobody's still, and a local file's: `navigate` asks this of a `file:` load.
+                load_data.load_origin = LoadOrigin::Script(
+                    MutableOrigin::new(ImmutableOrigin::new_opaque_for_file()).snapshot(),
+                );
+            }
+            load_data
+        };
         let task = task!(open_link_in_new_webview: move |cx| {
-            navigate(cx, &target.root(), NavigationHistoryBehavior::Replace, false, load_data);
+            let window = target.root();
+            let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);
         });
         target_document
             .owner_global()

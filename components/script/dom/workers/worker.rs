@@ -60,6 +60,9 @@ pub(crate) struct Worker {
     sender: Sender<DedicatedWorkerScriptMsg>,
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
+    /// Set by those who end the worker, see `WorkerGlobalScope::is_told_to_end`.
+    #[conditional_malloc_size_of]
+    told_to_end: Arc<AtomicBool>,
     terminated: Cell<bool>,
     #[ignore_malloc_size_of = "mozjs"]
     #[no_trace]
@@ -67,11 +70,16 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    fn new_inherited(sender: Sender<DedicatedWorkerScriptMsg>, closing: Arc<AtomicBool>) -> Worker {
+    fn new_inherited(
+        sender: Sender<DedicatedWorkerScriptMsg>,
+        closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
+    ) -> Worker {
         Worker {
             eventtarget: EventTarget::new_inherited(),
             sender,
             closing,
+            told_to_end,
             terminated: Cell::new(false),
             context_for_interrupt: Default::default(),
         }
@@ -83,13 +91,20 @@ impl Worker {
         proto: Option<HandleObject>,
         sender: Sender<DedicatedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
     ) -> DomRoot<Worker> {
         reflect_dom_object_with_proto(
             cx,
-            Box::new(Worker::new_inherited(sender, closing)),
+            Box::new(Worker::new_inherited(sender, closing, told_to_end)),
             global,
             proto,
         )
+    }
+
+    fn interrupt_script(&self) {
+        if let Some(cx) = self.context_for_interrupt.borrow().as_ref() {
+            cx.request_interrupt_callback()
+        }
     }
 
     pub(crate) fn is_terminated(&self) -> bool {
@@ -195,7 +210,15 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
 
         let (sender, receiver) = unbounded();
         let closing = Arc::new(AtomicBool::new(false));
-        let worker = Worker::new(cx, global, proto, sender.clone(), closing.clone());
+        let told_to_end = Arc::new(AtomicBool::new(false));
+        let worker = Worker::new(
+            cx,
+            global,
+            proto,
+            sender.clone(),
+            closing.clone(),
+            told_to_end.clone(),
+        );
         let worker_ref = Trusted::new(&*worker);
 
         let worker_load_origin = WorkerScriptLoadOrigin {
@@ -275,6 +298,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             worker_load_origin,
             worker_options,
             closing.clone(),
+            told_to_end.clone(),
             animation_frame_provider_supported.clone(),
             global.image_cache(),
             browsing_context,
@@ -295,6 +319,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         worker.set_context_for_interrupt(context.clone());
         global.track_worker(
             closing,
+            told_to_end,
             animation_frame_provider_supported,
             join_handle,
             control_sender,
@@ -332,8 +357,14 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
 
     /// <https://html.spec.whatwg.org/multipage/#terminate-a-worker>
     fn Terminate(&self) {
+        // A worker that called `close()` itself has set the closing flag already, and still has to
+        // be told: it may be waiting for the network.
+        self.told_to_end.store(true, Ordering::SeqCst);
+
         // Step 1
         if self.closing.swap(true, Ordering::SeqCst) {
+            // Its script is aborted all the same: it may catch the failed load and ask again.
+            self.interrupt_script();
             return;
         }
         if let Some(control) = self
@@ -347,10 +378,12 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
         // Step 2
         self.terminated.set(true);
 
+        // An idle worker waits for a message and would not see the flag. It has to end for the
+        // workers that it started to be told to end.
+        let _ = self.sender.send(DedicatedWorkerScriptMsg::WakeUp);
+
         // Step 3
-        if let Some(cx) = self.context_for_interrupt.borrow().as_ref() {
-            cx.request_interrupt_callback()
-        }
+        self.interrupt_script();
     }
 
     // https://html.spec.whatwg.org/multipage/#handler-worker-onmessage

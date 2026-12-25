@@ -99,3 +99,19 @@ fn a_step_that_hangs_ends_the_program_and_is_named() {
         "{stdout}"
     );
 }
+
+/// Issue #963: `--version` says what About and the report say, the commit of a build that is no
+/// release included. With the window only: without it Cargo builds no program.
+#[cfg(feature = "window")]
+#[test]
+fn the_version_option_says_the_version_of_this_build() {
+    let output = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
+        .arg("--version")
+        .output()
+        .expect("preck-shell starts");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim_end(),
+        format!("preck-shell {}", preck_shell::version::version())
+    );
+}

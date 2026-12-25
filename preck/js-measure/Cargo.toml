@@ -8,7 +8,7 @@
 name = "preck-js-measure"
 version = "0.1.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "Runs JavaScript files one after another on Boa or on SpiderMonkey, with no page around them, and times each one. The tool behind docs/measurements/boa-vs-spidermonkey.md."
 license.workspace = true
 edition.workspace = true

@@ -27,7 +27,10 @@ use script_bindings::trace::RootedTraceableBox;
 #[cfg(feature = "devtools")]
 use servo_base::generic_channel::GenericReceiver;
 use servo_base::generic_channel::RoutedReceiver;
-use servo_base::id::{BrowsingContextId, MessagePortId, ScriptEventLoopId, WebViewId, WorkerId};
+use servo_base::id::{
+    BrowsingContextId, MessagePortId, ScriptEventLoopId, ServiceWorkerRegistrationId, WebViewId,
+    WorkerId,
+};
 use servo_constellation_traits::{MessagePortImpl, SharedWorkerType, WorkerGlobalScopeInit};
 use servo_url::{ImmutableOrigin, MutableOrigin, ServoUrl};
 use style::thread_state::{self, ThreadState};
@@ -78,6 +81,7 @@ pub(crate) enum SharedWorkerScriptMsg {
 pub(crate) enum SharedWorkerControlMsg {
     Exit,
     SetNetworkOnlineState(bool),
+    ServiceWorkerUpdateFound(ServiceWorkerRegistrationId),
 }
 
 pub(crate) enum MixedMessage {
@@ -140,8 +144,6 @@ unsafe_no_jsmanaged_fields!(TaskQueue<SharedWorkerScriptMsg>);
 #[dom_struct]
 pub(crate) struct SharedWorkerGlobalScope {
     workerglobalscope: WorkerGlobalScope,
-    #[no_trace]
-    webview_id: WebViewId,
     task_queue: TaskQueue<SharedWorkerScriptMsg>,
     own_sender: Sender<SharedWorkerScriptMsg>,
     #[cfg_attr(feature = "spidermonkey", no_trace)]
@@ -149,8 +151,6 @@ pub(crate) struct SharedWorkerGlobalScope {
     #[ignore_malloc_size_of = "ImageCache"]
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
-    #[no_trace]
-    browsing_context_id: BrowsingContextId,
     pending_connect: DomRefCell<VecDeque<Dom<MessagePort>>>,
     #[no_trace]
     control_receiver: Receiver<SharedWorkerControlMsg>,
@@ -214,6 +214,7 @@ impl SharedWorkerGlobalScope {
         own_sender: Sender<SharedWorkerScriptMsg>,
         receiver: Receiver<SharedWorkerScriptMsg>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         image_cache: Arc<dyn ImageCache>,
         browsing_context_id: BrowsingContextId,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
@@ -226,12 +227,15 @@ impl SharedWorkerGlobalScope {
         let scope = Box::new(Self {
             workerglobalscope: WorkerGlobalScope::new_inherited(
                 init,
+                webview_id,
+                browsing_context_id,
                 worker_name,
                 worker_type,
                 worker_url,
                 runtime,
                 from_devtools_receiver,
                 closing,
+                told_to_end,
                 #[cfg(feature = "webgpu")]
                 gpu_id_hub,
                 insecure_requests_policy,
@@ -239,12 +243,10 @@ impl SharedWorkerGlobalScope {
                 Some(ScriptEventLoopSender::SharedWorker(own_sender.clone())),
                 image_cache.codec(),
             ),
-            webview_id,
             task_queue: TaskQueue::new(receiver),
             own_sender,
             events,
             image_cache,
-            browsing_context_id,
             pending_connect: DomRefCell::new(VecDeque::new()),
             control_receiver,
             #[cfg(feature = "devtools")]
@@ -348,6 +350,7 @@ impl SharedWorkerGlobalScope {
             own_sender,
             receiver,
             control.closing(),
+            control.told_to_end(),
             image_cache,
             creation.browsing_context_id,
             #[cfg(feature = "webgpu")]
@@ -449,16 +452,8 @@ impl SharedWorkerGlobalScope {
         ScriptEventLoopSender::SharedWorker(self.own_sender.clone())
     }
 
-    pub(crate) fn webview_id(&self) -> WebViewId {
-        self.webview_id
-    }
-
     pub(crate) fn image_cache(&self) -> Arc<dyn ImageCache> {
         self.image_cache.clone()
-    }
-
-    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
-        self.browsing_context_id
     }
 
     pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {
@@ -613,6 +608,13 @@ impl SharedWorkerGlobalScope {
             },
             MixedMessage::Control(SharedWorkerControlMsg::SetNetworkOnlineState(online)) => {
                 self.workerglobalscope.set_network_online_state(online);
+            },
+            MixedMessage::Control(SharedWorkerControlMsg::ServiceWorkerUpdateFound(
+                registration_id,
+            )) => {
+                self.workerglobalscope
+                    .upcast::<GlobalScope>()
+                    .fire_update_found(cx, registration_id);
             },
             MixedMessage::Timer => {},
         }

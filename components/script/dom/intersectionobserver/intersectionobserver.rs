@@ -7,14 +7,15 @@ use std::cell::{Cell, RefCell};
 use app_units::Au;
 use cssparser::Parser;
 use dom_struct::dom_struct;
-use euclid::{Rect, SideOffsets2D, Size2D, Vector2D};
+use euclid::{Box2D, Rect, SideOffsets2D, Size2D};
 use js::context::{JSContext, NoGC};
 use js::rust::{HandleObject, MutableHandleValue};
+use layout_api::ContentBoxMapping;
 use script_bindings::callback::{RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_geometry::f32_rect_to_au_rect;
+use servo_geometry::{au_rect_to_f32_rect, f32_rect_to_au_rect};
 use style::parser::Parse;
 use style::stylesheets::CssRuleType;
 use style::values::computed::Overflow;
@@ -516,7 +517,15 @@ impl IntersectionObserver {
     /// The rectangle is returned without the `rootMargin`, which counts only for some
     /// targets: see [`IntersectionObserver::is_same_origin_domain_target`].
     pub(crate) fn root_intersection_rectangle(&self) -> Option<Rect<Au, CSSPixel>> {
-        match self.concrete_root() {
+        let root = match &self.root {
+            Some(root) => Some(root.into()),
+            None => self
+                .owner_doc
+                .window()
+                .top_level_document_if_local()
+                .map(ElementOrDocument::Document),
+        };
+        match root {
             // Handle if root is an element.
             Some(ElementOrDocument::Element(element)) => {
                 // TODO: recheck scrollbar approach and clip-path clipping from Chromium implementation.
@@ -579,18 +588,30 @@ impl IntersectionObserver {
             })
     }
 
-    /// Return root or try to get the top-level browsing context document in case if this is a implicit root.
+    /// Where the intersection of `target` is computed up to, and the rectangle that it is
+    /// clipped with there. `root_bounds` is the root intersection rectangle, where this script
+    /// thread knows it.
+    ///
+    /// For the implicit root, the way up from `target` may end below the top-level document, at
+    /// a frame whose parent runs in another script thread. What can be seen of that frame's
+    /// viewport, which its parent says, then stands for everything above.
     /// <https://w3c.github.io/IntersectionObserver/#intersectionobserver-intersection-root>
-    // TODO: Currently we are unable to get the cross `ScriptThread` document.
-    fn concrete_root(&self) -> Option<ElementOrDocument> {
-        match &self.root {
-            Some(root) => Some(root.into()),
-            None => self
-                .owner_doc
-                .window()
-                .top_level_document_if_local()
-                .map(ElementOrDocument::Document),
+    fn clip_root(
+        &self,
+        target: &Element,
+        root_bounds: Option<Rect<Au, CSSPixel>>,
+    ) -> Option<(ElementOrDocument, Rect<Au, CSSPixel>)> {
+        if let Some(root) = &self.root {
+            return Some((root.into(), root_bounds?));
         }
+        let local_root = highest_local_document(&target.owner_document());
+        let window = local_root.window();
+        let bounds = if window.is_top_level() {
+            root_bounds?
+        } else {
+            f32_rect_to_au_rect(window.visible_part()?)
+        };
+        Some((ElementOrDocument::Document(local_root), bounds))
     }
 
     /// Step 2.2.4-2.2.21 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
@@ -657,11 +678,14 @@ impl IntersectionObserver {
 
         // Following the implementation of Gecko, we will skip further processing if these
         // information not available. This would also handle display none element.
-        let (Some(root_bounds), Some(target_rect), Some(root_intersection)) =
-            (maybe_root_bounds, maybe_target_rect, self.concrete_root())
+        let (Some(target_rect), Some((root_intersection, clip_bounds))) =
+            (maybe_target_rect, self.clip_root(target, maybe_root_bounds))
         else {
             return IntersectionObservationOutput::default_skipped();
         };
+        // What an entry says as `rootBounds`. Only a same-origin-domain target is told, and the
+        // top-level document of one is here, so the rectangle is known.
+        let root_bounds = maybe_root_bounds.unwrap_or_default();
 
         // TODO(stevennovaryo): we should probably also consider adding visibity check, ideally
         //                      it would require new query from LayoutThread.
@@ -676,9 +700,10 @@ impl IntersectionObserver {
             cx,
             target,
             &root_intersection,
-            root_bounds,
+            clip_bounds,
             target_rect,
             no_margin.as_ref().unwrap_or(&scroll_margin),
+            Vec::new(),
         );
         let intersection_rect = maybe_intersection_rect.unwrap_or_default();
 
@@ -1013,6 +1038,56 @@ impl IntersectionObserverRegistration {
     }
 }
 
+/// The document itself, or the highest document above it that can be reached through frames
+/// of this script thread.
+fn highest_local_document(document: &Document) -> DomRoot<Document> {
+    let mut highest = DomRoot::from_ref(document);
+    while let Some(frame) = highest
+        .browsing_context()
+        .and_then(|context| context.frame_element().map(DomRoot::from_ref))
+    {
+        highest = frame.owner_document();
+    }
+    highest
+}
+
+/// What part of the viewport of the page in `iframe`, whose size is `viewport_size`, the person
+/// can see, in the coordinates of that viewport. It is what an `IntersectionObserver` of the
+/// implicit root would see of the frame's content box, with no margins.
+pub(crate) fn visible_part_of_iframe(
+    cx: &mut JSContext,
+    iframe: &Element,
+    viewport_size: Size2D<f32, CSSPixel>,
+) -> Option<Rect<f32, CSSPixel>> {
+    // As for a frame of this script thread, the frame's viewport is mapped out of its page,
+    // intersected, and mapped back. There is nothing to map for a frame that is turned edge-on,
+    // and what passes the viewer is cut there.
+    let viewport = f32_rect_to_au_rect(Rect::from_size(viewport_size));
+    let drawn = iframe.owner_window().content_box_mapping_query(
+        cx,
+        iframe.upcast(),
+        viewport,
+        ContentBoxMapping::ToDocument,
+    )?;
+    let local_root = highest_local_document(&iframe.owner_document());
+    let window = local_root.window();
+    let bounds = if window.is_top_level() {
+        Rect::from_size(window.viewport_details().size)
+    } else {
+        window.visible_part()?
+    };
+    let visible = compute_the_intersection(
+        cx,
+        iframe,
+        &ElementOrDocument::Document(local_root),
+        f32_rect_to_au_rect(bounds),
+        drawn,
+        &parse_a_margin(None).expect("The default margin parses"),
+        vec![(DomRoot::from_ref(iframe), viewport)],
+    )?;
+    Some(au_rect_to_f32_rect(visible))
+}
+
 /// <https://w3c.github.io/IntersectionObserver/#parse-a-margin>
 fn parse_a_margin(value: Option<&DOMString>) -> Result<IntersectionObserverMargin, ()> {
     // <https://w3c.github.io/IntersectionObserver/#dom-intersectionobserverinit-rootmargin> &&
@@ -1053,6 +1128,10 @@ fn intersect_rectangle(
 /// Compute the intersection rectangle of the target [`Element`] returning the results of intersection in the coordinate
 /// space of the target's owning [`Document`]. Additionally, we assume that both the target and the root is connected.
 /// <https://w3c.github.io/IntersectionObserver/#compute-the-intersection>
+///
+/// `frames_passed` has the navigable containers that `intersection_rect` was already mapped out
+/// of, each with that rectangle in the coordinates of its page. Step 6 maps the result back
+/// into them too.
 fn compute_the_intersection(
     cx: &mut JSContext,
     target: &Element,
@@ -1060,6 +1139,7 @@ fn compute_the_intersection(
     root_bounds: Rect<Au, CSSPixel>,
     mut intersection_rect: Rect<Au, CSSPixel>,
     scroll_margin: &IntersectionObserverMargin,
+    mut frames_passed: Vec<(DomRoot<Element>, Rect<Au, CSSPixel>)>,
 ) -> Option<Rect<Au, CSSPixel>> {
     // > 1. Let intersectionRect be the result of getting the bounding box for target.
     // We had delegated the computation of this to the caller of the function.
@@ -1072,11 +1152,6 @@ fn compute_the_intersection(
         Some(node) => ElementOrDocument::Element(DomRoot::downcast(node).unwrap()),
         None => ElementOrDocument::Document(target.owner_document()),
     };
-
-    // Total offsets gained from traversing through multiple navigables. We use this to map the coordinate space.
-    // TODO: We should store the product sum of transformation matrices instead. But this should be enough to handle
-    // scrolling, simple translation, and offset from containing block.
-    let mut total_inter_document_offset = Vector2D::zero();
 
     // > 3. While container is not root:
     while container != *root {
@@ -1094,13 +1169,14 @@ fn compute_the_intersection(
 
                     intersection_rect = intersect_rectangle(&intersection_rect, &viewport_rect)?;
 
-                    let current_offset = frame_container
-                        .upcast::<Node>()
-                        .padding_box(cx)?
-                        .origin
-                        .to_vector();
-                    intersection_rect.origin += current_offset;
-                    total_inter_document_offset += current_offset;
+                    // The frame's page is drawn in the content box, with its transforms.
+                    frames_passed.push((frame_container.clone(), intersection_rect));
+                    intersection_rect = frame_container.owner_window().content_box_mapping_query(
+                        cx,
+                        frame_container.upcast(),
+                        intersection_rect,
+                        ContentBoxMapping::ToDocument,
+                    )?;
 
                     frame_container
                 } else {
@@ -1169,8 +1245,24 @@ fn compute_the_intersection(
 
     // Step 6
     // > Map intersectionRect to the coordinate space of the viewport of the document containing target.
-    // Offset the intersectionRect back to the coordinate space of target's document.
-    intersection_rect.origin -= total_inter_document_offset;
+    // Map the intersectionRect back to the coordinate space of target's document.
+    for (frame_container, rect_in_frame) in frames_passed.into_iter().rev() {
+        let mapped = frame_container.owner_window().content_box_mapping_query(
+            cx,
+            frame_container.upcast(),
+            intersection_rect,
+            ContentBoxMapping::FromDocument,
+        )?;
+        // Mapping there and back again can grow the bounding box of a turned frame.
+        // Clamping, unlike intersecting, cannot lose a rectangle of no area to rounding.
+        let bounds = rect_in_frame.to_box2d();
+        let mapped = mapped.to_box2d();
+        intersection_rect = Box2D::new(
+            mapped.min.clamp(bounds.min, bounds.max),
+            mapped.max.clamp(bounds.min, bounds.max),
+        )
+        .to_rect();
+    }
 
     // Step 7
     // > Return intersectionRect.

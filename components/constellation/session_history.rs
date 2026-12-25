@@ -2,8 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::RefCell;
 use std::cmp::PartialEq;
 use std::fmt;
+use std::rc::Rc;
 
 use embedder_traits::ViewportDetails;
 use log::debug;
@@ -12,13 +14,14 @@ use servo_constellation_traits::LoadData;
 use servo_url::ServoUrl;
 
 use crate::browsingcontext::NewBrowsingContextInfo;
+use crate::constellation::BrowsingContextGroup;
 
 /// Represents the joint session history
 /// <https://html.spec.whatwg.org/multipage/#joint-session-history>
 #[derive(Debug)]
 pub struct JointSessionHistory {
-    /// Diffs used to traverse to past entries. Oldest entries are at the back,
-    /// the most recent entries are at the front.
+    /// Diffs used to traverse to past entries. The most recent entries are at the back,
+    /// the oldest entries are at the front.
     pub past: Vec<SessionHistoryDiff>,
 
     /// Diffs used to traverse to future entries. Oldest entries are at the back,
@@ -44,47 +47,219 @@ impl JointSessionHistory {
         std::mem::take(&mut self.future)
     }
 
+    /// Add an entry after the one of the documents that are shown, while the history is
+    /// `behind` entries before that one. It stays where it is, one entry further from there.
+    pub fn push_diff_ahead(
+        &mut self,
+        mut diff: SessionHistoryDiff,
+        behind: usize,
+    ) -> Vec<SessionHistoryDiff> {
+        let current = self.past.len();
+        for _ in 0..behind {
+            self.past.extend(self.future.pop());
+        }
+        diff.follow(&self.past[current..]);
+        let removed = self.push_diff(diff);
+        while self.past.len() > current {
+            self.future.extend(self.past.pop());
+        }
+        removed
+    }
+
+    /// What the frame `context_id` shows on the current entry, if an entry says.
+    pub fn document_of(&self, context_id: BrowsingContextId) -> Option<NeedsToReload> {
+        let in_future = self.future.iter().rev().find_map(|diff| match diff {
+            SessionHistoryDiff::BrowsingContext {
+                browsing_context_id,
+                old_reloader,
+                ..
+            } if *browsing_context_id == context_id => Some(old_reloader.clone()),
+            _ => None,
+        });
+        in_future.or_else(|| {
+            self.past.iter().rev().find_map(|diff| match diff {
+                SessionHistoryDiff::BrowsingContext {
+                    browsing_context_id,
+                    new_reloader,
+                    ..
+                } if *browsing_context_id == context_id => Some(new_reloader.clone()),
+                _ => None,
+            })
+        })
+    }
+
     pub fn replace_reloader(&mut self, old_reloader: NeedsToReload, new_reloader: NeedsToReload) {
         for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
             diff.replace_reloader(&old_reloader, &new_reloader);
         }
     }
 
+    /// Another document takes the place of `replaced`, a page of `context_id`, on the current
+    /// entry alone. The entries before and after it that `replaced` made stay its own: they
+    /// load it again from `load_data`. The two sides get a page of their own each, `ids`,
+    /// which lie one behind and one ahead of the new document.
+    pub(crate) fn leave_other_entries(
+        &mut self,
+        context_id: BrowsingContextId,
+        replaced: &NeedsToReload,
+        load_data: &LoadData,
+        ids: (PipelineId, PipelineId),
+    ) {
+        // Both lists end next to the current entry, so the last difference of the document in
+        // each is the one between that entry and its neighbour.
+        for (diffs, id, is_past) in [
+            (&mut self.past, ids.0, true),
+            (&mut self.future, ids.1, false),
+        ] {
+            let Some((index, url)) = diffs.iter().enumerate().rev().find_map(|(index, diff)| {
+                let (old_url, new_url) = diff.urls_of(replaced)?;
+                Some((index, if is_past { old_url } else { new_url }.clone()))
+            }) else {
+                continue;
+            };
+            let mut load_data = load_data.clone();
+            load_data.url = url;
+            let left = NeedsToReload::Yes(id, load_data);
+            for diff in &mut diffs[..=index] {
+                diff.replace_reloader(replaced, &left);
+            }
+            // Between the neighbour and the current entry, the document changes now.
+            let (old_reloader, new_reloader) = if is_past {
+                (left, replaced.clone())
+            } else {
+                (replaced.clone(), left)
+            };
+            diffs[index] = SessionHistoryDiff::BrowsingContext {
+                browsing_context_id: context_id,
+                old_reloader,
+                new_reloader,
+            };
+        }
+    }
+
+    /// Change what the discarded pages of `browsing_context_id` are loaded again from.
+    pub(crate) fn change_discarded_load_data(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        change: impl Fn(&mut LoadData),
+    ) {
+        for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
+            if let SessionHistoryDiff::BrowsingContext {
+                browsing_context_id: changed,
+                old_reloader,
+                new_reloader,
+            } = diff &&
+                *changed == browsing_context_id
+            {
+                for reloader in [old_reloader, new_reloader] {
+                    if let NeedsToReload::Yes(_, load_data) = reloader {
+                        change(load_data);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether an entry holds the document of this pipeline, alive.
+    pub fn holds(&self, pipeline_id: PipelineId) -> bool {
+        self.past.iter().chain(&self.future).any(|diff| match diff {
+            SessionHistoryDiff::BrowsingContext {
+                old_reloader,
+                new_reloader,
+                ..
+            } => {
+                old_reloader.alive_pipeline_id() == Some(pipeline_id) ||
+                    new_reloader.alive_pipeline_id() == Some(pipeline_id)
+            },
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader, ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader, ..
+            } => pipeline_reloader.alive_pipeline_id() == Some(pipeline_id),
+        })
+    }
+
+    /// The document of `pipeline_id` replaced the state of the entry it is on. That entry is
+    /// `behind` entries after the one the history is on.
     pub fn replace_history_state(
         &mut self,
         pipeline_id: PipelineId,
-        history_state_id: HistoryStateId,
+        history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
+        behind: usize,
     ) {
-        if let Some(SessionHistoryDiff::Pipeline {
-            new_history_state_id,
-            new_url,
-            ..
-        }) = self.past.iter_mut().find(|diff| match diff {
+        let position = self.past.len() + behind.min(self.future.len());
+        // All diffs, oldest first: the next future one is the last of its list.
+        let mut diffs: Vec<_> = self
+            .past
+            .iter_mut()
+            .chain(self.future.iter_mut().rev())
+            .collect();
+        let (before, after) = diffs.split_at_mut(position);
+
+        // The last diff of this document before the entry leads to it, and the first one after
+        // it leads from it.
+        if let Some(
             SessionHistoryDiff::Pipeline {
-                pipeline_reloader: NeedsToReload::No(id),
+                new_history_state_id,
+                new_url,
                 ..
-            } => pipeline_id == *id,
-            _ => false,
-        }) {
+            } |
+            SessionHistoryDiff::Hash {
+                new_history_state_id,
+                new_url,
+                ..
+            },
+        ) = before
+            .iter_mut()
+            .rev()
+            .find(|diff| diff.changes_document(pipeline_id))
+            .map(|diff| &mut **diff)
+        {
             *new_history_state_id = history_state_id;
             *new_url = url.clone();
         }
 
-        if let Some(SessionHistoryDiff::Pipeline {
-            old_history_state_id,
-            old_url,
-            ..
-        }) = self.future.iter_mut().find(|diff| match diff {
+        if let Some(
             SessionHistoryDiff::Pipeline {
-                pipeline_reloader: NeedsToReload::No(id),
+                old_history_state_id,
+                old_url,
                 ..
-            } => pipeline_id == *id,
-            _ => false,
-        }) {
-            *old_history_state_id = Some(history_state_id);
+            } |
+            SessionHistoryDiff::Hash {
+                old_history_state_id,
+                old_url,
+                ..
+            },
+        ) = after
+            .iter_mut()
+            .find(|diff| diff.changes_document(pipeline_id))
+            .map(|diff| &mut **diff)
+        {
+            *old_history_state_id = history_state_id;
             *old_url = url;
         }
+    }
+
+    /// What is left of `distance` once the entries of `context_id` are gone. A distance below
+    /// zero counts the future entries next to the current one, one above zero the past entries.
+    pub fn distance_without(&self, distance: isize, context_id: BrowsingContextId) -> isize {
+        let way = if distance < 0 {
+            &self.future
+        } else {
+            &self.past
+        };
+        let gone = way
+            .iter()
+            .rev()
+            .take(distance.unsigned_abs())
+            .filter(|diff| {
+                matches!(diff, SessionHistoryDiff::BrowsingContext { browsing_context_id, .. }
+                    if *browsing_context_id == context_id)
+            })
+            .count();
+        distance - distance.signum() * gone as isize
     }
 
     pub fn remove_entries_for_browsing_context(&mut self, context_id: BrowsingContextId) {
@@ -129,20 +304,48 @@ pub struct SessionHistoryChange {
     /// The size and hidpi scale factor of the viewport for the browsing context.
     pub viewport_details: ViewportDetails,
 
-    /// Set if the tab's history is on another entry than the document that it shows. A traversal
-    /// that has to load a document again moves the history before that document is there, and a
-    /// change that replaces such a traversal starts from the entry that the history is on.
-    pub entry_behind: Option<NeedsToReload>,
+    /// How many entries the history is from the one of the documents that are shown: below
+    /// zero after going back, above after going forward. Zero unless this change loads a document
+    /// again for a traversal.
+    pub history_distance: isize,
+
+    /// Who asked for this change, which says what may replace it while it is pending.
+    pub asked_by: LoadAskedBy,
+
+    /// Set if the person sent the tab to another site: the pages that the tab had a hold on, and
+    /// those with a hold on it, lose it when the new page is there.
+    pub(crate) cuts_ties: Option<TiesCut>,
 }
 
-impl SessionHistoryChange {
-    /// The [`Self::entry_behind`] of a change that replaces this one before it is applied.
-    pub fn entry_behind_replacement(&self) -> Option<NeedsToReload> {
-        self.entry_behind.clone().or_else(|| {
-            self.replace
-                .clone()
-                .filter(|reloader| matches!(reloader, NeedsToReload::Yes(..)))
-        })
+/// See [`SessionHistoryChange::cuts_ties`].
+#[derive(Debug)]
+pub(crate) struct TiesCut {
+    /// The browsing context group that the new page was made in. The tab moves to it if it has
+    /// ties when the page is there.
+    pub(crate) group: Rc<RefCell<BrowsingContextGroup>>,
+}
+
+/// Who asks for a load.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoadAskedBy {
+    /// The person, through the embedder: an address, or Reload.
+    Person,
+    /// A page, by any of its ways to navigate, with the pipeline that asked if it is known.
+    Page(Option<PipelineId>),
+    /// A traversal of the history that loads a document again.
+    History,
+}
+
+impl LoadAskedBy {
+    /// Whether a load asked for by `self` may replace a pending one asked for by `pending`. The
+    /// person's replaces anything. A page's replaces only what the same page asked for: it could
+    /// otherwise cancel what the person asked for.
+    pub fn may_replace(self, pending: LoadAskedBy) -> bool {
+        match self {
+            LoadAskedBy::Person => true,
+            LoadAskedBy::Page(asker) => asker.is_some() && pending == LoadAskedBy::Page(asker),
+            LoadAskedBy::History => false,
+        }
     }
 }
 
@@ -214,14 +417,18 @@ pub enum SessionHistoryDiff {
         old_history_state_id: Option<HistoryStateId>,
         /// The old url
         old_url: ServoUrl,
-        /// The new history state id.
-        new_history_state_id: HistoryStateId,
+        /// The new history state id. None after a fragment navigation that replaced the entry.
+        new_history_state_id: Option<HistoryStateId>,
         /// The new url
         new_url: ServoUrl,
     },
+    /// Represents a navigation to a fragment. The entry it makes has no state until
+    /// `replaceState` gives it one.
     Hash {
         pipeline_reloader: NeedsToReload,
+        old_history_state_id: Option<HistoryStateId>,
         old_url: ServoUrl,
+        new_history_state_id: Option<HistoryStateId>,
         new_url: ServoUrl,
     },
 }
@@ -250,6 +457,95 @@ impl SessionHistoryDiff {
                 NeedsToReload::Yes(..) => None,
             },
             _ => None,
+        }
+    }
+
+    /// The old and the new address, if this is a change within the document `reloader`.
+    fn urls_of(&self, reloader: &NeedsToReload) -> Option<(&ServoUrl, &ServoUrl)> {
+        match self {
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_url,
+                new_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_url,
+                new_url,
+                ..
+            } if pipeline_reloader == reloader => Some((old_url, new_url)),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a change within the document of `pipeline_id`, which is alive.
+    fn changes_document(&self, pipeline_id: PipelineId) -> bool {
+        match self {
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader, ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader, ..
+            } => pipeline_reloader.alive_pipeline_id() == Some(pipeline_id),
+            SessionHistoryDiff::BrowsingContext { .. } => false,
+        }
+    }
+
+    /// Start this difference where the ones of `before`, oldest first, left the same frame or
+    /// the same document. A traversal that has not arrived may have moved it elsewhere.
+    fn follow(&mut self, before: &[SessionHistoryDiff]) {
+        match self {
+            SessionHistoryDiff::BrowsingContext {
+                browsing_context_id,
+                old_reloader,
+                ..
+            } => {
+                for diff in before {
+                    if let SessionHistoryDiff::BrowsingContext {
+                        browsing_context_id: id,
+                        new_reloader,
+                        ..
+                    } = diff &&
+                        id == browsing_context_id
+                    {
+                        *old_reloader = new_reloader.clone();
+                    }
+                }
+            },
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_history_state_id,
+                old_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_history_state_id,
+                old_url,
+                ..
+            } => {
+                for diff in before {
+                    match diff {
+                        SessionHistoryDiff::Pipeline {
+                            pipeline_reloader: reloader,
+                            new_history_state_id,
+                            new_url,
+                            ..
+                        } |
+                        SessionHistoryDiff::Hash {
+                            pipeline_reloader: reloader,
+                            new_history_state_id,
+                            new_url,
+                            ..
+                        } if reloader == pipeline_reloader => {
+                            *old_history_state_id = *new_history_state_id;
+                            *old_url = new_url.clone();
+                        },
+                        _ => {},
+                    }
+                }
+            },
         }
     }
 
@@ -289,5 +585,193 @@ impl SessionHistoryDiff {
                 }
             },
         }
+    }
+}
+
+/// The address of the entry that a document leaves for `new_url`. `told` is the one that is
+/// known here, `said` the one that the document's process names. `document.open()` gives a
+/// blank document another address and says nothing of it: only then, where `told` cannot be
+/// rewritten to `new_url` and `said` can, it is `said`.
+pub(crate) fn address_before(told: ServoUrl, said: ServoUrl, new_url: &ServoUrl) -> ServoUrl {
+    if !told.can_be_rewritten_to(new_url) && said.can_be_rewritten_to(new_url) {
+        said
+    } else {
+        told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_base::id::{Index, PipelineNamespaceId, TEST_PIPELINE_ID};
+
+    use super::*;
+
+    fn frame(index: u32) -> BrowsingContextId {
+        BrowsingContextId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        }
+    }
+
+    fn entry_of(index: u32) -> SessionHistoryDiff {
+        SessionHistoryDiff::BrowsingContext {
+            browsing_context_id: frame(index),
+            old_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            new_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+        }
+    }
+
+    fn state(index: u32) -> HistoryStateId {
+        HistoryStateId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        }
+    }
+
+    fn address(path: &str) -> ServoUrl {
+        ServoUrl::parse(&format!("https://example.org/{path}")).expect("an address")
+    }
+
+    fn pushed(old: u32, new: u32) -> SessionHistoryDiff {
+        SessionHistoryDiff::Pipeline {
+            pipeline_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            old_history_state_id: Some(state(old)),
+            old_url: address(&old.to_string()),
+            new_history_state_id: Some(state(new)),
+            new_url: address(&new.to_string()),
+        }
+    }
+
+    fn fragment(old: &str, new: &str) -> SessionHistoryDiff {
+        SessionHistoryDiff::Hash {
+            pipeline_reloader: NeedsToReload::No(TEST_PIPELINE_ID),
+            old_history_state_id: None,
+            old_url: address(old),
+            new_history_state_id: None,
+            new_url: address(new),
+        }
+    }
+
+    /// The old and the new end of a diff: the path of the address, and the index of the state.
+    fn ends(diff: &SessionHistoryDiff) -> [(&str, Option<u32>); 2] {
+        match diff {
+            SessionHistoryDiff::Pipeline {
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+                ..
+            } => [
+                (
+                    old_url.path(),
+                    old_history_state_id.map(|id| id.index.0.get()),
+                ),
+                (
+                    new_url.path(),
+                    new_history_state_id.map(|id| id.index.0.get()),
+                ),
+            ],
+            SessionHistoryDiff::BrowsingContext { .. } => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn test_address_before_is_the_known_one_unless_the_document_left_it() {
+        let url = |address: &str| ServoUrl::parse(address).unwrap();
+        let new = url("https://site.example/pushed");
+        let before = |told, said| super::address_before(url(told), url(said), &new);
+        let page = "https://site.example/page?q";
+        assert_eq!(before("https://site.example/a", page).path(), "/a");
+        assert_eq!(before("about:blank", page), url(page));
+        assert_eq!(
+            before("about:blank", "https://other.example/page"),
+            url("about:blank")
+        );
+    }
+
+    /// The entry shown is between `past` and `future`, whose last diffs are the ones next to it.
+    #[test]
+    fn test_replace_history_state_changes_the_entry_shown() {
+        // On entry 3 of 1 to 5. The future entries are listed from the farthest.
+        let mut history = JointSessionHistory {
+            past: vec![pushed(1, 2), pushed(2, 3), entry_of(2)],
+            future: vec![pushed(4, 5), pushed(3, 4), entry_of(2)],
+        };
+        history.replace_history_state(TEST_PIPELINE_ID, Some(state(9)), address("9"), 0);
+        assert_eq!(ends(&history.past[0]), [("/1", Some(1)), ("/2", Some(2))]);
+        assert_eq!(ends(&history.past[1]), [("/2", Some(2)), ("/9", Some(9))]);
+        assert_eq!(ends(&history.future[1]), [("/9", Some(9)), ("/4", Some(4))]);
+        assert_eq!(ends(&history.future[0]), [("/4", Some(4)), ("/5", Some(5))]);
+    }
+
+    /// The entry of a fragment is the one changed, not the pushed one before or after it.
+    #[test]
+    fn test_replace_history_state_on_the_entry_of_a_fragment() {
+        let mut history = JointSessionHistory {
+            past: vec![pushed(1, 2), fragment("2", "a")],
+            future: vec![pushed(3, 4), fragment("a", "b")],
+        };
+        history.replace_history_state(TEST_PIPELINE_ID, Some(state(9)), address("9"), 0);
+        assert_eq!(ends(&history.past[0]), [("/1", Some(1)), ("/2", Some(2))]);
+        assert_eq!(ends(&history.past[1]), [("/2", None), ("/9", Some(9))]);
+        assert_eq!(ends(&history.future[1]), [("/9", Some(9)), ("/b", None)]);
+        assert_eq!(ends(&history.future[0]), [("/3", Some(3)), ("/4", Some(4))]);
+    }
+
+    /// While the history loads an earlier entry, the one shown is after the one it is on.
+    #[test]
+    fn test_replace_history_state_while_the_history_is_behind() {
+        // The history is on entry 1 and the document on entry 3 of 1 to 4.
+        let mut history = JointSessionHistory {
+            past: vec![],
+            future: vec![pushed(3, 4), pushed(2, 3), pushed(1, 2)],
+        };
+        history.replace_history_state(TEST_PIPELINE_ID, Some(state(9)), address("9"), 2);
+        assert_eq!(ends(&history.future[2]), [("/1", Some(1)), ("/2", Some(2))]);
+        assert_eq!(ends(&history.future[1]), [("/2", Some(2)), ("/9", Some(9))]);
+        assert_eq!(ends(&history.future[0]), [("/9", Some(9)), ("/4", Some(4))]);
+    }
+
+    /// An entry added while the history is behind starts with the state of the fragment's entry.
+    #[test]
+    fn test_push_diff_ahead_follows_the_state_of_a_fragment_entry() {
+        let mut history = JointSessionHistory {
+            past: Vec::new(),
+            future: vec![fragment("1", "a")],
+        };
+        if let SessionHistoryDiff::Hash {
+            new_history_state_id,
+            ..
+        } = &mut history.future[0]
+        {
+            *new_history_state_id = Some(state(7));
+        }
+        history.push_diff_ahead(pushed(1, 2), 1);
+        assert_eq!(ends(&history.future[0]), [("/a", Some(7)), ("/2", Some(2))]);
+    }
+
+    /// Only the entries between the current place and the documents that are shown count, on
+    /// the side that the distance points to.
+    #[test]
+    fn test_distance_without_the_entries_of_a_frame() {
+        let history = JointSessionHistory {
+            past: vec![entry_of(2), entry_of(1), entry_of(2)],
+            future: vec![entry_of(1), entry_of(1), entry_of(2)],
+        };
+        assert_eq!(history.distance_without(0, frame(2)), 0);
+        // Back: the future entries next to the current one are the last of the list.
+        assert_eq!(history.distance_without(-1, frame(2)), 0);
+        assert_eq!(history.distance_without(-2, frame(2)), -1);
+        assert_eq!(history.distance_without(-3, frame(1)), -1);
+        // Forward: the same of the past entries.
+        assert_eq!(history.distance_without(2, frame(2)), 1);
+        assert_eq!(history.distance_without(3, frame(1)), 2);
     }
 }

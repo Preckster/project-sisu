@@ -29,7 +29,7 @@ fn paint() -> Paint {
 }
 
 fn laid<M>(widget: &mut Element<'_, M>, width: f32) -> (Renderer, Tree, Node) {
-    let renderer = Renderer::new(Font::DEFAULT, Pixels(look::TEXT));
+    let renderer = preck_shell::drawing::processor_renderer(Font::DEFAULT, Pixels(look::TEXT));
     let mut tree = Tree::new(&*widget);
     let limits = Limits::new(Size::ZERO, Size::new(width, 1000.0));
     let node = widget.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -190,7 +190,14 @@ fn a_switch_and_the_rest_of_its_row_are_pressed_when_the_press_lifts() {
         fixed: false,
         disabled: false,
     }];
-    let control = switch(paint(), true, "On".to_owned(), false, Act::None);
+    let control = switch(
+        paint(),
+        true,
+        "On".to_owned(),
+        false,
+        Act::None,
+        "Block ads",
+    );
     let rows = cards_of(paint(), &items, vec![Some(control)], |act| act, None);
     let mut card: Element<'_, Act> = column(rows).into();
     let name = place(&mut card, "Block ads");

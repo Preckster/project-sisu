@@ -77,7 +77,9 @@ use crate::dom::workerglobalscope::{
 use crate::fetch::fetch::{CspViolationsProcessor, load_whole_resource};
 use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
 use crate::realms::enter_auto_realm;
-use crate::runtime::script_runtime::{IntroductionType, Runtime, ThreadSafeJSContext};
+use crate::runtime::script_runtime::{
+    IntroductionType, Runtime, SCRIPT_STACK_SIZE, ThreadSafeJSContext,
+};
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
 use crate::tasks::task_queue::{QueuedTask, QueuedTaskConversion, TaskQueue};
@@ -148,6 +150,7 @@ impl QueuedTaskConversion for ServiceWorkerScriptMsg {
 
 /// Messages sent from the owning registration.
 pub(crate) enum ServiceWorkerControlMsg {
+    ServiceWorkerUpdateFound(ServiceWorkerRegistrationId),
     /// Shutdown.
     Exit,
 }
@@ -191,14 +194,6 @@ pub(crate) struct ServiceWorkerGlobalScope {
     #[ignore_malloc_size_of = "ImageCache"]
     #[no_trace]
     image_cache: Arc<dyn ImageCache>,
-
-    /// The browsing context id of the page that registered this service worker
-    #[no_trace]
-    browsing_context_id: BrowsingContextId,
-
-    /// The webview id of the page that registered the service worker
-    #[no_trace]
-    webview_id: WebViewId,
 
     /// A receiver of control messages,
     /// currently only used to signal shutdown.
@@ -283,11 +278,15 @@ impl ServiceWorkerGlobalScope {
         ServiceWorkerGlobalScope {
             workerglobalscope: WorkerGlobalScope::new_inherited(
                 init,
+                webview_id,
+                browsing_context_id,
                 DOMString::new(),
                 WorkerType::Classic, // FIXME(cybai): Should be provided from `Run Service Worker`
                 worker_url,
                 runtime,
                 from_devtools_receiver,
+                closing.clone(),
+                // Only the drop of its registration sets the flag from outside.
                 closing,
                 #[cfg(feature = "webgpu")]
                 Arc::new(IdentityHub::default()),
@@ -299,8 +298,6 @@ impl ServiceWorkerGlobalScope {
             ),
             task_queue: TaskQueue::new(receiver),
             own_sender,
-            browsing_context_id,
-            webview_id,
             time_out_port,
             swmanager_sender,
             scope_url,
@@ -397,6 +394,7 @@ impl ServiceWorkerGlobalScope {
         let origin = scope_url.origin();
         thread::Builder::new()
             .name(format!("SW:{}", script_url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 // There is no parent event loop to inherit from:
@@ -589,6 +587,12 @@ impl ServiceWorkerGlobalScope {
             MixedMessage::Control(ServiceWorkerControlMsg::Exit) => {
                 return false;
             },
+            MixedMessage::Control(ServiceWorkerControlMsg::ServiceWorkerUpdateFound(
+                registration_id,
+            )) => {
+                self.upcast::<GlobalScope>()
+                    .fire_update_found(cx, registration_id);
+            },
             MixedMessage::Timer => {},
         }
         true
@@ -668,14 +672,6 @@ impl ServiceWorkerGlobalScope {
 
     pub(crate) fn image_cache(&self) -> Arc<dyn ImageCache> {
         self.image_cache.clone()
-    }
-
-    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
-        self.browsing_context_id
-    }
-
-    pub(crate) fn webview_id(&self) -> WebViewId {
-        self.webview_id
     }
 }
 

@@ -19,7 +19,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use cssparser::match_ignore_ascii_case;
 use dom_struct::dom_struct;
 use embedder_traits::EmbedderMsg;
-use euclid::Rect;
+use euclid::{Rect, Vector2D};
 use hashlink::LruCache;
 use html5ever::serialize::TraversalScope;
 use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
@@ -76,6 +76,7 @@ use style::{ArcSlice, CaseSensitivityExt, dom_apis, thread_state};
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use stylo_dom::ElementState;
+use webrender_api::units::LayoutVector2D;
 use xml5ever::serialize::TraversalScope::{
     ChildrenOnly as XmlChildrenOnly, IncludeNode as XmlIncludeNode,
 };
@@ -99,7 +100,9 @@ use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNo
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
 use crate::dom::bindings::codegen::Bindings::HTMLTemplateElementBinding::HTMLTemplateElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
-use crate::dom::bindings::codegen::Bindings::SanitizerBinding::SetHTMLOptions;
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{
+    SetHTMLOptions, SetHTMLUnsafeOptions,
+};
 use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
     ShadowRootMethods, ShadowRootMode, SlotAssignmentMode,
 };
@@ -195,13 +198,12 @@ use crate::dom::node::{
 use crate::dom::nodelist::NodeList;
 use crate::dom::range::Range;
 use crate::dom::raredata::ElementRareData;
-use crate::dom::sanitizer::Sanitizer;
+use crate::dom::sanitizer::{Sanitizer, SanitizerMember};
 use crate::dom::servoparser::ServoParser;
 use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
 use crate::dom::svg::svgaelement::SVGAElement;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::text::Text;
-use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
 use crate::dom::validation::Validatable;
 use crate::dom::validitystate::ValidationFlags;
@@ -985,16 +987,25 @@ impl Element {
         container: Option<&Element>,
         inner_target_rect: Option<Rect<Au, CSSPixel>>,
     ) {
-        let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
-            None => self.upcast::<Node>().border_box(cx).unwrap_or_default(),
-            Some(inner_target_rect) => inner_target_rect.translate(
-                self.upcast::<Node>()
-                    .content_box(cx)
-                    .unwrap_or_default()
-                    .origin
-                    .to_vector(),
-            ),
+        // A box that glides has not moved yet. The boxes around it are given the target where
+        // it will be: `way_left` is how far the inner ones have yet to go.
+        let get_target_rect = |cx: &mut JSContext, way_left: LayoutVector2D| {
+            let target_rect = match inner_target_rect {
+                None => self.upcast::<Node>().border_box(cx).unwrap_or_default(),
+                Some(inner_target_rect) => inner_target_rect.translate(
+                    self.upcast::<Node>()
+                        .content_box(cx)
+                        .unwrap_or_default()
+                        .origin
+                        .to_vector(),
+                ),
+            };
+            target_rect.translate(Vector2D::new(
+                Au::from_f32_px(-way_left.x),
+                Au::from_f32_px(-way_left.y),
+            ))
         };
+        let mut way_left = LayoutVector2D::zero();
 
         // Step 1: For each ancestor element or viewport that establishes a scrolling box `scrolling
         // box`, in order of innermost to outermost scrolling box, run these substeps:
@@ -1012,15 +1023,13 @@ impl Element {
             // determine the scroll-into-view position of `target` with `behavior` as the scroll
             // behavior, `block` as the block flow position, `inline` as the inline base direction
             // position and `scrolling box` as the scrolling box.
-            let target_rect = get_target_rect(cx);
+            let target_rect = get_target_rect(cx, way_left);
             let position =
                 scrolling_box.determine_scroll_into_view_position(cx, block, inline, target_rect);
 
             // Step 1.3: If `position` is not the same as `scrolling box`’s current scroll position, or
             // `scrolling box` has an ongoing smooth scroll,
-            //
-            // TODO: Handle smooth scrolling.
-            if position != scrolling_box.scroll_position(cx) {
+            if position != scrolling_box.scroll_position(cx) || scrolling_box.is_gliding() {
                 //  ↪ If `scrolling box` is associated with an element
                 //    Perform a scroll of the element’s scrolling box to `position`,
                 //    with the `element` as the associated element and `behavior` as the
@@ -1032,6 +1041,7 @@ impl Element {
                 //    Step 3: Perform a scroll of the viewport to `position`, with `root element`
                 //    as the associated element and `behavior` as the scroll behavior.
                 scrolling_box.scroll_to(cx, position, behavior);
+                way_left += scrolling_box.way_left(cx, position, behavior);
             }
 
             // Step 1.4: If `container` is not null and either `scrolling box` is a shadow-including
@@ -1052,7 +1062,7 @@ impl Element {
             return;
         };
 
-        let inner_target_rect = Some(get_target_rect(cx));
+        let inner_target_rect = Some(get_target_rect(cx, way_left));
         let mut realm = enter_auto_realm(cx, frame_element);
         let cx = &mut realm;
         frame_element.scroll_into_view_with_options(
@@ -1905,11 +1915,6 @@ impl Element {
         if !self.owner_document().scripting_enabled() {
             return false;
         }
-        // TODO: Remove after intersection observers can see a top-level document in another
-        // script thread; until then a lazy element there would never load.
-        if self.owner_window().top_level_document_if_local().is_none() {
-            return false;
-        }
         // Step 2. If element's lazy loading attribute is in the Lazy state, then return true.
         if let Some(loading) = self.get_attribute_string_ref(&local_name!("loading")) &&
             loading.eq_ignore_ascii_case("lazy")
@@ -2090,6 +2095,12 @@ impl Element {
                 .map(|animation| DomRoot::from_ref(&**animation))
                 .collect()
         })
+    }
+
+    pub(crate) fn current_script_animation_values(
+        &self,
+    ) -> Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+        self.rare_data().as_ref()?.script_animation_values.clone()
     }
 
     pub(crate) fn set_script_animation_values(
@@ -3057,6 +3068,7 @@ impl Element {
     pub(crate) fn parse_fragment(
         &self,
         markup: DOMString,
+        options: &SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
         cx: &mut JSContext,
     ) -> Fallible<DomRoot<DocumentFragment>> {
         // Steps 1-2.
@@ -3076,6 +3088,29 @@ impl Element {
         for child in new_children {
             fragment.upcast::<Node>().AppendChild(cx, &child).unwrap();
         }
+
+        // Ad-hoc workaround for applying the sanitizer config and run scripts option.
+        // FIXME: Implement the new spec for fragment parsing
+        if let Some(sanitizer) = Sanitizer::get_sanitizer_instance_from_options(
+            cx,
+            &self.owner_window(),
+            options,
+            false,
+        )? {
+            sanitizer.sanitize(cx, fragment.upcast(), false)?;
+        }
+        if options.run_scripts() {
+            for node in fragment
+                .upcast::<Node>()
+                .traverse_preorder(ShadowIncluding::No)
+            {
+                if let Some(script) = node.downcast::<HTMLScriptElement>() {
+                    script.set_already_started(false);
+                    script.set_parser_inserted(false);
+                }
+            }
+        }
+
         // Step 5.
         Ok(fragment)
     }
@@ -4145,15 +4180,19 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         html: TrustedHTMLOrString,
         options: SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions,
     ) -> ErrorResult {
-        // Step 1. Let compliantHTML be the result of invoking the
-        // Get Trusted Type compliant string algorithm with TrustedHTML,
-        // this's relevant global object, html, "Element setHTMLUnsafe", and "script".
-        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
-            cx,
-            &self.owner_global(),
-            html,
-            "Element setHTMLUnsafe",
-        )?;
+        // Step 1. Let (compliantHTML, compliantOptions) be the result of invoking the get trusted
+        // type compliant input algorithm with this's relevant global object, html, options, and
+        // "Element setHTMLUnsafe".
+        let (compliant_html, compliant_options) =
+            TrustedTypePolicyFactory::get_trusted_type_compliant_input(
+                cx,
+                &self.owner_global(),
+                html,
+                options,
+                "Element setHTMLUnsafe",
+                None,
+                None,
+            )?;
         // Step 2. Let target be this's template contents if this is a template element; otherwise this.
         let target = if let Some(template) = self.downcast::<HTMLTemplateElement>() {
             DomRoot::upcast(template.Content(cx))
@@ -4162,7 +4201,14 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         };
 
         // Step 3. Set and filter HTML given target, this, compliantHTML, options, and false.
-        Sanitizer::set_and_filter_html(cx, &target, self, compliant_html, &options, false)?;
+        Sanitizer::set_and_filter_html(
+            cx,
+            &target,
+            self,
+            compliant_html,
+            &compliant_options,
+            false,
+        )?;
 
         Ok(())
     }
@@ -4225,15 +4271,21 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         value: TrustedHTMLOrNullIsEmptyString,
     ) -> ErrorResult {
-        // Step 1: Let compliantString be the result of invoking the
-        // Get Trusted Type compliant string algorithm with TrustedHTML,
-        // this's relevant global object, the given value, "Element innerHTML", and "script".
-        let value = TrustedHTML::get_trusted_type_compliant_string(
-            cx,
-            &self.owner_global(),
-            value.convert(),
-            "Element innerHTML",
-        )?;
+        // Step 1: Let (compliantString, compliantOptions) be the result of invoking the get trusted
+        // type compliant input algorithm with this's relevant global object, the given value, a new
+        // SetHTMLUnsafeOptions dictionary, "Element innerHTML", this's node document's type, and false.
+        let (compliant_string, compliant_options) =
+            TrustedTypePolicyFactory::get_trusted_type_compliant_input(
+                cx,
+                &self.owner_global(),
+                value.convert(),
+                SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions::SetHTMLUnsafeOptions(
+                    SetHTMLUnsafeOptions::empty(),
+                ),
+                "Element innerHTML",
+                Some(self.owner_document().document_type()),
+                Some(false),
+            )?;
         // https://github.com/w3c/DOM-Parsing/issues/1
         let target = if let Some(template) = self.downcast::<HTMLTemplateElement>() {
             // Step 4: If context is a template element, then set context to
@@ -4247,18 +4299,18 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Fast path for when the value is small, doesn't contain any markup and doesn't require
         // extra work to set innerHTML.
         if !self.node.has_weird_parser_insertion_mode() &&
-            value.len_utf8_or_latin1() < 100 &&
-            !value
+            compliant_string.len_utf8_or_latin1() < 100 &&
+            !compliant_string
                 .as_bytes(cx.no_gc())
                 .iter()
                 .any(|c| matches!(*c, b'&' | b'\0' | b'<' | b'\r'))
         {
-            return Node::SetTextContent(&target, cx, Some(value));
+            return Node::SetTextContent(&target, cx, Some(compliant_string));
         }
 
         // Step 3: Let fragment be the result of invoking the fragment parsing algorithm steps
         // with context and compliantString.
-        let frag = self.parse_fragment(value, cx)?;
+        let frag = self.parse_fragment(compliant_string, &compliant_options, cx)?;
 
         // Step 5: Replace all with fragment within context.
         Node::replace_all(cx, Some(frag.upcast()), &target);
@@ -4285,15 +4337,21 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         cx: &mut JSContext,
         value: TrustedHTMLOrNullIsEmptyString,
     ) -> ErrorResult {
-        // Step 1: Let compliantString be the result of invoking the
-        // Get Trusted Type compliant string algorithm with TrustedHTML,
-        // this's relevant global object, the given value, "Element outerHTML", and "script".
-        let value = TrustedHTML::get_trusted_type_compliant_string(
-            cx,
-            &self.owner_global(),
-            value.convert(),
-            "Element outerHTML",
-        )?;
+        // Step 1: Let (compliantString, compliantOptions) be the result of invoking the get trusted
+        // type compliant input algorithm with this's relevant global object, the given value, a new
+        // SetHTMLUnsafeOptions dictionary, "Element outerHTML", this's node document's type, and false.
+        let (compliant_string, compliant_options) =
+            TrustedTypePolicyFactory::get_trusted_type_compliant_input(
+                cx,
+                &self.owner_global(),
+                value.convert(),
+                SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions::SetHTMLUnsafeOptions(
+                    SetHTMLUnsafeOptions::empty(),
+                ),
+                "Element outerHTML",
+                Some(self.owner_document().document_type()),
+                Some(false),
+            )?;
         let context_document = self.owner_document();
         let context_node = self.upcast::<Node>();
         // Step 2: Let parent be this's parent.
@@ -4330,7 +4388,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
         // Step 6: Let fragment be the result of invoking the
         // fragment parsing algorithm steps given parent and compliantString.
-        let frag = parent.parse_fragment(value, cx)?;
+        let frag = parent.parse_fragment(compliant_string, &compliant_options, cx)?;
         // Step 7: Replace this with fragment within this's parent.
         context_parent.ReplaceChild(cx, frag.upcast(), context_node)?;
         Ok(())
@@ -4535,15 +4593,22 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         position: DOMString,
         text: TrustedHTMLOrString,
     ) -> ErrorResult {
-        // Step 1: Let compliantString be the result of invoking the
-        // Get Trusted Type compliant string algorithm with TrustedHTML,
-        // this's relevant global object, string, "Element insertAdjacentHTML", and "script".
-        let text = TrustedHTML::get_trusted_type_compliant_string(
-            cx,
-            &self.owner_global(),
-            text,
-            "Element insertAdjacentHTML",
-        )?;
+        // Step 1: Let (compliantString, compliantOptions) be the result of invoking the get trusted
+        // type compliant input algorithm with this's relevant global object, string, a new
+        // SetHTMLUnsafeOptions dictionary, "Element insertAdjacentHTML", this's node document's type,
+        // and false.
+        let (compliant_html, compliant_options) =
+            TrustedTypePolicyFactory::get_trusted_type_compliant_input(
+                cx,
+                &self.owner_global(),
+                text,
+                SetHTMLUnsafeOptionsOrTrustedHTMLParserOptions::SetHTMLUnsafeOptions(
+                    SetHTMLUnsafeOptions::empty(),
+                ),
+                "Element insertAdjacentHTML",
+                Some(self.owner_document().document_type()),
+                Some(false),
+            )?;
         let position = position.parse::<AdjacentPosition>()?;
 
         // Step 2: Let context be null.
@@ -4585,7 +4650,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
         // Step 5: Let fragment be the result of invoking the
         // fragment parsing algorithm steps with context and compliantString.
-        let fragment = context.parse_fragment(text, cx)?;
+        let fragment = context.parse_fragment(compliant_html, &compliant_options, cx)?;
 
         // Step 6.
         self.insert_adjacent(cx, position, fragment.upcast())
@@ -6218,20 +6283,25 @@ impl Element {
         //
         // We use None instead of -1. Since None < Some(_), `max` below matches the spec's
         // maximum with -1.
-        let last_flat_tree_ancestor_index = |node: &Node| {
+        let last_flat_tree_ancestor_index = |node: &Node, inclusive: bool| {
             combined_popovers.iter().rposition(|popover| {
                 node.inclusive_ancestors_in_flat_tree_unrooted(no_gc)
+                    .skip(!inclusive as usize)
                     .any(|ancestor| **ancestor == *popover.upcast::<Node>())
             })
         };
-        let popover_ancestor_index = last_flat_tree_ancestor_index(self.upcast());
+        let popover_ancestor_index = last_flat_tree_ancestor_index(self.upcast(), false);
 
         // Step 6. Let sourceAncestorIndex be -1.
         // Step 7. If source is not null, then set sourceAncestorIndex to the index of the last
         // item in combinedPopovers of which source is a flat tree descendant, or -1 if there is
         // none.
+        //
+        // See https://github.com/whatwg/html/issues/13504
+        // This actually has to be the inclusive flat tree descendant, as the source itself can be
+        // an open popover. We thus have to include it so that it stays open.
         let source_ancestor_index =
-            source.and_then(|source| last_flat_tree_ancestor_index(source.upcast()));
+            source.and_then(|source| last_flat_tree_ancestor_index(source.upcast(), true));
 
         // Step 8. Let ancestorIndex be the maximum of popoverAncestorIndex and
         // sourceAncestorIndex.
@@ -6428,6 +6498,13 @@ impl AttributeMutation<'_> {
         match *self {
             AttributeMutation::Set(old) => old.map(|value| value.to_string()),
             AttributeMutation::Removed => Some(attr.value().to_string()),
+        }
+    }
+
+    pub(crate) fn old_value_as_atom(&self, attr: AttrRef<'_>) -> Option<Atom> {
+        match *self {
+            AttributeMutation::Set(old) => old.map(|value| value.as_atom().clone()),
+            AttributeMutation::Removed => Some(attr.value().as_atom().clone()),
         }
     }
 }

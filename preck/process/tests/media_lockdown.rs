@@ -6,7 +6,7 @@
 
 //! Tests of the media process's lockdown (issue #460) against a real child,
 //! `preck-process-media-child`, one for each row of the table of section 8.3 of
-//! `docs/design/process-broker.md`.
+//! `docs/design/process-broker/454-media-process.md`.
 //!
 //! Each runs under every rule over paths that this machine has: a mount namespace, and Landlock
 //! (with the namespace refused to the child). A machine may refuse one of them; with
@@ -21,8 +21,8 @@
 mod media_probe;
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader};
-use std::os::fd::AsRawFd;
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixListener};
@@ -35,7 +35,7 @@ use preck_process::{
     ChildKind, Confinement, Launcher, Lockdown, MediaLockdown, PathRule, StartError,
 };
 
-use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, Tries};
+use crate::media_probe::{BEFORE_VARIABLE, HOLD_THREADS_ARGUMENT, ThreadStack, Tries};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-media-child");
 
@@ -48,6 +48,10 @@ struct ForTest {
 }
 
 impl Lockdown for ForTest {
+    fn thread_limit(&self, kind: ChildKind) -> Option<u64> {
+        self.lockdown.thread_limit(kind)
+    }
+
     fn prepare(&self, kind: ChildKind, command: &mut Command) -> io::Result<()> {
         command.stderr(Stdio::from(File::create(&self.standard_error)?));
         command.env(BEFORE_VARIABLE, &self.before);
@@ -165,7 +169,7 @@ fn start_then(
     place: &Place,
     lockdown: MediaLockdown,
     before: &str,
-    threads_when: Option<IpcReceiver<()>>,
+    threads_when: Option<IpcReceiver<(usize, ThreadStack)>>,
     locked_down: impl FnOnce(),
 ) -> Result<Run, (StartError, String)> {
     let standard_error = place.path().join("standard-error");
@@ -181,6 +185,7 @@ fn start_then(
     let root = File::open("/").unwrap();
     // SAFETY: `root` is open; 101 is a number that nothing else here uses.
     assert_eq!(unsafe { libc::dup2(root.as_raw_fd(), 101) }, 101);
+    let told_threads = lockdown.thread_limit(ChildKind::Media);
     let started = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
         .lockdown(Some(Arc::new(ForTest {
@@ -194,6 +199,7 @@ fn start_then(
         Ok(process) => process,
         Err(error) => return Err((error, log())),
     };
+    assert_eq!(process.thread_limit(), told_threads);
     locked_down();
     let report = replies.recv();
     let status = process.wait().expect("the child's end can be read");
@@ -418,6 +424,31 @@ fn no_socket_can_be_made_or_connected() {
     });
 }
 
+/// The start line says that Landlock holds signals and abstract sockets (issue #939).
+#[test]
+fn the_start_line_says_that_signals_are_held() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    if version < 6 {
+        assert!(
+            std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_none(),
+            "Landlock version {version}"
+        );
+        eprintln!("skipped: Landlock version {version} holds no signals");
+        return;
+    }
+    under_each_rule("", |_, run, _| {
+        run.logged("signals and abstract sockets are held by Landlock");
+    });
+}
+
 /// Where a user namespace is refused, Landlock holds the paths; where that does not work either,
 /// the child is not started.
 #[test]
@@ -430,6 +461,17 @@ fn a_refused_namespace_leaves_landlock_and_without_both_nothing_starts() {
             .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
         run.logged("can be read (Landlock)");
         run.says("read unlisted", "EACCES");
+    }
+    // With a namespace, a kernel without Landlock starts the child as before (issue #939).
+    if rules()
+        .iter()
+        .any(|(rule, _)| *rule == PathRule::MountNamespaceElseLandlock)
+    {
+        let run = start(&place, lockdown(), "no-landlock")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.logged("can be read (a mount namespace)");
+        run.logged("signals and abstract sockets are NOT held by Landlock (there is no Landlock)");
+        run.says("read unlisted", "ENOENT");
     }
     let Err((error, log)) = start(&place, lockdown(), "no-namespace,no-landlock") else {
         panic!("the child started");
@@ -490,6 +532,7 @@ fn code_written_into_a_file_in_memory_cannot_be_run() {
             run.says(name, "EPERM");
         }
         run.says("make the file's mapping executable", "EACCES");
+        run.says("shared memory", "ok");
         for name in [
             "memfd_create without the seal",
             "memfd_create of a program",
@@ -533,10 +576,11 @@ impl Drop for OtherProgram {
 
 /// Row "Time and size". The watchdog is the first process's and comes with the process's use.
 ///
-/// Under Landlock the limit on threads counts all threads of the user (section 8.3), so that how
-/// many the child can start depends on what else runs. What is required here does not.
+/// Another program of the user's starts many threads once the child is locked down. In a user
+/// namespace of its own the child's limit counts its own threads only; under Landlock the kernel
+/// would count all of the user's, so no limit is set there and the child starts threads as before.
 #[test]
-fn the_address_space_and_the_threads_are_limited() {
+fn the_threads_of_other_programs_do_not_count_against_the_limit_on_threads() {
     let mut inherited = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -553,38 +597,84 @@ fn the_address_space_and_the_threads_are_limited() {
             .lockdown(rule)
             .max_address_space(4 << 30)
             .max_threads(40);
-        // Its threads are there when the child locks itself down and gone when the child starts
-        // its own.
-        let other = OtherProgram::with_threads(200);
         let (go, when) = ipc::channel().unwrap();
-        let run = start_then(&place, lockdown, "", Some(when), move || {
-            drop(other);
-            go.send(()).unwrap();
+        let mut other = None;
+        let run = start_then(&place, lockdown, "", Some(when), || {
+            other = Some(OtherProgram::with_threads(200));
+            go.send((100, ThreadStack::Small)).unwrap();
         })
         .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        drop(other);
         run.says("map 256 MiB", "ok");
         run.says("map 64 GiB", "ENOMEM");
         let limit = run.number("thread limit");
-        assert_eq!(limit, run.number("hard thread limit"));
-        match rule {
-            // The kernel counts the threads of the child's own user namespace.
-            PathRule::MountNamespaceElseLandlock => assert_eq!(limit, 40),
-            // It counts the user's, so those that there were are added, the other program's
-            // among them.
-            PathRule::Landlock => assert!(
-                limit > 40 + 200 && limit < inherited.rlim_max,
-                "the limit is {limit}; the test's own is {}",
-                inherited.rlim_max
-            ),
-        }
+        let hard_limit = run.number("hard thread limit");
         // SAFETY: `getuid` takes no arguments.
-        if unsafe { libc::getuid() } == 0 {
-            eprintln!("skipped: the kernel does not limit the threads of root");
-        } else {
-            run.says("more threads", "EAGAIN");
-            assert!(run.number("threads started") < limit);
+        let root = unsafe { libc::getuid() } == 0;
+        match rule {
+            PathRule::MountNamespaceElseLandlock => {
+                assert_eq!((limit, hard_limit), (40, 40));
+                if root {
+                    eprintln!("skipped: the kernel does not limit the threads of root");
+                } else {
+                    run.says("more threads", "EAGAIN");
+                    // Its own few threads count, the other program's 200 do not.
+                    assert!((30..40).contains(&run.number("threads started")));
+                }
+            },
+            PathRule::Landlock => {
+                assert_eq!(
+                    (limit, hard_limit),
+                    (inherited.rlim_cur, inherited.rlim_max),
+                    "the test's own limits"
+                );
+                if !root {
+                    run.says("more threads", "ok");
+                    assert_eq!(run.number("threads started"), 100);
+                }
+            },
         }
     }
+}
+
+/// What section 8.3 says is left without the limit on threads: the limit on addresses bounds
+/// threads that have an ordinary stack, at no more than that limit divided by the size of one.
+/// Under Landlock there is no other limit of the process's own.
+#[test]
+fn threads_with_the_default_stack_end_at_the_limit_on_addresses() {
+    const ADDRESSES: u64 = 4 << 30;
+    let place = Place::new();
+    let lockdown = place
+        .lockdown(PathRule::Landlock)
+        .max_address_space(ADDRESSES);
+    if !rules().iter().any(|(rule, _)| *rule == PathRule::Landlock) {
+        eprintln!("skipped: no Landlock here");
+        return;
+    }
+    let (go, when) = ipc::channel().unwrap();
+    let run = start_then(&place, lockdown, "", Some(when), || {
+        go.send((4000, ThreadStack::OfTheCLibrary)).unwrap();
+    })
+    .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+    run.says("more threads", "EAGAIN");
+    let started = run.number("threads started");
+    let most = ADDRESSES / run.number("stack size");
+    assert!(
+        (30..most).contains(&started),
+        "{started} threads started, the addresses hold fewer than {most}"
+    );
+}
+
+/// A kernel before Linux 6.3, stood for by a filter that answers as it does: `ipc-channel` makes
+/// shared memory without the seal, and the list lets it through there.
+#[test]
+fn on_a_kernel_without_the_seal_shared_memory_is_made_without_it() {
+    under_each_rule("old-kernel", |_, run, _| {
+        run.says("memfd_create without the seal", "ok");
+        run.says("memfd_create of a program", "EPERM");
+        run.says("memfd_create", "ok");
+        run.says("shared memory", "ok");
+    });
 }
 
 /// System calls that are not on the list, and those that are allowed for some arguments only.
@@ -610,6 +700,37 @@ fn a_system_call_that_is_not_listed_is_refused() {
         run.says("openat2", "Function not implemented (os error 38)");
         run.logged("system call ");
     });
+}
+
+/// The media process has one way to the first process that is not a channel: the writing end of
+/// the sound's pipe, which its lockdown keeps. The launcher's copy goes with the launcher, so the
+/// pipe ends with the child.
+#[test]
+fn the_pipe_of_the_sound_is_kept_and_ends_with_the_child() {
+    for (rule, name) in rules() {
+        eprintln!("under {name}");
+        let place = Place::new();
+        let run = start(&place, place.lockdown(rule), "")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.says("sound pipe", "none");
+
+        let mut ends = [0; 2];
+        // SAFETY: `pipe2` writes two numbers into the array.
+        assert_eq!(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: both descriptors are new and have no other owner.
+        let (read, write) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let run = start(&place, place.lockdown(rule).sound(write), "")
+            .unwrap_or_else(|(error, log)| panic!("{error}\n{log}"));
+        run.says("sound pipe", "ok");
+        let mut heard = String::new();
+        // It ends: nobody else holds the writing end.
+        File::from(read).read_to_string(&mut heard).unwrap();
+        assert_eq!(heard, "sound");
+    }
 }
 
 /// The media process has no way to be started without its lockdown.

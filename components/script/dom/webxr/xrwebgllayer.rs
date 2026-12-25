@@ -170,6 +170,7 @@ impl XRWebGLLayer {
         framebuffer.bind(framebuffer_target);
         framebuffer
             .texture2d_even_if_opaque(
+                framebuffer_target,
                 constants::COLOR_ATTACHMENT0,
                 self.texture_target(),
                 Some(&color_texture),
@@ -183,6 +184,7 @@ impl XRWebGLLayer {
                 WebGLTexture::new_webxr(cx, &context, depth_stencil_texture_id, session);
             framebuffer
                 .texture2d_even_if_opaque(
+                    framebuffer_target,
                     constants::DEPTH_STENCIL_ATTACHMENT,
                     constants::TEXTURE_2D,
                     Some(&depth_stencil_texture),
@@ -209,10 +211,17 @@ impl XRWebGLLayer {
         // TODO: rebind the current bindings
         framebuffer.bind(constants::FRAMEBUFFER);
         framebuffer
-            .texture2d_even_if_opaque(constants::COLOR_ATTACHMENT0, self.texture_target(), None, 0)
+            .texture2d_even_if_opaque(
+                constants::FRAMEBUFFER,
+                constants::COLOR_ATTACHMENT0,
+                self.texture_target(),
+                None,
+                0,
+            )
             .ok()?;
         framebuffer
             .texture2d_even_if_opaque(
+                constants::FRAMEBUFFER,
                 constants::DEPTH_STENCIL_ATTACHMENT,
                 constants::DEPTH_STENCIL_ATTACHMENT,
                 None,

@@ -48,7 +48,7 @@ use script_bindings::root::rooted_heap_handle;
 use script_bindings::trace::CustomTraceable;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{GenericSend, GenericSender, RoutedReceiver};
-use servo_base::id::{PipelineId, PipelineNamespace, WorkerId};
+use servo_base::id::{BrowsingContextId, PipelineId, PipelineNamespace, WebViewId, WorkerId};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLChan;
 use servo_constellation_traits::WorkerGlobalScopeInit;
@@ -166,6 +166,10 @@ pub(crate) fn prepare_workerscope_init(
         worker_id: worker_id.unwrap_or_else(|| WorkerId(Uuid::new_v4())),
         animation_frame_provider_supported,
         pipeline_id: global.pipeline_id(),
+        owned_by_a_page: global.is::<Window>() ||
+            global
+                .downcast::<WorkerGlobalScope>()
+                .is_some_and(WorkerGlobalScope::owned_by_a_page),
         top_level_url: global.top_level_url(),
         origin,
         inherited_secure_context: Some(caller_is_secure_context),
@@ -329,6 +333,11 @@ pub(crate) struct WorkerGlobalScope {
     worker_type: WorkerType,
 
     #[no_trace]
+    webview_id: WebViewId,
+    #[no_trace]
+    browsing_context_id: BrowsingContextId,
+
+    #[no_trace]
     worker_id: WorkerId,
     /// A handle for communicating messages to the WebGL thread, if available.
     #[no_trace]
@@ -341,6 +350,10 @@ pub(crate) struct WorkerGlobalScope {
     worker_url: DomRefCell<ServoUrl>,
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
+    /// Set by whoever ends this worker. `close()`, called by its script, does not set it: the task
+    /// runs on to its end, loads included.
+    #[conditional_malloc_size_of]
+    told_to_end: Arc<AtomicBool>,
     execution_ready: AtomicBool,
     #[ignore_malloc_size_of = "Defined in js"]
     runtime: DomRefCell<Option<Runtime>>,
@@ -401,6 +414,9 @@ pub(crate) struct WorkerGlobalScope {
     #[no_trace]
     pipeline_id: PipelineId,
 
+    /// See [`WorkerGlobalScopeInit::owned_by_a_page`].
+    owned_by_a_page: bool,
+
     /// The address of the tab's page that this worker was started for.
     #[no_trace]
     top_level_url: Option<ServoUrl>,
@@ -437,12 +453,15 @@ impl WorkerGlobalScope {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_inherited(
         init: WorkerGlobalScopeInit,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
         worker_name: DOMString,
         worker_type: WorkerType,
         worker_url: ServoUrl,
         runtime: Runtime,
         devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         closing: Arc<AtomicBool>,
+        told_to_end: Arc<AtomicBool>,
         #[cfg(feature = "webgpu")] gpu_id_hub: Arc<IdentityHub>,
         insecure_requests_policy: InsecureRequestsPolicy,
         font_context: Arc<FontContext>,
@@ -475,6 +494,8 @@ impl WorkerGlobalScope {
             ),
             caches: Default::default(),
             worker_id: init.worker_id,
+            webview_id,
+            browsing_context_id,
             #[cfg(feature = "webgl")]
             webgl_chan: init.webgl_chan,
             shared_worker_control: Default::default(),
@@ -482,6 +503,7 @@ impl WorkerGlobalScope {
             worker_type,
             worker_url: DomRefCell::new(worker_url),
             closing: closing.clone(),
+            told_to_end,
             execution_ready: AtomicBool::new(false),
             runtime: DomRefCell::new(Some(runtime)),
             location: Default::default(),
@@ -504,6 +526,7 @@ impl WorkerGlobalScope {
             endpoints_list: Default::default(),
             debugger_global: Default::default(),
             pipeline_id: init.pipeline_id,
+            owned_by_a_page: init.owned_by_a_page,
             top_level_url: init.top_level_url,
             task_manager: Rc::new(TaskManager::new(
                 event_loop_sender,
@@ -520,6 +543,14 @@ impl WorkerGlobalScope {
 
     pub(crate) fn online(&self) -> bool {
         self.online.get()
+    }
+
+    /// A dedicated worker that a page, or a worker of a page, started. Shared and service
+    /// workers are not: they live on for other pages.
+    pub(crate) fn owned_by_a_page(&self) -> bool {
+        self.owned_by_a_page &&
+            self.upcast::<GlobalScope>()
+                .is::<DedicatedWorkerGlobalScope>()
     }
 
     pub(crate) fn top_level_url(&self) -> Option<ServoUrl> {
@@ -628,6 +659,11 @@ impl WorkerGlobalScope {
         self.closing.load(Ordering::SeqCst)
     }
 
+    /// Whether someone else ends this worker: they join its thread, so it must not go on waiting.
+    pub(crate) fn is_told_to_end(&self) -> bool {
+        self.told_to_end.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn is_execution_ready(&self) -> bool {
         self.execution_ready.load(Ordering::Relaxed)
     }
@@ -646,6 +682,14 @@ impl WorkerGlobalScope {
 
     pub(crate) fn worker_id(&self) -> WorkerId {
         self.worker_id
+    }
+
+    pub(crate) fn webview_id(&self) -> WebViewId {
+        self.webview_id
+    }
+
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        self.browsing_context_id
     }
 
     /// The debugger global for this worker, if devtools created one.
@@ -1268,7 +1312,40 @@ impl WorkerGlobalScope {
         if !self.wait_until_resumed() {
             return false;
         }
+        self.run_event(msg, cx);
+        true
+    }
 
+    /// Run what has come for a load that the running script waits for. `close()` lets that script
+    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end. No
+    /// handler was started after that; one that ran when the worker was told to end may have run,
+    /// at least in part.
+    pub(crate) fn process_event_of_running_script(
+        &self,
+        msg: CommonScriptMsg,
+        cx: &mut JSContext,
+    ) -> bool {
+        // This waits while the worker is suspended. Its `false` means that the worker is closing.
+        self.wait_until_resumed();
+        // No handler is started for a worker that is told to end.
+        if !self.is_told_to_end() {
+            self.run_event(msg, cx);
+        }
+        if !self.is_told_to_end() {
+            return true;
+        }
+        // Ending the worker interrupts its script once. A handler run from here may have taken
+        // that interrupt, also one that was running when the worker was told to end, and then
+        // only the handler was aborted. Ask again, for the script that waits for it.
+        if let Some(runtime) = self.runtime.borrow().as_ref() {
+            runtime
+                .thread_safe_js_context()
+                .request_interrupt_callback();
+        }
+        false
+    }
+
+    fn run_event(&self, msg: CommonScriptMsg, cx: &mut JSContext) {
         let mut realm = enter_auto_realm(cx, self);
         let cx = &mut realm;
 
@@ -1286,7 +1363,6 @@ impl WorkerGlobalScope {
                     .report_csp_violations(cx, violations, None, None);
             },
         }
-        true
     }
 
     /// <https://html.spec.whatwg.org/multipage/#close-a-worker>
@@ -1312,6 +1388,9 @@ impl WorkerGlobalScope {
         self.upcast::<GlobalScope>()
             .task_manager()
             .cancel_all_tasks_and_ignore_future_tasks();
+        // The tasks that would have passed these on are gone. The messages are for event loops
+        // of others, which `close()` leaves alone.
+        self.upcast::<GlobalScope>().send_held_port_messages();
 
         // From <https://w3c.github.io/IndexedDB/#database-connection>
         // > The connection can be closed through several means. If the execution context where

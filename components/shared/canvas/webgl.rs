@@ -8,10 +8,10 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
 use std::time::Duration;
 
-use euclid::default::{Rect, Size2D};
+use euclid::default::{Box2D, Point2D, Rect, Size2D};
 use glow::{
-    self as gl, NativeBuffer, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer,
-    NativeSampler, NativeShader, NativeTexture, NativeVertexArray,
+    self as gl, NativeFramebuffer, NativeProgram, NativeQuery, NativeRenderbuffer, NativeSampler,
+    NativeShader, NativeTexture, NativeVertexArray,
 };
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
@@ -284,6 +284,18 @@ impl<T> Deref for TruncatedDebug<T> {
     }
 }
 
+/// The extensions of WebGL 1 that add to its shader language, and whether the page has enabled
+/// them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct ShaderExtensions {
+    /// `OES_standard_derivatives`
+    pub standard_derivatives: bool,
+    /// `EXT_shader_texture_lod`
+    pub shader_texture_lod: bool,
+    /// `EXT_frag_depth`
+    pub frag_depth: bool,
+}
+
 /// WebGL Commands for a specific WebGLContext
 #[derive(Debug, Deserialize, Serialize)]
 pub enum WebGLCommand {
@@ -316,7 +328,8 @@ pub enum WebGLCommand {
     DepthRange(f32, f32),
     Enable(u32),
     Disable(u32),
-    CompileShader(WebGLShaderId, String),
+    /// The page's own source. The WebGL thread translates it (`shader_translation`).
+    CompileShader(WebGLShaderId, String, ShaderExtensions),
     CopyTexImage2D(u32, i32, u32, i32, i32, i32, i32, i32),
     CopyTexSubImage2D(u32, i32, i32, i32, i32, i32, i32, i32),
     CreateBuffer(GenericSender<Option<WebGLBufferId>>),
@@ -335,7 +348,21 @@ pub enum WebGLCommand {
     BindFramebuffer(u32, WebGLFramebufferBindingRequest),
     BindRenderbuffer(u32, Option<WebGLRenderbufferId>),
     BindTexture(u32, Option<WebGLTextureId>),
-    BlitFrameBuffer(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32),
+    /// The last value is the only part of the framebuffer that may be written, or `None` for no
+    /// limit ([`blit_pixels_with_a_source`]).
+    BlitFrameBuffer(
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        u32,
+        u32,
+        Option<Box2D<i32>>,
+    ),
     DisableVertexAttribArray(u32),
     EnableVertexAttribArray(u32),
     FramebufferRenderbuffer(u32, u32, u32, Option<WebGLRenderbufferId>),
@@ -501,8 +528,6 @@ pub enum WebGLCommand {
         format: u32,
         data: TruncatedDebug<GenericSharedMemory>,
     },
-    DrawingBufferWidth(GenericSender<i32>),
-    DrawingBufferHeight(GenericSender<i32>),
     Finish(GenericSender<()>),
     Flush,
     GenerateMipmap(u32),
@@ -588,10 +613,14 @@ pub enum WebGLCommand {
     GetActiveUniformBlockName(WebGLProgramId, u32, GenericSender<String>),
     GetActiveUniformBlockParameter(WebGLProgramId, u32, u32, GenericSender<Vec<i32>>),
     UniformBlockBinding(WebGLProgramId, u32, u32),
+    /// Clear attachments that were never written, of the framebuffer that is bound for drawing.
     InitializeFramebuffer {
-        color: bool,
+        /// The indices of the color attachments.
+        colors: Vec<u32>,
         depth: bool,
         stencil: bool,
+        /// Whether all of them have been cleared.
+        cleared: GenericSender<bool>,
     },
     BeginQuery(u32, WebGLQueryId),
     DeleteQuery(WebGLQueryId),
@@ -616,6 +645,8 @@ pub enum WebGLCommand {
     FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
     ReadBuffer(u32),
     DrawBuffers(Vec<u32>),
+    /// Whether the thread refused a draw since this was last asked (#1064).
+    TakeDrawError(GenericSender<bool>),
 }
 
 /// WebXR layer management
@@ -732,7 +763,8 @@ macro_rules! define_resource_id {
     };
 }
 
-define_resource_id!(WebGLBufferId, u32, NativeBuffer);
+// A number of the WebGL thread and not GL's name of the buffer (`components/webgl/draws.rs`).
+define_resource_id!(WebGLBufferId, u32);
 define_resource_id!(WebGLFramebufferId, u32, NativeFramebuffer);
 define_resource_id!(WebGLRenderbufferId, u32, NativeRenderbuffer);
 define_resource_id!(WebGLTextureId, u32, NativeTexture);
@@ -819,8 +851,6 @@ pub struct ActiveUniformInfo {
     pub size: Option<i32>,
     /// The type of the uniform.
     pub type_: u32,
-    /// The index of the indexed uniform buffer binding, if it is bound.
-    pub bind_index: Option<u32>,
 }
 
 impl ActiveUniformInfo {
@@ -842,6 +872,8 @@ pub struct ActiveUniformBlockInfo {
     pub name: String,
     /// The size of the uniform block.
     pub size: i32,
+    /// The uniform buffer binding that the block reads from (`uniformBlockBinding`).
+    pub binding: u32,
 }
 
 macro_rules! parameters {
@@ -1242,6 +1274,192 @@ pub fn tex_upload_data_len(
     }
 }
 
+/// Whether `target` is one that WebGL binds a buffer to. Desktop GL has more, and some of them
+/// change what the driver does with an address that it is given: with a buffer bound to
+/// `QUERY_BUFFER`, the address for the answer of a query is an offset in that buffer
+/// (`docs/design/process-broker/910-what-a-webgl-command-needs.md`).
+pub fn is_webgl_buffer_target(target: u32) -> bool {
+    matches!(
+        target,
+        gl::ARRAY_BUFFER |
+            gl::ELEMENT_ARRAY_BUFFER |
+            gl::COPY_READ_BUFFER |
+            gl::COPY_WRITE_BUFFER |
+            gl::PIXEL_PACK_BUFFER |
+            gl::PIXEL_UNPACK_BUFFER |
+            gl::TRANSFORM_FEEDBACK_BUFFER |
+            gl::UNIFORM_BUFFER
+    )
+}
+
+/// How many bytes of a buffer one vertex takes, for an attribute of `components` components of
+/// `type_`; `None` if WebGL has no such attribute.
+pub fn vertex_bytes(type_: u32, components: i32) -> Option<u32> {
+    let components = u32::try_from(components)
+        .ok()
+        .filter(|components| (1..=4).contains(components))?;
+    match type_ {
+        gl::BYTE | gl::UNSIGNED_BYTE => Some(components),
+        gl::SHORT | gl::UNSIGNED_SHORT | gl::HALF_FLOAT => Some(components * 2),
+        gl::INT | gl::UNSIGNED_INT | gl::FLOAT | gl::FIXED => Some(components * 4),
+        // All four components are packed into one number.
+        gl::INT_2_10_10_10_REV | gl::UNSIGNED_INT_2_10_10_10_REV if components == 4 => Some(4),
+        _ => None,
+    }
+}
+
+/// How many whole vertices of `bytes` bytes a buffer of `len` bytes holds, the first at `offset`
+/// and each `stride` bytes after the one before (0: one follows the other).
+pub fn vertices_in_buffer(len: u64, offset: u64, stride: u64, bytes: u64) -> u64 {
+    let stride = if stride == 0 { bytes } else { stride };
+    match len.checked_sub(offset) {
+        Some(room) if room >= bytes && stride > 0 => (room - bytes) / stride + 1,
+        _ => 0,
+    }
+}
+
+/// How many attributes an active attribute of `type_` takes: one for each column of a matrix.
+pub fn attribute_columns(type_: u32) -> u32 {
+    match type_ {
+        gl::FLOAT_MAT2 | gl::FLOAT_MAT2x3 | gl::FLOAT_MAT2x4 => 2,
+        gl::FLOAT_MAT3 | gl::FLOAT_MAT3x2 | gl::FLOAT_MAT3x4 => 3,
+        gl::FLOAT_MAT4 | gl::FLOAT_MAT4x2 | gl::FLOAT_MAT4x3 => 4,
+        _ => 1,
+    }
+}
+
+/// Whether a list of `held` values is as long as what GL reads for a `ClearBufferfv`,
+/// `ClearBufferiv` or `ClearBufferuiv` of `buffer`: four for a color, one for the depth or the
+/// stencil. GL is given the address of the list and not its length. No other buffer is cleared
+/// with a list.
+pub fn clear_buffer_has_its_values(buffer: u32, held: usize) -> bool {
+    match buffer {
+        gl::COLOR => held >= 4,
+        gl::DEPTH | gl::STENCIL => held >= 1,
+        _ => false,
+    }
+}
+
+/// Whether `pname` is a parameter of a sampler that WebGL can ask for. Each of these is one
+/// value, which is what the WebGL thread has room for; `TEXTURE_BORDER_COLOR`, which WebGL does
+/// not have, is four.
+pub fn is_webgl_sampler_parameter(pname: u32) -> bool {
+    matches!(
+        pname,
+        gl::TEXTURE_MIN_FILTER |
+            gl::TEXTURE_MAG_FILTER |
+            gl::TEXTURE_WRAP_R |
+            gl::TEXTURE_WRAP_S |
+            gl::TEXTURE_WRAP_T |
+            gl::TEXTURE_COMPARE_FUNC |
+            gl::TEXTURE_COMPARE_MODE |
+            gl::TEXTURE_MIN_LOD |
+            gl::TEXTURE_MAX_LOD
+    )
+}
+
+/// The pixels that a `blitFramebuffer` may write: those whose center comes from inside the
+/// framebuffer that is read, which is `size` wide and high. WebGL leaves the others as they are.
+/// `None` if every pixel of the destination has its source there. `source` and `destination` are
+/// x and y of one corner and then of the opposite one.
+///
+/// The rectangles themselves are not clipped: with whole numbers for the corners the image would
+/// be stretched in another way.
+pub fn blit_pixels_with_a_source(
+    source: [i32; 4],
+    destination: [i32; 4],
+    size: (i32, i32),
+) -> Option<Box2D<i32>> {
+    let (left, right) = blit_range_with_a_source(
+        (source[0], source[2]),
+        (destination[0], destination[2]),
+        size.0,
+    );
+    let (bottom, top) = blit_range_with_a_source(
+        (source[1], source[3]),
+        (destination[1], destination[3]),
+        size.1,
+    );
+    let pixels = Box2D::new(Point2D::new(left, bottom), Point2D::new(right, top));
+    let all = Box2D::from_points([
+        Point2D::new(destination[0], destination[1]),
+        Point2D::new(destination[2], destination[3]),
+    ]);
+    (pixels != all).then_some(pixels)
+}
+
+/// [`blit_pixels_with_a_source`] in one direction: the first pixel, and the one after the last.
+fn blit_range_with_a_source(source: (i32, i32), destination: (i32, i32), size: i32) -> (i32, i32) {
+    // Both can be mirrored. The destination is made to go up.
+    let (source, destination) = if destination.0 <= destination.1 {
+        (source, destination)
+    } else {
+        ((source.1, source.0), (destination.1, destination.0))
+    };
+    let (source_start, source_end) = (i128::from(source.0), i128::from(source.1));
+    let (start, end) = (i128::from(destination.0), i128::from(destination.1));
+    let (source_len, len) = (source_end - source_start, end - start);
+    if source_len == 0 || len == 0 {
+        // Such a blit writes nothing.
+        return destination;
+    }
+    // Where the center of a pixel comes from, times `2 * len` to stay with whole numbers.
+    let from = |pixel: i128| 2 * len * source_start + (2 * (pixel - start) + 1) * source_len;
+    let limit = 2 * len * i128::from(size);
+    // `from` goes one way only, so each end is where a condition begins to hold.
+    let first = |holds: &dyn Fn(i128) -> bool| {
+        let (mut low, mut high) = (start, end);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if holds(middle) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        // It lies between the ends of the destination, so it fits.
+        low as i32
+    };
+    if source_len > 0 {
+        (
+            first(&|pixel| from(pixel) >= 0),
+            first(&|pixel| from(pixel) >= limit),
+        )
+    } else {
+        (
+            first(&|pixel| from(pixel) < limit),
+            first(&|pixel| from(pixel) < 0),
+        )
+    }
+}
+
+/// Whether a `TexStorage2D` (`dimensions` is 2, and `depth` is 1) or a `TexStorage3D` (3) names a
+/// texture that can be: a target of that many dimensions, sizes from 1 to what a GL size holds,
+/// and no more levels than the sizes have. How large a texture the driver takes is the WebGL
+/// thread's to ask.
+pub fn tex_storage_is_sound(
+    dimensions: u8,
+    target: u32,
+    levels: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+) -> bool {
+    if [width, height, depth]
+        .iter()
+        .any(|size| !(1..=i32::MAX as u32).contains(size))
+    {
+        return false;
+    }
+    let largest = match (dimensions, target) {
+        (2, gl::TEXTURE_2D) | (3, gl::TEXTURE_2D_ARRAY) => width.max(height),
+        (2, gl::TEXTURE_CUBE_MAP) if width == height => width,
+        (3, gl::TEXTURE_3D) => width.max(height).max(depth),
+        _ => return false,
+    };
+    (1..=largest.ilog2() + 1).contains(&levels)
+}
+
 impl TexFormat {
     /// Returns how many components does this format need. For example, RGBA
     /// needs 4 components, while RGB requires 3.
@@ -1267,6 +1485,17 @@ impl TexFormat {
                 gl::COMPRESSED_RGBA_S3TC_DXT5_EXT |
                 gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL
         )
+    }
+
+    /// The bytes of a block of 4 by 4 texels of a compressed format whose images can be uploaded
+    /// in parts. `None` for ETC1, which has no such upload, and for a format that is not
+    /// compressed.
+    pub fn compressed_block_bytes(self) -> Option<usize> {
+        match self {
+            TexFormat::CompressedRgbS3tcDxt1 | TexFormat::CompressedRgbaS3tcDxt1 => Some(8),
+            TexFormat::CompressedRgbaS3tcDxt3 | TexFormat::CompressedRgbaS3tcDxt5 => Some(16),
+            _ => None,
+        }
     }
 
     /// Returns whether this format is a known sized or unsized format.
@@ -1806,7 +2035,7 @@ pub struct GLContextAttributes {
     pub preserve_drawing_buffer: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct GLLimits {
     pub max_vertex_attribs: u32,
     pub max_tex_size: u32,

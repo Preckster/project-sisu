@@ -8,7 +8,7 @@
 name = "preck-fonts-check"
 version = "0.1.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "Holds the Skrifa font backend to the figures that the FreeType backend gave for the test fonts, and compares screenshots of text."
 license.workspace = true
 edition.workspace = true

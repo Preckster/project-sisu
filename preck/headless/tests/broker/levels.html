@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A frame on one of several levels</title>
+<!-- A frame of levels-top.html. While `?hosts=` names a host, it holds a frame of that host; the
+     last one says what it sees of the pages above it. -->
+<body>
+<script>
+  const query = new URLSearchParams(location.search);
+  const who = query.get("who");
+  const [host, ...rest] = query.get("hosts").split(",");
+  if (host) {
+    const frame = document.createElement("iframe");
+    query.set("hosts", rest.join());
+    const page = rest.length ? "levels.html" : query.get("page");
+    frame.src = "http://" + host + ":" + location.port + "/" + page + "?" + query;
+    if (!rest.length) {
+      // A frame that was refused has a load event too, and says nothing.
+      frame.onload = () =>
+        setTimeout(() => top.postMessage({ who, ancestors: "refused" }, "*"), 1000);
+    }
+    document.body.append(frame);
+  } else {
+    const ancestors = Array.from(location.ancestorOrigins).join(" ");
+    addEventListener("load", () => top.postMessage({ who, ancestors }, "*"));
+  }
+</script>

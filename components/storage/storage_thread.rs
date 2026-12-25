@@ -2,10 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+#[cfg(feature = "storage-sql-conformance")]
 use std::path::PathBuf;
+#[cfg(feature = "storage-sql-conformance")]
 use std::sync::Arc;
-use std::thread;
+#[cfg(feature = "storage-sql-conformance")]
+use std::thread::{self, JoinHandle};
 
+#[cfg(feature = "storage-sql-conformance")]
 use log::{info, warn};
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use servo_base::generic_channel::GenericSender;
@@ -14,6 +18,7 @@ use storage_traits::cache_storage::CacheStorageThreadHandle;
 use storage_traits::client_storage::ClientStorageThreadHandle;
 use storage_traits::indexeddb::IndexedDBThreadMsg;
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
+#[cfg(feature = "storage-sql-conformance")]
 use vedro_sql::{Provider, conformance};
 
 use crate::{
@@ -40,6 +45,7 @@ impl StorageThreadType<'_> {
 fn new_storage_thread_group(
     storage_thread_type: StorageThreadType,
     mem_profiler_chan: MemProfilerChan,
+    suffix: &str,
 ) -> StorageThreads {
     let label = storage_thread_type.label();
     // IndexedDB keeps its databases where client storage says.
@@ -49,7 +55,7 @@ fn new_storage_thread_group(
     };
     let idb: GenericSender<IndexedDBThreadMsg> = IndexedDBThreadFactory::new(
         mem_profiler_chan.clone(),
-        format!("indexedDB-reporter-{label}"),
+        format!("indexedDB-reporter-{label}{suffix}"),
     );
 
     let storage_dir = match storage_thread_type {
@@ -59,7 +65,7 @@ fn new_storage_thread_group(
     let web_storage: GenericSender<WebStorageThreadMsg> = WebStorageThreadFactory::new(
         storage_dir,
         mem_profiler_chan,
-        format!("storage-reporter-{label}"),
+        format!("storage-reporter-{label}{suffix}"),
     );
     let cache_storage: CacheStorageThreadHandle = CacheStorageThreadFactory::new();
 
@@ -71,23 +77,41 @@ fn new_storage_thread_group(
     )
 }
 
+/// The storage threads of a later private session, with nothing stored. `session` tells their
+/// memory reporters apart from those of earlier sessions.
+pub fn new_private_storage_threads(
+    mem_profiler_chan: MemProfilerChan,
+    session: u64,
+) -> StorageThreads {
+    new_storage_thread_group(
+        StorageThreadType::Private,
+        mem_profiler_chan,
+        &format!("-{session}"),
+    )
+}
+
 pub fn new_storage_threads(
     mem_profiler_chan: MemProfilerChan,
     storage_directory: &DataDirectory,
 ) -> (StorageThreads, StorageThreads) {
     let private_storage_threads =
-        new_storage_thread_group(StorageThreadType::Private, mem_profiler_chan.clone());
+        new_storage_thread_group(StorageThreadType::Private, mem_profiler_chan.clone(), "");
     let public_storage_threads = new_storage_thread_group(
         StorageThreadType::Public(storage_directory),
         mem_profiler_chan,
+        "",
     );
 
     (private_storage_threads, public_storage_threads)
 }
 
-/// Runs the conformance checks of `sql_provider` on a separate thread and
-/// logs the results.
-pub fn check_sql_conformance(storage_directory: PathBuf, sql_provider: Arc<dyn Provider>) {
+/// Runs the conformance checks of `sql_provider` on a separate thread and logs
+/// the results. Join the returned handle to wait for the checks to finish.
+#[cfg(feature = "storage-sql-conformance")]
+pub fn check_sql_conformance(
+    storage_directory: PathBuf,
+    sql_provider: Arc<dyn Provider>,
+) -> JoinHandle<()> {
     thread::Builder::new()
         .name("SqlConformance".to_owned())
         .spawn(move || {
@@ -126,5 +150,5 @@ pub fn check_sql_conformance(storage_directory: PathBuf, sql_provider: Arc<dyn P
                 );
             }
         })
-        .expect("Thread spawning failed");
+        .expect("Thread spawning failed")
 }

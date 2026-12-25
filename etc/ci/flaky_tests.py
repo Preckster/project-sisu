@@ -39,7 +39,10 @@ def report(path):
     """(lines for the log, text for the summary)."""
     if not os.path.isfile(path):
         return [f"::warning::No list of tests that passed only on a retry: there is no {path}."], ""
-    found = flaky_tests(path)
+    try:
+        found = flaky_tests(path)
+    except ElementTree.ParseError as error:
+        return [f"::warning::No list of tests that passed only on a retry: {path} cannot be read ({error})."], ""
     if not found:
         return ["No test passed only on a retry."], ""
     lines = [
@@ -71,6 +74,11 @@ def self_test():
         assert report(path) == (["No test passed only on a retry."], "")
         lines, summary = report(os.path.join(folder, "absent.xml"))
         assert lines[0].startswith("::warning::") and summary == ""
+        for broken in ("", junit[: len(junit) // 2]):
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(broken)
+            lines, summary = report(path)
+            assert lines[0].startswith("::warning::") and summary == "", lines
     print("self-test passed")
 
 

@@ -13,7 +13,7 @@ Usage:
     python3 docs/design/process-split/probe/refusals.py smoke.err [more files]
 
 `preck-headless` prints each refusal of a content process on its standard error as
-`servoshell log: preck-lockdown: content process 4242: openat("/etc/hosts") was refused (EPERM)`.
+`servoshell log: [content 4242] preck-lockdown: content process 4242: openat("/etc/hosts") was refused (EPERM)`.
 This script reads those lines (from files, or from standard input if none is given) and prints
 how many there are of each kind, and for each kind the paths, programs and socket families with
 the number of content processes that asked. It exits with 0 if nothing was refused and 1 if

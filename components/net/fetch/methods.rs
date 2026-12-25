@@ -2,9 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, mem, str};
 
 use base64::Engine as _;
@@ -20,14 +21,14 @@ use log::{debug, trace, warn};
 use malloc_size_of_derive::MallocSizeOf;
 use mime::{self, Mime};
 use net_traits::fetch::headers::{determine_nosniff, extract_mime_type_as_mime};
-use net_traits::filemanager_thread::{FileTokenCheck, RelativePos};
+use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::http_status::HttpStatus;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, CredentialsMode, Destination, Initiator,
     InsecureRequestsPolicy, InternalRequest, Origin, ParserMetadata, RedirectMode, Referrer,
     Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
-    is_cors_safelisted_method, is_cors_safelisted_request_header,
+    is_cors_safelisted_method,
 };
 use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
 use net_traits::{
@@ -37,16 +38,18 @@ use net_traits::{
 };
 use parking_lot::Mutex;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::CallbackSetter;
 use servo_base::id::PipelineId;
+use servo_config::pref;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::mpsc::{UnboundedReceiver as TokioReceiver, UnboundedSender as TokioSender};
 use tokio::sync::{Mutex as TokioMutex, Notify, Semaphore, watch};
 
+use crate::async_runtime::spawn_task;
 use crate::connector::CACertificates;
 #[cfg(feature = "devtools")]
 use crate::devtools::{DevtoolsBodyBuffer, body_for_devtools};
@@ -97,8 +100,172 @@ pub struct InFlightKeepAliveRecord {
     pub(crate) keep_alive_body_length: u64,
 }
 
-pub type SharedInflightKeepAliveRecords =
-    Arc<Mutex<FxHashMap<PipelineId, Vec<InFlightKeepAliveRecord>>>>;
+/// The record of a `keepalive` request that is under way. To drop it is to set the done flag
+/// (<https://fetch.spec.whatwg.org/#done-flag>): the record goes.
+pub(crate) struct TrackedKeepAlive {
+    records: SharedInflightKeepAliveRecords,
+    page: PipelineId,
+    request_id: RequestId,
+    length: u64,
+}
+
+impl Drop for TrackedKeepAlive {
+    fn drop(&mut self) {
+        self.records
+            .lock()
+            .done(self.page, self.request_id, self.length);
+    }
+}
+
+/// Steps 15.1 and 15.2 of <https://fetch.spec.whatwg.org/#concept-fetch>: append a record of a
+/// `keepalive` request to the fetch group of its page. The standard does this for subresource
+/// requests only. Here it is every such request with a page, so that none is left out of the
+/// 64 KiB, or goes on without a time limit after its page: a split browser's first process does
+/// not say what kind a request is that follows a redirect.
+pub(crate) fn track_keep_alive_request(
+    request: &Request,
+    context: &FetchContext,
+) -> Option<TrackedKeepAlive> {
+    if !request.keep_alive {
+        return None;
+    }
+    let tracked = TrackedKeepAlive {
+        records: context.in_flight_keep_alive_records.clone(),
+        page: request.pipeline_id?,
+        request_id: request.id,
+        length: request.keep_alive_body_length(),
+    };
+    tracked.records.lock().add(
+        tracked.page,
+        InFlightKeepAliveRecord {
+            request_id: tracked.request_id,
+            keep_alive_body_length: tracked.length,
+        },
+        context.cancellation_listener.clone(),
+    );
+    Some(tracked)
+}
+
+/// How many pages that have gone are remembered for requests of theirs that arrive late. The
+/// records of `keepalive` requests remember at least as many (see [`GONE_PAGES_KEPT_FOR`]).
+pub(crate) const MOST_GONE_PAGES: usize = 1024;
+
+/// How long a page that has gone is remembered, however many go after it: longer than the first
+/// process of a split browser takes a request for it (`preck-broker`'s `RELEASED_GRACE`), and
+/// the request's way here.
+const GONE_PAGES_KEPT_FOR: Duration = Duration::from_secs(60);
+
+/// The `keepalive` requests that are under way, and the pages that are gone: such a request
+/// goes on without its page, for `network_keepalive_time_after_page_ms` at most.
+#[derive(Default)]
+pub struct InFlightKeepAliveRecords {
+    of_page: FxHashMap<PipelineId, Vec<(InFlightKeepAliveRecord, Arc<CancellationListener>)>>,
+    gone: FxHashSet<PipelineId>,
+    /// The same pages in the order in which they went, with the time.
+    gone_since: VecDeque<(Instant, PipelineId)>,
+}
+
+impl InFlightKeepAliveRecords {
+    fn add(
+        &mut self,
+        page: PipelineId,
+        record: InFlightKeepAliveRecord,
+        listener: Arc<CancellationListener>,
+    ) {
+        // The page may be gone before its last request gets here.
+        if self.gone.contains(&page) {
+            give_up_after_the_limit(vec![listener.clone()]);
+        }
+        self.of_page
+            .entry(page)
+            .or_default()
+            .push((record, listener));
+    }
+
+    /// One record goes: the process of a page writes the number of a request, and may give it to
+    /// several, so the number and the length together say which.
+    fn done(&mut self, page: PipelineId, request_id: RequestId, length: u64) {
+        if let Some(records) = self.of_page.get_mut(&page) {
+            if let Some(position) = records.iter().position(|(record, _)| {
+                record.request_id == request_id && record.keep_alive_body_length == length
+            }) {
+                records.swap_remove(position);
+            }
+            if records.is_empty() {
+                self.of_page.remove(&page);
+            }
+        }
+    }
+
+    /// The records of the requests of `page` that are under way.
+    pub(crate) fn of_page(
+        &self,
+        page: PipelineId,
+    ) -> impl Iterator<Item = &InFlightKeepAliveRecord> {
+        self.of_page
+            .get(&page)
+            .into_iter()
+            .flatten()
+            .map(|(record, _)| record)
+    }
+
+    /// The bytes of the requests of `page` that are under way, but for one with this number and
+    /// this length, which is the request that asks.
+    pub(crate) fn bytes_of_the_others(
+        &self,
+        page: PipelineId,
+        request_id: RequestId,
+        length: u64,
+    ) -> u64 {
+        let mut asking_is_left_out = false;
+        self.of_page(page)
+            .filter(|record| {
+                let asks = !asking_is_left_out &&
+                    record.request_id == request_id &&
+                    record.keep_alive_body_length == length;
+                asking_is_left_out |= asks;
+                !asks
+            })
+            .fold(0, |sum, record| {
+                sum.saturating_add(record.keep_alive_body_length)
+            })
+    }
+
+    /// The page is gone: the time limit of its requests starts now.
+    pub(crate) fn page_gone(&mut self, page: PipelineId) {
+        let now = Instant::now();
+        while self.gone_since.len() >= MOST_GONE_PAGES &&
+            let Some(&(since, oldest)) = self.gone_since.front() &&
+            now.duration_since(since) >= GONE_PAGES_KEPT_FOR
+        {
+            self.gone_since.pop_front();
+            self.gone.remove(&oldest);
+        }
+        if self.gone.insert(page) {
+            self.gone_since.push_back((now, page));
+        }
+        if let Some(records) = self.of_page.get(&page) {
+            give_up_after_the_limit(
+                records
+                    .iter()
+                    .map(|(_, listener)| listener.clone())
+                    .collect(),
+            );
+        }
+    }
+}
+
+fn give_up_after_the_limit(listeners: Vec<Arc<CancellationListener>>) {
+    let limit = Duration::from_millis(pref!(network_keepalive_time_after_page_ms));
+    spawn_task(async move {
+        tokio::time::sleep(limit).await;
+        for listener in listeners {
+            listener.cancel();
+        }
+    });
+}
+
+pub type SharedInflightKeepAliveRecords = Arc<Mutex<InFlightKeepAliveRecords>>;
 
 #[derive(Clone)]
 pub struct FetchContext {
@@ -121,13 +288,34 @@ pub struct FetchContext {
 
 pub type BackpressureListener = watch::Receiver<u64>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
+    session_ended: AtomicBool,
+    closed_for_room: AtomicBool,
     notify: Arc<Notify>,
+    /// Set once the answer is a file that is downloaded: the page's end no longer ends it.
+    kept_for_download: AtomicBool,
+    /// Where a test holds a cancelled load, right after its body was thrown away: the load
+    /// sends on the first and waits for the second.
+    #[cfg(feature = "test-util")]
+    pub hold:
+        std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 impl CancellationListener {
+    #[cfg(feature = "test-util")]
+    pub(crate) fn hold_after_dropping_the_body(&self) {
+        let hold = self.hold.lock().unwrap().take();
+        if let Some((reached, go_on)) = hold {
+            tokio::task::block_in_place(|| {
+                let _ = reached.send(());
+                // Bounded, so that a test that fails does not hang.
+                let _ = go_on.recv_timeout(std::time::Duration::from_secs(30));
+            });
+        }
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
@@ -145,9 +333,48 @@ impl CancellationListener {
         future
     }
 
+    /// The fetch is now a download, which belongs to the person and not to the page.
+    pub(crate) fn keep_for_download(&self) {
+        self.kept_for_download.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_kept_for_download(&self) -> bool {
+        self.kept_for_download.load(Ordering::Acquire)
+    }
+
+    /// A cancel that the page asked for, or that follows from its end.
+    pub(crate) fn cancel_for_page(&self) {
+        if !self.kept_for_download.load(Ordering::Acquire) {
+            self.cancel();
+        }
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.notify.notify_waiters();
+    }
+
+    /// Cancel because the private session of the request is over. A body that is cut off by
+    /// this ends in a network error, so that a download is not taken for a whole file.
+    pub(crate) fn end_session(&self) {
+        self.session_ended.store(true, Ordering::Relaxed);
+        self.cancel();
+    }
+
+    /// Cancel because the connection of the request is closed to make room. The page may still
+    /// be there, so a body that is cut off by this ends in a network error.
+    pub(crate) fn close_for_room(&self) {
+        self.closed_for_room.store(true, Ordering::SeqCst);
+        self.cancel();
+    }
+
+    pub(crate) fn closed_for_room(&self) -> bool {
+        self.closed_for_room.load(Ordering::SeqCst)
+    }
+
+    /// Whether a body that was cut off must not be taken for a whole one.
+    fn cut_off_is_an_error(&self) -> bool {
+        self.session_ended.load(Ordering::Relaxed) || self.closed_for_room()
     }
 }
 
@@ -270,6 +497,13 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
         }
     }
 
+    // Remember which of the headers of steps 11 and 12 the page did not set itself.
+    for name in [header::ACCEPT, header::ACCEPT_LANGUAGE] {
+        if !request.headers.contains_key(&name) {
+            request.headers_added_by_fetch.push(name);
+        }
+    }
+
     // Step 11. If request’s header list does not contain `Accept`, then:
     set_default_accept(request);
 
@@ -282,27 +516,8 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
     // internal priority to an implementation-defined object.
     // TODO: figure out what a Priority object is.
 
-    // Step 15. If request is a subresource request:
-    //
-    // We only check for keep-alive requests here, since that's currently the only usage
-    let should_track_in_flight_record = request.keep_alive && request.is_subresource_request();
-    let pipeline_id = request.pipeline_id;
-
-    if should_track_in_flight_record {
-        // Step 15.1. Let record be a new fetch record whose request is request
-        // and controller is fetchParams’s controller.
-        let record = InFlightKeepAliveRecord {
-            request_id: request.id,
-            keep_alive_body_length: request.keep_alive_body_length(),
-        };
-        // Step 15.2. Append record to request’s client’s fetch group’s fetch records.
-        let mut in_flight_records = context.in_flight_keep_alive_records.lock();
-        in_flight_records
-            .entry(pipeline_id.expect("Must always set a pipeline ID for keep-alive requests"))
-            .or_default()
-            .push(record);
-    };
-    let request_id = request.id;
+    // Step 15. If request is a subresource request: append its fetch record.
+    let record = track_keep_alive_request(request, context);
 
     // Step 17: Run main fetch given fetchParams.
     let response = main_fetch(&mut fetch_params, false, target, &mut None, context).await;
@@ -311,15 +526,7 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
         request_body_stream_closer.disarm();
     }
 
-    // Mimics <https://fetch.spec.whatwg.org/#done-flag>
-    if should_track_in_flight_record {
-        context
-            .in_flight_keep_alive_records
-            .lock()
-            .get_mut(&pipeline_id.expect("Must always set a pipeline ID for keep-alive requests"))
-            .expect("Must always have initialized tracked requests before starting fetch")
-            .retain(|record| record.request_id != request_id);
-    }
+    drop(record);
 
     // Step 18: Return fetchParams’s controller.
     // TODO: We don't implement fetchParams as defined in the spec
@@ -640,9 +847,7 @@ pub async fn main_fetch(
             } else if request.use_cors_preflight ||
                 (request.unsafe_request &&
                     (!is_cors_safelisted_method(&request.method) ||
-                        request.headers.iter().any(|(name, value)| {
-                            !is_cors_safelisted_request_header(&name, &value)
-                        })))
+                        !request.cors_unsafe_header_names().is_empty()))
             {
                 // Substep 1. Set request’s response tainting to "cors".
                 request.response_tainting = ResponseTainting::CorsTainting;
@@ -909,12 +1114,6 @@ pub async fn main_fetch(
     // processed before sending the response to Devtools.
     send_response_to_devtools(request, context, &response, None);
 
-    context
-        .state
-        .http_cache
-        .update_awaiting_consumers(request, &response)
-        .await;
-
     // Steps 25-27.
     // TODO: remove this line when only asynchronous fetches are used
     response
@@ -968,6 +1167,9 @@ async fn wait_for_response(
                 },
                 Some(Data::Cancelled) => {
                     response.aborted.store(true, Ordering::Release);
+                    if context.cancellation_listener.cut_off_is_an_error() {
+                        response.set_network_error(NetworkError::LoadCancelled);
+                    }
                     break;
                 },
 
@@ -1002,38 +1204,6 @@ async fn wait_for_response(
             },
             ResponseBody::Done(_) | ResponseBody::Empty => {},
             _ => unreachable!(),
-        }
-    }
-}
-
-/// Range header start and end values.
-pub enum RangeRequestBounds {
-    /// The range bounds are known and set to final values.
-    Final(RelativePos),
-    /// We need extra information to set the range bounds.
-    /// i.e. buffer or file size.
-    Pending(u64),
-}
-
-impl RangeRequestBounds {
-    pub fn get_final(&self, len: Option<u64>) -> Result<RelativePos, &'static str> {
-        match self {
-            RangeRequestBounds::Final(pos) => {
-                if let Some(len) = len &&
-                    pos.start <= len as i64
-                {
-                    return Ok(*pos);
-                }
-                Err("Tried to process RangeRequestBounds::Final without len")
-            },
-            RangeRequestBounds::Pending(offset) => Ok(RelativePos::from_opts(
-                if let Some(len) = len {
-                    Some((len - u64::min(len, *offset)) as i64)
-                } else {
-                    Some(0)
-                },
-                None,
-            )),
         }
     }
 }

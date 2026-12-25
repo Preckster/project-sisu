@@ -346,7 +346,7 @@ What is in a process's environment is in its memory: whoever can read that memor
 | `GST_PLUGIN_PATH`, `GST_PLUGIN_SYSTEM_PATH`, `GST_PLUGIN_SCANNER`, `GST_REGISTRY`, each also with `_1_0` | all | Where GStreamer finds its plug-ins, on an installation that has to say it. |
 | `SystemRoot`, `SystemDrive`, `windir` | Windows | Windows and its libraries find their own files through them. |
 
-`PRECK_WINDOWS_LOCKDOWN` is not on the list: it is not inherited but set by the lockdown's `prepare`, which runs after the list is applied.
+`PRECK_WINDOWS_LOCKDOWN` is not on the list: it is not inherited but set by the lockdown's `prepare`, which runs after the list is applied, and `--sandbox` does not read the first process's own.
 
 One Windows lockdown adds a variable there too. In an AppContainer that has a profile (`appcontainer` or `lpac` with `profile`, which `--sandbox` does not use), `CreateProcessW` fails with error 203 without `LOCALAPPDATA`, so `prepare` passes it for these; Windows points it at the container's folder. That path holds the user's name, which an AppContainer as a later layer has to take into account.
 
@@ -376,13 +376,13 @@ The price is the portals. The file dialogues of servoshell and of the window ask
 
 And without a lockdown it would protect little. A content process that has been taken over then opens any file that the user can, the profile among them, and reads `environ` of the user's other processes, where the same proxy variables usually are, because the whole session has them. So the protection is the lockdown's work: a lockdown that is to be a boundary refuses `/proc` of every other process. Ask again if the first process no longer talks to a portal itself.
 
-**The lockdown refuses `/proc` of other processes (issue #621).** A content or worker process under `--sandbox` on Linux takes over the media process's rule over paths ([process-broker.md, 8.3](process-broker.md#83-what-the-media-process-may-open-and-call), `preck/process/src/media_lockdown.rs`), with a list of its own:
+**The lockdown refuses `/proc` of other processes (issue #621).** A content or worker process under `--sandbox` on Linux takes over the media process's rule over paths ([454-media-process.md, 8.3](process-broker/454-media-process.md#83-what-the-media-process-may-open-and-call), `preck/process/src/media_lockdown.rs`), with a list of its own:
 
 | Taken over from the media process's lockdown | Its own, or not taken |
 | --- | --- |
 | A new user, mount and network namespace with an empty root that holds the listed paths, read-only; Landlock where the system refuses that; no start where neither works | The list: the files that the lockdown already opens for a child ([process-lockdown-linux.md, 2.6](process-lockdown-linux.md#26-the-files-that-describe-the-machine)), `/proc/self/task` (its own threads), and, one file each, the capacity of every core and the processor limit of its control groups. No plug-ins and no registry |
-| No new privileges; no descriptor from before but the two outputs and the channels to the launcher; no capability left in the namespace | The system call filter stays the refusal list of the test lockdown, to which the calls that change a file's mode, owner, size, times or attributes are added; the media process's allow list is not taken, so `kill` to every process of the user, a further user namespace, the two outputs and, under Landlock, `stat` of any path stay open ([process-lockdown-linux.md, 2.5](process-lockdown-linux.md#25-the-rule-over-paths)) |
-| One thread when it starts | No limit on the address space or the number of threads |
+| No new privileges; no descriptor from before but the two outputs and the channels to the launcher; no capability left in the namespace | The system call filter has a list of its own, since issue #937 an allow list on the same common base ([2.9](process-lockdown-linux.md#29-the-allow-list)); the two outputs and, under Landlock, `stat` of any path stay open ([process-lockdown-linux.md, 2.5](process-lockdown-linux.md#25-the-rule-over-paths)) |
+| One thread when it starts | Limits of its own on the address space and, in a mount namespace only, on the number of threads |
 
 So the first process's `environ`, `maps`, `cmdline`, `fd` and `cwd` do not exist for a locked-down content process (mount namespace) or are refused (Landlock), and the same holds for every other process's. **What this does not change:** without `--sandbox` they can all be read. The test is `a_content_process_cannot_read_the_first_process_through_proc` in `preck/process/tests/linux_lockdown.rs`.
 

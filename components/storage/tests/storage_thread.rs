@@ -2,14 +2,28 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use crossbeam_channel::{Receiver, unbounded};
 use profile::mem as profile_mem;
-use servo_base::generic_channel::{self, GenericSend};
+use profile_traits::generic_callback::GenericCallback as IdbCallback;
+use profile_traits::time::ProfilerChan;
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, GenericCallback, GenericSend};
+use servo_base::id::{
+    PIPELINE_NAMESPACE, PipelineNamespace, PipelineNamespaceId, TEST_PAINTER_ID, TEST_WEBVIEW_ID,
+    WebViewId,
+};
+use servo_default_resources as _;
+use servo_url::{ImmutableOrigin, ServoUrl};
 use storage::DataDirectory;
 use storage_traits::StorageThreads;
-use storage_traits::cache_storage::CacheStorageThreadMessage;
-use storage_traits::client_storage::ClientStorageThreadMessage;
-use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
-use storage_traits::webstorage_thread::WebStorageThreadMsg;
+use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
+use storage_traits::client_storage::{
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageProxyMap,
+    StorageType,
+};
+use storage_traits::indexeddb::{IndexedDBThreadMsg, IndexedDBTxnMode, SyncOperation};
+use storage_traits::webstorage_thread::{WebStorageThreadMsg, WebStorageType};
+use uuid::Uuid;
 
 fn shutdown_storage_group(threads: &StorageThreads) {
     let (client_sender, client_receiver) = generic_channel::channel().unwrap();
@@ -60,4 +74,253 @@ fn test_new_storage_threads_create_independent_groups() {
     // Workaround for https://github.com/servo/servo/issues/32912
     #[cfg(windows)]
     std::thread::sleep(std::time::Duration::from_millis(1000));
+}
+
+/// The threads of private pages, and a bottle of their client storage.
+fn private_threads() -> (DataDirectory, StorageThreads, StorageThreads) {
+    let data_directory = DataDirectory::temporary_with_fallback(None);
+    let (private_threads, public_threads) =
+        storage::new_storage_threads(profile_mem::Profiler::create(), &data_directory);
+    (data_directory, private_threads, public_threads)
+}
+
+fn bottle(threads: &StorageThreads, identifier: StorageIdentifier) -> StorageProxyMap {
+    if PIPELINE_NAMESPACE.get().is_none() {
+        PipelineNamespace::install(PipelineNamespaceId(1));
+    }
+    ClientStorageThreadHandle::new(GenericSend::<ClientStorageThreadMessage>::sender(threads))
+        .obtain_a_storage_bottle_map(
+            StorageType::Local,
+            Some(WebViewId::new(TEST_PAINTER_ID)),
+            identifier,
+            origin(),
+        )
+        .recv()
+        .unwrap()
+        .unwrap()
+}
+
+fn origin() -> ImmutableOrigin {
+    ServoUrl::parse("https://example.com").unwrap().origin()
+}
+
+/// A callback of the kind that IndexedDB takes, and where its answer arrives.
+fn idb_callback<T>() -> (IdbCallback<T>, Receiver<T>)
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    let (sender, receiver) = unbounded();
+    let callback = IdbCallback::new(move |answer| {
+        let _ = sender.send(answer.unwrap());
+    })
+    .unwrap();
+    (callback, receiver)
+}
+
+/// PV4: the end of a private session empties web storage.
+#[test]
+fn test_end_of_private_session_empties_web_storage() {
+    let (_directory, threads, public_threads) = private_threads();
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(
+        &threads,
+        WebStorageThreadMsg::SetItem(
+            sender,
+            WebStorageType::Local,
+            TEST_WEBVIEW_ID,
+            origin(),
+            "kept".into(),
+            "private".into(),
+        ),
+    )
+    .unwrap();
+    receiver.recv().unwrap().unwrap();
+    let length = || {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        GenericSend::send(
+            &threads,
+            WebStorageThreadMsg::Length(sender, WebStorageType::Local, TEST_WEBVIEW_ID, origin()),
+        )
+        .unwrap();
+        receiver.recv().unwrap()
+    };
+    assert_eq!(length(), 1);
+
+    GenericSend::send(&threads, WebStorageThreadMsg::EndPrivateSession).unwrap();
+    assert_eq!(length(), 0);
+
+    shutdown_storage_group(&threads);
+    shutdown_storage_group(&public_threads);
+}
+
+/// Listing and clearing web storage return when its thread has left, or leaves before it reads
+/// the question.
+#[test]
+fn test_calls_to_a_web_storage_thread_that_leaves_return_nothing() {
+    let (_directory, threads, public_threads) = private_threads();
+    let ask = |threads: &StorageThreads| {
+        let origins = threads.webstorage_origins(WebStorageType::Local);
+        assert!(origins.is_empty());
+        threads.clear_webstorage_for_sites(WebStorageType::Local, &["example.com"]);
+    };
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, WebStorageThreadMsg::Exit(sender)).unwrap();
+    // The thread may not have read the order to leave yet.
+    ask(&threads);
+    receiver.recv().unwrap();
+    ask(&threads);
+
+    shutdown_storage_group(&public_threads);
+}
+
+/// PV4: the end of a private session empties client storage.
+#[test]
+fn test_end_of_private_session_empties_client_storage() {
+    let (_directory, threads, public_threads) = private_threads();
+    let create = || {
+        let map = bottle(&threads, StorageIdentifier::IndexedDB);
+        let receiver = map.handle.create_database(map.bottle_id, "db".to_string());
+        receiver.recv().unwrap().unwrap().1
+    };
+    assert!(create());
+    assert!(!create());
+
+    GenericSend::send(&threads, ClientStorageThreadMessage::EndPrivateSession).unwrap();
+    assert!(create());
+
+    shutdown_storage_group(&threads);
+    shutdown_storage_group(&public_threads);
+}
+
+/// PV4: the end of a private session empties the Cache API.
+#[test]
+fn test_end_of_private_session_empties_cache_storage() {
+    let (_directory, threads, public_threads) = private_threads();
+    let (callback, receiver) = GenericCallback::new_blocking().unwrap();
+    GenericSend::send(
+        &threads,
+        CacheStorageThreadMessage::OpenCache {
+            cache_name: "kept".to_string(),
+            callback,
+            proxy: bottle(&threads, StorageIdentifier::Caches),
+            origin: origin(),
+        },
+    )
+    .unwrap();
+    receiver.recv().unwrap();
+    let names = || {
+        let (callback, receiver) = GenericCallback::new_blocking().unwrap();
+        GenericSend::send(
+            &threads,
+            CacheStorageThreadMessage::CacheNames {
+                origin: origin(),
+                callback,
+            },
+        )
+        .unwrap();
+        match receiver.recv().unwrap() {
+            CacheStorageThreadResponse::CacheNames(names) => names,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(names(), ["kept"]);
+
+    GenericSend::send(&threads, CacheStorageThreadMessage::EndPrivateSession).unwrap();
+    assert!(names().is_empty());
+
+    shutdown_storage_group(&threads);
+    shutdown_storage_group(&public_threads);
+}
+
+/// PV4: the end of a private session empties IndexedDB.
+#[test]
+fn test_end_of_private_session_empties_indexeddb() {
+    let (_directory, threads, public_threads) = private_threads();
+    let (callback, opened) = idb_callback();
+    GenericSend::send(
+        &threads,
+        IndexedDBThreadMsg::Sync(SyncOperation::OpenDatabase(
+            callback,
+            origin(),
+            "db".to_string(),
+            Some(1),
+            Uuid::new_v4(),
+            bottle(&threads, StorageIdentifier::IndexedDB),
+        )),
+    )
+    .unwrap();
+    opened.recv().unwrap();
+    let databases = || {
+        let (callback, receiver) = idb_callback();
+        GenericSend::send(
+            &threads,
+            IndexedDBThreadMsg::Sync(SyncOperation::GetDatabases(callback, origin())),
+        )
+        .unwrap();
+        receiver.recv().unwrap().unwrap().len()
+    };
+    assert_eq!(databases(), 1);
+
+    GenericSend::send(&threads, IndexedDBThreadMsg::EndPrivateSession).unwrap();
+    assert_eq!(databases(), 0);
+
+    shutdown_storage_group(&threads);
+    shutdown_storage_group(&public_threads);
+}
+
+/// A new transaction is refused, and does not panic the thread that asks, when the end of a
+/// private session has forgotten the database, and when the thread has left (#1141).
+#[test]
+fn test_a_transaction_asked_of_an_ended_private_session_is_refused() {
+    let (_directory, threads, public_threads) = private_threads();
+    let (callback, opened) = idb_callback();
+    GenericSend::send(
+        &threads,
+        IndexedDBThreadMsg::Sync(SyncOperation::OpenDatabase(
+            callback,
+            origin(),
+            "db".to_string(),
+            Some(1),
+            Uuid::new_v4(),
+            bottle(&threads, StorageIdentifier::IndexedDB),
+        )),
+    )
+    .unwrap();
+    opened.recv().unwrap();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let transaction = || {
+        threads.create_indexeddb_transaction(
+            origin(),
+            "db".to_string(),
+            IndexedDBTxnMode::Readonly,
+            Vec::new(),
+            ProfilerChan(Some(time_sender.clone())),
+        )
+    };
+    assert!(transaction().is_some());
+
+    GenericSend::send(&threads, IndexedDBThreadMsg::EndPrivateSession).unwrap();
+    assert_eq!(transaction(), None);
+
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(
+        &threads,
+        IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender)),
+    )
+    .unwrap();
+    // The thread may not have read the order to leave yet.
+    assert_eq!(transaction(), None);
+    receiver.recv().unwrap();
+    assert_eq!(transaction(), None);
+
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, ClientStorageThreadMessage::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, CacheStorageThreadMessage::Exit(sender.into())).unwrap();
+    receiver.recv().unwrap();
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    GenericSend::send(&threads, WebStorageThreadMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+    shutdown_storage_group(&public_threads);
 }

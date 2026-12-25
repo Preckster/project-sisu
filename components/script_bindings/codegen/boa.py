@@ -260,10 +260,9 @@ def glue_not_written(descriptor: Descriptor) -> list[tuple[str, str]]:
         waits = unforgeable_issue(descriptor)
         if waits is not None:
             pieces.append(("unforgeable members", issue_name(waits)))
-    if descriptor.isMaybeCrossOriginObject() and descriptor.name != "Window":
+    if descriptor.isMaybeCrossOriginObject() and descriptor.name not in SAME_ORIGIN_WRITTEN:
         pieces.append(("members that other origins reach", "6e"))
-    if descriptor.proxy and descriptor.isMaybeCrossOriginObject():
-        # The traps of a proxy that other origins can reach (`Location`) are the cross-origin ones.
+    if descriptor.proxy and descriptor.isMaybeCrossOriginObject() and descriptor.name != "Location":
         pieces.append(("proxy handler", "6e"))
     return pieces
 
@@ -610,18 +609,24 @@ def dictionary_issue(dictionary: Any, provider: DescriptorProvider | None = None
     return max(found) if found else None
 
 
+# The interfaces with members that another origin may reach whose members are written, for script of the same origin
+# only. A `Location` object has the handler that refuses every other origin (`create_window_checked_handler`).
+SAME_ORIGIN_WRITTEN = ("Window", "Location")
+
+
 def unforgeable_issue(descriptor: Descriptor) -> int | None:
     """The issue that gives the objects of an interface their `[LegacyUnforgeable]` members, or `None` if issue 16
     (or, for a proxy, issue 20) does: an interface of ordinary objects, which `js::dom`'s `wrap` copies the holder's
     properties to, and an interface of proxies (`Document`), whose target is such an ordinary object and holds
     them, which is where script's own properties go as well. The other places that the members would go are not
-    those issues': what other origins can reach (`Location`, `DissimilarOriginWindow`: milestone 6e), which has no
+    those issues': what other origins can reach (`DissimilarOriginWindow`: milestone 6e; `Location` has a holder
+    since issue 3 of milestone 5), which has no
     holder at all, as `CGPrototypeJSClass` says. The global object of a `Window` is the exception (issue 18 of
     milestone 4): its own `Wrap` defines the members on it with `define_global_properties` and copies nothing from
     a holder, so the `[LegacyUnforgeable]` members of `Window` that other origins cannot reach (`document`) are
-    written; the ones that are `[CrossOriginReadable]` (`window`, `location`, `top`) wait for 6e by
-    `attribute_issue`."""
-    if descriptor.interface.hasCrossOriginMembers and not descriptor.isGlobal():
+    written, and so are the ones that are `[CrossOriginReadable]`, for script of the same origin (`window`,
+    `location`, `top`)."""
+    if descriptor.interface.hasCrossOriginMembers and not (descriptor.isGlobal() or descriptor.name == "Location"):
         return LATER_THAN_ALL
     return None
 
@@ -645,10 +650,10 @@ def is_window_proxy(type: IDLType) -> bool:
 
 
 def same_origin_member_is_written(descriptor: Descriptor, member: IDLInterfaceMember) -> bool:
-    """Whether a member that another origin may reach is written, for script of the same origin only: every one of
-    `Window` but `location` (milestone 5, decision D3). The window proxy refuses every other origin
-    (`js::dom::check_window_access`). What another origin is allowed to do, and `Location`, wait for 6e."""
-    return descriptor.name == "Window" and member.identifier.name != "location"
+    """Whether a member that another origin may reach is written, for script of the same origin only: those of
+    `Window` and `Location` (milestone 5, decision D3). The window proxy and the handler of a `Location` refuse
+    every other origin (`js::dom::check_window_access`). What another origin is allowed to do waits for 6e."""
+    return descriptor.name in SAME_ORIGIN_WRITTEN
 
 
 def attribute_issue(descriptor: Descriptor, attr: IDLAttribute) -> int | None:
@@ -1898,7 +1903,7 @@ class BoaProxy:
             + "            unenumerable_named_properties: "
             + f"{'true' if interface.getExtendedAttribute('LegacyUnenumerableNamedProperties') else 'false'},\n"
             + "            override_builtins: "
-            + f"{'true' if interface.getExtendedAttribute('LegacyOverrideBuiltIns') else 'false'},\n"
+            + f"{'true' if descriptor.overridesBuiltins() else 'false'},\n"
         )
         traps_text = "".join(f"            {trap}: proxy_{trap}::<D>,\n" for trap in TRAP_NAMES)
         return [
@@ -2394,6 +2399,9 @@ class CGBoaCreateInterfaceObjects(CGThing):
             else "&[]"
         )
         holder = ""
+        if name == "Location":
+            # A `Location` is a proxy that refuses a realm of another origin (milestone 5, issue 3).
+            holder += f"    create_window_checked_handler(\n        cx,\n        PrototypeList::ID::{name},\n    );\n"
         if has_proxy_glue(descriptor):
             # The handler of the interface's proxies in this realm: `wrap` makes a proxy around the wrapper of an
             # object of the interface when the world has one (issue 20).

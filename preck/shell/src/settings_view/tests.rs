@@ -17,6 +17,7 @@ use crate::settings::describe::describe;
 use crate::settings::keys::Keymap;
 use crate::settings::page::{Facts, OpenAt};
 use crate::settings::profile::{Context, Profile};
+use crate::settings::proxy;
 use crate::settings::tree::Cat;
 
 const WIDTH: f32 = 700.0;
@@ -56,9 +57,14 @@ fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
             // What the page draws of an item, as far as a press is concerned: a switch, or a
             // box of the item's size under its id.
             let widget: Element<'_, Act> = match entry.kind {
-                Kind::Switch { on } => {
-                    switch(paint, on, entry.value.clone(), false, entry.act.clone())
-                },
+                Kind::Switch { on } => switch(
+                    paint,
+                    on,
+                    entry.value.clone(),
+                    false,
+                    entry.act.clone(),
+                    &entry.name,
+                ),
                 Kind::Button => button(text(entry.label.clone()))
                     .on_press(entry.act.clone())
                     .into(),
@@ -71,7 +77,7 @@ fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
     let mut page: Element<'_, Act> = column(cards_of(paint, items, widgets, |act| act, None))
         .width(Fill)
         .into();
-    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+    let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
     let mut tree = Tree::new(&page);
     let limits = layout::Limits::new(Size::ZERO, Size::new(WIDTH, HEIGHT));
     let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -181,6 +187,30 @@ fn a_tap_anywhere_on_the_row_of_a_palette_chooses_it() {
 }
 
 #[test]
+fn the_list_of_the_proxys_kinds_has_the_name_and_its_label_above_it() {
+    let context = Context::model();
+    let profile = Profile::new(&context).with_own(&[(proxy::CHOICE, proxy::MANUAL)]);
+    let items = describe(&Page::open(
+        context,
+        Keymap::model(),
+        profile,
+        Facts::default(),
+        OpenAt::Menu,
+    ));
+    let list = items
+        .iter()
+        .position(|item| item.stop == Some(Stop::Thing(proxy::SERVER)))
+        .expect("the list");
+    let (_, places) = cards(&items, None);
+    // The same row, as any other that holds fields.
+    let mut other = items;
+    other[list].stop = None;
+    let (_, without) = cards(&other, None);
+    let room = place(&places, list).y - place(&without, list).y;
+    assert!(room >= look::TEXT + look::SMALL_TEXT, "{room}");
+}
+
+#[test]
 fn the_button_that_puts_all_back_begins_where_the_rest_does() {
     let items = general();
     let (_, places) = cards(&items, None);
@@ -275,7 +305,7 @@ fn put_back_places_of(id: &str, width: f32, at: Option<Point>) -> (Vec<Act>, [Re
     let mut page: Element<'_, Act> = column(cards_of(paint, &items, widgets, |act| act, None))
         .width(Fill)
         .into();
-    let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+    let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
     let mut tree = Tree::new(&page);
     let limits = layout::Limits::new(Size::ZERO, Size::new(width, HEIGHT));
     let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);

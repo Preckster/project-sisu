@@ -139,6 +139,7 @@ fn try_child(mode: &str) -> Result<(preck_process::ChildProcess, String), StartE
         reply,
         end_before_started: false,
         descriptors: Some(mode.to_owned()),
+        say: None,
     };
     let process = Launcher::new().program(Some(PathBuf::from(CHILD))).spawn(
         ChildKind::Content,

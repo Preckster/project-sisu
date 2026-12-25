@@ -12,6 +12,7 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageResult, Limits};
 use log::debug;
 
 use crate::cur_decoder::RustIcoDecoder;
+use crate::decoder_panic::catch_decoder_panic;
 use crate::{
     DecodedRasterImage, ImageCodec, ImageFrame, ImageMetadata, PixelFormat, Repeat,
     detect_image_format, rgba8_premultiply_inplace,
@@ -372,10 +373,11 @@ impl DefaultImageCodec {
         };
         Ok(decoder)
     }
-}
 
-impl ImageCodec for DefaultImageCodec {
-    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage> {
+    fn decode(buffer: &[u8]) -> Option<DecodedRasterImage> {
+        #[cfg(test)]
+        assert_ne!(buffer, tests::PANICS);
+
         let image_fmt_result = detect_image_format(buffer);
         match image_fmt_result {
             Err(msg) => {
@@ -394,5 +396,25 @@ impl ImageCodec for DefaultImageCodec {
                 }
             },
         }
+    }
+}
+
+impl ImageCodec for DefaultImageCodec {
+    fn decode_image(&self, buffer: &[u8]) -> Option<DecodedRasterImage> {
+        // `createImageBitmap()` calls this on the thread of the page's script.
+        catch_decoder_panic(|| Self::decode(buffer)).flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stands for a file that makes a decoder panic.
+    pub(super) const PANICS: &[u8] = b"a file that makes a decoder panic";
+
+    #[test]
+    fn a_picture_whose_decoder_panics_is_none() {
+        assert!(DefaultImageCodec.decode_image(PANICS).is_none());
     }
 }

@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -11,7 +12,7 @@ use net_traits::ResourceThreads;
 use net_traits::image_cache::ImageCacheFactory;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, GenericSender, SendError};
-use servo_base::id::ScriptEventLoopId;
+use servo_base::id::{PipelineId, ScriptEventLoopId};
 #[cfg(feature = "multiprocess")]
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
@@ -26,7 +27,7 @@ use crate::Constellation;
 #[cfg(feature = "multiprocess")]
 use crate::sandboxing::{UnprivilegedContent, spawn_multiprocess};
 
-/// What the first process knows of a shared worker manager's process.
+/// What the first process knows of the process of a worker manager, shared or service.
 #[cfg(feature = "multiprocess")]
 pub(crate) type SharedWorkerRecord = std::sync::Arc<preck_broker::ProcessRecord>;
 #[cfg(not(feature = "multiprocess"))]
@@ -37,6 +38,16 @@ pub(crate) enum SharedWorkerManagerHost {
     /// The thread of its lifeline owns the process.
     #[cfg(feature = "multiprocess")]
     Process,
+}
+
+/// What the constellation keeps of a shared worker manager that it sends to.
+pub(crate) struct SharedWorkerManagerHandle {
+    pub(crate) id: ScriptEventLoopId,
+    pub(crate) sender: GenericSender<SharedWorkerManagerMessage>,
+    /// The pages that have connected to a worker of this manager.
+    pub(crate) owners: HashSet<PipelineId>,
+    /// A worker with `extendedLifetime` was asked for, which goes on without a page.
+    pub(crate) stays: bool,
 }
 
 struct ManagerExit {

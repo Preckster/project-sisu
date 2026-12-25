@@ -9,24 +9,45 @@
 #[macro_use]
 mod tracing;
 
+// The tests use what only the feature brings. The unit tests of the whole workspace have it on.
+#[cfg(all(test, not(feature = "multiprocess")))]
+compile_error!(
+    "The tests of servo-constellation need the feature `multiprocess`: \
+     cargo test -p servo-constellation --features multiprocess"
+);
+
+mod ancestors;
 mod broadcastchannel;
 mod browsingcontext;
 mod constellation;
 mod constellation_webview;
 mod embedder;
 mod event_loop;
+mod frame_load;
+mod frame_request;
 mod left_page;
+mod load_checks;
 mod logging;
+#[cfg(feature = "multiprocess")]
+mod media_processes;
+#[cfg(feature = "multiprocess")]
+mod orphaned_ports;
 mod pipeline;
+mod port_backlog;
+mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+mod resubmission;
+mod sandbox_limits;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;
 mod screenshot_readiness_request;
 mod serviceworker;
+mod serviceworker_updates;
 mod session_history;
 mod sharedworker;
 mod tab_pages;
+mod ties;
 mod webdriver_cookies;
 
 pub use crate::constellation::{Constellation, InitialConstellationState};
@@ -35,5 +56,8 @@ pub use crate::event_loop::EventLoop;
 #[cfg(feature = "multiprocess")]
 pub use crate::event_loop::NewScriptEventLoopProcessInfo;
 pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
+#[cfg(feature = "multiprocess")]
+pub use crate::media_processes::{MediaProcessContent, MediaProcessInfo, MediaProcessSetup};
+pub use crate::private_session::{NewPrivateSessionThreads, PrivateSession, PrivateSessionThreads};
 #[cfg(feature = "multiprocess")]
 pub use crate::sandboxing::UnprivilegedContent;

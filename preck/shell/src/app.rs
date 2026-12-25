@@ -41,6 +41,7 @@ use url::Url;
 
 use crate::access::{self, Layout, Part};
 use crate::address::{AddressError, parse_address};
+use crate::blocked_days::{self, BlockedDays};
 use crate::bookmarks::describe::{self as bookmarks_describe, Item as BookmarkItem};
 use crate::bookmarks::page::{
     Kept as BookmarkKept, Key as BookmarkKey, OpenAt as BookmarkOpenAt, Page as BookmarkPage,
@@ -54,7 +55,7 @@ use crate::check::{Action, Observed, PAGE_ONE, PAGE_TWO, Script};
 use crate::cli::Options;
 use crate::commands::{Command, Key, Shortcut};
 use crate::download_manager::Manager as Downloads;
-use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk};
+use crate::engine::{Engine, Held, PageButton, PageWheel, PermissionAsk, forget_websites};
 use crate::field::{self, Caret};
 use crate::focus::{self, Cause, Focus, QuestionStop};
 use crate::history::describe::{self as history_describe, Item as HistoryItem};
@@ -69,7 +70,7 @@ use crate::page_view::{InputField, PageEvent, PageView};
 use crate::paint::Paint;
 use crate::panel::{Control, Row};
 use crate::permission::{
-    Answer as PermissionAnswer, Closed as PermissionClosed, Outcome as PermissionOutcome,
+    Answer as PermissionAnswer, Closed as PermissionClosed, Form, Outcome as PermissionOutcome,
     Permissions, Pressed as AnswerPressed,
 };
 use crate::press_watch::watch;
@@ -88,6 +89,7 @@ use crate::site_state::{PageSite, Pressed, Seen, SiteState};
 use crate::start_page::{self, Choice, Choices, PinnedSite, StartPage, Stop};
 use crate::stats::Stats;
 use crate::suggest::{self as address_suggest, OpenTab, Panel as Suggestions};
+use crate::surfaces::Surfaces;
 use crate::switch::{Blocker as SwitchBlocker, Profile};
 use crate::tab::group::GroupId;
 use crate::tab::saved::SavedTabs;
@@ -102,6 +104,7 @@ use crate::{
 };
 
 mod address;
+mod autoscroll;
 mod bookmarks_page;
 mod chrome;
 mod command;
@@ -109,19 +112,31 @@ mod downloads;
 mod events;
 mod find;
 mod focus_keys;
+mod group_menu;
 mod history_page;
+#[cfg(test)]
+mod kept_tests;
 mod location;
 mod menu;
+mod motion;
 mod notices;
+mod page_area;
 mod page_input;
 mod permissions;
 mod pump;
+#[cfg(test)]
+mod question_tests;
 mod report;
+#[cfg(test)]
+mod restart_tests;
 mod reveal;
 mod settings_page;
 mod sidebar;
 mod site_panel;
+mod smooth;
 mod startup;
+mod tab_drag;
+mod tab_menu;
 mod tabs;
 mod tree;
 mod view;
@@ -131,7 +146,7 @@ use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
 use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
-use crate::{frame, title_bar_view};
+use crate::{frame, screen, title_bar_view};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -235,6 +250,8 @@ struct Survey {
     narrow: bool,
     /// The same for the row of tabs, which scrolls sideways when they do not fit.
     tab_scroll: f32,
+    /// The same for a site's question, which scrolls in a low window.
+    question_scroll: f32,
 }
 
 impl Survey {
@@ -264,6 +281,10 @@ impl Survey {
                     Some(Scrolls::Column) => self.side_scroll,
                     Some(Scrolls::Page) => self.scroll,
                     None => 0.0,
+                };
+                let moved = match part {
+                    Part::QuestionSentence | Part::QuestionAnswer(_) => self.question_scroll,
+                    _ => moved,
                 };
                 let moved_x = match part {
                     Part::Tab(_) | Part::Group(_) => self.tab_scroll,
@@ -310,6 +331,9 @@ impl Operation<Surveyed> for Survey {
         }
         if id == Some(&widget::Id::new(sidebar_view::SIDE_ID)) {
             self.side_scroll = translation.y;
+        }
+        if id == Some(&widget::Id::new(question_view::SCROLL_ID)) {
+            self.question_scroll = translation.y;
         }
         if id == Some(&tab_view::scroll_id()) {
             self.tab_scroll = translation.x;
@@ -437,6 +461,8 @@ enum Message {
     LoadStep,
     /// Time passes, while the self-check runs.
     Tick,
+    /// What happens in a run of `--check-smooth` (`app/smooth.rs`).
+    Smooth(smooth::SmoothEvent),
     AddressEdited(String),
     /// A button, a key or the self-check asks for a command.
     Command(Command),
@@ -492,6 +518,11 @@ enum Message {
     LinePressed(usize),
     /// An answer of the question that a site's request brought up was pressed.
     QuestionAnswer(PermissionAnswer),
+    /// A picture has shown the site's question, as it appeared the time with this number: its
+    /// half second starts (rule PQ10).
+    QuestionSeen(u64),
+    /// A site's question has scrolled.
+    QuestionScrolled,
     /// The label that stands beside the site button while a question is open was pressed: the
     /// keyboard goes into the question (rule PK2).
     QuestionLabel,
@@ -504,6 +535,10 @@ enum Message {
     Scale(f32),
     /// The window was given this width, in logical pixels.
     Width(f32, f32),
+    /// Whether the window is minimised (issue #990).
+    Minimised(bool),
+    /// The window has lost the keyboard: it may have been minimised.
+    WindowUnfocused,
     Screenshot(Screenshot),
     /// Iced has opened the window.
     Opened(window::Id),
@@ -519,10 +554,11 @@ enum Message {
     Platform(FromPlatform),
     /// The system says whether it is set to light or to dark colours.
     SystemMode(theme::Mode),
-    /// The system's contrast theme was switched on, off, or changed. Only Windows has one to
+    /// The system's contrast theme was switched on, off, or changed, or whether it asks for keyboard
+    /// cues or less motion did. Only Windows has one to
     /// read (`appearance.rs`), so elsewhere nothing sends this.
     #[cfg_attr(not(windows), allow(dead_code))]
-    SystemContrast(Option<look::SystemColours>, bool),
+    SystemContrast(Option<look::SystemColours>, bool, bool),
     /// Something on the settings page was pressed or chosen with the pointer.
     SettingsAct(SettingsAct),
     /// A press on an entry of the sidebar of the four pages.
@@ -539,6 +575,8 @@ enum Message {
     BookmarksAct(BookmarkStop),
     /// A stop of the history page was pressed or clicked.
     HistoryAct(HistoryStop),
+    /// A press outside the open menu of a bookmark's row.
+    BookmarksMenuClose,
     /// A press outside the open menu of a history row.
     HistoryMenuClose,
     /// A row of the address field's suggestions was clicked, by its number.
@@ -559,6 +597,8 @@ enum Message {
     TabsMiddle,
     /// The pointer left the row of tabs.
     TabsLeft,
+    /// A dragged tab has been held on another tab or a label for half a second (`app/tab_drag.rs`).
+    TabHeld(u64),
     /// The window's own title bar was used, or something about it changed (`chrome.rs`).
     Chrome(ChromeMessage),
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
@@ -580,6 +620,8 @@ enum Message {
     DownloadsPanelPressed(usize),
     /// A button of the page of downloads was pressed, by its number among the page's stops.
     DownloadsPagePressed(usize),
+    /// A press outside the open menu of a row of downloads.
+    DownloadsMenuClose,
     /// A click outside the downloads panel, which closes it and does nothing else.
     CloseDownloads,
     /// The menu button was pressed with the pointer: the menu opens, or closes.
@@ -590,6 +632,22 @@ enum Message {
     CloseMenu,
     /// A click on the menu that is on none of its controls.
     InMenu,
+    /// The right button was pressed on the row of tabs.
+    TabsContext,
+    /// An entry of the menu of a tab was pressed.
+    TabMenuPressed(crate::tab_menu::Stop),
+    /// A click outside the menu of a tab, which closes it.
+    CloseTabMenu,
+    /// What was closed, and kept under this number to be seen going, has gone.
+    Gone(u64),
+    /// What slides in, of this kind, has come.
+    Came(u64),
+    /// A colour or an entry of the menu of a group was pressed.
+    GroupMenuPressed(crate::group_menu::Stop),
+    /// The text of the field "Group name" was changed.
+    GroupNamed(String),
+    /// Whether the field "Group name" has the keyboard, after a click.
+    GroupNameFocused(bool),
 }
 
 /// What the settings page takes from the keyboard besides the keys of the commands table.
@@ -610,6 +668,8 @@ struct Parked {
     notice: PageNotice,
     notice_shown: Option<(String, u64)>,
     load: Load,
+    /// The count of finished loads of the page when the load began.
+    load_began_at: u64,
     loaded_at: Option<Instant>,
     panel_closed_by_page: bool,
     held: Held,
@@ -661,9 +721,11 @@ struct App {
     /// NG1 to NG3), where along its trip the line is, when the page loaded, and whether the system
     /// is set to show less motion.
     load: Load,
-    load_phase: f32,
+    load_began_at: u64,
     loaded_at: Option<Instant>,
     less_motion: bool,
+    /// What hangs in the window, and what of it is still going (`surfaces.rs`).
+    surfaces: Surfaces,
     /// Set if the blocker could not start, so that the button says that blocking does not work
     /// (rule SE6).
     blocker_failed: Option<Arc<AtomicBool>>,
@@ -683,6 +745,8 @@ struct App {
     /// The colours the window is drawn in, from `system` and `--colours`.
     paint: Paint,
     script: Option<Script>,
+    /// The run of `--check-smooth`, while it lasts.
+    smooth: Option<Box<smooth::Run>>,
     screenshot_path: Option<PathBuf>,
     /// The timing of redraws of the window, which `--stats` runs after the self-check.
     bench: Option<Bench>,
@@ -717,10 +781,15 @@ struct App {
     /// Where the keyboard was before it went into the question, so that it can be put back
     /// (rule PK7).
     question_from: Focus,
+    /// Which question is shown: the tab, the form and the host. When it changes, the question is
+    /// put at its beginning.
+    question_shown: Option<(TabId, Form, String)>,
     /// The keys that the page was given the press of, so that it is given the release (`keys.rs`).
     page_keys: PageKeys,
     /// Whether the engine was last told that the page has the keyboard.
     page_told: bool,
+    /// Scrolling with the middle button (`app/autoscroll.rs`).
+    middle: autoscroll::MiddleScroll,
     /// The bookmarks, and the page that shows them (`bookmarks/`). Held from the start whether
     /// or not a tab shows the page: the star, the commands and the suggestions ask it.
     bookmarks: BookmarkPage,
@@ -756,8 +825,10 @@ struct App {
     tabs_said: Option<String>,
     /// The window's own title bar, while it has one.
     chrome: Option<Chrome>,
-    /// The left button, and the tab it holds while it is down: perhaps being dragged.
+    /// The left button on the row: whether it is down, and whether that is a drag.
     hand: Hand,
+    /// What it holds, and what that is held on (`app/tab_drag.rs`).
+    drag: tab_drag::Drag,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
     /// The tabs of last time and which of them the window started with (rules TB11 and GR11),
@@ -765,19 +836,33 @@ struct App {
     restore: Option<(SavedTabs, usize)>,
     /// The tabs that were last written for the next start (rule TB11).
     remembered: SavedTabs,
+    /// Once the engine draws no more: the tabs that were kept for the next start, and whether
+    /// the window may say that they come back (issue #1032).
+    after_restart: Option<(SavedTabs, bool)>,
     /// The find bar (`app/find.rs`).
     find: find::FindState,
     /// The zoom of pages (`app/zoom.rs`).
     zoom: zoom::ZoomState,
+    /// What was blocked in the last 7 days, for the new tab page (`blocked_days.rs`).
+    blocked_days: BlockedDays,
     /// The files that were taken, and the list of them (`download_manager.rs`).
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
+    /// The row of downloads whose menu is open.
+    downloads_menu: Option<u64>,
+    /// What the search field of the page of downloads holds.
+    downloads_search: String,
     /// Whether the menu is open, and the line about an update (`app/menu.rs`).
     menu: menu::MenuState,
+    /// The menu of a tab, while it is open (`app/tab_menu.rs`).
+    tab_menu: Option<tab_menu::Open>,
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
+    /// panel over the page until the next key.
+    kept_said: Option<String>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -813,6 +898,19 @@ fn start_blocker(options: &Options) -> (Option<Hook>, SiteState, Option<Arc<Atom
     (Some(hook), site, Some(failed))
 }
 
+/// Has the window look when a second start has handed something over (rule DF5): a thread looks
+/// in the folder's inbox a few times a second, and wakes the window only when something is there.
+fn watch_for_second_starts(folder: PathBuf) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if crate::data_folder::has_requests(&folder) {
+                wake();
+            }
+        }
+    });
+}
+
 /// Whether the window draws its own title bar on this system.
 const OWN_TITLE_BAR: bool = cfg!(any(windows, target_os = "linux"));
 
@@ -830,6 +928,7 @@ pub fn run(options: Options) -> iced::Result {
         .scale_factor(|app: &App| app.text_scale)
         .window(window::Settings {
             size: Size::new(width as f32, height as f32),
+            min_size: Some(Size::from(crate::toolbar::MIN_WINDOW)),
             // AccessKit's adapter must be attached before the window is first shown, so on a
             // system that has one the window is opened hidden and shown once it is attached.
             visible: !bridge::HIDE_UNTIL_INSTALLED,
@@ -852,12 +951,20 @@ impl App {
             Content::Report | Content::Downloads => {
                 strings::window_title(Some(&tab.label(strings::NO_TITLE)))
             },
-            // A page of ours gives the tab its heading as its title (NA5).
-            Content::Web => match self.ours() {
-                Some(screen) => strings::window_title(Some(&screen.heading)),
+            // A page of ours gives the tab its heading as its title (NA5), if it has one to give.
+            Content::Web => match self.ours().as_ref().and_then(notice::Screen::title) {
+                Some(title) => strings::window_title(Some(title)),
                 None => strings::window_title(tab.page.title.as_deref()),
             },
         }
+    }
+
+    /// Hides the page while the window is minimised, and shows it when it comes back.
+    fn set_minimised(&self, minimised: bool) -> Task<Message> {
+        if let Some(engine) = &self.engine {
+            engine.set_minimised(minimised);
+        }
+        Task::none()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -877,6 +984,12 @@ impl App {
         // `app/zoom.rs`).
         self.find_follow();
         self.zoom_follow();
+        self.autoscroll_follow();
+        // Another question than the one before is read from its beginning.
+        let task = match self.question_moved() {
+            Some(top) => Task::batch([top, task]),
+            None => task,
+        };
         // A control that had the keyboard may have gone (a button that was disabled).
         let task = match self.settle_focus() {
             Some(moved) => Task::batch([task, moved]),
@@ -886,6 +999,15 @@ impl App {
         if self.menu.on.is_some() && !self.menu_is_open() {
             self.menu.on = None;
         }
+        // So is the menu of a tab, also when its tab is gone.
+        if self.tab_menu.is_some() &&
+            self.tab_menu_data().is_none() &&
+            self.group_menu_data().is_none()
+        {
+            self.tab_menu = None;
+        }
+        // What was opened comes, and what was closed goes (`app/motion.rs`).
+        self.follow_surfaces();
         // Whatever the message did, the window may now show something else. If it does, its
         // parts are looked for again, and the tree is made again from what is found.
         match self.survey_if_changed() {
@@ -894,9 +1016,43 @@ impl App {
         }
     }
 
+    /// If another question is shown than after the last message (the next one that waited, one of
+    /// another tab or of a new page), what puts it at its beginning.
+    fn question_moved(&mut self) -> Option<Task<Message>> {
+        let shown = self
+            .permissions
+            .question()
+            .map(|question| (self.tabs.active().id, question.form, question.host));
+        if shown == self.question_shown {
+            return None;
+        }
+        self.question_shown = shown;
+        self.question_shown
+            .is_some()
+            .then(|| widget::operate(question_view::to_the_top()))
+    }
+
+    /// Keeps the smallest window as large as the text size needs it, and makes a window that is
+    /// narrower than that wider.
+    fn fit_window(&self) -> Task<Message> {
+        let scale = self.text_scale;
+        let (width, height) = crate::toolbar::min_window(scale);
+        // Iced takes these in the window's own logical pixels.
+        let least = Size::new(width / scale, height / scale);
+        let wider = (self.window_width < least.width - 0.5)
+            .then(|| Size::new(least.width, self.window_height));
+        window::oldest().and_then(move |id| {
+            let grown = wider.map_or_else(Task::none, |size| window::resize(id, size));
+            Task::batch([window::set_min_size(id, Some(least)), grown])
+        })
+    }
+
     /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
     /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if self.autoscroll_takes_key(&message) {
+            return Task::none();
+        }
         let travels = match &message {
             Message::Key(shortcut) => {
                 Some(!shortcut.ctrl && !shortcut.alt && matches!(shortcut.key, Key::Tab | Key::F6))
@@ -947,14 +1103,23 @@ impl App {
 
     fn act(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Gone(serial) => {
+                self.surfaces.done(serial);
+                Task::none()
+            },
+            Message::Came(kind) => {
+                self.surfaces.came(kind);
+                Task::none()
+            },
             Message::Wake => {
                 // Cleared first: a wake-up that arrives while the engine works starts another round.
                 WAKE_PENDING.store(false, Ordering::SeqCst);
-                self.pump()
+                let second = self.take_second_starts();
+                let pumped = self.pump();
+                Task::batch([second, pumped, self.pump_middle()])
             },
             Message::LoadStep => {
-                self.load_phase = loading::advance(self.load_phase);
-                if self.load == Load::Loaded &&
+                if matches!(self.load, Load::Loaded | Load::Stopped) &&
                     self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {
                     self.load = Load::Idle;
@@ -962,9 +1127,11 @@ impl App {
                 }
                 Task::none()
             },
+            Message::Smooth(event) => self.smooth_event(event),
             Message::Tick => {
                 self.redraws += 1;
-                self.pump()
+                let pumped = self.pump();
+                Task::batch([pumped, self.pump_middle()])
             },
             Message::AddressEdited(typed) => self.type_address(typed),
             Message::TypingPaused(count) => {
@@ -980,6 +1147,7 @@ impl App {
             },
             Message::BookmarksAct(stop) => self.bookmarks_act(stop),
             Message::HistoryAct(stop) => self.history_act(stop),
+            Message::BookmarksMenuClose => self.close_bookmarks_menu(),
             Message::HistoryMenuClose => self.close_history_menu(),
             Message::SuggestionPressed(index) => self.open_suggestion(index),
             Message::SuggestionsHeld => {
@@ -998,9 +1166,14 @@ impl App {
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsReleased => self.tabs_released(),
             Message::TabsMiddle => self.tabs_middle(),
+            Message::TabHeld(hold) => {
+                self.tab_held(hold);
+                Task::none()
+            },
             // The pointer is no longer followed: `follow_pointer` has done that.
             Message::TabsLeft => {
                 self.label_pressed = None;
+                self.let_go_of_onto();
                 Task::none()
             },
             Message::Chrome(message) => self.chrome_message(message),
@@ -1029,15 +1202,13 @@ impl App {
                 self.site.close_panel();
                 self.leave_menu();
                 let moved = self.set_focus(Focus::Button(command));
-                Task::batch([moved, self.run(command)])
+                Task::batch([moved, self.press_button(command)])
             },
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),
             Message::DownloadsPanelPressed(index) => self.downloads_panel_press(index),
-            Message::DownloadsPagePressed(index) => {
-                let moved = self.set_focus(Focus::Stop(index));
-                Task::batch([moved, self.downloads_page_press(index)])
-            },
+            Message::DownloadsPagePressed(index) => self.downloads_page_press(index),
+            Message::DownloadsMenuClose => self.close_downloads_menu(),
             Message::CloseDownloads => self.close_downloads_panel(),
             Message::MenuButton => self.toggle_menu(false),
             Message::MenuPressed(stop) => self.menu_press(stop),
@@ -1048,7 +1219,22 @@ impl App {
                 Task::none()
             },
             Message::InMenu => Task::none(),
+            Message::TabsContext => self.tabs_context(),
+            Message::TabMenuPressed(stop) => self.tab_menu_press(stop),
+            Message::CloseTabMenu => self.close_tab_menu(),
+            Message::GroupMenuPressed(stop) => self.group_menu_press(stop),
+            Message::GroupNamed(name) => self.group_named(&name),
+            Message::GroupNameFocused(focused) => {
+                self.group_name_focused(focused);
+                Task::none()
+            },
             Message::QuestionAnswer(answer) => self.answer_question(answer),
+            Message::QuestionSeen(showing) => {
+                self.permissions.seen(showing);
+                Task::none()
+            },
+            Message::QuestionScrolled if self.access.attached => self.survey(),
+            Message::QuestionScrolled => Task::none(),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
             Message::BlockedLabel => self.blocked_press(),
             Message::NotificationClose => {
@@ -1064,6 +1250,7 @@ impl App {
             Message::Key(shortcut) => {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
+                self.kept_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },
@@ -1093,7 +1280,7 @@ impl App {
                 }
                 let address = operation::is_focused(ADDRESS_ID).map(Message::AddressFocused);
                 // The find bar's field is Iced's own as well: a click on it gives it the keyboard.
-                let address = Task::batch([address, self.find_probe()]);
+                let address = Task::batch([address, self.find_probe(), self.group_name_probe()]);
                 // The description is Iced's own field too: a click on it gives it the keyboard.
                 if self.tabs.active().content == Content::Report {
                     Task::batch([
@@ -1222,18 +1409,40 @@ impl App {
                     self.apply_size();
                     self.publish_tree(false);
                 }
-                Task::none()
+                self.fit_window()
+            },
+            // Windows reports a minimised window as one of no size (issue #990). The size from
+            // before stays, for the window and for the page.
+            Message::Width(width, height) if width <= 0.0 || height <= 0.0 => {
+                self.set_minimised(true)
+            },
+            Message::Minimised(minimised) => self.set_minimised(minimised),
+            // Linux says nothing of the size: the window is asked when it loses the keyboard.
+            // X11 reports the loss again when a window is mapped, so one that comes back
+            // without the keyboard is asked too, and both answers count. Wayland does not
+            // tell a window, and the answer there is nothing.
+            Message::WindowUnfocused => {
+                self.end_autoscroll();
+                self.window_task(|id| {
+                    window::is_minimized(id).then(|minimised| match minimised {
+                        Some(minimised) => Task::done(Message::Minimised(minimised)),
+                        None => Task::none(),
+                    })
+                })
             },
             Message::Width(width, height) => {
+                let _ = self.set_minimised(false);
                 // The menu is never wider than the window, and Iced draws it again.
                 self.window_width = width;
                 self.window_height = height;
+                // The keyboard's place in a question stays in view.
+                let shown = self.reveal_question();
                 // The buttons of the title bar stand at the right edge: their places in the
                 // tree are looked for again.
                 if self.chrome.is_some() && self.access.attached {
-                    Task::batch([self.ask_maximised(), self.survey()])
+                    Task::batch([shown, self.ask_maximised(), self.survey()])
                 } else {
-                    self.ask_maximised()
+                    Task::batch([shown, self.ask_maximised()])
                 }
             },
             Message::Screenshot(screenshot) => {
@@ -1255,9 +1464,15 @@ impl App {
             },
             Message::Opened(id) => {
                 self.access.window = Some(id);
+                let fit = self.fit_window();
                 limit::step("attaching the accessibility adapter");
                 let own_title_bar = self.chrome.is_some();
+                let clock = self.engine.as_ref().map(Engine::clock);
                 window::run(id, move |window| {
+                    // The pictures are timed by the screen that this window is on.
+                    if let (Some(clock), Some(screen)) = (&clock, screen::of(window)) {
+                        clock.set_screen(screen);
+                    }
                     // AccessKit's adapter first: it must be attached before the window is shown.
                     let attached = bridge::install(window);
                     if own_title_bar && let Err(error) = frame::install(window) {
@@ -1266,6 +1481,7 @@ impl App {
                     attached
                 })
                 .map(Message::AccessAttached)
+                .chain(fit)
             },
             Message::FileChosen(place) => self.file_chosen(place),
             Message::AccessAttached(result) => {
@@ -1325,9 +1541,13 @@ impl App {
                 self.restyle();
                 Task::none()
             },
-            Message::SystemContrast(contrast, cues) => {
+            Message::SystemContrast(contrast, cues, less_motion) => {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
+                self.less_motion = less_motion;
+                if let Some(engine) = &self.engine {
+                    engine.set_system_less_motion(less_motion);
+                }
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {
@@ -1340,9 +1560,32 @@ impl App {
     }
 }
 
+impl App {
+    /// Whether the setting `site_data.clear_on_close` is in force as "on": "Privacy first"
+    /// turns it on.
+    fn deletes_site_data_on_close(&self) -> bool {
+        self.loaded
+            .profile
+            .in_force(&self.context, "site_data.clear_on_close") ==
+            "on"
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
+        // The window can be closed while a proxy server is being typed: it is written, and
+        // nothing else is done with it, because nothing loads any more.
+        if let Some(page) = self.settings.as_mut() &&
+            page.draft.is_some()
+        {
+            page.take_draft();
+            self.loaded.keep(&page.profile);
+        }
         self.downloads.stop_all();
+        // The value at the close counts, so that a change during the run works.
+        if let Some(engine) = &self.engine {
+            engine.forget_websites_at_close(self.deletes_site_data_on_close());
+        }
         self.print_stats();
     }
 }
@@ -1364,7 +1607,19 @@ fn write_test_pages() -> std::io::Result<(TempDir, Url, Url)> {
     Ok((directory, one, two))
 }
 
-fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
+/// Writes the page that `--check-smooth` scrolls to a new temporary directory.
+fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
+    let directory = tempfile::Builder::new()
+        .prefix("preck-shell-smooth")
+        .tempdir()?;
+    let path = directory.path().join("smooth.html");
+    std::fs::write(&path, crate::smooth::page())?;
+    let url = Url::from_file_path(&path)
+        .map_err(|()| std::io::Error::other("no file address for the path"))?;
+    Ok((directory, url))
+}
+
+pub(crate) fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
     let (width, height) = (screenshot.size.width, screenshot.size.height);
     let pixels = image::RgbaImage::from_raw(width, height, screenshot.rgba.to_vec())
         .ok_or_else(|| "the screenshot has the wrong number of bytes".to_string())?;

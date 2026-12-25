@@ -4,23 +4,22 @@
 
 use std::fs::File;
 use std::future::{Future, ready};
-use std::io::{BufReader, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::pin::Pin;
 
-use headers::{ContentLength, ContentRange, ContentType, HeaderMapExt, Range};
-use http::Method;
+use headers::{ContentLength, ContentRange, ContentType, HeaderMapExt};
+use http::{Method, header};
 use net_traits::request::Request;
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTiming};
 use tokio::sync::mpsc::unbounded_channel;
 
+use crate::byte_range::ByteRange;
 use crate::door::Refusal;
 use crate::fetch::methods::{DoneChannel, FetchContext};
 use crate::filemanager_thread::FILE_CHUNK_SIZE;
 use crate::local_directory_listing;
-use crate::protocols::{
-    ProtocolHandler, get_range_request_bounds, partial_content, range_not_satisfiable_error,
-};
+use crate::protocols::{ProtocolHandler, partial_content, range_network_error};
 
 #[derive(Default)]
 pub struct FileProtocolHander {}
@@ -62,39 +61,35 @@ impl ProtocolHandler for FileProtocolHander {
                 let mut response =
                     Response::new(url, ResourceFetchTiming::new(request.timing_type()));
 
-                let range_header = request.headers.typed_get::<Range>();
-                let is_range_request = range_header.is_some();
-                let Ok(range) = get_range_request_bounds(range_header, file_size.unwrap_or(0))
-                    .get_final(file_size)
-                else {
-                    range_not_satisfiable_error(&mut response);
-                    return Box::pin(ready(response));
+                // The first and the last byte asked for, if the request has a range.
+                let part = if request.headers.contains_key(header::RANGE) {
+                    let Some(part) = ByteRange::of_local_request(&request.headers)
+                        .zip(file_size)
+                        .and_then(|(range, size)| range.within(size))
+                    else {
+                        return Box::pin(ready(range_network_error()));
+                    };
+                    Some(part)
+                } else {
+                    None
                 };
+                let (start, length) =
+                    part.map_or((0, u64::MAX), |(first, last)| (first, last - first + 1));
                 let mut reader = BufReader::with_capacity(FILE_CHUNK_SIZE, file);
-                if reader.seek(SeekFrom::Start(range.start as u64)).is_err() {
+                if reader.seek(SeekFrom::Start(start)).is_err() {
                     return Box::pin(ready(Response::network_error(NetworkError::InvalidMethod)));
                 }
 
-                // Set response status to 206 if Range header is present.
-                // At this point we should have already validated the header.
-                if is_range_request {
+                if let Some((first, last)) = part {
                     partial_content(&mut response);
-                }
-
-                // Set Content-Length and Content-Range headers when end is determinable.
-                let end_byte = range.end.map(|e| e as u64).or(file_size);
-                if let Some(end_byte) = end_byte {
-                    let start_byte = range.start as u64;
-
                     response
                         .headers
-                        .typed_insert(ContentLength(end_byte - start_byte));
-                    if is_range_request &&
-                        let Ok(content_range) =
-                            ContentRange::bytes(start_byte..end_byte, file_size)
-                    {
+                        .typed_insert(ContentLength(last - first + 1));
+                    if let Ok(content_range) = ContentRange::bytes(first..=last, file_size) {
                         response.headers.typed_insert(content_range);
                     }
+                } else if let Some(size) = file_size {
+                    response.headers.typed_insert(ContentLength(size));
                 }
 
                 // Set Content-Type header.
@@ -110,10 +105,9 @@ impl ProtocolHandler for FileProtocolHander {
 
                 context.filemanager.fetch_file_in_chunks(
                     &mut done_sender,
-                    reader,
+                    reader.take(length),
                     response.body.clone(),
                     context.cancellation_listener.clone(),
-                    range,
                 );
 
                 response

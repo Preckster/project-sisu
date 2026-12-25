@@ -684,6 +684,9 @@ pub enum SyncOperation {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum IndexedDBThreadMsg {
+    /// Drop every database of private pages; their session has ended. Only the constellation
+    /// sends this, and only to the thread of private pages.
+    EndPrivateSession,
     Sync(SyncOperation),
     Async(
         ImmutableOrigin,

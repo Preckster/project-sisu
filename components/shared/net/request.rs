@@ -3,20 +3,20 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use content_security_policy::{self as csp};
+use data_url::mime::Mime;
 use http::header::{AUTHORIZATION, HeaderName};
 use http::{HeaderMap, Method};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use log::error;
 use malloc_size_of_derive::MallocSizeOf;
-use mime::Mime;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::GenericSharedMemory;
+use servo_base::generic_channel::{GenericSharedMemory, RouterGroup};
 use servo_base::id::{PipelineId, WebViewId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::oneshot::Sender as TokioSender;
@@ -51,6 +51,14 @@ static UNREADABLE_LISTENERS: LazyLock<Mutex<FxHashMap<u64, UnreadableHandler>>> 
 pub struct UnreadableReport(Option<u64>);
 
 impl UnreadableReport {
+    /// The group of the router that the channels of this request count against: one for each
+    /// content process (issue #645). The group that routes without one share, if there is nobody
+    /// to tell.
+    pub fn group(&self) -> RouterGroup {
+        self.0
+            .map_or_else(RouterGroup::default, |id| RouterGroup::new(id + 1))
+    }
+
     /// Tell the listener, if there is one.
     pub fn tell(&self, error: &str) {
         let Some(id) = self.0 else {
@@ -460,6 +468,41 @@ pub struct RequestBody {
     /// which in a navigation need not be the one that makes the request. The first process writes
     /// it (`preck-broker`), so that what a content process wrote in it is never used.
     unreadable_report: UnreadableReport,
+    /// The bytes of a `keepalive` request's body, shared by the copies of this value in one
+    /// process: the process of the page may be gone when the request is sent, or when a redirect
+    /// asks for the body again. A content process writes its own body here or in the chunks, so
+    /// this gives it nothing to say that it could not say there.
+    #[serde(with = "kept_body")]
+    #[ignore_malloc_size_of = "At most 64 KiB, held while the fetch lasts"]
+    kept: Arc<OnceLock<Vec<u8>>>,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch>, step 8.10.5: the most
+/// that a `keepalive` request's body may hold.
+const KEPT_BODY_LIMIT: usize = 64 * 1024;
+
+/// [`RequestBody::kept`] in a message.
+mod kept_body {
+    use std::sync::{Arc, OnceLock};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        kept: &Arc<OnceLock<Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        kept.get().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<OnceLock<Vec<u8>>>, D::Error> {
+        // The sender may be a content process that does not keep to the limit: what is longer
+        // was not kept.
+        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?
+            .filter(|bytes| bytes.len() <= super::KEPT_BODY_LIMIT);
+        Ok(Arc::new(bytes.map(OnceLock::from).unwrap_or_default()))
+    }
 }
 
 impl RequestBody {
@@ -473,7 +516,22 @@ impl RequestBody {
             source,
             total_bytes,
             unreadable_report: UnreadableReport::default(),
+            kept: Arc::default(),
         }
+    }
+
+    /// Keep what was read of this body, to send it again without its writer. A body over the
+    /// limit is not kept: the length that its writer declared is not trusted.
+    pub fn keep(&self, bytes: &[u8]) {
+        if bytes.len() <= KEPT_BODY_LIMIT {
+            // A body that was kept is read only from the copy, so there is nothing to replace.
+            let _ = self.kept.set(bytes.to_vec());
+        }
+    }
+
+    /// The bytes that [`Self::keep`] kept.
+    pub fn kept(&self) -> Option<&[u8]> {
+        self.kept.get().map(Vec::as_slice)
     }
 
     pub fn unreadable_report(&self) -> UnreadableReport {
@@ -486,8 +544,12 @@ impl RequestBody {
 
     /// Step 12 of <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>
     pub fn extract_source(&mut self) {
+        if self.kept().is_some() {
+            return;
+        }
         match self.source {
-            BodySource::Null => panic!("Null sources should never be re-directed."),
+            // The redirect fetch ends with a network error before it comes here.
+            BodySource::Null => error!("A request body without a source cannot be sent again."),
             BodySource::Object => {
                 let (chan, port) = ipc::channel().unwrap();
                 let mut lock = self.body_chunk_request_channel.lock();
@@ -601,6 +663,9 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-history-navigation-flag>
     /// A request has an associated history-navigation flag. Unless stated otherwise, it is unset.
     pub history_navigation: bool,
+    /// Whether the person made this navigation with the browser itself, see
+    /// <https://w3c.github.io/webappsec-fetch-metadata/#directly-user-initiated>.
+    pub user_navigation: bool,
 
     /// <https://fetch.spec.whatwg.org/#request-service-workers-mode>
     pub service_workers_mode: ServiceWorkersMode,
@@ -608,6 +673,9 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
     pub destination: Destination,
     pub synchronous: bool,
+    /// Whether the sender asks the first process to say that it has passed the request on
+    /// ([`crate::FetchResponseMsg::Accepted`]). Only the fetch thread sets it.
+    pub wants_acceptance: bool,
     pub mode: RequestMode,
 
     /// <https://fetch.spec.whatwg.org/#concept-request-cache-mode>
@@ -672,9 +740,11 @@ pub struct RequestBuilder {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    pub retain_response_for_cache: bool,
 }
 
 impl RequestBuilder {
+    /// <https://fetch.spec.whatwg.org/#concept-request>
     pub fn new(
         webview_id: Option<WebViewId>,
         url: UrlWithBlobClaim,
@@ -690,9 +760,11 @@ impl RequestBuilder {
             body: None,
             reload_navigation: false,
             history_navigation: false,
+            user_navigation: false,
             service_workers_mode: ServiceWorkersMode::All,
             destination: Destination::None,
             synchronous: false,
+            wants_acceptance: false,
             mode: RequestMode::NoCors,
             cache_mode: CacheMode::Default,
             use_cors_preflight: false,
@@ -719,6 +791,7 @@ impl RequestBuilder {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            retain_response_for_cache: false,
         }
     }
 
@@ -788,6 +861,12 @@ impl RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#request-keepalive-flag>
     pub fn keep_alive(mut self, keep_alive: bool) -> RequestBuilder {
         self.keep_alive = keep_alive;
+        self
+    }
+
+    /// See [`Request::user_navigation`].
+    pub fn user_navigation(mut self, user_navigation: bool) -> RequestBuilder {
+        self.user_navigation = user_navigation;
         self
     }
 
@@ -919,6 +998,7 @@ impl RequestBuilder {
         request.body = self.body;
         request.reload_navigation = self.reload_navigation;
         request.history_navigation = self.history_navigation;
+        request.user_navigation = self.user_navigation;
         request.service_workers_mode = self.service_workers_mode;
         request.destination = self.destination;
         request.synchronous = self.synchronous;
@@ -983,6 +1063,9 @@ pub struct Request {
     /// <https://fetch.spec.whatwg.org/#concept-request-history-navigation-flag>
     /// A request has an associated history-navigation flag. Unless stated otherwise, it is unset.
     pub history_navigation: bool,
+    /// Whether the person made this navigation with the browser itself, see
+    /// <https://w3c.github.io/webappsec-fetch-metadata/#directly-user-initiated>.
+    pub user_navigation: bool,
     /// <https://fetch.spec.whatwg.org/#concept-request-client>
     pub client: Option<RequestClient>,
     /// <https://fetch.spec.whatwg.org/#concept-request-window>
@@ -1046,6 +1129,10 @@ pub struct Request {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    /// Servo internal: the names of the headers that fetch added by itself, as the page had not
+    /// set them. They are not the page's, so CORS does not judge them.
+    #[ignore_malloc_size_of = "Standard names, which own no memory"]
+    pub headers_added_by_fetch: Vec<HeaderName>,
 }
 
 impl Request {
@@ -1067,6 +1154,7 @@ impl Request {
             body: None,
             reload_navigation: false,
             history_navigation: false,
+            user_navigation: false,
             client: None,
             traversable_for_user_prompts: TraversableForUserPrompts::Client,
             keep_alive: false,
@@ -1098,7 +1186,21 @@ impl Request {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            headers_added_by_fetch: Vec::new(),
         }
+    }
+
+    /// The [CORS-unsafe request-header names] of the headers that the page set. `Accept` and
+    /// `Accept-Language` of fetch's own do not count towards the 1,024 bytes, as the web platform
+    /// tests have it.
+    ///
+    /// [CORS-unsafe request-header names]: https://fetch.spec.whatwg.org/#cors-unsafe-request-header-names
+    pub fn cors_unsafe_header_names(&self) -> Vec<HeaderName> {
+        let mut headers = self.headers.clone();
+        for name in &self.headers_added_by_fetch {
+            headers.remove(name);
+        }
+        get_cors_unsafe_header_names(&headers)
     }
 
     /// <https://fetch.spec.whatwg.org/#concept-request-url>
@@ -1301,7 +1403,7 @@ impl Referrer {
 fn is_cors_unsafe_request_header_byte(value: &u8) -> bool {
     matches!(value,
         0x00..=0x08 |
-        0x10..=0x19 |
+        0x0A..=0x1F |
         0x22 |
         0x28 |
         0x29 |
@@ -1351,21 +1453,17 @@ pub fn is_cors_safelisted_request_content_type(value: &[u8]) -> bool {
     if value.iter().any(is_cors_unsafe_request_header_byte) {
         return false;
     }
-    // step 2
-    let value_string = if let Ok(s) = std::str::from_utf8(value) {
-        s
-    } else {
-        return false;
-    };
-    let value_mime_result: Result<Mime, _> = value_string.parse();
-    match value_mime_result {
+    // step 2: parse the isomorphic decoding of the value, as the MIME type standard says.
+    // A parameter that the parser cannot read is left out, and the type is kept.
+    let value_string: String = value.iter().copied().map(char::from).collect();
+    match value_string.parse::<Mime>() {
         Err(_) => false, // step 3
-        Ok(value_mime) => match (value_mime.type_(), value_mime.subtype()) {
-            (mime::APPLICATION, mime::WWW_FORM_URLENCODED) |
-            (mime::MULTIPART, mime::FORM_DATA) |
-            (mime::TEXT, mime::PLAIN) => true,
-            _ => false, // step 4
-        },
+        Ok(value_mime) => matches!(
+            (value_mime.type_.as_str(), value_mime.subtype.as_str()),
+            ("application", "x-www-form-urlencoded") |
+                ("multipart", "form-data") |
+                ("text", "plain")
+        ), // step 4
     }
 }
 
@@ -1488,4 +1586,42 @@ pub fn create_request_body_with_content(content: String) -> RequestBody {
     );
 
     RequestBody::new(chunk_request_sender, BodySource::Object, Some(content_len))
+}
+
+#[cfg(test)]
+mod kept_body_tests {
+    use ipc_channel::ipc;
+
+    use super::{BodySource, KEPT_BODY_LIMIT, RequestBody};
+
+    #[test]
+    fn keep_takes_a_body_of_64_kib_and_not_one_byte_more() {
+        // Written out, so that a change of the constant is seen too.
+        for (length, is_kept) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            body.keep(&vec![0; length]);
+            assert_eq!(
+                body.kept().map(<[u8]>::len),
+                is_kept.then_some(length),
+                "{length} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_body_over_the_limit_is_not_kept_when_read_from_a_message() {
+        for (length, is_kept) in [(KEPT_BODY_LIMIT, true), (KEPT_BODY_LIMIT + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            // Not through `keep`, which a process that was taken over need not call.
+            body.kept.set(vec![0; length]).unwrap();
+            let (sender, receiver) = ipc::channel::<RequestBody>().unwrap();
+            // Sent from another thread: a long message can be more than the channel buffers.
+            let sending = std::thread::spawn(move || sender.send(body).unwrap());
+            let read = receiver.recv().unwrap();
+            sending.join().unwrap();
+            assert_eq!(read.kept().is_some(), is_kept, "{length} bytes");
+        }
+    }
 }

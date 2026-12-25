@@ -79,11 +79,12 @@ use crate::dom::workerglobalscope::WorkerGlobalScope;
 use crate::dom::xmlhttprequesteventtarget::XMLHttpRequestEventTarget;
 use crate::dom::xmlhttprequestupload::XMLHttpRequestUpload;
 use crate::event_loop::document_loader::DocumentLoader;
+use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::timers::{OneshotTimerCallback, OneshotTimerHandle};
 use crate::fetch::body::{
     BodySource, Extractable, ExtractedBody, decode_to_utf16_with_bom_removal,
 };
-use crate::fetch::fetch::RequestWithGlobalScope;
+use crate::fetch::fetch::{CLOSING_CHECK_INTERVAL, RequestWithGlobalScope};
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
 use crate::mime::{APPLICATION, CHARSET, HTML, MimeExt, TEXT, XML};
 use crate::tasks::task_source::{SendableTaskSource, TaskSourceName};
@@ -639,19 +640,13 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
                     total_bytes: Some(total_bytes),
                     content_type: Some(DOMString::from(content_type)),
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
-            Some(DocumentOrXMLHttpRequestBodyInit::Blob(ref b)) => {
-                let extracted_body = b
-                    .extract(cx, &self.global(), false)
-                    .expect("Couldn't extract body.");
-                if !extracted_body.in_memory() && self.sync.get() {
-                    warn!("Sync XHR with not in-memory Blob as body not supported");
-                    None
-                } else {
-                    Some(extracted_body)
-                }
-            },
+            Some(DocumentOrXMLHttpRequestBodyInit::Blob(ref b)) => Some(
+                b.extract(cx, &self.global(), false)
+                    .expect("Couldn't extract body."),
+            ),
             Some(DocumentOrXMLHttpRequestBodyInit::FormData(ref formdata)) => Some(
                 formdata
                     .extract(cx, &self.global(), false)
@@ -676,6 +671,7 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
                     total_bytes: Some(total_bytes),
                     content_type: None,
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
             Some(DocumentOrXMLHttpRequestBodyInit::ArrayBufferView(ref typedarray)) => {
@@ -688,6 +684,7 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
                     total_bytes: Some(total_bytes),
                     content_type: None,
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
             None => None,
@@ -765,7 +762,7 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
             .headers((*self.request_headers.borrow()).clone())
             .unsafe_request(true)
             // XXXManishearth figure out how to avoid this clone
-            .body(extracted_or_serialized.map(|e| e.into_net_request_body(cx).0))
+            .body(extracted_or_serialized.map(|e| e.into_net_request_body(cx, false).0))
             .synchronous(self.sync.get())
             .mode(RequestMode::CorsMode)
             .use_cors_preflight(self.upload_listener.get())
@@ -1684,29 +1681,65 @@ impl XMLHttpRequest {
             // loop, so the timeout of a synchronous request has to be enforced here instead.
             let timeout = self.timeout.get();
             let deadline = (!timeout.is_zero()).then(|| self.fetch_time.get() + timeout);
+            let worker = global.downcast::<WorkerGlobalScope>();
+            let tab = global.downcast::<Window>().map(Window::webview_id);
+            let started = Instant::now();
             loop {
-                let message = match deadline {
-                    None => script_port.recv().unwrap(),
-                    Some(deadline) => match script_port.recv_deadline(deadline) {
-                        Err(RecvTimeoutError::Timeout) => {
-                            // <https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send>
-                            // Step 12.6. If processedResponse is false, then set this’s timed out
-                            // to true and terminate this’s fetch controller.
-                            self.controller.safe_borrow_mut(cx.no_gc()).terminate();
-                            self.process_partial_response(
-                                cx,
-                                XHRProgress::Errored(self.generation_id.get(), ErrorType::Timeout),
-                            );
-                            return Err(Error::Timeout(Some(
-                                "Synchronous request timed out".into(),
-                            )));
-                        },
-                        message => message.unwrap(),
+                // Whoever ends a worker joins its thread, so the wait must not depend on the server.
+                // The request is cancelled when the worker's global is torn down.
+                if worker.is_some_and(WorkerGlobalScope::is_told_to_end) {
+                    return Err(Error::Abort(Some("The worker is closing".into())));
+                }
+                // Nor must closing a tab: the last handlers of its pages may be waiting here.
+                if tab.is_some_and(|tab| ScriptThread::synchronous_request_is_over(tab, started)) {
+                    self.controller.safe_borrow_mut(cx.no_gc()).terminate();
+                    self.process_partial_response(
+                        cx,
+                        XHRProgress::Errored(self.generation_id.get(), ErrorType::Network),
+                    );
+                    return Err(Error::Network(Some("The tab was closed".into())));
+                }
+                // Wake now and then to look whether the worker or the tab is closing.
+                let wake = Instant::now() + CLOSING_CHECK_INTERVAL;
+                let until = deadline.map_or(wake, |deadline| deadline.min(wake));
+                let message = match script_port.recv_deadline(until) {
+                    Err(RecvTimeoutError::Timeout)
+                        if deadline.is_none_or(|deadline| Instant::now() < deadline) =>
+                    {
+                        continue;
                     },
+                    Err(RecvTimeoutError::Timeout) => {
+                        // <https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send>
+                        // Step 12.6. If processedResponse is false, then set this’s timed out
+                        // to true and terminate this’s fetch controller.
+                        self.controller.safe_borrow_mut(cx.no_gc()).terminate();
+                        self.process_partial_response(
+                            cx,
+                            XHRProgress::Errored(self.generation_id.get(), ErrorType::Timeout),
+                        );
+                        return Err(Error::Timeout(Some("Synchronous request timed out".into())));
+                    },
+                    message => message.ok(),
                 };
-                if !global.process_event(cx, message) {
-                    // We're exiting.
-                    return Err(Error::Abort(None));
+                // Nobody is left to answer: the browser quits without this page.
+                let Some(message) = message else {
+                    return Err(Error::Network(Some(
+                        "The browser quit before the request was answered".into(),
+                    )));
+                };
+                match worker {
+                    Some(worker) => {
+                        if !worker.process_event_of_running_script(message, cx) {
+                            return Err(Error::Abort(Some("The worker is closing".into())));
+                        }
+                    },
+                    None => {
+                        if !global.process_event(cx, message) {
+                            // We're exiting.
+                            self.controller.safe_borrow_mut(cx.no_gc()).terminate();
+                            return Err(Error::Abort(None));
+                        }
+                    },
                 }
                 if let Some(ref status) = *sync_status.borrow() {
                     return status.clone();

@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, unbounded};
 use devtools_traits::{DevtoolsPageInfo, ScriptToDevtoolsControlMsg};
 use fonts::FontContext;
 use net_traits::image_cache::ImageCache;
-use servo_base::id::{ScriptEventLoopId, WorkerId};
+use servo_base::id::{ScriptEventLoopId, ServiceWorkerRegistrationId, WorkerId};
 use servo_constellation_traits::SharedWorkerCreationData;
 
 use crate::dom::sharedworkerglobalscope::{
@@ -22,11 +22,13 @@ use crate::dom::sharedworkerglobalscope::{
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::event_loop::timers::OneshotTimers;
-use crate::runtime::script_runtime::ThreadSafeJSContext;
+use crate::runtime::script_runtime::{SCRIPT_STACK_SIZE, ThreadSafeJSContext};
 use crate::sharedworker_manager::SharedWorkerEvent;
 
 pub(crate) struct SharedWorkerThreadControl {
     closing: Arc<AtomicBool>,
+    /// Set by `terminate` only, not when the worker closes itself or ends.
+    told_to_end: Arc<AtomicBool>,
     execution: Mutex<ExecutionState>,
     resumed: Condvar,
     sender: Sender<SharedWorkerControlMsg>,
@@ -57,6 +59,10 @@ impl Drop for SharedWorkerContext {
 impl SharedWorkerThreadControl {
     pub(crate) fn closing(&self) -> Arc<AtomicBool> {
         self.closing.clone()
+    }
+
+    pub(crate) fn told_to_end(&self) -> Arc<AtomicBool> {
+        self.told_to_end.clone()
     }
 
     pub(crate) fn register_context(
@@ -153,6 +159,7 @@ impl SharedWorkerThreadControl {
 
     /// <https://html.spec.whatwg.org/multipage/#terminate-a-worker>
     fn terminate(&self) {
+        self.told_to_end.store(true, Ordering::SeqCst);
         // Step 1. Set the worker's WorkerGlobalScope object's closing flag to true.
         let already_closing = self.closing.swap(true, Ordering::SeqCst);
         {
@@ -217,6 +224,7 @@ impl SharedWorkerThread {
         let (control_sender, control_receiver) = unbounded();
         let control = Arc::new(SharedWorkerThreadControl {
             closing: Arc::new(AtomicBool::new(false)),
+            told_to_end: Arc::new(AtomicBool::new(false)),
             execution: Mutex::new(ExecutionState {
                 suspended: true,
                 contexts: HashMap::new(),
@@ -258,6 +266,7 @@ impl SharedWorkerThread {
         let thread_sender = sender.clone();
         let join_handle = thread::Builder::new()
             .name(format!("SWW:{}", start.creation.url.debug_compact()))
+            .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
                 let _finished = ThreadFinished {
                     worker_id,
@@ -315,6 +324,21 @@ impl SharedWorkerThread {
             .control
             .sender
             .send(SharedWorkerControlMsg::SetNetworkOnlineState(online));
+    }
+
+    pub(crate) fn service_worker_update_found(&self, registration_id: ServiceWorkerRegistrationId) {
+        if self
+            .control
+            .sender
+            .send(SharedWorkerControlMsg::ServiceWorkerUpdateFound(
+                registration_id,
+            ))
+            .is_err()
+        {
+            warn!(
+                "Failed to forward service worker update found from sharedworker host to sharedworker."
+            );
+        }
     }
 }
 

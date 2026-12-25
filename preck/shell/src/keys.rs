@@ -204,6 +204,8 @@ pub fn shortcut(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<S
         keyboard::Key::Named(Named::F4) => CommandKey::F4,
         keyboard::Key::Named(Named::F5) => CommandKey::F5,
         keyboard::Key::Named(Named::F6) => CommandKey::F6,
+        keyboard::Key::Named(Named::F10) => CommandKey::F10,
+        keyboard::Key::Named(Named::ContextMenu) => CommandKey::Menu,
         keyboard::Key::Named(Named::PageUp) => CommandKey::PageUp,
         keyboard::Key::Named(Named::PageDown) => CommandKey::PageDown,
         keyboard::Key::Named(Named::Delete) => CommandKey::Delete,

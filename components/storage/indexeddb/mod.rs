@@ -1110,6 +1110,11 @@ impl IndexedDBManager {
             };
             trace!("got message: {:?}", message);
             match message {
+                IndexedDBThreadMsg::EndPrivateSession => {
+                    self.connection_queues.clear();
+                    self.connections.clear();
+                    self.databases.clear();
+                },
                 IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender)) => {
                     let _ = sender.send(());
                     break;

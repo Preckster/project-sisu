@@ -5,12 +5,16 @@
 #![deny(unsafe_code)]
 
 pub mod async_runtime;
+mod byte_range;
+pub mod connections;
 pub mod connector;
 pub mod cookie;
 pub mod cookie_storage;
 mod decoder;
 mod devtools;
 mod disk_cache;
+#[cfg(windows)]
+pub mod distrust_list;
 pub mod door;
 pub mod download;
 pub mod embedder;
@@ -25,6 +29,9 @@ pub mod protocols;
 pub mod request_interceptor;
 pub mod resource_thread;
 pub mod subresource_integrity;
+mod svg_circles;
+mod svg_drawing;
+mod svg_work;
 #[cfg(feature = "test-util")]
 pub mod test_util;
 mod websocket_loader;

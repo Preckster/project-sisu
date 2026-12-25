@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Where the flooded page went</title>
+<!-- Goes back once the other window of `flood.html` has sent its messages. -->
+<script>
+  const count = Number(new URLSearchParams(location.search).get("n"));
+  const server = (what, name) => fetch("/unending/" + what + "?name=" + name);
+  window.addEventListener("load", async function () {
+    await server("mark", "away" + count);
+    await server("started", "sent" + count);
+    setTimeout(() => history.back(), 1500);
+  });
+</script>

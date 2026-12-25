@@ -4,9 +4,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell of the Boa build (issues #625 and #632).
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
+#1040 and #1392). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that
+both engines share. blobs.html runs on SpiderMonkey too, in
+components/servo/tests/multiprocess/blob_slices_collected.rs.
 
-    python3 tests/boa/window-proxy/run.py target/debug/servoshell
+    python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
 Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
 A page is left as soon as DONE is logged.
@@ -17,11 +20,32 @@ import http.server
 import subprocess
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
 
-# The page, the tag of its lines and how many of them say PASS.
-PAGES = [("index.html", "W625", 48), ("named.html", "W632", 26)]
-TIMEOUT = 120
+# The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
+PAGES = [
+    ("index.html", "W625", 84, []),
+    ("named.html", "W632", 42, []),
+    ("prototypes.html", "W1011", 18, []),
+    ("caches.html", "W1040", 7, []),
+    ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
+    # 40 without the worker's 20: Boa cannot start one yet.
+    (
+        "blobs.html",
+        "W1392",
+        40,
+        [
+            "--pref=dom_testutils_enabled",
+            "--pref=dom_servo_helpers_enabled",
+            "--pref=dom_testing_html_input_element_select_files_enabled",
+        ],
+    ),
+]
+# The query of a page that wants one in place of the other origin: for blobs.html the path of a file that begins with
+# the ten digits, which it reads as a chosen file.
+QUERIES = {"blobs.html": urllib.parse.quote(str(Path(__file__).resolve().parent / "digits.txt"))}
+TIMEOUT = 240
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -37,9 +61,9 @@ def serve() -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
-def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
+def load(servoshell: str, address: str, tag: str, expected: int, options: list[str]) -> bool:
     program = subprocess.Popen(
-        [servoshell, "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [servoshell, "--headless", *options, address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
     timer = threading.Timer(TIMEOUT, program.kill)
     timer.start()
@@ -61,6 +85,10 @@ def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
     failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
     if done and not failed and passes == expected:
         return True
+    # A panic's message is above a backtrace that is longer than the end of the log that is printed.
+    panic = next((at for at, line in enumerate(log) if "panicked" in line or "ERROR" in line), None)
+    if panic is not None:
+        print("".join(log[panic : panic + 5]))
     print("".join(log[-60:]))
     print(f"window-proxy, {tag}: done={done} failed={failed} passes={passes}, expected {expected}")
     return False
@@ -68,8 +96,12 @@ def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
 
 def main() -> int:
     here, other = serve(), serve()
-    results = [load(sys.argv[1], f"{here}{page}?{other}", tag, passes) for page, tag, passes in PAGES]
-    return 0 if all(results) else 1
+    pages = [entry for entry in PAGES if not sys.argv[2:] or entry[0] in sys.argv[2:]]
+    results = [
+        load(sys.argv[1], f"{here}{page}?{QUERIES.get(page, other)}", tag, passes, options)
+        for page, tag, passes, options in pages
+    ]
+    return 0 if results and all(results) else 1
 
 
 if __name__ == "__main__":

@@ -719,14 +719,11 @@ impl WebGLProgram {
         block_index: u32,
         block_binding: u32,
     ) -> WebGLResult<()> {
-        if block_index as usize >= self.active_uniform_blocks.borrow().len() {
-            return Err(WebGLError::InvalidValue);
-        }
-
-        let mut active_uniforms = self.active_uniforms.borrow_mut();
-        if active_uniforms.len() > block_binding as usize {
-            active_uniforms[block_binding as usize].bind_index = Some(block_binding);
-        }
+        let mut blocks = self.active_uniform_blocks.borrow_mut();
+        let block = blocks
+            .get_mut(block_index as usize)
+            .ok_or(WebGLError::InvalidValue)?;
+        block.binding = block_binding;
 
         self.upcast()
             .send_command(WebGLCommand::UniformBlockBinding(

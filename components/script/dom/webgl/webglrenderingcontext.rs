@@ -260,6 +260,8 @@ pub(crate) struct WebGLRenderingContext {
     #[ignore_malloc_size_of = "Defined in servo_canvas_traits"]
     #[no_trace]
     last_error: Cell<Option<WebGLError>>,
+    /// Whether an indexed draw was sent since the WebGL thread was asked for its errors.
+    indexed_draw_sent: Cell<bool>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -336,6 +338,7 @@ impl WebGLRenderingContext {
                 limits: ctx_data.limits,
                 canvas,
                 last_error: Cell::new(None),
+                indexed_draw_sent: Cell::new(false),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -712,10 +715,37 @@ impl WebGLRenderingContext {
     ///
     /// <https://registry.khronos.org/webgl/specs/latest/1.0/#READING_FROM_MISSING_ATTACHMENT>
     pub(crate) fn validate_read_framebuffer(&self) -> WebGLResult<()> {
-        self.validate_framebuffer()?;
-        match self.bound_draw_framebuffer.get() {
-            Some(framebuffer) if !framebuffer.has_color_attachment() => Err(InvalidOperation),
-            _ => Ok(()),
+        let Some(framebuffer) = self.read_framebuffer() else {
+            return Ok(());
+        };
+        framebuffer.refresh_status();
+        if framebuffer.check_status() != constants::FRAMEBUFFER_COMPLETE {
+            return Err(InvalidFramebufferOperation);
+        }
+        // What was never drawn to is read as zeros.
+        match self.webgl_version() {
+            WebGLVersion::WebGL1 => self.validate_framebuffer()?,
+            WebGLVersion::WebGL2 => {
+                let draw_framebuffer = self.bound_draw_framebuffer.get();
+                if let CompleteForRendering::Incomplete =
+                    framebuffer.initialize_for_reading(draw_framebuffer.as_deref())
+                {
+                    return Err(InvalidFramebufferOperation);
+                }
+            },
+        }
+        if !framebuffer.has_color_attachment() {
+            return Err(InvalidOperation);
+        }
+        Ok(())
+    }
+
+    /// The framebuffer that is read, or `None` for the canvas. WebGL 2 has one for reading beside
+    /// the one for drawing.
+    pub(crate) fn read_framebuffer(&self) -> Option<DomRoot<WebGLFramebuffer>> {
+        match self.webgl_version() {
+            WebGLVersion::WebGL1 => self.bound_draw_framebuffer.get(),
+            WebGLVersion::WebGL2 => self.bound_read_framebuffer.get(),
         }
     }
 
@@ -806,13 +836,55 @@ impl WebGLRenderingContext {
         self.send_command(WebGLCommand::VertexAttrib(indx, x, y, z, w));
     }
 
-    pub(crate) fn get_current_framebuffer_size(&self) -> Option<(i32, i32)> {
-        match self.bound_draw_framebuffer.get() {
+    /// The size of the framebuffer that is read. It is up to date after
+    /// [`Self::validate_read_framebuffer`].
+    pub(crate) fn read_framebuffer_size(&self) -> Option<(i32, i32)> {
+        match self.read_framebuffer() {
             Some(fb) => fb.size(),
 
             // The window system framebuffer is bound
             None => Some((self.DrawingBufferWidth(), self.DrawingBufferHeight())),
         }
+    }
+
+    /// Refuses a copy into the image that it reads from.
+    ///
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#6.26>
+    fn validate_copy_target(
+        &self,
+        texture: &WebGLTexture,
+        target: TexImageTarget,
+        level: u32,
+    ) -> WebGLResult<()> {
+        match self.read_framebuffer() {
+            Some(framebuffer) if framebuffer.reads_from(texture, target, level) => {
+                Err(InvalidOperation)
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// Copy the pixels `inside` of the framebuffer into the texture. They are the part of a copy
+    /// from `source` to `offset` that the framebuffer has.
+    fn copy_into_texture(
+        &self,
+        target: TexImageTarget,
+        level: u32,
+        offset: (i32, i32),
+        source: (i32, i32),
+        inside: Rect<u32>,
+    ) {
+        let (x, y) = (inside.origin.x as i32, inside.origin.y as i32);
+        self.send_command(WebGLCommand::CopyTexSubImage2D(
+            target.as_gl_constant(),
+            level as i32,
+            offset.0 + (x - source.0),
+            offset.1 + (y - source.1),
+            x,
+            y,
+            inside.size.width as i32,
+            inside.size.height as i32,
+        ));
     }
 
     pub(crate) fn get_texture_packing_alignment(&self) -> u8 {
@@ -1352,7 +1424,7 @@ impl WebGLRenderingContext {
             return Err(InvalidValue);
         }
 
-        let current_program = self.current_program.get().ok_or(InvalidOperation)?;
+        let current_program = self.linked_program_for_draw()?;
 
         let required_len = if count > 0 {
             first
@@ -1362,16 +1434,17 @@ impl WebGLRenderingContext {
         } else {
             0
         };
+        let instances = if count > 0 { primcount as u32 } else { 0 };
 
         match self.webgl_version() {
             WebGLVersion::WebGL1 => self.current_vao(cx).validate_for_draw(
                 required_len,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
             WebGLVersion::WebGL2 => self.current_vao_webgl2(cx).validate_for_draw(
                 required_len,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
         };
@@ -1436,7 +1509,7 @@ impl WebGLRenderingContext {
             return Err(InvalidOperation);
         }
 
-        let current_program = self.current_program.get().ok_or(InvalidOperation)?;
+        let current_program = self.linked_program_for_draw()?;
         let array_buffer = match self.webgl_version() {
             WebGLVersion::WebGL1 => self.current_vao(cx).element_array_buffer().get(),
             WebGLVersion::WebGL2 => self.current_vao_webgl2(cx).element_array_buffer().get(),
@@ -1451,16 +1524,18 @@ impl WebGLRenderingContext {
             }
         }
 
-        // TODO(nox): Pass the correct number of vertices required.
+        // Which vertices the indices name is checked by the WebGL thread, which has the indices.
+        // It refuses the draw if one is not in its buffer, and `getError` asks it.
+        let instances = if count > 0 { primcount as u32 } else { 0 };
         match self.webgl_version() {
             WebGLVersion::WebGL1 => self.current_vao(cx).validate_for_draw(
                 0,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
             WebGLVersion::WebGL2 => self.current_vao_webgl2(cx).validate_for_draw(
                 0,
-                primcount as u32,
+                instances,
                 &current_program.active_attribs(),
             )?,
         };
@@ -1489,8 +1564,28 @@ impl WebGLRenderingContext {
                 primcount,
             }
         });
+        self.indexed_draw_sent.set(true);
         self.mark_as_dirty();
         Ok(())
+    }
+
+    /// The program in use. After a link of it that failed, nothing is drawn with it:
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#CURRENT_PROGRAM_INVALIDATED>
+    fn linked_program_for_draw(&self) -> WebGLResult<DomRoot<WebGLProgram>> {
+        self.current_program
+            .get()
+            .filter(|program| program.is_linked())
+            .ok_or(InvalidOperation)
+    }
+
+    /// Whether the WebGL thread refused an indexed draw since this was last asked.
+    fn take_draw_error(&self) -> Option<WebGLError> {
+        if !self.indexed_draw_sent.replace(false) {
+            return None;
+        }
+        let (sender, receiver) = webgl_channel()?;
+        self.send_command(WebGLCommand::TakeDrawError(sender));
+        receiver.recv().ok()?.then_some(InvalidOperation)
     }
 
     pub(crate) fn vertex_attrib_divisor(&self, cx: &mut JSContext, index: u32, divisor: u32) {
@@ -1674,15 +1769,18 @@ impl WebGLRenderingContext {
         }
     }
 
-    pub(crate) fn initialize_framebuffer(&self, clear_bits: u32) {
-        if clear_bits == 0 {
-            return;
-        }
+    /// Clear attachments of the framebuffer that is bound for drawing: the color attachments with
+    /// the indices `colors`, and the depth and the stencil if `depth_stencil` has their bits.
+    /// Whether the thread has cleared all of them.
+    pub(crate) fn initialize_framebuffer(&self, colors: &[u32], depth_stencil: u32) -> bool {
+        let (sender, receiver) = webgl_channel().unwrap();
         self.send_command(WebGLCommand::InitializeFramebuffer {
-            color: clear_bits & constants::COLOR_BUFFER_BIT != 0,
-            depth: clear_bits & constants::DEPTH_BUFFER_BIT != 0,
-            stencil: clear_bits & constants::STENCIL_BUFFER_BIT != 0,
+            colors: colors.to_vec(),
+            depth: depth_stencil & constants::DEPTH_BUFFER_BIT != 0,
+            stencil: depth_stencil & constants::STENCIL_BUFFER_BIT != 0,
+            cleared: sender,
         });
+        receiver.recv().unwrap_or(false)
     }
 
     pub(crate) fn extension_manager(&self) -> &WebGLExtensions {
@@ -1727,8 +1825,7 @@ impl WebGLRenderingContext {
 
         // FIXME: Allocating a buffer based on user-requested size is
         // not great, but we don't have a fallible allocation to try.
-        let data = vec![0u8; size as usize];
-        if let Err(error) = bound_buffer.buffer_data(target, &data, usage) {
+        if let Err(error) = bound_buffer.buffer_data_zeroed(target, size as usize, usage) {
             self.webgl_error(error);
         }
     }
@@ -1907,6 +2004,23 @@ impl WebGLRenderingContext {
 
     pub(crate) fn get_read_framebuffer_slot(&self) -> &MutNullableDom<WebGLFramebuffer> {
         &self.bound_read_framebuffer
+    }
+
+    /// Each target that a framebuffer can be bound to, with what is bound there.
+    fn framebuffer_slots(&self) -> Vec<(u32, &MutNullableDom<WebGLFramebuffer>)> {
+        match self.webgl_version() {
+            WebGLVersion::WebGL1 => vec![(constants::FRAMEBUFFER, &self.bound_draw_framebuffer)],
+            WebGLVersion::WebGL2 => vec![
+                (
+                    WebGL2RenderingContextConstants::DRAW_FRAMEBUFFER,
+                    &self.bound_draw_framebuffer,
+                ),
+                (
+                    WebGL2RenderingContextConstants::READ_FRAMEBUFFER,
+                    &self.bound_read_framebuffer,
+                ),
+            ],
+        }
     }
 
     pub(crate) fn validate_new_framebuffer_binding(
@@ -2432,10 +2546,12 @@ impl CanvasContext for WebGLRenderingContext {
 
         // Bound framebuffer must not change when the canvas is resized.
         // Right now surfman generates a new FBO on resize.
-        // Send a command to re-bind the framebuffer, if any.
-        if let Some(fbo) = self.bound_draw_framebuffer.get() {
-            let id = WebGLFramebufferBindingRequest::Explicit(fbo.id());
-            self.send_command(WebGLCommand::BindFramebuffer(constants::FRAMEBUFFER, id));
+        // Send a command to re-bind the framebuffers, if any.
+        for (target, slot) in self.framebuffer_slots() {
+            if let Some(fbo) = slot.get() {
+                let id = WebGLFramebufferBindingRequest::Explicit(fbo.id());
+                self.send_command(WebGLCommand::BindFramebuffer(target, id));
+            }
         }
     }
 
@@ -2457,7 +2573,7 @@ impl CanvasContext for WebGLRenderingContext {
 
         let mut size = self.size().cast();
 
-        let Some((fb_width, fb_height)) = self.get_current_framebuffer_size() else {
+        let Some((fb_width, fb_height)) = self.read_framebuffer_size() else {
             self.webgl_error(InvalidOperation);
             return None;
         };
@@ -2546,16 +2662,12 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
     fn DrawingBufferWidth(&self) -> i32 {
-        let (sender, receiver) = webgl_channel().unwrap();
-        self.send_command(WebGLCommand::DrawingBufferWidth(sender));
-        receiver.recv().unwrap()
+        self.size.get().width as i32
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
     fn DrawingBufferHeight(&self) -> i32 {
-        let (sender, receiver) = webgl_channel().unwrap();
-        self.send_command(WebGLCommand::DrawingBufferHeight(sender));
-        receiver.recv().unwrap()
+        self.size.get().height as i32
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
@@ -2905,7 +3017,8 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn GetError(&self) -> u32 {
-        let error_code = if let Some(error) = self.last_error.get() {
+        let error = self.last_error.take().or_else(|| self.take_draw_error());
+        if let Some(error) = error {
             match error {
                 WebGLError::InvalidEnum => constants::INVALID_ENUM,
                 WebGLError::InvalidFramebufferOperation => constants::INVALID_FRAMEBUFFER_OPERATION,
@@ -2916,9 +3029,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             }
         } else {
             constants::NO_ERROR
-        };
-        self.last_error.set(None);
-        error_code
+        }
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.2>
@@ -3309,7 +3420,11 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             return self.webgl_error(InvalidOperation);
         }
 
-        let source_format = match self.bound_draw_framebuffer.get() {
+        if let Err(error) = self.validate_copy_target(&texture, target, level) {
+            return self.webgl_error(error);
+        }
+
+        let source_format = match self.read_framebuffer() {
             Some(fb) => fb.attachment_effective_format(fb.read_buffer()),
             None => {
                 let attrs = self.GetContextAttributes().unwrap();
@@ -3328,6 +3443,48 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             Err(error) => return self.webgl_error(error),
         };
 
+        let Some((fb_width, fb_height)) = self.read_framebuffer_size() else {
+            return self.webgl_error(InvalidOperation);
+        };
+        let size = Size2D::new(width, height);
+        let inside = pixels::clip(
+            Point2D::new(x, y),
+            size,
+            Size2D::new(fb_width as u32, fb_height as u32),
+        );
+        let is_whole = inside.is_some_and(|inside| inside.size == size);
+
+        // What lies outside of the framebuffer is 0 in the texture. GL leaves it undefined, so the
+        // texture is made of zeros first, and only what lies inside is copied.
+        if !is_whole && width != 0 && height != 0 {
+            let Some(data_type) =
+                data_type.or_else(|| internal_format.compatible_data_types().first().copied())
+            else {
+                return self.webgl_error(InvalidOperation);
+            };
+            let format = internal_format.to_unsized();
+            let len =
+                width as usize * height as usize * bytes_per_pixel(format, data_type) as usize;
+            let zeros = TexPixels::from_array(
+                GenericSharedMemory::from_byte(0, len),
+                size,
+                None,
+                YAxisTreatment::AsIs,
+            );
+            self.tex_image_2d(
+                &texture,
+                target,
+                data_type,
+                internal_format,
+                format,
+                level,
+                border,
+                1,
+                size,
+                TexSource::Pixels(zeros),
+            );
+        }
+
         // NB: TexImage2D depth is always equal to 1
         if let Err(error) =
             texture.initialize(target, width, height, 1, internal_format, level, data_type)
@@ -3335,18 +3492,20 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             self.webgl_error(error);
         }
 
-        let msg = WebGLCommand::CopyTexImage2D(
-            target.as_gl_constant(),
-            level as i32,
-            internal_format.as_gl_constant(),
-            x,
-            y,
-            width as i32,
-            height as i32,
-            border as i32,
-        );
-
-        self.send_command(msg);
+        if is_whole || width == 0 || height == 0 {
+            self.send_command(WebGLCommand::CopyTexImage2D(
+                target.as_gl_constant(),
+                level as i32,
+                internal_format.as_gl_constant(),
+                x,
+                y,
+                width as i32,
+                height as i32,
+                border as i32,
+            ));
+        } else if let Some(inside) = inside {
+            self.copy_into_texture(target, level, (0, 0), (x, y), inside);
+        }
 
         if let Some(framebuffer) = self.bound_draw_framebuffer.get() {
             framebuffer.invalidate_texture(&texture);
@@ -3411,18 +3570,21 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             return;
         }
 
-        let msg = WebGLCommand::CopyTexSubImage2D(
-            target.as_gl_constant(),
-            level as i32,
-            xoffset,
-            yoffset,
-            x,
-            y,
-            width as i32,
-            height as i32,
-        );
+        if let Err(error) = self.validate_copy_target(&texture, target, level) {
+            return self.webgl_error(error);
+        }
 
-        self.send_command(msg);
+        let Some((fb_width, fb_height)) = self.read_framebuffer_size() else {
+            return self.webgl_error(InvalidOperation);
+        };
+        // The texels whose pixels lie outside of the framebuffer keep what they hold.
+        if let Some(inside) = pixels::clip(
+            Point2D::new(x, y),
+            Size2D::new(width, height),
+            Size2D::new(fb_width as u32, fb_height as u32),
+        ) {
+            self.copy_into_texture(target, level, (xoffset, yoffset), (x, y), inside);
+        }
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
@@ -3625,14 +3787,18 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             if let Err(error) = self.validate_ownership(framebuffer) {
                 return self.webgl_error(error);
             }
-            if let Some(bound_object) = self.bound_draw_framebuffer.get() &&
-                bound_object.id() == framebuffer.id()
-            {
-                self.bound_draw_framebuffer.set(None);
-                self.send_command(WebGLCommand::BindFramebuffer(
-                    framebuffer.target().unwrap(),
-                    WebGLFramebufferBindingRequest::Default,
-                ));
+            for (target, slot) in self.framebuffer_slots() {
+                // Not by id, which can be that of a framebuffer that was deleted before.
+                if slot
+                    .get()
+                    .is_some_and(|bound_object| std::ptr::eq(&*bound_object, framebuffer))
+                {
+                    slot.set(None);
+                    self.send_command(WebGLCommand::BindFramebuffer(
+                        target,
+                        WebGLFramebufferBindingRequest::Default,
+                    ));
+                }
             }
             framebuffer.delete(Operation::Infallible)
         }
@@ -3645,7 +3811,8 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
                 return self.webgl_error(error);
             }
             if let Some(bound_object) = self.bound_renderbuffer.get() &&
-                bound_object.id() == renderbuffer.id()
+                // Not by id, which can be that of a renderbuffer that was deleted before.
+                std::ptr::eq(&*bound_object, renderbuffer)
             {
                 self.bound_renderbuffer.set(None);
                 self.send_command(WebGLCommand::BindRenderbuffer(
@@ -4410,7 +4577,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             return self.webgl_error(InvalidOperation);
         }
 
-        let Some((fb_width, fb_height)) = self.get_current_framebuffer_size() else {
+        let Some((fb_width, fb_height)) = self.read_framebuffer_size() else {
             return self.webgl_error(InvalidOperation);
         };
 
@@ -5485,7 +5652,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
         match self.bound_draw_framebuffer.get() {
             Some(fb) => {
-                if let Err(error) = fb.renderbuffer(attachment, rb) {
+                if let Err(error) = fb.renderbuffer(target, attachment, rb) {
                     self.webgl_error(error);
                 }
             },
@@ -5523,7 +5690,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
         match self.bound_draw_framebuffer.get() {
             Some(fb) => {
-                if let Err(error) = fb.texture2d(attachment, textarget, texture, level) {
+                if let Err(error) = fb.texture2d(target, attachment, textarget, texture, level) {
                     self.webgl_error(error);
                 }
             },

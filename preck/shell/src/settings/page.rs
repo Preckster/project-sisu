@@ -16,7 +16,7 @@ use super::profile::{Context, Profile, change, choose_mode};
 use super::reset::plan;
 use super::search::{self, Found};
 use super::tree::{Back, Cat, Control, Kind, MODE_SETTINGS, Mode, Thing, shown_things, thing};
-use super::{place, towns};
+use super::{place, proxy, towns};
 use crate::strings::settings as words;
 
 #[cfg(test)]
@@ -44,6 +44,8 @@ pub enum Stop {
     Thing(&'static str),
     /// "Put back" beside the mark of a setting (rule EE9).
     PutBack(&'static str),
+    /// A field of the proxy server (rule EG6).
+    Field(ServerField),
     /// "Put all settings back" again, under the results of a search for it (rule EF8).
     FoundButton,
     /// The box of a question.
@@ -52,6 +54,13 @@ pub enum Stop {
     Yes,
     /// "Done", in the view of section 9.
     Done,
+}
+
+/// The fields of the proxy server that are typed into. Its kind is the stop of the setting.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ServerField {
+    Host,
+    Port,
 }
 
 /// A key, as the page takes it (section 10.1).
@@ -83,6 +92,8 @@ pub enum OpenAt {
     Place,
     /// "About" of the menu: the category About, with the keyboard on the list of categories.
     About,
+    /// "Open settings" on the page of a load that the proxy made fail: the choice of the proxy.
+    Proxy,
 }
 
 /// What a button of a list is (rule EO3).
@@ -109,6 +120,8 @@ pub struct Facts {
     pub version: String,
     /// The folder for downloads, for this account.
     pub folder: String,
+    /// The folder where what the person does is kept; none where nothing is kept.
+    pub data_folder: Option<String>,
     /// Whether this is the default browser, when the system says.
     pub default_browser: Option<bool>,
     /// The date of the blocking lists, when they have one.
@@ -121,6 +134,8 @@ pub struct Facts {
     pub notices: Vec<String>,
     /// The window is drawn in the colours of a contrast theme of the system.
     pub contrast_theme: bool,
+    /// The system asks for less motion.
+    pub system_less_motion: bool,
 }
 
 /// A question that holds the keyboard until it is answered (rule EO6).
@@ -155,6 +170,8 @@ enum Answer {
 /// The field that "Add a site" opens (rule EP5).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AddField {
+    /// The list that it adds to.
+    pub list: &'static str,
     pub text: String,
     /// "... is not the name of a site", under the field.
     pub bad: Option<String>,
@@ -216,6 +233,9 @@ pub struct Page {
     /// Lines under a thing, after an act (rules EP5, EP6): the thing, the line.
     pub after_act: Vec<(&'static str, String)>,
     pub adding: Option<AddField>,
+    /// What is typed in a field of the proxy server and not yet taken: it is taken on Enter and
+    /// when the keyboard leaves the field, so that no half-typed address is ever used.
+    pub draft: Option<(ServerField, String)>,
     /// The field of the place, while it is open.
     pub placing: Option<PlaceField>,
     pub waiting: Option<Waiting>,
@@ -263,6 +283,7 @@ impl Page {
             OpenAt::OpenSettings => (Cat::Privacy, Stop::Thing("blocking.enabled")),
             OpenAt::Place => (Cat::Privacy, Stop::Thing(place::ID)),
             OpenAt::About => (Cat::About, Stop::Categories),
+            OpenAt::Proxy => (Cat::General, Stop::Thing(proxy::CHOICE)),
         };
         let mut page = Page {
             context,
@@ -282,6 +303,7 @@ impl Page {
             reset_line: None,
             after_act: Vec::new(),
             adding: None,
+            draft: None,
             placing: None,
             waiting: None,
             new_view: false,
@@ -383,6 +405,12 @@ impl Page {
         if self.is_greyed(thing.id) {
             lines.push(words::THEME_KAAMOS.to_owned());
         }
+        if thing.id == "accessibility.motion_pages" &&
+            self.facts.system_less_motion &&
+            self.value(thing.id) == "off"
+        {
+            lines.push(words::MOTION_SYSTEM.to_owned());
+        }
         if thing.is_check() && self.value(thing.id) == "off" {
             let managed = thing.id == "updates.automatic" &&
                 self.profile.fixed.get(thing.id).map(String::as_str) == Some("off");
@@ -410,12 +438,101 @@ impl Page {
         {
             lines.push(words::KEEP_UNUSED.to_owned());
         }
+        if thing.id == proxy::CHOICE {
+            self.proxy_lines(&mut lines);
+        }
         for (id, line) in &self.after_act {
             if *id == thing.id {
                 lines.push(line.clone());
             }
         }
         lines
+    }
+
+    /// The lines under the choice of the proxy (rule EG6): what was read from the system, why
+    /// nothing is loaded, and on Windows what a proxy costs.
+    fn proxy_lines(&self, lines: &mut Vec<String>) {
+        let system = &self.context.system;
+        let choice = self.value(proxy::CHOICE);
+        match choice.as_str() {
+            proxy::UNCHOSEN => lines.push(words::PROXY_UNREADABLE.to_owned()),
+            proxy::SYSTEM => {
+                match &system.named {
+                    Some(named) => {
+                        if !named.servers.is_empty() {
+                            lines.push(words::fill(
+                                words::SYSTEM_USES,
+                                &[("server", &named.servers.join(", "))],
+                            ));
+                        }
+                        if named.unusable {
+                            lines.push(words::SYSTEM_UNREADABLE.to_owned());
+                        }
+                        if named.star {
+                            lines.push(words::SYSTEM_STAR.to_owned());
+                        }
+                    },
+                    None if system.windows => lines.push(words::SYSTEM_UNREADABLE.to_owned()),
+                    None => lines.push(words::SYSTEM_NONE.to_owned()),
+                }
+                if system.linux {
+                    lines.push(words::SYSTEM_ENV_ONLY.to_owned());
+                }
+            },
+            _ => {},
+        }
+        let proxied =
+            choice == proxy::MANUAL || (choice == proxy::SYSTEM && system.named.is_some());
+        if system.windows && proxied {
+            lines.push(words::PROXY_CERTIFICATES.to_owned());
+        }
+    }
+
+    /// What a field of the proxy server holds: what is being typed, or else what is stored.
+    pub fn server_text(&self, field: ServerField) -> String {
+        if let Some((typed, text)) = &self.draft &&
+            *typed == field
+        {
+            return text.clone();
+        }
+        let server = proxy::Server::of(&self.profile);
+        match field {
+            ServerField::Host => server.host,
+            ServerField::Port => server.port,
+        }
+    }
+
+    /// Typing into the field of the proxy server that has the keyboard.
+    pub fn type_server(&mut self, text: &str) {
+        let Stop::Field(field) = self.focus else {
+            return;
+        };
+        let text = match field {
+            ServerField::Host => proxy::typed_host(text),
+            ServerField::Port => proxy::typed_port(text),
+        };
+        self.said.clear();
+        self.draft = Some((field, text));
+    }
+
+    /// Takes what was typed into the profile (rule EG6: a server that is not complete is kept
+    /// as typed, and the choice stays).
+    pub fn take_draft(&mut self) {
+        let Some((field, text)) = self.draft.take() else {
+            return;
+        };
+        let mut server = proxy::Server::of(&self.profile);
+        let held = match field {
+            ServerField::Host => &mut server.host,
+            ServerField::Port => &mut server.port,
+        };
+        if *held == text {
+            return;
+        }
+        *held = text;
+        let mut next = self.profile.clone();
+        next.own.insert(proxy::SERVER.to_owned(), server.stored());
+        self.set_profile(next);
     }
 
     /// Whether a setting is greyed because another one leaves it nothing to do: light or dark,
@@ -430,6 +547,7 @@ impl Page {
         let all: Vec<String> = match id {
             "site_data.keep_for_sites" => self.profile.lists.keep.clone(),
             "blocking.off_for_sites" => self.profile.lists.off_sites.clone(),
+            proxy::BYPASS => self.profile.lists.bypass.clone(),
             _ => self
                 .profile
                 .lists
@@ -493,7 +611,7 @@ impl Page {
                 for row in 0..rows {
                     buttons.push(ListButton::Remove(row));
                 }
-                if id == "site_data.keep_for_sites" {
+                if id == "site_data.keep_for_sites" || id == proxy::BYPASS {
                     buttons.push(ListButton::Add);
                 }
                 if rows > 0 {
@@ -532,6 +650,12 @@ impl Page {
         stops.extend([Stop::Search, Stop::Filter, Stop::Categories]);
         for thing in self.shown() {
             stops.push(Stop::Thing(thing.id));
+            if thing.id == proxy::SERVER {
+                stops.extend([
+                    Stop::Field(ServerField::Host),
+                    Stop::Field(ServerField::Port),
+                ]);
+            }
             if thing.is_setting() && self.is_changed(thing) {
                 stops.push(Stop::PutBack(thing.id));
             }
@@ -576,6 +700,19 @@ impl Page {
     }
 
     fn set_focus(&mut self, focus: Stop) {
+        if let Some((field, _)) = &self.draft &&
+            focus != Stop::Field(*field)
+        {
+            self.take_draft();
+        }
+        // The field of "Add a site" belongs to its list.
+        if self
+            .adding
+            .as_ref()
+            .is_some_and(|field| focus != Stop::Thing(field.list))
+        {
+            self.adding = None;
+        }
         // The field of the place is open only while the keyboard is on the place.
         if focus != Stop::Thing(place::ID) {
             self.placing = None;
@@ -764,13 +901,15 @@ impl Page {
         let values = self.context.values_of(thing(id));
         let at = values
             .iter()
-            .position(|(stored, _)| Some(stored) == self.on.as_ref())
-            .unwrap_or(0);
+            .position(|(stored, _)| Some(stored) == self.on.as_ref());
         let count = values.len();
-        let next = if down {
-            (at + 1) % count
-        } else {
-            (at + count - 1) % count
+        // Where the value in force is not one of the list (a proxy that could not be read),
+        // down goes to the first and up to the last.
+        let next = match at {
+            Some(at) if down => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None if down => 0,
+            None => count.saturating_sub(1),
         };
         self.on = values.get(next).map(|(stored, _)| stored.clone());
     }
@@ -781,6 +920,7 @@ impl Page {
             return true;
         }
         if self.waiting.take().is_some() ||
+            self.draft.take().is_some() ||
             self.adding.take().is_some() ||
             self.placing.take().is_some() ||
             self.open
@@ -840,6 +980,7 @@ impl Page {
                 self.set_focus(Stop::Search);
             },
             Stop::PutBack(id) => self.put_back_one(id),
+            Stop::Field(_) => self.take_draft(),
             Stop::Thing(id) => self.activate_thing(id),
         }
     }
@@ -863,13 +1004,17 @@ impl Page {
                 self.change_setting(id, &next, Stop::Thing(id));
             },
             Control::Choice => {
-                if self.context.values_of(target).is_empty() {
+                let values = self.context.values_of(target);
+                if values.is_empty() {
                     return;
                 }
                 if self.open {
                     let value = self.on.clone().unwrap_or_else(|| self.value(id));
                     self.open = false;
-                    self.change_setting(id, &value, Stop::Thing(id));
+                    // The value in force need not be one of the list: then nothing was chosen.
+                    if values.iter().any(|(stored, _)| *stored == value) {
+                        self.change_setting(id, &value, Stop::Thing(id));
+                    }
                 } else {
                     self.open = true;
                 }
@@ -886,6 +1031,11 @@ impl Page {
                     self.keep_place();
                 } else {
                     self.placing = Some(PlaceField::default());
+                }
+            },
+            Control::DataFolder => {
+                if self.facts.data_folder.is_some() {
+                    self.pressed.push(id);
                 }
             },
             Control::Button | Control::Folder | Control::Line => {
@@ -1042,6 +1192,7 @@ impl Page {
                 match id {
                     "site_data.keep_for_sites" => self.profile.lists.keep.clear(),
                     "blocking.off_for_sites" => self.profile.lists.off_sites.clear(),
+                    proxy::BYPASS => self.profile.lists.bypass.clear(),
                     _ => self.profile.lists.answers.clear(),
                 }
                 self.undo = None;
@@ -1108,7 +1259,12 @@ impl Page {
                 };
                 self.remove_row(id, &text);
             },
-            ListButton::Add => self.adding = Some(AddField::default()),
+            ListButton::Add => {
+                self.adding = Some(AddField {
+                    list: id,
+                    ..AddField::default()
+                });
+            },
             ListButton::RemoveAll => {
                 let n = self.rows_of(id).len().to_string();
                 let (heading, body) = match id {
@@ -1118,6 +1274,7 @@ impl Page {
                     "blocking.off_for_sites" => {
                         (words::Q_OFFSITES_ALL_HEADING, words::Q_OFFSITES_ALL_BODY)
                     },
+                    proxy::BYPASS => (words::Q_BYPASS_ALL_HEADING, words::Q_BYPASS_ALL_BODY),
                     _ => (words::Q_ANSWERS_ALL_HEADING, words::Q_ANSWERS_ALL_BODY),
                 };
                 self.question = Some(Question {
@@ -1214,6 +1371,7 @@ impl Page {
                     self.after_act.push((id, line));
                 }
             },
+            proxy::BYPASS => next.lists.bypass.retain(|site| site != row_text),
             "blocking.off_for_sites" => {
                 next.lists.off_sites.retain(|site| site != row_text);
                 self.after_act.retain(|(other, _)| *other != id);
@@ -1308,6 +1466,22 @@ impl Page {
         let Some(field) = &mut self.adding else {
             return;
         };
+        if field.list == proxy::BYPASS {
+            match proxy::exception(&field.text) {
+                Some(entry) => {
+                    self.adding = None;
+                    if !self.profile.lists.bypass.contains(&entry) {
+                        let mut next = self.profile.clone();
+                        next.lists.bypass.push(entry);
+                        self.set_profile(next);
+                    }
+                },
+                None => {
+                    field.bad = Some(words::fill(words::ADD_BAD, &[("text", field.text.trim())]));
+                },
+            }
+            return;
+        }
         match site_name(&field.text) {
             Some(site) => {
                 self.adding = None;

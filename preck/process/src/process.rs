@@ -5,11 +5,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::{Child, Command, ExitStatus};
 
 use log::warn;
 
 use crate::kind::ChildKind;
+#[cfg(windows)]
+use crate::lockdown::Inherited;
+use crate::output::{DRAIN, Output};
 
 /// A child that has started. Every kind of child is looked at, ended and collected the same way.
 /// Dropping it neither ends nor collects the child.
@@ -17,6 +22,12 @@ use crate::kind::ChildKind;
 pub struct ChildProcess {
     child: Started,
     kind: ChildKind,
+    /// The readers of the child's pipes, if the launcher made any.
+    output: Option<Output>,
+    /// The most threads that the child's lockdown lets it have ([`Lockdown::thread_limit`]).
+    ///
+    /// [`Lockdown::thread_limit`]: crate::Lockdown::thread_limit
+    thread_limit: Option<u64>,
 }
 
 /// How the child came to be.
@@ -24,19 +35,25 @@ pub struct ChildProcess {
 enum Started {
     /// By Rust's `Command::spawn`.
     ByRust(Child),
-    /// By the Windows lockdown, which has to make the process itself
+    /// By `windows_create`, which makes the process itself: for the Windows lockdown, and since
+    /// issue #1066 also with no lockdown
     /// (`docs/design/process-lockdown-windows.md`).
     #[cfg(windows)]
     ByTheLockdown(crate::windows_create::MadeProcess),
 }
 
 impl ChildProcess {
-    /// Start `command` as Rust's `Command::spawn` does. This is what
+    /// Start `command` as Rust's `Command::spawn` does. Outside Windows this is what
     /// [`Lockdown::start`](crate::Lockdown::start) does unless a lockdown starts the child itself.
+    ///
+    /// On Windows it does not: a child that is started here inherits every handle of this process
+    /// that may be inherited, so a content process is not to be started with it (issue #1066).
     pub fn spawn(kind: ChildKind, command: &mut Command) -> io::Result<ChildProcess> {
         Ok(ChildProcess {
             child: Started::ByRust(command.spawn()?),
             kind,
+            output: None,
+            thread_limit: None,
         })
     }
 
@@ -45,6 +62,8 @@ impl ChildProcess {
         ChildProcess {
             child: Started::ByTheLockdown(process),
             kind,
+            output: None,
+            thread_limit: None,
         }
     }
 
@@ -54,6 +73,52 @@ impl ChildProcess {
         match &self.child {
             Started::ByRust(_) => None,
             Started::ByTheLockdown(process) => Some(process.first_thread()),
+        }
+    }
+
+    /// Make a child with no lockdown, suspended, with the written list of handles that it
+    /// inherits: those in `inherited` and no other of this process (issue #1066). Rust's
+    /// `Command` cannot pass such a list.
+    #[cfg(windows)]
+    pub(crate) fn listed_suspended(
+        kind: ChildKind,
+        command: &Command,
+        inherited: &Inherited,
+    ) -> io::Result<ChildProcess> {
+        use crate::windows_create::{Creation, create};
+
+        let creation = Creation::unconfined(inherited.handles(), inherited.output());
+        Ok(ChildProcess::made(kind, create(command, &creation)?))
+    }
+
+    /// Let the first thread of a child that was made suspended run. It must have been
+    /// suspended once, which says that nothing has let it run before.
+    #[cfg(windows)]
+    pub(crate) fn resume(&self) -> io::Result<()> {
+        let Some(first_thread) = self.first_thread() else {
+            return Err(io::Error::other("the child was not made suspended"));
+        };
+        // SAFETY: the handle is the first thread's, which this value owns.
+        #[allow(unsafe_code)]
+        let before = unsafe { windows_sys::Win32::System::Threading::ResumeThread(first_thread) };
+        match before {
+            1 => Ok(()),
+            u32::MAX => Err(io::Error::last_os_error()),
+            _ => Err(io::Error::other(format!(
+                "the first thread of process {} was suspended {before} times and not once",
+                self.pid()
+            ))),
+        }
+    }
+
+    pub(crate) fn set_output(&mut self, output: Output) {
+        self.output = Some(output);
+    }
+
+    /// For a child that has ended: wait, not for long, until what it wrote has been passed on.
+    fn pass_on_the_rest(&self) {
+        if let Some(output) = &self.output {
+            output.wait(DRAIN);
         }
     }
 
@@ -106,6 +171,64 @@ impl ChildProcess {
         }
     }
 
+    /// Something to wait on until the child ends, which needs nothing from the child and does
+    /// not collect it. Take it before the child is collected, while its number is its own. Only
+    /// Linux has it (a pidfd); elsewhere this is an error.
+    pub fn end_watch(&self) -> io::Result<EndWatch> {
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `pidfd_open` takes a number and flags and touches no memory of ours.
+            let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid(), 0) };
+            if descriptor < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the call returned a new descriptor, which nothing else owns.
+            let pidfd = unsafe { OwnedFd::from_raw_fd(descriptor as RawFd) };
+            Ok(EndWatch { pidfd })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    pub(crate) fn set_thread_limit(&mut self, limit: Option<u64>) {
+        self.thread_limit = limit;
+    }
+
+    /// The most threads that the child's lockdown lets it have, if it says one.
+    pub fn thread_limit(&self) -> Option<u64> {
+        self.thread_limit
+    }
+
+    /// The number of the child's threads and its limit, if it has more than that: what the
+    /// kernel cannot hold for one process without a user namespace, the first process looks at
+    /// itself (issue #1236). Nothing where there is no limit, where the number cannot be read
+    /// and on a system other than Linux. To be asked only of a child that has not been
+    /// collected, while its number is its own.
+    pub fn threads_over_limit(&self) -> Option<(u64, u64)> {
+        #[cfg(target_os = "linux")]
+        {
+            let limit = self.thread_limit?;
+            // As bytes: the `Name:` line holds what the process calls itself, which need not be
+            // UTF-8.
+            let status = std::fs::read(format!("/proc/{}/status", self.pid())).ok()?;
+            let threads = status
+                .split(|&byte| byte == b'\n')
+                .find_map(|line| line.strip_prefix(b"Threads:"))?;
+            let threads = std::str::from_utf8(threads)
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()?;
+            (threads > limit).then_some((threads, limit))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
     /// End a child that was started and did not come up, and collect it.
     pub fn kill(&mut self) {
         // An error here means that the child has ended already.
@@ -120,6 +243,7 @@ impl ChildProcess {
                 let _ = process.wait();
             },
         }
+        self.pass_on_the_rest();
     }
 
     /// Wait for the child to end, and collect it. Returns how it ended, if that could be read.
@@ -129,6 +253,7 @@ impl ChildProcess {
             #[cfg(windows)]
             Started::ByTheLockdown(process) => process.wait(),
         };
+        self.pass_on_the_rest();
         match waited {
             Ok(status) => Some(status),
             Err(error) => {
@@ -136,6 +261,41 @@ impl ChildProcess {
                 None
             },
         }
+    }
+}
+
+/// The end of one child, to wait for on any thread ([`ChildProcess::end_watch`]).
+#[derive(Debug)]
+pub struct EndWatch {
+    #[cfg(target_os = "linux")]
+    pidfd: OwnedFd,
+    /// There is none to make on this system.
+    #[cfg(not(target_os = "linux"))]
+    never: std::convert::Infallible,
+}
+
+impl EndWatch {
+    /// Wait until the child has ended. It also returns if the wait itself fails, so that the
+    /// caller ends a child that it can no longer watch.
+    pub fn wait(self) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut waited = libc::pollfd {
+                fd: self.pidfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `poll` writes only into the one entry, which lives through the call.
+            while unsafe { libc::poll(&mut waited, 1, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    warn!("Could not wait for a child to end: {error}");
+                    return;
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        match self.never {}
     }
 }
 

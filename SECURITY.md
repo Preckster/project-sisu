@@ -7,7 +7,7 @@ Please report security problems **privately**. Do not open a public issue, pull 
 Use GitHub's private vulnerability reporting:
 
 1. Go to the repository's **Security** tab.
-2. Choose **Report a vulnerability**, or use the [direct link](https://github.com/Preckster/project-sisu/security/advisories/new).
+2. Choose **Report a vulnerability**, or use the [direct link](https://github.com/preck-dev/project-sisu/security/advisories/new).
 3. Describe the problem: what is affected, how to reproduce it, and what you think the impact is.
 
 Only the repository owner, Preck.Dev, and the people they add to the report can see it.
@@ -18,7 +18,11 @@ Preck.Dev will read the report, ask for more detail if it is needed, and tell yo
 
 ## Supported versions
 
-Nothing has been released yet, so there are no supported versions. Reports about the code in the repository are still welcome.
+Only the [newest release](https://github.com/preck-dev/project-sisu/releases/latest) gets security fixes. Older releases do not: a fix comes as a new release, not as a change to an old one, and the way to get it is to download the newest release. Reports about older releases and about code that is not released yet are still welcome.
+
+## How fast we mean to be
+
+When a fault of high or critical impact is public, in our code or in code that we build on, and a web page can reach it in a published build, our goal is a release that mends it within 3 days. **This is a goal for ourselves and not a promise.** What counts, and when the clock starts and stops, is in [`docs/security-releases.md`](docs/security-releases.md#the-goal).
 
 ## Scope
 

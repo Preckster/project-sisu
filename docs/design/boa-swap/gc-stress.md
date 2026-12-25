@@ -38,7 +38,8 @@ Every test program of those four packages is run in the mode, and the tests that
 - the `compile_fail` programs of `preck-dom-check`: they build programs with `rustc` and run no collector (their file is empty with the feature);
 - in the tests of `preck-js-check`, what is done before `Runtime::new` returns: the creation of the context, with its tens of thousands of objects, which the mode is not for. The thread enters the mode when the context is made;
 - `dom_wrappers::raising_the_associated_memory_to_20_mib_makes_the_next_allocation_collect`: it is about Boa's own threshold, so it switches the mode off for its own duration (below);
-- `thread::spawn(|| assert_eq!(live_objects(), Some(0)))` in `dom_handles` and the other threads that only read a count or a flag and make no object: the mode would change nothing there.
+- `thread::spawn(|| assert_eq!(live_objects(), Some(0)))` in `dom_handles` and the other threads that only read a count or a flag and make no object: the mode would change nothing there;
+- `evaluate_script::deeply_nested_data_gives_an_error_and_the_process_goes_on`: it is ignored with the feature, because a collection at every allocation of 100,000 objects takes too long.
 
 ## The proof that the mode is on
 

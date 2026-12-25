@@ -58,7 +58,9 @@ mod windows {
         CloseHandle, ERROR_NO_TOKEN, GetHandleInformation, GetLastError, INVALID_HANDLE_VALUE,
         SetLastError, WAIT_FAILED,
     };
-    use windows_sys::Win32::Security::{RevertToSelf, TOKEN_IMPERSONATE, TOKEN_QUERY};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, RevertToSelf, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenPrivileges,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
@@ -75,17 +77,19 @@ mod windows {
         RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, EVENT_MODIFY_STATE, GetCurrentThread, OpenEventW, OpenProcess,
-        OpenThreadToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-        PROCESS_VM_READ, SetThreadToken, WaitForSingleObject,
+        CreateEventW, EVENT_MODIFY_STATE, GetCurrentThread, GetCurrentThreadId, OpenEventW,
+        OpenProcess, OpenThreadToken, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE, PROCESS_VM_READ, SetEvent, SetThreadToken, WaitForSingleObject,
     };
 
     use crate::windows_lockdown_probe::{
-        A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_TOKEN, Answer, CHANNELS_AT_STEP_TWO,
-        CHANNELS_TIMED, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS, FromChild, NO_TOKEN, Probe,
-        Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO,
-        THE_TOKEN_AT_THE_BEGINNING, THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, Targets,
-        WAITING, many_bytes,
+        A_CHANNEL_MADE_BY_NAME, A_CHANNEL_THAT_IS_ASKED_FOR, A_MESSAGE,
+        A_MESSAGE_FROM_THE_USERS_DESKTOP, A_MESSAGE_TO_THE_FIRST_PROCESS, A_TOKEN, Answer,
+        CHANNELS_AT_STEP_TWO, CHANNELS_TIMED, DONE, FROM_THE_CHILD, FROM_THE_FIRST_PROCESS,
+        FromChild, HOLD, NO_TOKEN, Probe, Report, STEP_TWO_WITHOUT_THE_STARTING_TOKEN, THE_DESKTOP,
+        THE_PRIVILEGES_OF_THE_STARTING_TOKEN, THE_TOKEN_AT_STEP_TWO, THE_TOKEN_AT_THE_BEGINNING,
+        THE_TOKEN_IS_PUT_BACK, THE_TOKEN_IS_TAKEN_OFF, THE_USERS_DESKTOP, Targets, WAITING,
+        many_bytes,
     };
 
     pub(crate) fn main() {
@@ -94,7 +98,26 @@ mod windows {
             Some(CONTENT_PROCESS_ARGUMENT) if arguments.len() == 2 => {
                 started_by_the_launcher(arguments[1].clone())
             },
-            Some("--alone") if arguments.len() == 9 => alone(&arguments[1..]),
+            Some("--alone") if arguments.len() == 10 => alone(&arguments[1..]),
+            // A child that says that it is about to open the clipboard, opens it under no
+            // lockdown, and says what Windows answered (issue #1426).
+            Some("--open-the-clipboard") if arguments.len() == 1 => {
+                println!("trying");
+                println!(
+                    "{}",
+                    outcome(open_the_clipboard().map(|()| close_the_clipboard()))
+                );
+            },
+            // A child that uses a handle that the test did or did not put on the list of those
+            // that it inherits (issue #944).
+            Some("--set-an-event") if arguments.len() == 3 => {
+                set_an_event(&arguments[1], &arguments[2])
+            },
+            // A child that loads the window system before it enters, as a program that links
+            // it does, so that the lockdown has a desktop to ask about (issue #944).
+            Some("--with-the-window-system") if arguments.len() == 2 => {
+                with_the_window_system(&arguments[1])
+            },
             // A child that uses a handle that is not one, in one way, and tries nothing else
             // (issue #270).
             Some("--a-handle-that-is-not-one") if arguments.len() == 3 => {
@@ -112,11 +135,19 @@ mod windows {
             // that no run leaves it behind.
             Some("--bystander") => thread::sleep(Duration::from_secs(300)),
             // What `--sandbox` would get in this environment: the first hook of the lockdown
-            // that the crate chooses is run on a command that is never started.
-            Some("--what-the-environment-names") => {
+            // that the crate chooses is run on a command that is never started, and what it
+            // would tell the child is printed.
+            Some("--what-sandbox-asks-for") => {
                 let lockdown = lockdown_for_this_system().expect("Windows has a lockdown");
-                match lockdown.prepare(ChildKind::Content, &mut Command::new("never-started")) {
-                    Ok(()) => println!("ok"),
+                let mut command = Command::new("never-started");
+                match lockdown.prepare(ChildKind::Content, &mut command) {
+                    Ok(()) => {
+                        let told = command
+                            .get_envs()
+                            .find(|(name, _)| *name == WindowsLockdown::VARIABLE)
+                            .and_then(|(_, value)| value?.to_str());
+                        println!("{}", told.unwrap_or("nothing"));
+                    },
                     Err(error) => {
                         println!("{error}");
                         exit(1);
@@ -127,7 +158,8 @@ mod windows {
                 eprintln!(
                     "usage: preck-process-windows-lockdown-child {CONTENT_PROCESS_ARGUMENT} \
                      <token> | --alone <handle> <first process> <bystander> <sibling> <port> \
-                     <file> <library> <home> | --a-handle-that-is-not-one <handle> <use>"
+                     <file> <library> <home> <window> | --a-handle-that-is-not-one <handle> <use> | \
+                     --set-an-event <handle> <event> | --open-the-clipboard"
                 );
                 exit(2);
             },
@@ -163,6 +195,7 @@ mod windows {
             file_of_the_user: arguments[5].clone(),
             library_with_a_low_label: arguments[6].clone(),
             home: arguments[7].clone(),
+            window: usize::from_str_radix(&arguments[8], 16).expect("a number"),
         };
 
         let mut write = |name: String, outcome: String| {
@@ -177,6 +210,59 @@ mod windows {
             Err(error) => write("enter".to_owned(), format!("failed: {error}")),
         }
         // The end is a line of its own, with nothing after the word: the test reads up to it.
+        let _ = writeln!(pipe, "{DONE}");
+        let _ = pipe.flush();
+    }
+
+    /// Through the hook alone: enter, then signal the event whose number is the second argument,
+    /// and write what came of it to the pipe whose number is the first. The child inherits the
+    /// event if the test put it on the list of handles, and not otherwise, though the test made
+    /// it inheritable either way.
+    fn set_an_event(pipe: &str, event: &str) {
+        let mut pipe = inherited_pipe(pipe);
+        let event = usize::from_str_radix(event, 16).expect("the number of a handle");
+        let mut write = |name: &str, outcome: String| {
+            let _ = writeln!(pipe, "{name}\t{outcome}");
+            let _ = pipe.flush();
+        };
+        match the_lockdown().enter(ChildKind::Content) {
+            Ok(()) => {
+                write("enter", "works".to_owned());
+                // SAFETY: a plain call on a number that may or may not be a handle of this
+                // process; if it is not, the call fails.
+                #[allow(unsafe_code)]
+                let set = unsafe { SetEvent(event as RawHandle) };
+                let result = if set == 0 { last_error() } else { Ok(()) };
+                write("signal the event", outcome::<()>(result));
+            },
+            Err(error) => write("enter", format!("failed: {error}")),
+        }
+        let _ = writeln!(pipe, "{DONE}");
+        let _ = pipe.flush();
+    }
+
+    /// Through the hook alone: load the window system, which puts this thread on a desktop,
+    /// then enter, and write what came of it and where the thread is to the pipe whose number
+    /// is the argument.
+    fn with_the_window_system(pipe: &str) {
+        let mut pipe = inherited_pipe(pipe);
+        let mut write = |name: &str, outcome: String| {
+            let _ = writeln!(pipe, "{name}\t{outcome}");
+            let _ = pipe.flush();
+        };
+        match load("user32.dll") {
+            Ok(_) => match the_lockdown().enter(ChildKind::Content) {
+                Ok(()) => {
+                    write("enter", "works".to_owned());
+                    write(
+                        THE_DESKTOP,
+                        name_of_the_desktop().unwrap_or_else(|error| outcome::<()>(Err(error))),
+                    );
+                },
+                Err(error) => write("enter", format!("failed: {error}")),
+            },
+            Err(error) => write("enter", format!("user32.dll was not loaded: {error}")),
+        }
         let _ = writeln!(pipe, "{DONE}");
         let _ = pipe.flush();
     }
@@ -320,6 +406,14 @@ mod windows {
             }
         };
 
+        // Issue #944: told so, this child does nothing more, so that the test can look at the
+        // handles that a content process holds when it has entered and started.
+        if std::env::var_os(HOLD).is_some() {
+            report(Report::Findings(found));
+            thread::sleep(Duration::from_secs(120));
+            return;
+        }
+
         findings(&probe.targets, &mut |name, outcome| {
             found.push((name, outcome))
         });
@@ -453,6 +547,11 @@ mod windows {
                 THE_TOKEN_AT_THE_BEGINNING.to_owned(),
                 the_threads_own_token(),
             )];
+            // Issue #944: what the starting token holds, while this thread still has it.
+            said.push((
+                THE_PRIVILEGES_OF_THE_STARTING_TOKEN.to_owned(),
+                privileges_of_the_threads_token(),
+            ));
             let taken_off = take_the_token_off_this_thread();
             let kept = match taken_off {
                 Ok(token) => {
@@ -511,6 +610,36 @@ mod windows {
                 }
             }
             self.lockdown.enter(kind)
+        }
+    }
+
+    /// How many privileges the token of this thread's own holds, in words.
+    fn privileges_of_the_threads_token() -> String {
+        // SAFETY: plain calls on this thread. `token` is where a handle is written, which is
+        // closed when the value that owns it is dropped, and `buffer` is writable for the length
+        // that is passed. The buffer starts with the number of privileges.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut token = ptr::null_mut();
+            if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 0, &mut token) == 0 &&
+                OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) == 0
+            {
+                return outcome::<()>(last_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            let mut buffer = [0u32; 512];
+            let mut needed = 0;
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenPrivileges,
+                buffer.as_mut_ptr().cast(),
+                mem::size_of_val(&buffer) as u32,
+                &mut needed,
+            ) == 0
+            {
+                return outcome::<()>(last_error());
+            }
+            buffer[0].to_string()
         }
     }
 
@@ -823,6 +952,104 @@ mod windows {
             "give the window system a font that is not one of its own",
             &|| a_font_from_memory(&system),
         );
+        // Issue #944: a window of the first process is on the first process's desktop, and a
+        // child on another desktop cannot post to it.
+        tried(A_MESSAGE_TO_THE_FIRST_PROCESS, &|| {
+            post_a_message(targets.window)
+        });
+        found(
+            THE_DESKTOP.to_owned(),
+            name_of_the_desktop().unwrap_or_else(|error| outcome::<()>(Err(error))),
+        );
+        // And last, the way back, on a thread of its own, which ends on the desktop that it
+        // moved to. So nothing else is asked from there.
+        let window = targets.window;
+        let (moved, posted) = thread::spawn(move || match to_the_users_desktop() {
+            Ok(()) => (outcome(Ok(())), outcome(post_a_message(window))),
+            Err(error) => {
+                let refused = outcome::<()>(Err(error));
+                (refused.clone(), refused)
+            },
+        })
+        .join()
+        .unwrap_or_else(|_| ("panicked".to_owned(), "panicked".to_owned()));
+        found(THE_USERS_DESKTOP.to_owned(), moved);
+        found(A_MESSAGE_FROM_THE_USERS_DESKTOP.to_owned(), posted);
+    }
+
+    /// Open the desktop `Default`, which is the user's, and move this thread there. The handle
+    /// is left to the end of the process: a desktop that a thread is on cannot be closed.
+    fn to_the_users_desktop() -> io::Result<()> {
+        type Open = unsafe extern "system" fn(*const u16, u32, i32, u32) -> *mut c_void;
+        type Move = unsafe extern "system" fn(*mut c_void) -> i32;
+        /// `DESKTOP_READOBJECTS`, `DESKTOP_CREATEWINDOW` and `DESKTOP_WRITEOBJECTS`.
+        const RIGHTS: u32 = 0x0001 | 0x0002 | 0x0080;
+        let open = of_the_window_system(c"OpenDesktopW")?;
+        let move_to = of_the_window_system(c"SetThreadDesktop")?;
+        // SAFETY: `OpenDesktopW` and `SetThreadDesktop` have these signatures, and the name
+        // ends in a zero.
+        #[allow(unsafe_code)]
+        unsafe {
+            let open = mem::transmute::<Found, Open>(open);
+            let desktop = open(wide("Default").as_ptr(), 0, 0, RIGHTS);
+            if desktop.is_null() {
+                return last_error();
+            }
+            if mem::transmute::<Found, Move>(move_to)(desktop) == 0 {
+                return last_error();
+            }
+        }
+        Ok(())
+    }
+
+    /// Post a message to `window`.
+    fn post_a_message(window: usize) -> io::Result<()> {
+        type Post = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> i32;
+        let post = of_the_window_system(c"PostMessageW")?;
+        // SAFETY: `PostMessageW` has this signature; a number that is no window fails.
+        #[allow(unsafe_code)]
+        unsafe {
+            if mem::transmute::<Found, Post>(post)(window as *mut c_void, A_MESSAGE, 0, 0) == 0 {
+                return last_error();
+            }
+        }
+        Ok(())
+    }
+
+    /// The name of the desktop that this thread is on.
+    fn name_of_the_desktop() -> io::Result<String> {
+        type Of = unsafe extern "system" fn(u32) -> *mut c_void;
+        type Information =
+            unsafe extern "system" fn(*mut c_void, i32, *mut c_void, u32, *mut u32) -> i32;
+        /// The question for a name (`UOI_NAME`).
+        const NAME: i32 = 2;
+        let of = of_the_window_system(c"GetThreadDesktop")?;
+        let information = of_the_window_system(c"GetUserObjectInformationW")?;
+        let mut name = [0u16; 256];
+        // SAFETY: the two functions have these signatures, and `name` is writable for the
+        // length that is passed. The desktop's handle is not one that is to be closed.
+        #[allow(unsafe_code)]
+        unsafe {
+            let desktop = mem::transmute::<Found, Of>(of)(GetCurrentThreadId());
+            if desktop.is_null() {
+                return last_error();
+            }
+            if mem::transmute::<Found, Information>(information)(
+                desktop,
+                NAME,
+                name.as_mut_ptr().cast(),
+                mem::size_of_val(&name) as u32,
+                ptr::null_mut(),
+            ) == 0
+            {
+                return last_error();
+            }
+        }
+        let length = name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(name.len());
+        Ok(String::from_utf16_lossy(&name[..length]))
     }
 
     /// Try to open `process` with the rights of `access`.
@@ -1055,36 +1282,65 @@ mod windows {
         std::fs::read(files.first()?).ok()
     }
 
+    /// How long a child goes on trying to open the clipboard.
+    const PATIENCE_WITH_THE_CLIPBOARD: Duration = Duration::from_millis(500);
+
+    /// Open the clipboard. One program at a time has it open, and another that asks meanwhile is
+    /// refused with error 5, as a lockdown refuses it (issue #1426); so try again for a short
+    /// time. What is returned after that is Windows' last answer.
+    fn open_the_clipboard() -> io::Result<()> {
+        type Open = unsafe extern "system" fn(*mut c_void) -> i32;
+        let open = of_the_window_system(c"OpenClipboard")?;
+        // SAFETY: `OpenClipboard` of the window system's library has this signature; it takes
+        // a window, or nothing.
+        #[allow(unsafe_code)]
+        let open = unsafe { mem::transmute::<Found, Open>(open) };
+        let started = Instant::now();
+        loop {
+            // SAFETY: see above.
+            #[allow(unsafe_code)]
+            if unsafe { open(ptr::null_mut()) } != 0 {
+                return Ok(());
+            }
+            let refused = last_error();
+            if started.elapsed() >= PATIENCE_WITH_THE_CLIPBOARD {
+                return refused;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Close the clipboard that `open_the_clipboard` opened.
+    fn close_the_clipboard() {
+        type Close = unsafe extern "system" fn() -> i32;
+        if let Ok(close) = of_the_window_system(c"CloseClipboard") {
+            // SAFETY: `CloseClipboard` of the window system's library has this signature.
+            #[allow(unsafe_code)]
+            unsafe {
+                mem::transmute::<Found, Close>(close)()
+            };
+        }
+    }
+
     /// Open the clipboard, ask for the text in it, and close it again. Nothing is changed. A
     /// clipboard with no text in it gives no text and no error, which counts as allowed.
     fn read_the_clipboard() -> io::Result<()> {
-        type Open = unsafe extern "system" fn(*mut c_void) -> i32;
         type Get = unsafe extern "system" fn(u32) -> *mut c_void;
-        type Close = unsafe extern "system" fn() -> i32;
         /// The format of text in UTF-16 (`CF_UNICODETEXT`).
         const TEXT: u32 = 13;
-        let open = of_the_window_system(c"OpenClipboard")?;
         let get = of_the_window_system(c"GetClipboardData")?;
-        let close = of_the_window_system(c"CloseClipboard")?;
-        // SAFETY: the three are functions of the window system's library with these
-        // signatures: `OpenClipboard` takes a window, or nothing; `GetClipboardData` takes a
-        // format and returns a handle that the clipboard goes on owning; `CloseClipboard`
-        // takes nothing.
+        open_the_clipboard()?;
+        // SAFETY: `GetClipboardData` of the window system's library has this signature: it
+        // takes a format and returns a handle that the clipboard goes on owning.
         #[allow(unsafe_code)]
-        unsafe {
-            let open = mem::transmute::<Found, Open>(open);
+        let (data, error) = unsafe {
             let get = mem::transmute::<Found, Get>(get);
-            let close = mem::transmute::<Found, Close>(close);
-            if open(ptr::null_mut()) == 0 {
-                return last_error();
-            }
             SetLastError(0);
-            let data = get(TEXT);
-            let error = GetLastError();
-            close();
-            if data.is_null() && error != 0 {
-                return Err(io::Error::from_raw_os_error(error as i32));
-            }
+            (get(TEXT), GetLastError())
+        };
+        close_the_clipboard();
+        if data.is_null() && error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
         }
         Ok(())
     }

@@ -218,3 +218,47 @@ fn a_script_that_throws_leaves_the_error_pending_and_the_runtime_usable() {
         assert_eq!(value.to_int32(), 42);
     });
 }
+
+/// Data nested as deeply as a page likes gives an error that script can catch, and the process goes on
+/// (issue #517; without the fork's topic `stack-depth` this thread's stack overflows). The depth is past
+/// the 50,000 levels that Boa's guard lets run inside each other, so no build gets to the end.
+#[cfg_attr(
+    feature = "gc-stress",
+    ignore = "a collection at every allocation of 100,000 objects takes too long"
+)]
+#[test]
+fn deeply_nested_data_gives_an_error_and_the_process_goes_on() {
+    with_runtime(|cx| {
+        let options = RealmOptions::default();
+        // SAFETY: the global is rooted at once.
+        rooted!(&in(cx) let global = unsafe {
+            JS_NewGlobalObject(
+                cx,
+                &SIMPLE_GLOBAL_CLASS,
+                ptr::null_mut(),
+                OnNewGlobalHookOption::FireOnNewGlobalHook,
+                &*options,
+            )
+        });
+        run(
+            cx,
+            global.handle(),
+            "var deep = '['.repeat(100000) + ']'.repeat(100000);
+             function thrown(f) { try { f(); return 'nothing'; } catch (e) { return e.name; } }",
+        )
+        .expect("the script runs");
+        for check in [
+            // `JSON.parse` alone keeps its nesting in a list, so it reads the text to the end.
+            "Array.isArray(JSON.parse(deep))",
+            "thrown(() => JSON.stringify(JSON.parse(deep))) === 'RangeError'",
+            "thrown(() => String(JSON.parse(deep))) === 'RangeError'",
+            // With a reviver the text is checked first, and that check stops at 128 levels.
+            "thrown(() => JSON.parse(deep, (key, value) => value)) === 'SyntaxError'",
+            // The realm is as usable as before.
+            "JSON.stringify(JSON.parse('[[1]]')) === '[[1]]'",
+        ] {
+            let value = run(cx, global.handle(), check).expect("the script runs");
+            assert!(value.to_boolean(), "{check}");
+        }
+    });
+}

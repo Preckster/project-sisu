@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Elements in a frame of another site</title>
+<!-- A frame of another site runs apart from this page and is told by it what of the frame can
+     be seen (issue #711). The frame is this server by another name, `localhost`, and holds a
+     frame of this page's own site again, so there are two such steps. The page scrolls, resizes
+     and scales the frame, and writes down what the two frames report each time. The lines are
+     compared by the smoke test, in one process and in several. -->
+<style>
+  body { margin: 0; }
+  #out { position: fixed; top: 0; left: 350px; margin: 0; }
+  iframe { display: block; border: 0; width: 300px; height: 400px; padding: 20px;
+           transform-origin: top left; }
+  .space { height: 3000px; }
+</style>
+<pre id="out"></pre>
+<div class="space"></div>
+<iframe id="frame"></iframe>
+<div class="space"></div>
+<script>
+  const frame = document.getElementById("frame");
+  const said = {};
+  addEventListener("message", (event) => { said[event.data.name] = event.data.text; });
+  frame.src = "http://localhost:" + location.port + "/intersection-cross-site-frame.htm#middle";
+
+  // Where the frame's viewport begins in this page: below its padding.
+  const frameTop = () => frame.offsetTop + 20;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Wait until each report named in `wanted` is as given, then write down what they are.
+  async function report(step, wanted) {
+    const met = () => Object.entries(wanted).every(([name, text]) => said[name] === text);
+    for (let i = 0; i < 100 && !met(); i++) {
+      await pause(50);
+    }
+    document.getElementById("out").textContent += Object.keys(wanted)
+      .map((name) => step + ": " + name + ": " + said[name] + "\n").join("");
+  }
+
+  const none = "intersecting false, rootBounds null, 0x0 at 0,0";
+  const hidden = "intersecting false, rootBounds given, 0x0 at 0,0";
+  const whole = "intersecting true, rootBounds null, 300x400 at 0,0";
+  const inner = "intersecting true, rootBounds given, 100x20 at 0,0";
+
+  (async () => {
+    await report("start", { "middle whole": none, "inner text": hidden });
+    // Give a picture that loads although it is out of sight the time to do so.
+    await pause(500);
+    await report("start", { "middle margin": none, "middle picture": undefined,
+                            "inner picture": undefined });
+
+    scrollTo(0, frameTop() - 100);
+    await report("scrolled into view", { "middle whole": whole, "inner text": inner,
+                                         "middle picture": "loaded", "inner picture": "loaded" });
+
+    // Another page in the same frame, which does not move: it is told as well.
+    delete said["middle whole"];
+    frame.src = frame.src.replace("#", "?again#");
+    await report("frame loaded again", { "middle whole": whole });
+
+    scrollTo(0, 0);
+    await report("scrolled away", { "middle whole": none, "inner text": hidden });
+
+    scrollTo(0, frameTop() - innerHeight + 100);
+    await report("top of the frame", {
+      "middle whole": "intersecting true, rootBounds null, 300x100 at 0,0" });
+    scrollTo(0, 0);
+    await report("scrolled away again", { "middle whole": none });
+    scrollTo(0, frameTop() + 300);
+    await report("bottom of the frame", {
+      "middle whole": "intersecting true, rootBounds null, 300x100 at 0,300",
+      "inner text": hidden });
+
+    scrollTo(0, frameTop() - 100);
+    await report("back", { "middle whole": whole, "inner text": inner });
+    frame.style.height = "50px";
+    await report("frame made low", {
+      "middle whole": "intersecting true, rootBounds null, 300x50 at 0,0",
+      "inner text": hidden });
+    frame.style.height = "400px";
+    await report("frame made high", { "middle whole": whole, "inner text": inner });
+
+    scrollTo(0, 0);
+    await report("scrolled away once more", { "middle whole": none });
+    frame.style.transform = "scale(0.5)";
+    scrollTo(0, frameTop() - 100);
+    await report("frame at half size", { "middle whole": whole });
+    // Nothing of a frame that is seen edge-on can be seen, its edge included.
+    frame.style.transform = "rotateX(90deg)";
+    await report("frame edge-on", { "middle whole": none });
+    document.getElementById("out").textContent += "done\n";
+  })();
+</script>

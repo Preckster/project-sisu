@@ -23,6 +23,7 @@ use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 
 use crate::Refused;
+use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, HeldDescriptors};
 use crate::record::ProcessRecord;
 
 pub const WEB_STORAGE: &str = "web-storage";
@@ -120,6 +121,7 @@ pub fn check_web_storage(
         WebStorageThreadMsg::ListOrigins(..) => first_process_only("ListOrigins"),
         WebStorageThreadMsg::ClearDataForSites(..) => first_process_only("ClearDataForSites"),
         WebStorageThreadMsg::Exit(_) => first_process_only("Exit"),
+        WebStorageThreadMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
         WebStorageThreadMsg::CollectMemoryReport(_) => first_process_only("CollectMemoryReport"),
 
         // Copies the session storage of one top-level page into another: only for a window that a
@@ -244,6 +246,7 @@ pub fn check_indexed_db(
     message: &IndexedDBThreadMsg,
 ) -> Result<(), Refused> {
     match message {
+        IndexedDBThreadMsg::EndPrivateSession => first_process_only("EndPrivateSession"),
         IndexedDBThreadMsg::Sync(operation) => check_sync_operation(record, operation),
         IndexedDBThreadMsg::Async(origin, ..) => storage_of(record, "Async", origin),
         IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } => {
@@ -298,6 +301,7 @@ pub fn check_client_storage(
         // a content process does not approve its own.
         ClientStorageThreadMessage::NewConnection { .. } => first_process_only("NewConnection"),
         ClientStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+        ClientStorageThreadMessage::EndPrivateSession => first_process_only("EndPrivateSession"),
     }
 }
 
@@ -305,13 +309,19 @@ pub fn check_client_storage(
 /// it from the moment the thread is made until the thread ends, whichever way it ends.
 struct PendingBottleRequest {
     record: Arc<ProcessRecord>,
+    /// Those of the channel that the answer comes back on, in the budget until then (#532).
+    _descriptors: HeldDescriptors,
 }
 
 impl PendingBottleRequest {
     fn begin(record: &Arc<ProcessRecord>) -> Result<PendingBottleRequest, String> {
+        let descriptors = record
+            .answers()
+            .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
         record.begin_bottle_request()?;
         Ok(PendingBottleRequest {
             record: Arc::clone(record),
+            _descriptors: descriptors,
         })
     }
 }
@@ -337,13 +347,18 @@ fn interpose(
     reply: GenericSender<Result<StorageProxyMap, String>>,
 ) -> Result<GenericSender<Result<StorageProxyMap, String>>, Refused> {
     let pending = PendingBottleRequest::begin(record).map_err(|reason| {
-        Refused::new(
+        Refused::asked_by_a_page(
             "ObtainBottleMap",
             format!("it asked for another bottle, and {reason}"),
         )
     })?;
-    let (sender, receiver) = generic_channel::channel::<Result<StorageProxyMap, String>>()
-        .expect("a channel for the answer about a bottle");
+    let Some((sender, receiver)) = generic_channel::channel::<Result<StorageProxyMap, String>>()
+    else {
+        return Err(Refused::asked_by_a_page(
+            "ObtainBottleMap",
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
+    };
     let record = Arc::clone(record);
     let spawned = thread::Builder::new()
         .name("Gate:bottle".to_owned())
@@ -370,7 +385,7 @@ fn interpose(
         Ok(_) => Ok(sender),
         // The system would not give the first process another thread. The request is refused
         // and the first process goes on (`pending` went with the closure).
-        Err(error) => Err(Refused::new(
+        Err(error) => Err(Refused::asked_by_a_page(
             "ObtainBottleMap",
             format!("the first process could not start a thread for it: {error}"),
         )),
@@ -405,7 +420,7 @@ pub fn client_storage_rule(
         },
         Err(refused) => refused,
     };
-    record.refuse(CLIENT_STORAGE, refused.message, refused.reason);
+    record.turn_away(CLIENT_STORAGE, &refused);
     None
 }
 
@@ -450,6 +465,7 @@ pub fn check_cache_storage(
             storage_of(record, "CacheNames", origin)
         },
         CacheStorageThreadMessage::Exit(_) => first_process_only("Exit"),
+        CacheStorageThreadMessage::EndPrivateSession => first_process_only("EndPrivateSession"),
     }
 }
 

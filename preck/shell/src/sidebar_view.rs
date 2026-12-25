@@ -7,14 +7,18 @@
 //! Draws the sidebar of `sidebar.rs`, in a column at the left of the page or, in a narrow
 //! window, as rows above it. Sizes and colours are the palette's (`look.rs`).
 
+use std::time::Duration;
+
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, Padding};
 
+use crate::animate::{self, Origin};
 use crate::icons::Picture;
 use crate::paint::Paint;
+use crate::repaint::repainted;
 use crate::sidebar::{Entry, LIBRARY, Sidebar};
 use crate::strings::sidebar as words;
-use crate::{fonts, look, tap};
+use crate::{fonts, look, surfaces, tap};
 
 /// The id of the scrolling column of the wide sidebar, so that the window can bring the row with
 /// the keyboard into view in a low window.
@@ -79,9 +83,9 @@ pub fn face<'a, M: Clone + 'static>(
     let face = button(line)
         .height(height)
         .padding([0.0, pad])
-        .style(paint.category(selected))
         .on_press(press);
-    if narrow { face } else { face.width(Fill) }.into()
+    let face = if narrow { face } else { face.width(Fill) };
+    crate::animate::button(paint, face, paint.category(selected), true)
 }
 
 /// A row with its ring, which is there, transparent, when the row has not the keyboard. The
@@ -213,6 +217,7 @@ pub fn divider<'a, M: 'a>(paint: Paint) -> Element<'a, M> {
 
 /// The sidebar of Bookmarks, History and Downloads as a column beside the page, in a wide
 /// window. On Settings the page draws it itself, with its categories.
+#[allow(clippy::too_many_arguments)]
 pub fn beside<'a, M: Clone + 'static>(
     paint: Paint,
     sidebar: &Sidebar,
@@ -220,14 +225,20 @@ pub fn beside<'a, M: Clone + 'static>(
     scale: f32,
     send: fn(Entry) -> M,
     page: Element<'a, M>,
+    coming: Duration,
+    came: Option<M>,
 ) -> Element<'a, M> {
     let mut rows = library(paint, sidebar, focused, false, scale, send);
     rows.push(heading(paint, words::SETTINGS, false));
     rows.extend(categories(paint, sidebar, focused, false, scale, send));
-    row![column_of(paint, rows), page]
-        .width(Fill)
-        .height(Fill)
-        .into()
+    let column = animate::come(
+        column_of(paint, rows),
+        Origin::Left,
+        surfaces::SIDEBAR,
+        coming,
+        came,
+    );
+    row![column, page].width(Fill).height(Fill).into()
 }
 
 fn categories<'a, M: Clone + 'static>(
@@ -243,6 +254,19 @@ fn categories<'a, M: Clone + 'static>(
         .into_iter()
         .skip(LIBRARY.len())
         .map(move |which| entry(paint, sidebar, which, focused, narrow, scale, send))
+}
+
+/// The sidebar with no page beside it, as it is seen going.
+pub fn alone<'a, M: Clone + 'static>(
+    paint: Paint,
+    sidebar: &Sidebar,
+    scale: f32,
+    send: fn(Entry) -> M,
+) -> Element<'a, M> {
+    let mut rows = library(paint, sidebar, None, false, scale, send);
+    rows.push(heading(paint, words::SETTINGS, false));
+    rows.extend(categories(paint, sidebar, None, false, scale, send));
+    column_of(paint, rows)
 }
 
 /// The same sidebar as rows over the page, in a narrow window, with the line under them. The
@@ -279,9 +303,10 @@ pub fn narrow_page<'a, M: Clone + 'static>(
     rows: Element<'a, M>,
     page: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    scrollable(tap::area(column![rows, page.into()].width(Fill), None))
-        .id(id)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    repainted(
+        scrollable(tap::area(column![rows, page.into()].width(Fill), None))
+            .id(id)
+            .width(Fill)
+            .height(Fill),
+    )
 }

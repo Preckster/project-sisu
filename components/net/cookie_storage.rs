@@ -191,12 +191,13 @@ impl CookieStorage {
         }
     }
 
+    /// Removes the cookies with no expiry. They are removed and not marked as expired, so that
+    /// their values are not written to the cookie file.
     pub fn clear_session_cookies(&mut self) {
-        self.cookies_map
-            .values_mut()
-            .flat_map(|cookies| cookies.iter_mut())
-            .filter(|cookie| !cookie.persistent)
-            .for_each(|cookie| cookie.set_expiry_time_in_past());
+        for cookies in self.cookies_map.values_mut() {
+            cookies.retain(|cookie| cookie.persistent);
+        }
+        self.cookies_map.retain(|_, cookies| !cookies.is_empty());
     }
 
     pub fn clear_storage(&mut self, url: Option<&ServoUrl>) {

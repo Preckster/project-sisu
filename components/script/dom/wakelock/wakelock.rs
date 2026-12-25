@@ -9,11 +9,13 @@ use embedder_traits::{EmbedderMsg, PermissionAnswer};
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_constellation_traits::ScriptToConstellationMessage;
 
 use crate::conversions::Convert;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentVisibilityState,
+};
+use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
+    PermissionName, PermissionState,
 };
 use crate::dom::bindings::codegen::Bindings::WakeLockBinding::{WakeLockMethods, WakeLockType};
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
@@ -21,7 +23,7 @@ use crate::dom::bindings::error::Error;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::permissions::permission_source;
+use crate::dom::permissions::{descriptor_permission_state, permission_source};
 use crate::dom::promise::{Promise, RootedPromise};
 use crate::dom::wakelock::wakelocksentinel::WakeLockSentinel;
 use crate::routed_promise::{RoutedPromiseListener, callback_promise};
@@ -86,12 +88,26 @@ impl WakeLockMethods<crate::DomTypeHolder> for WakeLock {
         let task_manager = global.task_manager();
         let task_source = task_manager.dom_manipulation_task_source();
         let callback = callback_promise(&promise, self, task_source);
-        global.send_to_embedder(EmbedderMsg::RequestPermission(
-            webview_id,
-            embedder_traits::PermissionFeature::ScreenWakeLock(self.type_.get().convert()),
-            permission_source(&global),
-            callback,
-        ));
+        // A state that is already set, as WebDriver sets it, is not asked about again.
+        let answer =
+            match descriptor_permission_state(PermissionName::Screen_wake_lock, Some(&global)) {
+                PermissionState::Granted => PermissionAnswer::Allow,
+                PermissionState::Denied => PermissionAnswer::Deny,
+                PermissionState::Prompt => {
+                    global.send_to_embedder(EmbedderMsg::RequestPermission(
+                        webview_id,
+                        embedder_traits::PermissionFeature::ScreenWakeLock(
+                            self.type_.get().convert(),
+                        ),
+                        permission_source(&global),
+                        callback,
+                    ));
+                    return promise;
+                },
+            };
+        if let Err(error) = callback.send(answer) {
+            log::warn!("Failed to answer a request for a screen wake lock: {error}");
+        }
 
         promise
     }
@@ -118,11 +134,23 @@ impl RoutedPromiseListener<crate::DomTypeHolder, PermissionAnswer> for WakeLock 
             // Step 7b-7c. Acquire the lock and resolve with a WakeLockSentinel.
             PermissionAnswer::Allow => {
                 let global = self.global();
-                global.as_window().send_to_constellation(
-                    ScriptToConstellationMessage::AcquireWakeLock(self.type_.get().convert()),
-                );
+                // The page may have been hidden or left while the question was open.
+                let document = global.as_window().Document();
+                if !document.is_fully_active() ||
+                    document.VisibilityState() == DocumentVisibilityState::Hidden
+                {
+                    promise.reject_error(
+                        cx,
+                        Error::NotAllowed(Some(
+                            "Failed to execute 'request' on 'WakeLock': The requesting page is not visible."
+                                .to_string(),
+                        )),
+                    );
+                    return;
+                }
 
                 let sentinel = WakeLockSentinel::new(cx, &global, self.type_.get());
+                document.add_wake_lock(&sentinel);
                 promise.resolve_native(cx, &sentinel);
             },
         }

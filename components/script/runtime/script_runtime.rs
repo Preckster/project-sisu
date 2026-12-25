@@ -160,6 +160,11 @@ use crate::scripting::script_module::EnsureModuleHooksInitialized;
 #[cfg(feature = "spidermonkey")]
 use crate::tasks::task_source::TaskSourceName;
 
+/// The stack of every thread that runs scripts: 8 MiB, to be consistent with other browsers. Boa checks
+/// the stack that is left before it parses a text, and with less than 2 MiB it maps a new piece each time,
+/// so the 2 MiB that a thread has by default make each `eval` and each first call of a function slower.
+pub(crate) const SCRIPT_STACK_SIZE: usize = 8 * 1024 * 1024;
+
 #[cfg(feature = "spidermonkey")]
 static SECURITY_CALLBACKS: JSSecurityCallbacks = JSSecurityCallbacks {
     contentSecurityPolicyAllows: Some(content_security_policy_allows),

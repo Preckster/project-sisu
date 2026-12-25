@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The use element of an inline SVG in a shadow tree</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .shape { fill: red; }
+</style>
+<!-- The page has a symbol with the same id, and other rules for the same class. -->
+<svg class="sprite"><symbol id="symbol" viewBox="0 0 10 10"><rect class="shape" width="10" height="10"/></symbol></svg>
+
+<div id="host"></div>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<script>
+  document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = `
+    <style>
+      svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+      .shape { fill: #00aa00; }
+    </style>
+    <svg viewBox="0 0 10 10"><symbol id="symbol" viewBox="0 0 10 10"><rect class="shape" width="10" height="10"/></symbol><use href="#symbol"/></svg>`;
+</script>

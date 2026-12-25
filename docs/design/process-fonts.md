@@ -71,6 +71,20 @@ The cost: the first request for a large font copies it once into memory of the f
 
 No file of `components/constellation/` or `components/servo/` changes. WebRender's use of the font files, in the first process, is not changed: [#106](https://github.com/Preckster/project-sisu/issues/106) moves glyph drawing to Skrifa, and bytes in shared memory are what that needs too; nothing here has to change for it.
 
+### 2.4 Each process's own answers (#1357)
+
+Keys, their numbers and which fonts the service reads for a process do not depend on what other processes asked for: [the rules](process-broker/1357-keys-of-each-process.md). The fonts and their bytes are still shared.
+
+Memory with ten sites that use the same fonts (serif, sans-serif and monospace, three styles, four sizes), a debug build on Linux without the sandbox, three runs each, the median and in brackets the lowest and highest, in MB (1 MB = 1000 kB of `/proc`):
+
+| | Before (`137a75d593`) | After |
+| --- | ---: | ---: |
+| First process, PSS | 264 (258 to 275) | 272 (259 to 276) |
+| First process, anonymous memory | 176 (172 to 186) | 182 (169 to 186) |
+| Ten content processes, PSS together | 284 (284 to 293) | 283 (283 to 294) |
+
+The differences of the medians are smaller than the spread between the runs of one build. The engine's memory report counted 0 bytes of fonts in WebRender in every run, before and after, so it shows nothing here about what painting shares.
+
 ## 3. How it is tested and what it showed
 
 All in the team's build container (Debian 13, kernel 7.0), a debug build, on 11 December 2026. "Before" is `dev` at `efe66604` (the merge of #92); "after" is this branch.
@@ -96,6 +110,8 @@ python3 docs/design/process-split/probe/probe.py OUT_DIR multi sandbox   # then 
 The smoke test with `--sandbox` is now a step of the Linux job (`docs/checks.md`).
 
 ## 4. Windows
+
+**Since issue #943** the design of 4.4 is built. Items 1 to 3 are as written there. For item 4 there is no `cfg`: the Windows backend sets `LOCAL_FONTS_FROM_DATA`, and its `new_from_local_font_identifier` only returns an error; a unit test requires that an installed font whose bytes are not sent is not made. DirectWrite itself works in the locked-down process when it is loaded before the lockdown ([process-lockdown-windows.md, 5.14](process-lockdown-windows.md#514-text-and-fonts-since-943)). The rest of this section is the note as it was written before.
 
 **What this section is.** The third acceptance criterion of #93: a design note on replacing the system font service in content processes on Windows, with the approach that Servo's own comment points to as the reference. Nothing here is built or run: there is no Windows in the team's build container, and the Windows lockdown is [#96](https://github.com/Preckster/project-sisu/issues/96). It says what the Linux change above gives Windows, what it does not, and what to do.
 
@@ -130,7 +146,7 @@ Everything else a content process does with a Windows font goes through DirectWr
 
 ### 4.4 The recommended design
 
-1. **Send the bytes and the index, as on Linux.** `GetFontData` is already built on every platform. On Windows the service's answer needs no change: `font_data_and_index` returns `FontData::from_bytes` (shared memory) and the face index.
+1. **Send the bytes and the index, as on Linux.** `GetFontData` is already built on every platform. On Windows `font_data_and_index` returns the font's data and the face index; since #1082 it maps the file rather than reading it (4.6), and with more than one process the service copies it into shared memory.
 2. **Set `LOCAL_FONTS_FROM_DATA` and write `new_from_local_font_data` for Windows**, which is `FontFile::new_from_buffer(bytes).create_face(index, DWRITE_FONT_SIMULATIONS_NONE)`, the code of `new_from_data` with the index instead of 0. About ten lines. The `FontDescriptor`'s synthetic bold stays Servo's decision (`copy_with_synthetic_bold`), as today.
 3. **Make `LocalFontIdentifier::index` not ask DirectWrite in a content process.** The service knows the index when it lists the font; put it in the identifier (as the Linux one has `face_index`), so that the answer to "what is its index" is in the template.
 4. **Take `FontCollection::system()` out of a content process's reach, with a test.** Build a content process without `new_from_local_font_identifier` on Windows (a `cfg` on the function and its two callers), so that the call cannot come back, and run the smoke test of #96 with the lockdown on.
@@ -138,9 +154,30 @@ Everything else a content process does with a Windows font goes through DirectWr
 
 ### 4.5 What is not known, and has to be measured on Windows
 
-- **Memory and start-up.** The service holds each font file it has served for the life of the first process (section 2.1). On Windows the first process already holds every font DirectWrite opened for WebRender's own native handles; how large the two together grow on a page that uses many fonts (CJK, emoji) has to be measured. If it is too much, serve the file as a mapped file section, which the content process opens by handle, instead of copying it.
+- **Memory and start-up.** The service holds each font file it has served for the life of the first process (section 2.1). On Windows the first process already holds every font DirectWrite opened for WebRender's own native handles; how large the two together grow on a page that uses many fonts (CJK, emoji) has to be measured. If it is too much, serve the file as a mapped file section, which the content process opens by handle, instead of copying it. With one process this has been measured (4.6).
 - **Whether DirectWrite works in the locked-down process.** Chromium's renderer is a process whose resources the browser acquired and handed over (the "target process" of its [sandbox design](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md)), and Chromium moved its text from GDI to DirectWrite so that the renderer could lose win32k (Project Zero, [Breaking the Chain](https://projectzero.google/2016/11/breaking-chain.html)). Whether Servo's use of `dwrote` (`FontFile::new_from_buffer` and the glyph code of the Windows backend) works under the policies that #96 will choose is not known until it is run. If it does not, the Skrifa backend is the way out: it reads the same bytes and makes no system call. It is Linux only today (`platform/skrifa`), so a Windows build of it is its own piece of work.
 - **Fallback.** Chromium does font fallback over IPC. Servo's fallback already goes through the service: `find_fallback_using_system_font_list` (`components/fonts/font.rs`) asks the proxy for the templates of the families that `fallback_font_families` names (`platform/windows/font_list.rs`). Read, not run.
+
+### 4.6 The memory, measured (issue #1082)
+
+With #943 a system font on Windows is made from its bytes, and the service keeps what it answered until the browser ends. `font_data_and_index` read the whole file into memory. Since #1082 it maps the file, and reads it only if the font has no file that can be mapped.
+
+Private bytes of `servoshell`, in MB, on a Windows machine of GitHub (a debug build, one process, headless). Each figure is the middle one of three runs, each of which started the browser anew. "Before" is `ff8856f3eda` (before #943), "read" is `48c8e434959` (#943) and "mapped" is #943 with the map. The script is [process-fonts/memory.py](process-fonts/memory.py), which also has the text of the pages; the CJK and emoji pages hold the Latin text too.
+
+| Page | Tabs | Before | Read | Mapped | Read, more than before | Mapped, more than before |
+| --- | --- | --- | --- | --- | --- | --- |
+| Latin | 1 | 65.1 | 70.3 | 65.1 | 5.2 | 0.0 |
+| Latin | 10 | 204.0 | 211.7 | 206.8 | 7.7 | 2.8 |
+| Chinese, Japanese and Korean | 1 | 66.0 | 157.1 | 67.7 | 91.1 | 1.7 |
+| Chinese, Japanese and Korean | 10 | 207.1 | 304.8 | 217.7 | 97.7 | 10.6 |
+| Emoji | 1 | 65.5 | 72.5 | 65.8 | 7.0 | 0.3 |
+| Emoji | 10 | 205.0 | 215.8 | 208.9 | 10.8 | 3.9 |
+| All of them | 1 | 66.3 | 156.2 | 67.5 | 89.9 | 1.2 |
+| All of them | 10 | 207.8 | 308.9 | 220.3 | 101.1 | 12.5 |
+
+Reading the files took up to 101 MB more, over the 30 MB that the issue allows; with the map it is 12.5 MB at most. The working set moved in the same way (one tab with all of the pages' text: 102.5, 192.0 and 106.2 MB). The screenshots of the three builds are the same, byte for byte.
+
+Not measured: a release build, and the browser with more than one process. There the service still copies each file into shared memory once, which every process maps (section 2.1).
 
 ## 5. What this does not do
 

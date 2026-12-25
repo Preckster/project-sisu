@@ -17,7 +17,10 @@
 //! until someone has said which of these it is.
 
 use std::collections::HashSet;
+use std::fmt::Debug;
 use std::hash::Hash;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -25,26 +28,46 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
+use paint_api::display_list::{DisplayListDepth, PaintDisplayListInfo};
 use paint_api::{
-    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableImageData, check_image_descriptor,
+    CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableDisplayListPayload,
+    SerializableImageData, UNUSED_KEY_NUMBER, check_image_descriptor,
 };
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
-use webrender_api::{FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey};
+use webrender_api::{
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayItemRef, DisplayListBuilder,
+    DisplayListPayload, ExternalScrollId, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor,
+    ImageKey, PipelineId as WebRenderPipelineId,
+};
 
-use crate::Refused;
+use crate::budget::HeldDescriptors;
 use crate::gpu::interpose;
-use crate::record::{MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord};
+use crate::record::{Embedding, MOST_FONT_VARIATIONS, ProcessRecord, Shown};
+use crate::{Refused, display_list};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
 
-/// The fonts and font instances that a process has added to painting and not deleted (#968).
-/// [`check`] reads it, and [`rule`] writes it for a message that it passes on.
+/// The font keys that the font service has given a process (#1028), and the fonts and font
+/// instances that it has added to painting under them (#968). A key is forgotten when the process
+/// deletes its font or instance, so each set holds at most as many as the process was given
+/// (`MOST_FONT_KEYS`).
+///
+/// `drawable` is what the text of the process's display lists may name (#1238): every instance
+/// that the font service gave the process, of its web fonts and of system fonts. A deleted one
+/// stays in it, because a page can still draw text that it laid out before (painting leaves that
+/// text out), so it holds at most `MOST_FONT_KEYS` and `MOST_FONT_INSTANCES` together.
 #[derive(Default)]
 pub(crate) struct Fonts {
+    pub(crate) given_fonts: HashSet<FontKey>,
+    pub(crate) given_instances: HashSet<FontInstanceKey>,
     fonts: HashSet<FontKey>,
     instances: HashSet<FontInstanceKey>,
+    /// The fonts that did not reach painting, because the share was used up (#744). No more
+    /// than `given_fonts`: only a key that the process was given gets this far.
+    lost: HashSet<FontKey>,
+    pub(crate) drawable: HashSet<FontInstanceKey>,
 }
 
 /// That a key is one of the window that the message is for.
@@ -58,14 +81,32 @@ fn of_painter(message: &'static str, painter: PainterId, key: IdNamespace) -> Re
     ))
 }
 
-/// That `held` has `key` already, or room for it.
-fn room<K: Eq + Hash>(message: &'static str, held: &HashSet<K>, key: &K) -> Result<(), Refused> {
-    if held.len() < MOST_FONT_KEYS || held.contains(key) {
+/// That a key which a font or an instance is added under is not the key of none (#1031).
+fn not_unused(message: &'static str, number: u32) -> Result<(), Refused> {
+    if number != UNUSED_KEY_NUMBER {
+        return Ok(());
+    }
+    // Not one that ends the process: the font service answers with this key when a page has all
+    // the keys that it may have, and the engine adds under it all the same (check 50).
+    Err(Refused::asked_by_a_page(
+        message,
+        "it named the key of no font".to_string(),
+    ))
+}
+
+/// That the font service gave the process the key that it adds a font or an instance under
+/// (#1028): `held` is what it was given.
+fn given<K: Eq + Hash + Debug>(
+    message: &'static str,
+    held: &HashSet<K>,
+    key: &K,
+) -> Result<(), Refused> {
+    if held.contains(key) {
         return Ok(());
     }
     Err(Refused::new(
         message,
-        format!("it has {MOST_FONT_KEYS} of them already"),
+        format!("it named {key:?}, a key that the font service did not give it"),
     ))
 }
 
@@ -91,6 +132,9 @@ fn webview(
     ))
 }
 
+/// The page must be the process's. A message for a page that the process had and the constellation
+/// closed may come late: it is not ordered with what the process says to the constellation. It is
+/// refused, and not held against the process (check 50).
 fn pipeline(
     record: &ProcessRecord,
     message: &'static str,
@@ -105,6 +149,23 @@ fn pipeline(
         format!(
             "it named {pipeline:?} of {webview:?}, a page that the first process did not put in it"
         ),
+    )
+    .asked_by_a_page_if(record.has_gone(pipeline)))
+}
+
+/// That the scroll node which a message names is one of the page that it names. Painting moves
+/// what is drawn by the node's id, whichever page's tree it looked the node up in.
+fn node_of(
+    message: &'static str,
+    page: WebRenderPipelineId,
+    node: ExternalScrollId,
+) -> Result<(), Refused> {
+    if node.1 == page {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named {node:?}, a node of another page than {page:?}"),
     ))
 }
 
@@ -126,7 +187,8 @@ fn numbered_pipeline(
         format!(
             "it named the pipeline {namespace}:{index} of {webview:?}, a page that the first process did not put in it"
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_gone_numbered(namespace, index)))
 }
 
 fn painter(
@@ -140,7 +202,10 @@ fn painter(
     Err(Refused::new(
         message,
         format!("it named {painter}, and the first process put no page of its window in it"),
-    ))
+    )
+    // A service worker's fonts are of the window of the page that registered it (check 50). The
+    // other messages that name only a painter share this rule, and the excuse with it.
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// Whether painting may be given an image that a content process describes with `descriptor`,
@@ -171,7 +236,7 @@ fn image(descriptor: &ImageDescriptor, data: &SerializableImageData) -> Result<(
     }
 }
 
-/// **Check 18, the images.** The keys are not looked at (F19 (b)).
+/// **Check 18, the pixels of the images.** Whose the images are is `crate::images`'s to say.
 fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
     match update {
         ImageUpdate::AddImage(_, descriptor, data, _) => image(descriptor, data),
@@ -186,8 +251,81 @@ fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
     }
 }
 
+/// **Check 44, what the window shows now**, for the messages that draw or scroll: the page that
+/// one names, or some page of the process if it names none. `None` for what shows nothing: the
+/// keys, pictures and fonts that a page keeps while it is in the session history, the empty first
+/// list of a page, and the word that a page is gone.
+///
+/// The viewport (how the page is zoomed, and the keys that scroll it) is the top page's to say. Of the windows that a
+/// `GenerateFrame` names this is the one that is shown the least: [`rule`] takes out those that show
+/// no page of the process now, and passes the message on for the others.
+///
+/// No wildcard arm, as in [`check`].
+fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
+    match message {
+        PaintMessage::ScrollNodeByDelta(view, named, ..) => {
+            Some(record.shown_numbered_page(named.0, named.1, *view))
+        },
+        PaintMessage::ScrollNodeByKey(view, named, ..) |
+        PaintMessage::SmoothScrollNode(view, named, ..) |
+        PaintMessage::StopScrollGlide(view, named, ..) => Some(record.shown_page(*named, *view)),
+        PaintMessage::UpdateEpoch {
+            webview_id,
+            pipeline_id,
+            ..
+        } => Some(record.shown_page(*pipeline_id, *webview_id)),
+        PaintMessage::DelayNewFrameForCanvas(view, named, ..) => {
+            Some(record.shown_page(*named, *view))
+        },
+        // The page that the list is for comes with its data: `with_its_data` asks about it.
+        PaintMessage::SendDisplayList { webview_id, .. } => Some(record.shown_in(*webview_id)),
+        PaintMessage::ScrollViewportByKey(view, ..) | PaintMessage::Viewport(view, _) => {
+            Some(record.shown_at_the_top_of(*view))
+        },
+        PaintMessage::GenerateFrame(painters) => painters
+            .iter()
+            .map(|named| record.shown_in_painter(*named))
+            .min(),
+        PaintMessage::PipelineExited(..) |
+        PaintMessage::SendInitialTransaction(..) |
+        PaintMessage::GenerateImageKey(..) |
+        PaintMessage::GenerateImageKeysForPipeline(..) |
+        PaintMessage::UpdateImages(..) |
+        PaintMessage::GenerateFontKeys(..) |
+        PaintMessage::AddFont(..) |
+        PaintMessage::AddSystemFont(..) |
+        PaintMessage::AddFontInstance(..) |
+        PaintMessage::RemoveFonts(..) => None,
+        // The first process's own, which `check` refuses.
+        PaintMessage::ChangeRunningAnimationsState(..) |
+        PaintMessage::SetFrameTreeForWebView(..) |
+        PaintMessage::SetThrottled(..) |
+        PaintMessage::NewWebRenderFrameReady(..) |
+        PaintMessage::CollectMemoryReport(..) |
+        PaintMessage::DisplayListReceived { .. } |
+        PaintMessage::ScreenshotReadinessReponse(..) => None,
+    }
+}
+
+fn not_shown(message: &'static str) -> Refused {
+    Refused::new(
+        message,
+        "it drew for a window that does not show the page now (it was left, and is in the session history)"
+            .to_owned(),
+    )
+}
+
 /// Whether the process that `record` stands for may send `message`.
 pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refused> {
+    check_what_it_names(record, message)?;
+    if shown(record, message) == Some(Shown::No) {
+        return Err(not_shown(message.into()));
+    }
+    Ok(())
+}
+
+/// Check 18: the message names only what is the process's.
+fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refused> {
     match message {
         // The first process's own: the constellation's messages about pipelines and web views, and
         // painting's about itself.
@@ -203,6 +341,9 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::ScreenshotReadinessReponse(..) => {
             first_process_only("ScreenshotReadinessReponse")
         },
+        // The font service's, which is in the first process: it asks for keys in batches and
+        // gives them to the processes through its own gate (check 32).
+        PaintMessage::GenerateFontKeys(..) => first_process_only("GenerateFontKeys"),
 
         // A pipeline of a web view.
         PaintMessage::PipelineExited(view, named, _) => {
@@ -211,8 +352,21 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::SendInitialTransaction(view, named) => {
             numbered_pipeline(record, "SendInitialTransaction", *view, named.0, named.1)
         },
-        PaintMessage::ScrollNodeByDelta(view, named, ..) => {
-            numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)
+        PaintMessage::ScrollNodeByDelta(view, named, _, node) => {
+            numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)?;
+            node_of("ScrollNodeByDelta", *named, *node)
+        },
+        PaintMessage::ScrollNodeByKey(view, named, node, ..) => {
+            pipeline(record, "ScrollNodeByKey", *view, *named)?;
+            node_of("ScrollNodeByKey", (*named).into(), *node)
+        },
+        PaintMessage::SmoothScrollNode(view, named, node, _) => {
+            pipeline(record, "SmoothScrollNode", *view, *named)?;
+            node_of("SmoothScrollNode", (*named).into(), *node)
+        },
+        PaintMessage::StopScrollGlide(view, named, node, _) => {
+            pipeline(record, "StopScrollGlide", *view, *named)?;
+            node_of("StopScrollGlide", (*named).into(), *node)
         },
         PaintMessage::UpdateEpoch {
             webview_id,
@@ -222,15 +376,18 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         PaintMessage::GenerateImageKeysForPipeline(view, named) => {
             pipeline(record, "GenerateImageKeysForPipeline", *view, *named)
         },
-        PaintMessage::DelayNewFrameForCanvas(view, named, ..) => {
-            pipeline(record, "DelayNewFrameForCanvas", *view, *named)
+        PaintMessage::DelayNewFrameForCanvas(view, named, _, keys) => {
+            pipeline(record, "DelayNewFrameForCanvas", *view, *named)?;
+            record
+                .images_to_wait_for(PainterId::from(*view), keys)
+                .map(|_| ())
         },
 
         // A web view. `SendDisplayList` names the pipeline that it draws in the information that
         // it sends after the message, on a channel that the message carries: `with_its_data`
         // checks it once it is read.
-        PaintMessage::ScrollViewportByDelta(view, _) => {
-            webview(record, "ScrollViewportByDelta", *view)
+        PaintMessage::ScrollViewportByKey(view, ..) => {
+            webview(record, "ScrollViewportByKey", *view)
         },
         PaintMessage::SendDisplayList { webview_id, .. } => {
             webview(record, "SendDisplayList", *webview_id)
@@ -247,15 +404,14 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
         },
         PaintMessage::UpdateImages(named, updates) => {
             painter(record, "UpdateImages", *named)?;
-            updates.iter().try_for_each(image_update)
-        },
-        PaintMessage::GenerateFontKeys(_, _, _, named) => {
-            painter(record, "GenerateFontKeys", *named)
+            updates.iter().try_for_each(image_update)?;
+            record.may_update_images(*named, updates)
         },
         PaintMessage::AddFont(named, key, ..) => {
             painter(record, "AddFont", *named)?;
             of_painter("AddFont", *named, key.0)?;
-            room("AddFont", &record.fonts().fonts, key)
+            not_unused("AddFont", key.1)?;
+            given("AddFont", &record.fonts().given_fonts, key)
         },
         // The handle names a file of the system's fonts, which painting opens: the font service
         // of the first process adds these (check 32).
@@ -266,18 +422,21 @@ pub fn check(record: &ProcessRecord, message: &PaintMessage) -> Result<(), Refus
             painter(record, "AddFontInstance", *named)?;
             of_painter("AddFontInstance", *named, instance.0)?;
             of_painter("AddFontInstance", *named, font.0)?;
+            not_unused("AddFontInstance", instance.1)?;
             {
                 let held = record.fonts();
                 if !held.fonts.contains(font) {
+                    // A font under the key of none was refused, as above.
                     return Err(Refused::new(
                         "AddFontInstance",
                         format!("it named {font:?}, a font that it has not added or has deleted"),
-                    ));
+                    )
+                    .asked_by_a_page_if(font.1 == UNUSED_KEY_NUMBER));
                 }
-                room("AddFontInstance", &held.instances, instance)?;
+                given("AddFontInstance", &held.given_instances, instance)?;
             }
             if variations.len() > MOST_FONT_VARIATIONS {
-                return Err(Refused::new(
+                return Err(Refused::asked_by_a_page(
                     "AddFontInstance",
                     format!(
                         "it named {} variations of a font, and may name {MOST_FONT_VARIATIONS}",
@@ -296,6 +455,40 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
     message.into()
 }
 
+/// The descriptors of the first process that a `SendDisplayList` carries: the receivers of its
+/// information and of its data.
+const DESCRIPTORS_OF_A_DISPLAY_LIST: usize = 2;
+
+/// Each region of shared memory in a message is a descriptor of the first process while it is
+/// held, and the messages for painting wait in a queue that has no end. So the regions are taken
+/// from the process's share of the descriptors (#744), and given back when painting has taken
+/// them and dropped them, or when the message is dropped. Why not, if the share is used up.
+fn hold_memory(record: &ProcessRecord, message: &mut PaintMessage) -> Result<(), String> {
+    let regions = match message {
+        PaintMessage::UpdateImages(_, updates) => updates
+            .iter_mut()
+            .filter_map(|update| update.memory_mut())
+            .count(),
+        PaintMessage::AddFont(..) => 1,
+        _ => 0,
+    };
+    // Nothing is not asked for: a budget that is used up would refuse it.
+    if regions == 0 {
+        return Ok(());
+    }
+    let held = Arc::new(record.answers().hold_descriptors(regions)?);
+    match message {
+        PaintMessage::UpdateImages(_, updates) => {
+            for memory in updates.iter_mut().filter_map(|update| update.memory_mut()) {
+                memory.hold(held.clone());
+            }
+        },
+        PaintMessage::AddFont(_, _, data, _) => Arc::make_mut(data).hold(held),
+        _ => {},
+    }
+    Ok(())
+}
+
 /// How long the data of a display list may take to arrive, each of its two parts. A process that
 /// keeps to the rules sends them right after the message; one that does not send them loses the
 /// display list, and what it sends afterwards waits, and nothing else does.
@@ -303,24 +496,22 @@ const DISPLAY_LIST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many of one process's messages that carry a channel may wait for its `Gate:paint` at a
 /// time: display lists ([`PaintMessage::SendDisplayList`], two channels each) and requests for
-/// keys (one each). A waiting list holds two descriptors of the first process, and a waiting
-/// request for keys three, because its sender is already replaced (check 39 for font keys,
-/// `interpose` for image keys). The message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
+/// image keys (one each). A waiting list holds two descriptors of the first process, and a
+/// waiting request for a key three, because its sender is already replaced (`interpose`). The
+/// message at the head may wait for [`DISPLAY_LIST_WAIT`] twice,
 /// or, unfinished, as long as the process lives.
 ///
 /// The bound is far above what a process that keeps to the rules has waiting: it sends a list for
 /// each of its documents that changed, one after the other, and may be well ahead of the thread.
 /// A list that is refused is lost, and its page shows the old one until it changes again. One
-/// process can make the first process hold about 2,850 of its 8,192 descriptors here
+/// process can make the first process hold about 2,100 of its 8,192 descriptors here
 /// (`docs/design/process-broker.md`, 5.7a).
 pub const MOST_WAITING_WITH_CHANNELS: usize = 1024;
 
 fn carries_channels(message: &PaintMessage) -> bool {
     matches!(
         message,
-        PaintMessage::SendDisplayList { .. } |
-            PaintMessage::GenerateImageKey(..) |
-            PaintMessage::GenerateFontKeys(..)
+        PaintMessage::SendDisplayList { .. } | PaintMessage::GenerateImageKey(..)
     )
 }
 
@@ -340,17 +531,28 @@ pub(crate) fn gate(
     waker: Box<dyn EventLoopWaker>,
 ) -> CrossProcessPaintApi {
     let (queue, queued) = unbounded();
+    // The descriptors of the display lists in `queue`, in their order.
+    let (hold, held) = unbounded::<HeldDescriptors>();
     // Counted up by the router thread, down by the process's own.
     let waiting = Arc::new(AtomicUsize::new(0));
+    let group = record.router_group();
     let api = {
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
-        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), move |message| {
+        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    // As a gate does (`gate.rs`): the process that sent it is at fault.
+                    record.refuse(CHANNEL, "(unreadable)", error.to_string());
+                    return None;
+                },
+            };
             if carries_channels(&message) &&
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
                 // Dropping the message closes its channels.
-                record.refuse(
+                record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
@@ -360,17 +562,43 @@ pub(crate) fn gate(
                 return None;
             }
             let message = rule(&record, message)?;
+            if matches!(message, PaintMessage::SendDisplayList { .. }) {
+                match record
+                    .answers()
+                    .hold_descriptors(DESCRIPTORS_OF_A_DISPLAY_LIST)
+                {
+                    // The thread has gone only if painting has.
+                    Ok(descriptors) => drop(hold.send(descriptors)),
+                    Err(reason) => {
+                        record.refuse_asked(CHANNEL, variant_name(&message), reason);
+                        return None;
+                    },
+                }
+            }
             if carries_channels(&message) {
                 waiting.fetch_add(1, Ordering::Relaxed);
             }
             Some(message)
         })
     };
-    let record = Arc::clone(record);
-    thread::Builder::new()
+    let api = match api {
+        Ok(api) => api,
+        Err(error) => {
+            record.fail_start(format!("no way to painting could be made: {error}"));
+            return CrossProcessPaintApi::dead();
+        },
+    };
+    let spawned = thread::Builder::new()
         .name(format!("Gate:{CHANNEL}"))
-        .spawn(move || serve(&record, queued, &waiting, &painting, &*waker))
-        .expect("a thread for the content process's own gate");
+        .spawn({
+            let record = Arc::clone(record);
+            move || serve(&record, queued, &held, &waiting, &painting, &*waker)
+        });
+    if let Err(error) = spawned {
+        record.fail_start(format!(
+            "no thread for the {CHANNEL} gate could be started: {error}"
+        ));
+    }
     api
 }
 
@@ -378,15 +606,22 @@ pub(crate) fn gate(
 fn serve(
     record: &ProcessRecord,
     queued: Receiver<Result<PaintMessage, SendError>>,
+    held: &Receiver<HeldDescriptors>,
     waiting: &AtomicUsize,
     painting: &Sender<Result<PaintMessage, SendError>>,
     waker: &dyn EventLoopWaker,
 ) {
+    // Whether the process has sent a display list that cannot be read.
+    let mut unreadable = false;
     // The loop ends when the router has dropped the rule, which it does when every copy of the
     // process's sender is gone, and the queue is empty. The rule queues no errors.
     for message in queued.into_iter().flatten() {
         let counted = carries_channels(&message);
-        let message = with_its_data(record, message);
+        // Its receivers are gone when `with_its_data` returns, and then their count is too.
+        let descriptors =
+            matches!(message, PaintMessage::SendDisplayList { .. }).then(|| held.try_recv());
+        let message = with_its_data(record, message, &mut unreadable);
+        drop(descriptors);
         if counted {
             waiting.fetch_sub(1, Ordering::Relaxed);
         }
@@ -402,8 +637,13 @@ fn serve(
 }
 
 /// The same message with what it announces read, if it announces anything. `None`, with a
-/// refusal, if that does not arrive, or if it is for a page that is not the process's.
-fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintMessage> {
+/// refusal, if that does not arrive, or if it is for a page that is not the process's or embeds one
+/// that it may not. `None` with no refusal if the page that it is for is gone.
+fn with_its_data(
+    record: &ProcessRecord,
+    message: PaintMessage,
+    unreadable: &mut bool,
+) -> Option<PaintMessage> {
     let PaintMessage::SendDisplayList {
         webview_id,
         display_list_descriptor,
@@ -422,7 +662,7 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
                 format!("the {part} of its display list could not be read: {error:?}")
             },
         };
-        record.refuse(CHANNEL, "SendDisplayList", reason);
+        record.refuse_asked(CHANNEL, "SendDisplayList", reason);
     };
     let display_list_info = display_list_info_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
@@ -432,71 +672,359 @@ fn with_its_data(record: &ProcessRecord, message: PaintMessage) -> Option<PaintM
     let named = display_list_info.pipeline_id;
     if let Err(refused) = numbered_pipeline(record, "SendDisplayList", webview_id, named.0, named.1)
     {
-        record.refuse(CHANNEL, refused.message, refused.reason);
+        record.turn_away(CHANNEL, &refused);
         return None;
     }
     let display_list_data = display_list_data_receiver
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
+    let checked = display_list::information(&display_list_info)
+        .map_err(|what| not_whole("the information of its display list", what))
+        .and_then(|()| {
+            read_list(
+                record,
+                named,
+                display_list_data,
+                display_list_descriptor,
+                unreadable,
+            )
+        })
+        .and_then(|list| {
+            may_embed(record, &display_list_info, &list.depth)
+                .map(|may| may.then_some(list))
+                .map_err(|reason| Refused::new("SendDisplayList", reason))
+        });
+    let list = match checked {
+        Ok(list) => list?,
+        Err(refused) => {
+            record.turn_away(CHANNEL, &refused);
+            return None;
+        },
+    };
+    // The list goes on without them: one refusal for the list, however many there are.
+    if list.texts_left_out > 0 {
+        record.refuse(
+            CHANNEL,
+            "SendDisplayList",
+            format!(
+                "its display list draws {} pieces of text with a font instance that it was not \
+                 given; they are left out",
+                list.texts_left_out
+            ),
+        );
+    }
+    let display_list_data = list.data;
+    let display_list_depth = list.depth;
+    // Asked last: the page may have been left while its list was on its way (check 44).
+    match record.shown_numbered_page(named.0, named.1, webview_id) {
+        Shown::Now => {},
+        Shown::Lately | Shown::MadeOutOfTab => return None,
+        Shown::No => {
+            let refused = not_shown("SendDisplayList");
+            record.refuse(CHANNEL, refused.message, refused.reason);
+            return None;
+        },
+    }
     Some(PaintMessage::DisplayListReceived {
         webview_id,
         display_list_descriptor,
         display_list_info: Box::new(display_list_info),
         display_list_data,
+        display_list_depth,
     })
 }
 
-/// Check `message` and pass it on, or refuse it and record the refusal. What has someone waiting
-/// for an answer (a blocking request for an image key) has its reply channel dropped with the
-/// message, and gets an error, as it does when painting is gone.
+/// The refusal of a display list for `what` is wrong with a `part` of it. A page's script can nest
+/// as deeply as it likes, so a list that is too deep is not one that ends the process (check 50).
+fn not_whole(part: &str, what: &'static str) -> Refused {
+    Refused::new("SendDisplayList", format!("{part} {what}"))
+        .asked_by_a_page_if(what == display_list::TOO_DEEP)
+}
+
+/// What [`read_list`] found in a display list.
+struct ReadList {
+    /// How deep it goes, and the pages that its items embed. WebRender takes them from the items
+    /// and from nowhere else.
+    depth: DisplayListDepth,
+    /// The data to pass on.
+    data: SerializableDisplayListPayload,
+    /// How many text items were taken out of it.
+    texts_left_out: usize,
+}
+
+/// Read a display list for `page`. One that is not as layout makes it is refused
+/// ([`crate::display_list`]), or that names an image that the process was not given (#1421).
+/// **Check 18, the text**: an item that draws text with a font instance
+/// that the process was not given is taken out of the data (#1238). The key of no font, which a
+/// refused request is answered with, may stay: it draws nothing.
+///
+/// Layout never sends a list that cannot be read: once a process has sent one (`unreadable`), no
+/// other is read.
+fn read_list(
+    record: &ProcessRecord,
+    page: WebRenderPipelineId,
+    data: SerializableDisplayListPayload,
+    descriptor: BuiltDisplayListDescriptor,
+    unreadable: &mut bool,
+) -> Result<ReadList, Refused> {
+    if *unreadable {
+        return Err(Refused::new(
+            "SendDisplayList",
+            "it has sent a display list before that cannot be read".to_owned(),
+        ));
+    }
+    let mut list = BuiltDisplayList::from_data(
+        DisplayListPayload {
+            items_data: data.items_data,
+            spatial_tree: data.spatial_tree,
+        },
+        descriptor,
+    );
+    let mut items_read = 0;
+    // Where in the data the text items are that are to be taken out, in their order.
+    let mut left_out = Vec::new();
+    let start_of_data = list.items_data().as_ptr() as usize;
+    // Also an image that the process has deleted: a list can be on its way when it does.
+    let has_image = |key| record.knows_image_key(key);
+    let mut depth = read_whole(&list, page, &has_image, unreadable, |item| {
+        items_read += 1;
+        if let DisplayItem::Text(text) = item.item() &&
+            text.font_key.1 != UNUSED_KEY_NUMBER &&
+            !record.may_draw_with(&text.font_key)
+        {
+            // In the data: the item, the length of its glyphs in bytes, the glyphs.
+            let glyphs = item.glyphs();
+            let glyphs = glyphs.bytes();
+            let start_of_glyphs = glyphs.as_ptr() as usize - start_of_data;
+            let start = start_of_glyphs - size_of::<usize>() - written_length(item.item());
+            left_out.push(start..start_of_glyphs + glyphs.len());
+        }
+    })?;
+    if !left_out.is_empty() {
+        let (mut payload, _) = list.into_data();
+        payload.items_data = without(&payload.items_data, &left_out);
+        list = BuiltDisplayList::from_data(payload, descriptor);
+        // The gate reads the list again as painting will read it, and by every rule: an array that
+        // stood before a text belongs to the item after it now.
+        let mut items_left = 0;
+        depth = read_whole(&list, page, &has_image, unreadable, |_| items_left += 1)?;
+        if items_left != items_read - left_out.len() {
+            *unreadable = true;
+            return Err(not_whole("its display list", "cannot be read"));
+        }
+    }
+    let (payload, _) = list.into_data();
+    Ok(ReadList {
+        depth,
+        data: SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        },
+        texts_left_out: left_out.len(),
+    })
+}
+
+/// [`display_list::read`], which has no way to answer with an error where the bytes make no list,
+/// so a panic of it is caught.
+fn read_whole(
+    list: &BuiltDisplayList,
+    page: WebRenderPipelineId,
+    has_image: &dyn Fn(ImageKey) -> bool,
+    unreadable: &mut bool,
+    each: impl FnMut(&DisplayItemRef<'_, '_>),
+) -> Result<DisplayListDepth, Refused> {
+    catch_unwind(AssertUnwindSafe(|| {
+        display_list::read(list, page, has_image, each)
+    }))
+    .map_err(|_| {
+        *unreadable = true;
+        not_whole("its display list", "cannot be read")
+    })?
+    .map_err(|what| not_whole("its display list", what))
+}
+
+/// How many bytes `item` takes in the data of a display list: WebRender does not say where an
+/// item starts, so it is written once more and measured. Only for an item that is taken out.
+fn written_length(item: &DisplayItem) -> usize {
+    let length = |item: Option<&DisplayItem>| {
+        let mut builder = DisplayListBuilder::new(WebRenderPipelineId::dummy());
+        builder.begin();
+        if let Some(item) = item {
+            builder.push_item(item);
+        }
+        builder.end().1.items_data().len()
+    };
+    length(Some(item)) - length(None)
+}
+
+/// `data` without the parts `left_out`, which are in their order and do not overlap.
+fn without(data: &[u8], left_out: &[Range<usize>]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(data.len());
+    let mut from = 0;
+    for part in left_out {
+        kept.extend_from_slice(&data[from..part.start]);
+        from = part.end;
+    }
+    kept.extend_from_slice(&data[from..]);
+    kept
+}
+
+/// **Check 18, the embedded pages.** Whether a display list may embed the pages that its items
+/// embed: each once, each named in the information too (painting reads them there), and each in a
+/// frame of the page that the list is for. `Ok(false)` if the list came too late to matter.
+fn may_embed(
+    record: &ProcessRecord,
+    info: &PaintDisplayListInfo,
+    depth: &DisplayListDepth,
+) -> Result<bool, String> {
+    let page = (info.pipeline_id.0, info.pipeline_id.1);
+    let embedded: Vec<_> = depth
+        .embedded
+        .iter()
+        .map(|(named, _)| (named.0, named.1))
+        .collect();
+    let mut once = HashSet::new();
+    for named in &embedded {
+        let (namespace, index) = *named;
+        if *named == page {
+            return Err(format!(
+                "the display list of the page {namespace}:{index} embeds itself"
+            ));
+        }
+        if !once.insert(*named) {
+            return Err(format!(
+                "its display list embeds the page {namespace}:{index} twice"
+            ));
+        }
+    }
+    if info.iframes.len() != once.len() ||
+        !info
+            .iframes
+            .keys()
+            .all(|named| once.contains(&(named.0, named.1)))
+    {
+        return Err(
+            "the information of its display list names other embedded pages than the list"
+                .to_owned(),
+        );
+    }
+    if embedded.is_empty() {
+        return Ok(true);
+    }
+    match record.may_embed(page, &embedded, DISPLAY_LIST_WAIT) {
+        Embedding::Allowed => Ok(true),
+        Embedding::Late => Ok(false),
+        Embedding::Refused(namespace, index) => Err(format!(
+            "the display list of the page {}:{} embeds {namespace}:{index}, which is in no frame of that page",
+            page.0, page.1
+        )),
+    }
+}
+
+/// Check `message` and pass it on, or refuse it and record the refusal. What a page draws that has
+/// just been left is dropped and not counted (check 44): when the page is shown again it draws
+/// itself anew. One `GenerateFrame` is for all windows in which a script thread drew something, so
+/// a window whose page was just left is taken out of it, and the others get their frame. What has
+/// someone waiting for an answer (a blocking request for an image key) has its reply channel
+/// dropped with the message, and gets an error, as it does when painting is gone.
 ///
 /// A request for an image key is passed on with a reply of its own: the key that painting answers
 /// with is recorded as the process's before the process has it (check 33: a canvas may be given
 /// only a key that the process was given).
-pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Option<PaintMessage> {
-    match check(record, &message) {
-        Ok(()) => {},
-        Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+///
+/// An update of an image that the process has deleted was on its way: it is taken out of its
+/// message, and is no refusal. So is a deleted image that painting is asked to wait for.
+pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<PaintMessage> {
+    // An instance of a font that was lost is left out, and is no refusal (#744).
+    if let PaintMessage::AddFontInstance(_, _, font, ..) = &message {
+        let fonts = record.fonts();
+        if fonts.lost.contains(font) && !fonts.fonts.contains(font) {
             return None;
+        }
+    }
+    if let Err(refused) = check(record, &message) {
+        record.turn_away(CHANNEL, &refused);
+        return None;
+    }
+    let is_shown = match &mut message {
+        PaintMessage::GenerateFrame(painters) => {
+            painters.retain(|named| record.shown_in_painter(*named) == Shown::Now);
+            !painters.is_empty()
         },
+        message => shown(record, message).is_none_or(|shown| shown == Shown::Now),
+    };
+    if !is_shown {
+        return None;
+    }
+    // Before anything is noted of the message: one that is refused here has not happened. Only
+    // that what it would have added is lost, because the process goes on naming it.
+    if let Err(reason) = hold_memory(record, &mut message) {
+        match &message {
+            PaintMessage::UpdateImages(_, updates) => record.lose_images(updates),
+            PaintMessage::AddFont(_, key, ..) => {
+                record.fonts().lost.insert(*key);
+            },
+            _ => {},
+        }
+        record.refuse_asked(CHANNEL, variant_name(&message), reason);
+        return None;
     }
     match message {
         PaintMessage::GenerateImageKey(view, reply) => {
+            // The router read the message, so nothing has counted the sender that it carries,
+            // which is held until the answer is there (#532). `interpose` counts its own channel.
+            let held = match record.answers().hold_descriptors(1) {
+                Ok(held) => held,
+                Err(reason) => {
+                    record.refuse_asked(CHANNEL, "GenerateImageKey", reason);
+                    return None;
+                },
+            };
             match interpose(
                 record,
                 "GenerateImageKey",
                 reply,
-                |record, key: ImageKey| {
+                move |record, key: ImageKey| {
+                    let _held = held;
                     record.hold_image_keys([key]);
                     Some(key)
                 },
             ) {
                 Ok(reply) => Some(PaintMessage::GenerateImageKey(view, reply)),
                 Err(refused) => {
+                    record.turn_away(CHANNEL, &refused);
+                    None
+                },
+            }
+        },
+        PaintMessage::UpdateImages(painter, mut updates) => {
+            // Looked at once more, because another of the process's gates may have used a key up
+            // since the check.
+            match record.update_images(painter, &updates) {
+                Ok(passes) => {
+                    let mut passes = passes.into_iter();
+                    updates.retain(|_| passes.next().unwrap_or(false));
+                    record.note_passed(CHANNEL);
+                    Some(PaintMessage::UpdateImages(painter, updates))
+                },
+                Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
                     None
                 },
             }
         },
-        PaintMessage::GenerateFontKeys(first, second, reply, painter) => {
-            // The message was read by the router, not inside the scope: the answer is written
-            // by painting, a thread that serves every page, so it goes through the first
-            // process's own sender (F31).
-            let scope = record.answers().scope_of(CHANNEL);
-            match reply.proxied(&scope) {
-                Ok(reply) => {
+        PaintMessage::DelayNewFrameForCanvas(view, pipeline, epoch, keys) => {
+            match record.images_to_wait_for(PainterId::from(view), &keys) {
+                // Also with no key left: the page waits to hear that painting has them all.
+                Ok(keys) => {
                     record.note_passed(CHANNEL);
-                    Some(PaintMessage::GenerateFontKeys(
-                        first, second, reply, painter,
+                    Some(PaintMessage::DelayNewFrameForCanvas(
+                        view, pipeline, epoch, keys,
                     ))
                 },
-                // Late: the message passed the check, and its sender cannot be answered into
-                // because the process has ended.
-                Err(_) if record.is_closed() => None,
-                Err(reason) => {
-                    record.refuse(CHANNEL, "GenerateFontKeys", reason);
+                Err(refused) => {
+                    record.refuse(CHANNEL, refused.message, refused.reason);
                     None
                 },
             }
@@ -507,10 +1035,18 @@ pub fn rule(record: &std::sync::Arc<ProcessRecord>, message: PaintMessage) -> Op
                 let mut held = record.fonts();
                 keys.retain(|key| held.fonts.remove(key));
                 instances.retain(|instance| held.instances.remove(instance));
+                for key in &keys {
+                    held.given_fonts.remove(key);
+                }
+                for instance in &instances {
+                    held.given_instances.remove(instance);
+                }
             }
             let others = named - keys.len() - instances.len();
             if others > 0 {
-                record.refuse(
+                // Not one that ends the process: the engine also names the keys of instances that
+                // were refused for a limit (check 50).
+                record.refuse_asked(
                     CHANNEL,
                     "RemoveFonts",
                     format!("it named {others} fonts or instances that it has not added"),

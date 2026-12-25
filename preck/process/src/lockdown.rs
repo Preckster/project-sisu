@@ -32,8 +32,9 @@ pub trait Lockdown: Send + Sync {
         Ok(())
     }
 
-    /// In the launcher: start the child. The default runs `command` as Rust's `Command::spawn`
-    /// does.
+    /// In the launcher: start the child. The default is the start of a child with no lockdown:
+    /// on Windows the child inherits the handles that `inherited` names and no other (issue
+    /// #1066), and elsewhere `command` runs as Rust's `Command::spawn` runs it.
     ///
     /// A lockdown starts the child itself where the system takes what confines a process as
     /// arguments of the call that makes it, and Rust's `Command` cannot pass them. Windows is
@@ -47,8 +48,7 @@ pub trait Lockdown: Send + Sync {
         command: &mut Command,
         inherited: &Inherited,
     ) -> io::Result<ChildProcess> {
-        let _ = inherited;
-        ChildProcess::spawn(kind, command)
+        start_unconfined(kind, command, inherited)
     }
 
     /// In the launcher, as soon as the child exists and before it is told anything: put the
@@ -56,6 +56,13 @@ pub trait Lockdown: Send + Sync {
     fn adopt(&self, kind: ChildKind, child: &ChildProcess) -> io::Result<()> {
         let _ = (kind, child);
         Ok(())
+    }
+
+    /// The most threads that a child of `kind` is to have, for the first process to hold it to
+    /// ([`ChildProcess::threads_over_limit`]). `None`, the default, is no limit.
+    fn thread_limit(&self, kind: ChildKind) -> Option<u64> {
+        let _ = kind;
+        None
     }
 
     /// In the child, before it receives any channel, option or preference: confine this process.
@@ -68,25 +75,78 @@ pub trait Lockdown: Send + Sync {
     }
 }
 
-/// What a child is to inherit from the launcher at the moment it is made, for a lockdown that
-/// makes the child itself ([`Lockdown::start`]).
+/// Start a child with no lockdown: what the launcher does without one, and what
+/// [`Lockdown::start`] does unless a lockdown says otherwise.
+///
+/// On Windows the child is made with the written list of what it inherits. Rust's
+/// `Command::spawn` would give it every handle of this process that may be inherited at that
+/// moment (issue #1066). Of `command`, what `windows_create::create` uses counts: not what it
+/// says about the standard streams or the flags.
+#[cfg(windows)]
+pub(crate) fn start_unconfined(
+    kind: ChildKind,
+    command: &mut Command,
+    inherited: &Inherited,
+) -> io::Result<ChildProcess> {
+    let mut child = ChildProcess::listed_suspended(kind, command, inherited)?;
+    if let Err(error) = child.resume() {
+        child.kill();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+/// Start a child with no lockdown, as Rust starts any program: a child inherits only the
+/// descriptors that are left open for it.
+#[cfg(not(windows))]
+pub(crate) fn start_unconfined(
+    kind: ChildKind,
+    command: &mut Command,
+    _inherited: &Inherited,
+) -> io::Result<ChildProcess> {
+    ChildProcess::spawn(kind, command)
+}
+
+/// What a child is to inherit from the launcher at the moment it is made ([`Lockdown::start`]).
 ///
 /// On Windows these are the three handles of `docs/decisions/0004-windows-transport.md`: the
 /// child's control pipe, and its ends of the two first channels, the one on which it reports
 /// and the one on which it is told things (issue #271). The launcher has made them inheritable
-/// for the length of the call. On the other systems a child inherits nothing that the launcher
+/// for the length of the call. The launcher also names the pipes for the child's standard output
+/// and standard error (issue #936), which the start of this crate and its lockdowns give to the
+/// child they make. On the other systems a child inherits nothing that the launcher
 /// has to name, and this is empty.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Inherited {
     #[cfg(windows)]
     handles: Vec<std::os::windows::io::RawHandle>,
+    #[cfg(windows)]
+    output: Option<[std::os::windows::io::RawHandle; 2]>,
 }
 
 #[cfg(windows)]
 impl Inherited {
     /// The handles that a child is to inherit. Each must be inheritable when the child is made.
     pub fn new(handles: Vec<std::os::windows::io::RawHandle>) -> Inherited {
-        Inherited { handles }
+        Inherited {
+            handles,
+            output: None,
+        }
+    }
+
+    /// The same, with the handles that are the child's standard output and standard error. They
+    /// need not be inheritable.
+    pub(crate) fn with_output(
+        mut self,
+        output: std::os::windows::io::RawHandle,
+        error: std::os::windows::io::RawHandle,
+    ) -> Inherited {
+        self.output = Some([output, error]);
+        self
+    }
+
+    pub(crate) fn output(&self) -> Option<[std::os::windows::io::RawHandle; 2]> {
+        self.output
     }
 
     pub fn handles(&self) -> &[std::os::windows::io::RawHandle] {
@@ -100,13 +160,10 @@ impl Inherited {
 ///   new machine code, unless the build says that its engine makes machine code at run time (the
 ///   crate's feature `engine-makes-machine-code`, which Servo's `js_jit` turns on).
 /// * **Windows:** the pieces of the Windows lockdown that are turned on
-///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #270): a child at
-///   low integrity, which cannot open the first process, in a job of its own, with the policies
-///   that today's engine runs under. They are less than the lockdown that
-///   `docs/design/process-lockdown-windows.md` proposes, and no security boundary. The
-///   environment variable `PRECK_WINDOWS_LOCKDOWN` names other pieces of
-///   [`WindowsLockdown`](crate::WindowsLockdown), to be tried; a value that names no such piece
-///   starts nothing. Until issue #270 this was the test token of issue #91
+///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #945): the shape
+///   that `docs/design/process-lockdown-windows.md` proposes, in which a child can open nothing
+///   by name and cannot call into the window system. It has not been audited. No
+///   environment variable changes it. Until issue #270 this was the test token of issue #91
 ///   ([`WindowsTestToken`](crate::WindowsTestToken)), which is kept for its tests.
 /// * **Elsewhere:** none yet, so a child that is asked to be locked down is not started, with a
 ///   message that says so.

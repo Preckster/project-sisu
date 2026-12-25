@@ -10,17 +10,47 @@
 use std::rc::Rc;
 
 use layout_api::ScriptThreadFactory;
-use preck_broker::constellation::{CHANNEL, Message, Pages, answer_refusal, check_named};
+use preck_broker::constellation::{Message, Pages, rule_named};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::ServiceWorkerManagerFactory;
 
 use crate::Constellation;
+use crate::ancestors::is_held_or_above;
 use crate::event_loop::EventLoop;
 
+/// [`Pages::iframe_in_process_of`]. `parent` is the parent page of the browsing context that the
+/// message names, `None` if the constellation does not know the context, and `Some(None)` if it
+/// is a top-level one. A top-level browsing context is the iframe of no process: to answer
+/// `None` for it ("no effect") would let a process name another window's.
+fn embedded_in_process_of<Id: Eq>(
+    parent: Option<Option<PipelineId>>,
+    source: PipelineId,
+    process_of: impl Fn(PipelineId) -> Option<Id>,
+) -> Option<bool> {
+    let Some(parent) = parent? else {
+        return Some(false);
+    };
+    Some(process_of(parent)? == process_of(source)?)
+}
+
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Constellation<STF, SWF> {
-    fn pipeline_in_group(&self, source: PipelineId, pipeline: PipelineId) -> Option<bool> {
-        let named = self.pipelines.get(&pipeline)?;
-        self.same_group(source, named.webview_id)
+    fn pipeline_in_process_or_above(
+        &self,
+        source: PipelineId,
+        pipeline: PipelineId,
+    ) -> Option<bool> {
+        self.pipelines.get(&pipeline)?;
+        let process = self.pipelines.get(&source)?.event_loop.id();
+        let held = self
+            .pipelines
+            .iter()
+            .filter(|(_, page)| page.event_loop.id() == process)
+            .map(|(id, _)| *id);
+        // The page that holds the frame, also when it was left and is kept in the history.
+        Some(is_held_or_above(pipeline, held, |page| {
+            let context = self.pipelines.get(&page)?.browsing_context_id;
+            self.browsing_contexts.get(&context)?.parent_pipeline_id
+        }))
     }
 
     fn browsing_context_in_group(
@@ -33,10 +63,17 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Const
     }
 
     fn iframe_in_process_of(&self, source: PipelineId, context: BrowsingContextId) -> Option<bool> {
-        let parent = self.browsing_contexts.get(&context)?.parent_pipeline_id?;
-        let parent = self.pipelines.get(&parent)?;
-        let source = self.pipelines.get(&source)?;
-        Some(parent.event_loop.id() == source.event_loop.id())
+        embedded_in_process_of(
+            self.browsing_contexts
+                .get(&context)
+                .map(|context| context.parent_pipeline_id),
+            source,
+            |pipeline| {
+                self.pipelines
+                    .get(&pipeline)
+                    .map(|pipeline| pipeline.event_loop.id())
+            },
+        )
     }
 
     fn is_top_level_page(&self, source: PipelineId) -> Option<bool> {
@@ -46,6 +83,16 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Const
 
     fn knows_page(&self, pipeline: PipelineId) -> bool {
         self.pipelines.contains_key(&pipeline)
+    }
+
+    // `close_browsing_context` takes the context away at once, and those below it. The page stays
+    // until its process says that it has exited.
+    fn is_being_closed(&self, pipeline: PipelineId) -> bool {
+        self.pipelines.get(&pipeline).is_some_and(|page| {
+            !self
+                .browsing_contexts
+                .contains_key(&page.browsing_context_id)
+        })
     }
 }
 
@@ -81,14 +128,8 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
     /// the message is still of a content process when the number is one that some process made
     /// itself: it is refused if it names other pages (fail closed, check 17).
     ///
-    /// A page that a process has just made an iframe for asks before the constellation has heard
-    /// of the iframe (its first message comes before the one that introduces it, on the same
-    /// channel). It is judged as a page of the process that the constellation does know, in the
-    /// web view that the message is for, which the gate has checked is one of the process's: it may
-    /// name what that page may, and no more. If the web view that it names is none that the
-    /// process holds, any web view that it holds will do; a process that holds no page is
-    /// refused.
-    pub(crate) fn named_pages_are_the_senders(&self, mut message: Message) -> Option<Message> {
+    /// The judgement is [`rule_named`].
+    pub(crate) fn named_pages_are_the_senders(&self, message: Message) -> Option<Message> {
         let sender = message.1;
         let record = match self.pipelines.get(&sender) {
             Some(pipeline) => pipeline.event_loop.process_record().cloned(),
@@ -99,39 +140,39 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
                     .cloned()
             }),
         };
-        let Some(record) = record else {
-            return Some(message);
-        };
-        // The page that a number that the constellation does not know is judged as: one of the
-        // process's, in the web view that the message names, or, if that is none that it holds,
-        // in any web view that it holds: the message may name what a page of the process may.
-        let candidates = if self.pipelines.contains_key(&sender) {
-            vec![sender]
-        } else {
-            match record.a_pipeline_of(message.0) {
-                Some(held) => vec![held],
-                None => record.a_pipeline_of_each_webview(),
+        match record {
+            Some(record) => rule_named(&record, self, message),
+            None => Some(message),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use servo_base::id::{PipelineId, PipelineNamespace, PipelineNamespaceId};
+
+    use super::embedded_in_process_of;
+
+    #[test]
+    fn an_iframe_is_one_that_a_page_of_the_process_embeds() {
+        PipelineNamespace::install(PipelineNamespaceId(1));
+        let (source, sibling, other) = (PipelineId::new(), PipelineId::new(), PipelineId::new());
+        let process_of = |page: PipelineId| {
+            if page == source || page == sibling {
+                Some(1)
+            } else if page == other {
+                Some(2)
+            } else {
+                None
             }
         };
-        let mut verdict = check_named(self, &message);
-        if !self.pipelines.contains_key(&sender) {
-            verdict = candidates
-                .iter()
-                .map(|candidate| {
-                    message.1 = *candidate;
-                    check_named(self, &message)
-                })
-                .find(Result::is_ok)
-                .unwrap_or(verdict);
-        }
-        message.1 = sender;
-        match verdict {
-            Ok(()) => Some(message),
-            Err(refused) => {
-                record.refuse(CHANNEL, refused.message, refused.reason);
-                answer_refusal(message.2);
-                None
-            },
-        }
+        let answer = |parent| embedded_in_process_of(parent, source, process_of);
+        assert_eq!(answer(Some(Some(sibling))), Some(true));
+        assert_eq!(answer(Some(Some(other))), Some(false));
+        // A top-level browsing context, such as another window's.
+        assert_eq!(answer(Some(None)), Some(false));
+        // A browsing context or a parent page that has closed.
+        assert_eq!(answer(None), None);
+        assert_eq!(answer(Some(Some(PipelineId::new()))), None);
     }
 }

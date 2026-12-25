@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// The variable by which the launcher says whether the child bans new machine code: `1` or `0`.
 pub const FORBID_VARIABLE: &str = "PRECK_PROCESS_TEST_FORBID_MACHINE_CODE";
 
+/// Before a value of [`RULE_VARIABLE`]: the child is refused Landlock, as on a kernel without it.
+pub const NO_LANDLOCK: &str = "no-landlock-";
+
 /// Set to have the child start a thread before it enters the lockdown.
 pub const THREAD_VARIABLE: &str = "PRECK_PROCESS_TEST_SECOND_THREAD";
 
@@ -33,6 +36,23 @@ pub struct Tries {
     /// Make calls that an allow list would and would not let through (issue #935), instead of
     /// the other tries.
     pub unlisted: bool,
+    /// With `unlisted`: also make a call with every signal blocked. Only where the calls are
+    /// written down, because a trap would then end the process.
+    pub signals_blocked: bool,
+    /// Make the calls that the allow list of issue #937 refuses, and some that it gives,
+    /// instead of the other tries.
+    pub allow_list: bool,
+    /// Signal the first process and connect to its abstract socket (issue #939), instead of the
+    /// other tries.
+    pub reach: Option<Reach>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Reach {
+    /// The first process.
+    pub first: u32,
+    /// The name of an abstract socket that it listens on.
+    pub socket: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -68,5 +88,9 @@ pub fn processor_limit_of_this_group() -> Option<std::path::PathBuf> {
         .find(|limit| limit.exists())
 }
 
-/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown.
+/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown. With
+/// [`WITHOUT_FILTER`] before it the child enters the lockdown's kernel rules only.
 pub const RULE_VARIABLE: &str = "PRECK_LOCKDOWN_TEST_RULE";
+
+/// See [`RULE_VARIABLE`].
+pub const WITHOUT_FILTER: &str = "without-filter:";

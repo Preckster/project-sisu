@@ -12,6 +12,7 @@ use std::cell::Cell;
 use cssparser::ToCss;
 use html5ever::local_name;
 use js::context::JSContext;
+use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
@@ -111,6 +112,10 @@ impl ScriptAnimations {
     }
 
     /// An animation or its effect has changed.
+    ///
+    /// Only the changed animation is asked whether it needs updates: asking all of them for
+    /// every change costs the square of their number on a page that seeks many in one frame.
+    /// If it was the last one that did, the next update or layout finds that out.
     pub(crate) fn note_change(&self, document: &Document, animation: &Animation) {
         if animation.css().is_none() {
             animation.unpark();
@@ -119,7 +124,16 @@ impl ScriptAnimations {
             }
         }
         self.stale.set(true);
-        self.update_presence(document);
+        // A document that has lost its window has no layout to ask.
+        if !document.window_detached() &&
+            (!self.events.borrow().is_empty() ||
+                !self.canceled.borrow().is_empty() ||
+                animation.needs_ticks())
+        {
+            document
+                .animation_manager()
+                .set_script_animations_present(document.window(), true);
+        }
     }
 
     /// The timing or the keyframes of an effect have changed.
@@ -227,40 +241,54 @@ impl ScriptAnimations {
         }
     }
 
+    /// An animation that was told to play or pause during this rendering update is ready at
+    /// the time of this frame, not of the next one.
+    ///
+    /// <https://drafts.csswg.org/web-animations-1/#ready>
+    pub(crate) fn run_pending_tasks(&self, cx: &mut JSContext, document: &Document) {
+        let tracked: Vec<DomRoot<Animation>> = self
+            .tracked
+            .borrow()
+            .iter()
+            .map(|animation| DomRoot::from_ref(&**animation))
+            .collect();
+        for animation in tracked {
+            animation.run_pending_task(cx);
+        }
+        self.update_presence(document);
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#removing-replaced-animations>
     ///
     /// Without it, a page that starts an animation that fills on every scroll or pointer move
-    /// would collect them without end. No `remove` event is sent yet (issue #849).
+    /// would collect them without end. Each one that goes gets a `remove` event.
     fn remove_replaced(&self, document: &Document) {
-        // The elements that have an animation which has just become or stayed replaceable.
-        let mut elements: Vec<DomRoot<Element>> = vec![];
-        let mut animations: Vec<DomRoot<Animation>> = vec![];
+        // Each element that has a replaceable animation, with all of those it has.
+        let mut elements: FxHashMap<*const Element, (DomRoot<Element>, Vec<DomRoot<Animation>>)> =
+            FxHashMap::default();
         for animation in self.tracked.borrow().iter() {
             if animation.is_replaceable() &&
                 let Some(target) = animation
                     .effect()
                     .and_then(|effect| effect.element_target()) &&
-                *target.owner_document() == *document &&
-                !elements.contains(&target)
+                *target.owner_document() == *document
             {
-                elements.push(target);
+                elements
+                    .entry(&*target)
+                    .or_insert_with(|| (target.clone(), vec![]))
+                    .1
+                    .push(DomRoot::from_ref(&**animation));
             }
-            animations.push(DomRoot::from_ref(&**animation));
         }
-        for element in elements {
+        let mut replaced: Vec<DomRoot<Animation>> = vec![];
+        for (element, mut own) in elements.into_values() {
             // Those that the element holds count as well.
-            let mut own: Vec<DomRoot<Animation>> = animations
-                .iter()
-                .filter(|animation| {
-                    animation
-                        .effect()
-                        .and_then(|effect| effect.element_target())
-                        .is_some_and(|target| target == element)
-                })
-                .cloned()
-                .chain(element.parked_animations())
-                .filter(|animation| animation.is_replaceable())
-                .collect();
+            own.extend(
+                element
+                    .parked_animations()
+                    .into_iter()
+                    .filter(|animation| animation.is_replaceable()),
+            );
             if own.len() < 2 {
                 continue;
             }
@@ -280,9 +308,7 @@ impl ScriptAnimations {
                 {
                     animation.replace();
                     animation.unpark();
-                    self.tracked
-                        .borrow_mut()
-                        .retain(|other| **other != *animation);
+                    replaced.push(animation);
                     continue;
                 }
                 for property in properties {
@@ -291,6 +317,16 @@ impl ScriptAnimations {
                     }
                 }
             }
+        }
+        // The elements come in no order, and the events are told in that of the animations.
+        replaced.sort_by_key(|animation| animation.sequence());
+        for animation in &replaced {
+            animation.queue_event(Atom::from("remove"), animation.current_time());
+        }
+        if !replaced.is_empty() {
+            self.tracked
+                .borrow_mut()
+                .retain(|animation| !animation.is_removed());
         }
     }
 
@@ -306,17 +342,24 @@ impl ScriptAnimations {
                 Some((DomRoot::from_ref(&**animation), element))
             })
             .collect();
-        for (animation, element) in detached {
-            animation.park(&element);
-            self.tracked
-                .borrow_mut()
-                .retain(|other| **other != *animation);
+        if detached.is_empty() {
+            return;
+        }
+        let mut parked: FxHashSet<*const Animation> = FxHashSet::default();
+        let mut left: FxHashSet<*const Element> = FxHashSet::default();
+        for (animation, element) in &detached {
+            animation.park(element);
+            parked.insert(&**animation);
             // The values are worked out anew when the element is back.
             element.set_script_animation_values(cx.no_gc(), None);
-            self.targets
-                .borrow_mut()
-                .retain(|target| *target.element != *element);
+            left.insert(&**element);
         }
+        self.tracked
+            .borrow_mut()
+            .retain(|animation| !parked.contains(&(&**animation as *const Animation)));
+        self.targets
+            .borrow_mut()
+            .retain(|target| !left.contains(&(&*target.element as *const Element)));
     }
 
     pub(crate) fn send_events(&self, cx: &mut JSContext, document: &Document) {
@@ -360,6 +403,16 @@ impl ScriptAnimations {
             .window()
             .reflow_for_non_flushing_update_the_rendering_queries(cx);
 
+        // One pass over the animations gives each target its own, so that the time grows with
+        // their number and not with its square.
+        let mut places: FxHashMap<*const Element, usize> = self
+            .targets
+            .borrow()
+            .iter()
+            .enumerate()
+            .map(|(place, target)| (&*target.element as *const Element, place))
+            .collect();
+        let mut own: Vec<Vec<DomRoot<Animation>>> = vec![vec![]; places.len()];
         for animation in self.tracked.borrow().iter() {
             let Some(target) = animation
                 .effect()
@@ -367,27 +420,26 @@ impl ScriptAnimations {
             else {
                 continue;
             };
-            if *target.owner_document() != *document {
-                continue;
-            }
-            let mut targets = self.targets.borrow_mut();
-            if !targets.iter().any(|other| *other.element == *target) {
-                targets.push(Target {
-                    element: Dom::from_ref(&*target),
-                    base: vec![],
-                    applied: vec![],
-                });
-            }
+            let place = match places.get(&(&*target as *const Element)) {
+                Some(&place) => place,
+                // An element of another document only keeps an entry that it already has.
+                None if *target.owner_document() != *document => continue,
+                None => {
+                    self.targets.borrow_mut().push(Target {
+                        element: Dom::from_ref(&*target),
+                        base: vec![],
+                        applied: vec![],
+                    });
+                    places.insert(&*target, own.len());
+                    own.push(vec![]);
+                    own.len() - 1
+                },
+            };
+            own[place].push(DomRoot::from_ref(&**animation));
         }
 
-        let elements: Vec<DomRoot<Element>> = self
-            .targets
-            .borrow()
-            .iter()
-            .map(|target| DomRoot::from_ref(&*target.element))
-            .collect();
-        for element in elements {
-            self.apply_to(cx, document, &element);
+        for (place, animations) in own.iter().enumerate() {
+            self.apply_to(cx, document, place, animations);
         }
         self.targets
             .borrow_mut()
@@ -395,32 +447,17 @@ impl ScriptAnimations {
         self.applying.set(false);
     }
 
-    /// The values that the animations of `element` give it, up to and including `last`.
+    /// The values that `animations`, those of `element` in composite order, give it.
     fn values_for(
         &self,
         element: &Element,
         base: &mut Values,
-        last: Option<&Animation>,
+        animations: &[DomRoot<Animation>],
     ) -> Option<Values> {
         let style = element.style_without_reflow()?;
         let mut values: Values = vec![];
-        let mut animations: Vec<DomRoot<Animation>> = self
-            .tracked
-            .borrow()
-            .iter()
-            .map(|animation| DomRoot::from_ref(&**animation))
-            .collect();
-        if let Some(last) = last {
-            animations.retain(|animation| animation.sequence() < last.sequence());
-            animations.push(DomRoot::from_ref(last));
-        }
         for animation in animations {
-            let effect = animation.effect();
-            if let Some(effect) = effect &&
-                effect
-                    .element_target()
-                    .is_some_and(|target| *target == *element)
-            {
+            if let Some(effect) = animation.effect() {
                 let sample = effect
                     .timing()
                     .sample(animation.current_time(), animation.playback_rate() < 0.);
@@ -432,16 +469,24 @@ impl ScriptAnimations {
         Some(values)
     }
 
-    fn apply_to(&self, cx: &mut JSContext, document: &Document, element: &Element) {
-        let (mut base, applied) = {
-            let targets = self.targets.borrow();
-            let Some(target) = targets.iter().find(|target| *target.element == *element) else {
-                return;
-            };
-            (target.base.clone(), target.applied.clone())
+    /// Give the target at `place` in the list the values of its animations.
+    fn apply_to(
+        &self,
+        cx: &mut JSContext,
+        document: &Document,
+        place: usize,
+        animations: &[DomRoot<Animation>],
+    ) {
+        let (element, mut base, applied) = {
+            let target = &self.targets.borrow()[place];
+            (
+                DomRoot::from_ref(&*target.element),
+                target.base.clone(),
+                target.applied.clone(),
+            )
         };
         // An element without a style (not rendered) keeps what it has.
-        let Some(values) = self.values_for(element, &mut base, None) else {
+        let Some(values) = self.values_for(&element, &mut base, animations) else {
             return;
         };
         base.retain(|(property, _)| values.iter().any(|(other, _)| other == property));
@@ -460,15 +505,9 @@ impl ScriptAnimations {
             node.dirty(cx.no_gc(), NodeDamage::Style);
         }
 
-        if let Some(target) = self
-            .targets
-            .borrow_mut()
-            .iter_mut()
-            .find(|target| *target.element == *element)
-        {
-            target.base = base;
-            target.applied = values;
-        }
+        let target = &mut self.targets.borrow_mut()[place];
+        target.base = base;
+        target.applied = values;
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#commit-computed-styles>
@@ -506,7 +545,22 @@ impl ScriptAnimations {
             .find(|target| *target.element == *element)
             .map(|target| target.base.clone())
             .unwrap_or_default();
-        let Some(values) = self.values_for(&element, &mut base, Some(animation)) else {
+        // Those of the element up to this one, and this one.
+        let mut animations: Vec<DomRoot<Animation>> = self
+            .tracked
+            .borrow()
+            .iter()
+            .filter(|other| {
+                other.sequence() < animation.sequence() &&
+                    other
+                        .effect()
+                        .and_then(|effect| effect.element_target())
+                        .is_some_and(|target| target == element)
+            })
+            .map(|other| DomRoot::from_ref(&**other))
+            .collect();
+        animations.push(DomRoot::from_ref(animation));
+        let Some(values) = self.values_for(&element, &mut base, &animations) else {
             return Err(Error::InvalidState(Some(
                 "The target of the animation is not rendered".into(),
             )));

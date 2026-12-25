@@ -23,7 +23,7 @@ use embedder_traits::{
     JavaScriptEvaluationId, MediaSessionActionType, MouseButton, PaintHitTestResult,
     PermissionFeature, ScriptToEmbedderChan, Theme, ViewportDetails, WebDriverScriptCommand,
 };
-use euclid::{Scale, Size2D};
+use euclid::{Box2D, Point2D, Rect, Scale, Size2D};
 use fonts_traits::{SystemFontServiceProxySender, WebFontLoadEvent};
 use keyboard_types::Modifiers;
 use malloc_size_of::malloc_size_of_is_0;
@@ -41,7 +41,8 @@ use servo_base::generic_channel::GenericCallback;
 use servo_base::generic_channel::{GenericReceiver, GenericSender};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, LCPCandidateID, PipelineId, PipelineNamespaceId,
-    PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId, WebViewId,
+    PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId, ServiceWorkerRegistrationId,
+    WebViewId,
 };
 #[cfg(feature = "bluetooth")]
 use servo_bluetooth_traits::BluetoothRequest;
@@ -53,7 +54,7 @@ use servo_constellation_traits::{
     ScriptToConstellationSender, ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData,
     TargetSnapshotParams, WindowSizeType,
 };
-use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
+use servo_url::{ImmutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageType;
 use strum::IntoStaticStr;
@@ -158,6 +159,18 @@ pub enum UpdatePipelineIdReason {
     /// The pipeline id is being updated due to a history traversal that had to load the
     /// document again. The `<iframe>` gets a `load` event when that load finishes.
     Reload,
+    /// The load that the `<iframe>` was asked to make a number for is not made. The pipeline
+    /// id is that of the page the frame has.
+    NotLoaded,
+}
+
+/// The document that is left or closed, of which a frame is told.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct LeftPage {
+    /// The browsing context of the page. After a navigation it shows the next page.
+    pub browsing_context_id: BrowsingContextId,
+    /// The pipeline of the document that is left or closed.
+    pub pipeline_id: PipelineId,
 }
 
 /// Messages sent to the `ScriptThread` event loop from the `Constellation`, `Paint`, and (for
@@ -166,6 +179,13 @@ pub enum UpdatePipelineIdReason {
 pub enum ScriptThreadMessage {
     /// Whether no proxy is set, said again when that changes (XP12).
     SetConnectionIsDirect(bool),
+    /// Fire an updatefound event on a service worker registration.
+    ServiceWorkerUpdateFound {
+        /// The identity of the service worker registration.
+        registration_id: ServiceWorkerRegistrationId,
+        /// The pipeline.
+        pipeline_id: PipelineId,
+    },
     /// Update the state of a service worker.
     UpdateServiceWorkerState {
         /// The identity of the service worker.
@@ -189,12 +209,27 @@ pub enum ScriptThreadMessage {
     UpdateWebViewState(WebViewState),
     /// Notifies script that window has been resized but to not take immediate action.
     ResizeInactive(PipelineId, ViewportDetails),
+    /// The part of this frame's viewport that the person can see, as the page that embeds the
+    /// frame says, in the frame's own coordinates. Sent only to a frame whose parent runs in
+    /// another script thread.
+    SetVisiblePart(PipelineId, Option<Rect<f32, CSSPixel>>),
     /// Window switched from fullscreen mode.
     ExitFullScreen(PipelineId),
     /// Notifies the script that the document associated with this pipeline should 'unload'.
     UnloadDocument(PipelineId),
+    /// Notifies the script that the page around the frame with this pipeline is left or closed.
+    HidePage(PipelineId, LeftPage),
+    /// Notifies the script that the browser has closed this tab. It comes before anything else
+    /// that the pages of the tab are told about that.
+    CloseTab(WebViewId),
+    /// Notifies the script to fire `beforeunload` at the document with this pipeline, and at
+    /// no other. Nothing waits for it.
+    FireBeforeUnload(PipelineId),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
+    /// The person sent a tab to another site: what this thread holds of the tab's browsing
+    /// contexts is of no use from now on. The handles say `closed`, and no name finds them.
+    SeverBrowsingContext(WebViewId),
     /// Notifies the script that the whole thread should be closed.
     ExitScriptThread,
     /// Sends a DOM event.
@@ -205,16 +240,6 @@ pub enum ScriptThreadMessage {
     RefreshCursor(PipelineId),
     /// Requests that the script thread immediately send the constellation the title of a pipeline.
     GetTitle(PipelineId),
-    /// Retrieve the origin of a document for a pipeline, in case a child needs to retrieve the
-    /// origin of a parent in a different script thread.
-    GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
-    /// Retrieve the origin and internal ancestor origin objects list of a
-    /// `Document` for a given `PipelineId`, in case a child needs to retrieve
-    /// the origin of a parent in a different event loop.
-    GetDocumentOriginDetails(
-        PipelineId,
-        GenericSender<Option<(OriginSnapshot, Vec<ImmutableOrigin>)>>,
-    ),
     /// Notifies script thread of a change to one of its document's activity
     SetDocumentActivity(PipelineId, DocumentActivity),
     /// Set whether to use less resources by running timers at a heavily limited rate.
@@ -229,7 +254,9 @@ pub enum ScriptThreadMessage {
         BrowsingContextId,
         LoadData,
         NavigationHistoryBehavior,
-        TargetSnapshotParams,
+        // Set when the frame asked from another event loop: the number to send back
+        // (`IFrameLoadInfo::frame_request`). The `LoadData` then says nothing of the load.
+        Option<u64>,
     ),
     /// Post a message to a given window.
     PostMessage {
@@ -316,6 +343,8 @@ pub enum ScriptThreadMessage {
     ReportCSSError(PipelineId, String, u32, u32, String),
     /// Reload the given page.
     Reload(PipelineId),
+    /// Stop the given page.
+    Stop(PipelineId),
     /// Notifies the script thread about a new recorded paint metric.
     PaintMetric(PipelineId, PaintMetricEvent),
     /// Notifies the media session about a user requested media session action.
@@ -338,7 +367,7 @@ pub enum ScriptThreadMessage {
     /// by canvas to perform uploads while the display list is being built.
     NoLongerWaitingOnAsychronousImageUpdates(PipelineId),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Request readiness for a screenshot from the given pipeline. The pipeline will
     /// respond when it is ready to take the screenshot or will not be able to take it
     /// in the future.
@@ -538,6 +567,8 @@ pub struct InitialScriptState {
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.
     pub online: bool,
+    /// Whether the event loop's pages are those of private web views.
+    pub is_private: bool,
 }
 
 /// Errors from executing a paint worklet
@@ -590,4 +621,109 @@ pub struct DrawAPaintImageResult {
     pub image_key: Option<ImageKey>,
     /// Drawing the image might have requested loading some image URLs.
     pub missing_image_urls: Vec<ServoUrl>,
+}
+
+/// What a page that runs in another script thread has said can be seen of a frame of this one.
+/// It can only be read cut to the frame's viewport, see [`visible_part_within_viewport`].
+#[derive(Default)]
+pub struct ToldVisiblePart(Cell<Option<Rect<f32, CSSPixel>>>);
+
+impl ToldVisiblePart {
+    /// Note what the embedding page says. Returns whether it changed.
+    pub fn set(&self, told: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.0.replace(told) != told
+    }
+
+    /// The part of a viewport of size `viewport` that can be seen. It is cut here, at the
+    /// time of use, so that a resize that is still on its way does not cut off what the
+    /// embedding page said for good.
+    pub fn within(&self, viewport: Size2D<f32, CSSPixel>) -> Option<Rect<f32, CSSPixel>> {
+        visible_part_within_viewport(self.0.get()?, viewport)
+    }
+}
+
+/// The part of a frame's viewport, of size `viewport`, that the person can see, when the page
+/// that embeds the frame runs in another script thread and says it is `told`. That page's
+/// process is not trusted to stay within the frame: what is outside of the viewport is cut
+/// off, and `None` is left of a part that is wholly outside. A part of no area, such as one
+/// on the edge of the viewport, stays: edge to edge counts as in view.
+pub fn visible_part_within_viewport(
+    told: Rect<f32, CSSPixel>,
+    viewport: Size2D<f32, CSSPixel>,
+) -> Option<Rect<f32, CSSPixel>> {
+    let viewport = Box2D::new(
+        Point2D::zero(),
+        Point2D::new(viewport.width, viewport.height),
+    );
+    let part = told.to_box2d().intersection_unchecked(&viewport);
+    (!part.is_negative()).then(|| part.to_rect())
+}
+
+#[cfg(test)]
+mod tests {
+    use euclid::{Point2D, Rect, Size2D};
+    use style_traits::CSSPixel;
+
+    use super::{ToldVisiblePart, visible_part_within_viewport};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect<f32, CSSPixel> {
+        Rect::new(Point2D::new(x, y), Size2D::new(width, height))
+    }
+
+    #[test]
+    fn what_is_told_is_kept_whole_and_read_cut_to_the_viewport() {
+        let part = ToldVisiblePart::default();
+        assert_eq!(part.within(Size2D::new(300., 150.)), None);
+        assert!(part.set(Some(rect(-10., 0., 1000., 1000.))));
+        assert!(!part.set(Some(rect(-10., 0., 1000., 1000.))));
+        assert_eq!(
+            part.within(Size2D::new(300., 150.)),
+            Some(rect(0., 0., 300., 150.))
+        );
+        // The frame has grown since: nothing of what was told is lost.
+        assert_eq!(
+            part.within(Size2D::new(600., 400.)),
+            Some(rect(0., 0., 600., 400.))
+        );
+        assert!(part.set(None));
+        assert_eq!(part.within(Size2D::new(300., 150.)), None);
+    }
+
+    #[test]
+    fn a_told_visible_part_stays_within_the_viewport() {
+        let bound = |told| visible_part_within_viewport(told, Size2D::new(300., 150.));
+        // Within the viewport.
+        assert_eq!(
+            bound(rect(10., 20., 30., 40.)),
+            Some(rect(10., 20., 30., 40.))
+        );
+        // Larger than the viewport.
+        assert_eq!(
+            bound(rect(-50., -50., 1000., 1000.)),
+            Some(rect(0., 0., 300., 150.))
+        );
+        // Partly outside, and with a negative origin.
+        assert_eq!(
+            bound(rect(200., 100., 300., 300.)),
+            Some(rect(200., 100., 100., 50.))
+        );
+        assert_eq!(
+            bound(rect(-10., -20., 30., 40.)),
+            Some(rect(0., 0., 20., 20.))
+        );
+        // Wholly outside: below, to the right, above and to the left.
+        assert_eq!(bound(rect(0., 151., 300., 10.)), None);
+        assert_eq!(bound(rect(301., 0., 10., 150.)), None);
+        assert_eq!(bound(rect(0., -20., 300., 10.)), None);
+        assert_eq!(bound(rect(-20., 0., 10., 150.)), None);
+        // No area, on the edge.
+        assert_eq!(
+            bound(rect(0., 150., 300., 0.)),
+            Some(rect(0., 150., 300., 0.))
+        );
+        assert_eq!(
+            bound(rect(300., 150., 0., 0.)),
+            Some(rect(300., 150., 0., 0.))
+        );
+    }
 }

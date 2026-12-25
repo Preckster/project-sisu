@@ -17,7 +17,7 @@ use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server, replace_host_table};
 use net_traits::CookieSource;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use servo::{JSValue, Servo, ServoUrl, SiteData, StorageType, WebView, WebViewBuilder};
+use servo::{JSValue, PageKind, Servo, ServoUrl, SiteData, StorageType, WebView, WebViewBuilder};
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
@@ -119,29 +119,29 @@ fn test_site_data() {
 
     let site_data_manager = webview_test.servo().site_data_manager();
 
-    let sites = site_data_manager.site_data(StorageType::Cookies);
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::Cookies);
     assert_eq!(sites.len(), 0);
-    let sites = site_data_manager.site_data(StorageType::Local);
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::Local);
     assert_eq!(sites.len(), 0);
-    let sites = site_data_manager.site_data(StorageType::Session);
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::Session);
     assert_eq!(sites.len(), 0);
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(sites.len(), 0);
 
     let steps: &[TestSiteDataStep] = &[
         (
             SiteData::new("site-data-0.test", StorageType::Cookies),
             Some(Box::new(|_| {
-                let sites = site_data_manager.site_data(StorageType::Cookies);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Cookies);
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-0.test", StorageType::Cookies),]
                 );
-                let sites = site_data_manager.site_data(StorageType::Local);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Local);
                 assert_eq!(sites.len(), 0);
-                let sites = site_data_manager.site_data(StorageType::Session);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Session);
                 assert_eq!(sites.len(), 0);
-                let sites = site_data_manager.site_data(StorageType::all());
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-0.test", StorageType::Cookies),]
@@ -151,19 +151,19 @@ fn test_site_data() {
         (
             SiteData::new("site-data-1.test", StorageType::Local),
             Some(Box::new(|_| {
-                let sites = site_data_manager.site_data(StorageType::Cookies);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Cookies);
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-0.test", StorageType::Cookies),]
                 );
-                let sites = site_data_manager.site_data(StorageType::Local);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Local);
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-1.test", StorageType::Local),]
                 );
-                let sites = site_data_manager.site_data(StorageType::Session);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Session);
                 assert_eq!(sites.len(), 0);
-                let sites = site_data_manager.site_data(StorageType::all());
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
                 assert_eq!(
                     &sites,
                     &[
@@ -176,22 +176,22 @@ fn test_site_data() {
         (
             SiteData::new("site-data-2.test", StorageType::Session),
             Some(Box::new(|_| {
-                let sites = site_data_manager.site_data(StorageType::Cookies);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Cookies);
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-0.test", StorageType::Cookies),]
                 );
-                let sites = site_data_manager.site_data(StorageType::Local);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Local);
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-1.test", StorageType::Local),]
                 );
-                let sites = site_data_manager.site_data(StorageType::Session);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Session);
                 assert_eq!(
                     &sites,
                     &[SiteData::new("site-data-2.test", StorageType::Session),]
                 );
-                let sites = site_data_manager.site_data(StorageType::all());
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
                 assert_eq!(
                     &sites,
                     &[
@@ -208,7 +208,7 @@ fn test_site_data() {
                 StorageType::Cookies | StorageType::Local | StorageType::Session,
             ),
             Some(Box::new(|_| {
-                let sites = site_data_manager.site_data(StorageType::Cookies);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Cookies);
                 assert_eq!(
                     &sites,
                     &[
@@ -216,7 +216,7 @@ fn test_site_data() {
                         SiteData::new("site-data-3.test", StorageType::Cookies),
                     ]
                 );
-                let sites = site_data_manager.site_data(StorageType::Local);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Local);
                 assert_eq!(
                     &sites,
                     &[
@@ -224,7 +224,7 @@ fn test_site_data() {
                         SiteData::new("site-data-3.test", StorageType::Local),
                     ]
                 );
-                let sites = site_data_manager.site_data(StorageType::Session);
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::Session);
                 assert_eq!(
                     &sites,
                     &[
@@ -232,7 +232,7 @@ fn test_site_data() {
                         SiteData::new("site-data-3.test", StorageType::Session),
                     ]
                 );
-                let sites = site_data_manager.site_data(StorageType::all());
+                let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
                 assert_eq!(
                     &sites,
                     &[
@@ -258,7 +258,7 @@ fn test_clear_site_data_cookies() {
 
     let site_data_manager = webview_test.servo().site_data_manager();
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(sites.len(), 0);
 
     let steps: &[TestSiteDataStep] = &[
@@ -290,7 +290,7 @@ fn test_clear_site_data_cookies() {
 
     run_test_site_data_steps(&webview_test, steps);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -306,9 +306,9 @@ fn test_clear_site_data_cookies() {
         ]
     );
 
-    site_data_manager.clear_site_data(&["site-data-0.test"], StorageType::Cookies);
+    site_data_manager.clear_site_data(PageKind::Both, &["site-data-0.test"], StorageType::Cookies);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -324,9 +324,9 @@ fn test_clear_site_data_cookies() {
         ]
     );
 
-    site_data_manager.clear_site_data(&["site-data-0a.test"], StorageType::Cookies);
+    site_data_manager.clear_site_data(PageKind::Both, &["site-data-0a.test"], StorageType::Cookies);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -342,11 +342,12 @@ fn test_clear_site_data_cookies() {
     );
 
     site_data_manager.clear_site_data(
+        PageKind::Both,
         &["site-data-0c.test", "site-data-3.test"],
         StorageType::Cookies,
     );
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -367,7 +368,7 @@ fn test_clear_site_data_local() {
 
     let site_data_manager = webview_test.servo().site_data_manager();
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(sites.len(), 0);
 
     let steps: &[TestSiteDataStep] = &[
@@ -393,7 +394,7 @@ fn test_clear_site_data_local() {
 
     run_test_site_data_steps(&webview_test, steps);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -409,9 +410,9 @@ fn test_clear_site_data_local() {
         ]
     );
 
-    site_data_manager.clear_site_data(&["site-data-1.test"], StorageType::Local);
+    site_data_manager.clear_site_data(PageKind::Both, &["site-data-1.test"], StorageType::Local);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -427,9 +428,9 @@ fn test_clear_site_data_local() {
         ]
     );
 
-    site_data_manager.clear_site_data(&["site-data-1a.test"], StorageType::Local);
+    site_data_manager.clear_site_data(PageKind::Both, &["site-data-1a.test"], StorageType::Local);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -445,11 +446,12 @@ fn test_clear_site_data_local() {
     );
 
     site_data_manager.clear_site_data(
+        PageKind::Both,
         &["site-data-1c.test", "site-data-3.test"],
         StorageType::Local,
     );
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -470,7 +472,7 @@ fn test_clear_site_data_session() {
 
     let site_data_manager = webview_test.servo().site_data_manager();
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(sites.len(), 0);
 
     let steps: &[TestSiteDataStep] = &[
@@ -502,7 +504,7 @@ fn test_clear_site_data_session() {
 
     run_test_site_data_steps(&webview_test, steps);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -518,9 +520,9 @@ fn test_clear_site_data_session() {
         ]
     );
 
-    site_data_manager.clear_site_data(&["site-data-2.test"], StorageType::Session);
+    site_data_manager.clear_site_data(PageKind::Both, &["site-data-2.test"], StorageType::Session);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -536,9 +538,9 @@ fn test_clear_site_data_session() {
         ]
     );
 
-    site_data_manager.clear_site_data(&["site-data-2a.test"], StorageType::Session);
+    site_data_manager.clear_site_data(PageKind::Both, &["site-data-2a.test"], StorageType::Session);
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -554,11 +556,12 @@ fn test_clear_site_data_session() {
     );
 
     site_data_manager.clear_site_data(
+        PageKind::Both,
         &["site-data-2c.test", "site-data-3.test"],
         StorageType::Session,
     );
 
-    let sites = site_data_manager.site_data(StorageType::all());
+    let sites = site_data_manager.site_data(PageKind::Both, StorageType::all());
     assert_eq!(
         &sites,
         &[
@@ -610,7 +613,10 @@ fn test_clear_cookies() {
         Ok(JSValue::String("foo1=bar1; foo2=bar2; foo3=bar3".into()))
     );
 
-    servo_test.servo().site_data_manager().clear_cookies(None);
+    servo_test
+        .servo()
+        .site_data_manager()
+        .clear_cookies(PageKind::Both, None);
 
     let result = evaluate_javascript(&servo_test, webview.clone(), "document.cookie");
     assert_eq!(result, Ok(JSValue::String(String::new())));
@@ -642,10 +648,11 @@ fn test_get_cookie() {
     servo_test.spin(move || !delegate.load_status_changed.get());
     let _ = server.close();
 
-    let cookies = servo_test
-        .servo()
-        .site_data_manager()
-        .cookies_for_url(url.url().into_url(), CookieSource::NonHTTP);
+    let cookies = servo_test.servo().site_data_manager().cookies_for_url(
+        PageKind::Ordinary,
+        url.url().into_url(),
+        CookieSource::NonHTTP,
+    );
     assert_eq!(cookies.len(), 1);
     assert_eq!(cookies[0].name(), "foo");
     assert_eq!(cookies[0].value(), "bar");
@@ -688,10 +695,11 @@ fn test_set_cookie() {
 
     // Verify it is returned by get_cookies_for_url.
     // Don't need sync call because set and get messages are processed in order.
-    let cookies = servo_test
-        .servo()
-        .site_data_manager()
-        .cookies_for_url(page_url.clone(), CookieSource::HTTP);
+    let cookies = servo_test.servo().site_data_manager().cookies_for_url(
+        PageKind::Ordinary,
+        page_url.clone(),
+        CookieSource::HTTP,
+    );
     assert_eq!(cookies.len(), 1);
     assert_eq!(cookies[0].name(), "foo");
     assert_eq!(cookies[0].value(), "bar");

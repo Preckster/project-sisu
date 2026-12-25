@@ -4,7 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The names of the system calls, by number, for the log of [`crate::lockdown_log`]. Taken from
+//! The names of the system calls, by number, for the lines of the lockdown and of
+//! [`crate::lockdown_log`]. Taken from
 //! the `SYS_` constants of the `libc` crate (0.2.191). The numbers are written out, because a
 //! constant has no name at run time and not every C library's `libc` has every one. A number that
 //! is not here is logged as a number.

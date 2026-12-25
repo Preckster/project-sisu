@@ -9,7 +9,7 @@ use embedder_traits::{
     AlertResponse, AllowOrDeny, AuthenticationResponse, BluetoothDeviceDescription,
     ConfirmResponse, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformation,
     ContextMenuItem, EmbedderControlId, EmbedderControlResponse, FilePickerRequest, FilterPattern,
-    InputEventId, InputEventResult, InputMethodType, LoadStatus, MediaSessionEvent,
+    InputEventId, InputEventResult, InputMethodType, LinkLoad, LoadStatus, MediaSessionEvent,
     NewWebViewDetails, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
     PromptResponse, RgbColor, ScreenGeometry, SelectElementOptionOrOptgroup, SelectElementRequest,
     SimpleDialogRequest, TraversalId, WebResourceRequest, WebResourceResponse,
@@ -18,7 +18,7 @@ use embedder_traits::{
 use paint_api::rendering_context::RenderingContext;
 use servo_base::generic_channel::{GenericSender, SendError};
 use servo_base::id::{CursorId, PipelineId};
-use servo_constellation_traits::EmbedderToConstellationMessage;
+use servo_constellation_traits::{EmbedderToConstellationMessage, NavigationRequestNumber};
 use tokio::sync::mpsc::UnboundedSender as TokioSender;
 use tokio::sync::oneshot::Sender;
 use url::Url;
@@ -37,6 +37,8 @@ pub struct NavigationRequest {
     /// frames in it.
     pub is_top_level: bool,
     pub(crate) pipeline_id: PipelineId,
+    /// Which request this is: an answer counts for this one only.
+    pub(crate) number: NavigationRequestNumber,
     pub(crate) constellation_proxy: ConstellationProxy,
     pub(crate) response_sent: bool,
 }
@@ -47,6 +49,7 @@ impl NavigationRequest {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                 self.pipeline_id,
+                self.number,
                 true,
             ));
         self.response_sent = true;
@@ -57,6 +60,7 @@ impl NavigationRequest {
         self.constellation_proxy
             .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                 self.pipeline_id,
+                self.number,
                 false,
             ));
         self.response_sent = true;
@@ -69,6 +73,7 @@ impl Drop for NavigationRequest {
             self.constellation_proxy
                 .send(EmbedderToConstellationMessage::AllowNavigationResponse(
                     self.pipeline_id,
+                    self.number,
                     true,
                 ));
         }
@@ -967,9 +972,17 @@ pub trait WebViewDelegate {
     /// `Servo::spin_event_loop` is called at regular intervals in order to update the
     /// painted contents of the [`WebView`].
     fn notify_animating_changed(&self, _webview: WebView, _animating: bool) {}
+    /// Another top-level document is the page of this [`WebView`] now: of a load, of a reload,
+    /// or one from the history that is shown again. Said once for each, apart from the load
+    /// status, which may be [`LoadStatus::Started`] already. What the embedder keeps for the
+    /// document that was shown ends here. `document` is the new one's: a request or a permission
+    /// ask of it can reach the embedder before this call, and names it too.
+    fn notify_new_document(&self, _webview: WebView, _document: PipelineId) {}
     /// The `LoadStatus` of the currently loading or loaded page in this [`WebView`] has changed. The new
     /// status can accessed via [`WebView::load_status`].
     fn notify_load_status_changed(&self, _webview: WebView, _status: LoadStatus) {}
+    /// The page that the [`WebView`] waits for changed: see [`WebView::pending_load_url`].
+    fn notify_pending_load_changed(&self, _webview: WebView, _url: Option<Url>) {}
     /// The [`Cursor`] of the currently loaded page in this [`WebView`] has changed. The new
     /// cursor can be accessed via [`WebView::cursor`].
     fn notify_cursor_changed(&self, _webview: WebView, _cursor: Cursor) {}
@@ -1000,6 +1013,24 @@ pub trait WebViewDelegate {
         _webview: WebView,
         _event_id: InputEventId,
         _result: InputEventResult,
+    ) {
+    }
+    /// The middle button was pressed on a part of the page that has no use of its own for it:
+    /// not a link, and the page did not prevent the press. `press` is what
+    /// [`WebView::notify_input_event`] returned for it. An embedder that scrolls with the middle
+    /// button answers with [`WebView::start_autoscroll`].
+    fn notify_unused_middle_press(&self, _webview: WebView, _press: InputEventId) {}
+    /// A person clicked a link with the middle button, and the page did not prevent it. The
+    /// engine also asks [`Self::request_create_new`] for a `WebView` for it; an embedder that
+    /// opens the address itself does not answer that. `document_url` is the address of the
+    /// document that holds the link, which in a frame is not the address of the page. Give `link`
+    /// to [`crate::WebViewBuilder::opened_by_link`] with the address.
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        _url: Url,
+        _document_url: Url,
+        _link: LinkLoad,
     ) {
     }
     /// A pipeline in the webview panicked. First string is the reason, second one is the backtrace.
@@ -1255,6 +1286,7 @@ mod test {
 
         let web_resource_request = || WebResourceRequest {
             webview_id: None,
+            pipeline_id: None,
             method: Method::GET,
             headers: HeaderMap::default(),
             url: Url::parse("https://example.com")

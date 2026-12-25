@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Players that are waited for, and seeks without a player</title>
+<style>
+  .post { height: 150vh; }
+  .small video { width: 20px; height: 20px; }
+</style>
+<p id="out">waiting</p>
+<div id="stage"></div>
+<script src="media-reclaim.js"></script>
+<script>
+  // Issue #797: a page may hold 8 players for video and 16 for audio elements. When they are
+  // taken, a paused or ended element that is out of view gives its player to the one that needs
+  // it, and the page is not told.
+  async function eightPaused(source) {
+    var videos = [];
+    for (var i = 0; i < VIDEOS; i++) {
+      var element = place(video(source));
+      videos.push(element);
+      element.scrollIntoView();
+      await element.play();
+      await lengthKnown(element);
+      element.pause();
+    }
+    return videos;
+  }
+
+  // As a carousel does it: all are paused and set to the start, and the next one plays.
+  async function allReset(source) {
+    step = "eight that seek, and a ninth plays";
+    var videos = await eightPaused(source);
+    var ninth = place(video(source));
+    videos.forEach(function (element) { element.currentTime = 0; });
+    expect("the eight are seeking", videos.every(function (element) { return element.seeking; }), true);
+    var said = await ninth.play().then(function () { return "played"; }, function (e) { return e.name; });
+    expect("play() of the ninth", said, "played");
+    clear();
+  }
+
+  async function refusedSeek(source) {
+    step = "a seek while eight play";
+    var first = place(video(source));
+    first.scrollIntoView();
+    await first.play();
+    first.pause();
+    var held = await fill(source, VIDEOS);
+    first.scrollIntoView();
+    var done = false;
+    first.addEventListener("seeked", function () { done = true; });
+    first.currentTime = 1;
+    await sleep(300);
+    expect("no seek is done while eight play", done, false);
+    step = "a seek is done when a place comes free";
+    drop(held.slice(0, 2));
+    await until("seeked", function () { return done; });
+    expect("seeking", first.seeking, false);
+    clear();
+  }
+
+  async function scrolledThere(source) {
+    step = "waiting videos that are scrolled into view";
+    function row() {
+      var box = document.createElement("div");
+      box.className = "small";
+      var videos = [];
+      for (var i = 0; i < VIDEOS + 2; i++) videos.push(box.appendChild(video(source)));
+      stage.appendChild(box);
+      return videos;
+    }
+    function loaded(videos) {
+      return videos.every(function (element) { return element.readyState >= 2; });
+    }
+    var above = row();
+    var space = stage.appendChild(document.createElement("div"));
+    space.style.height = "300vh";
+    var below = row();
+    await until("the upper ones load", function () { return loaded(above); });
+    await sleep(500);
+    expect("the lower ones wait", below.map(function (element) { return element.readyState; }).join(""),
+      "0000000000");
+    below[0].parentNode.scrollIntoView();
+    await until("the lower ones load", function () { return loaded(below); });
+    clear();
+  }
+
+  // A video that is not in the page, sought again and again: it keeps the player of the first
+  // seek, and asks for the file no more.
+  async function thumbnails() {
+    step = "seeks of a video that nobody started";
+    var address = "/cross-site/kept.webm";
+    function requests() {
+      return performance.getEntriesByType("resource")
+        .filter(function (entry) { return entry.name.endsWith(address); }).length;
+    }
+    var element = video(address);
+    element.preload = "auto";
+    await next(element, "loadeddata");
+    await lengthKnown(element);
+    await sleep(500);
+    async function seek(time) {
+      var done = next(element, "seeked");
+      element.currentTime = time;
+      await done;
+      await sleep(300);
+    }
+    await seek(1);
+    var after = requests();
+    expect("the file was asked for", after > 0, true);
+    for (var time = 2; time < 6; time++) await seek(time);
+    expect("requests for four more seeks", requests() - after, 0);
+    clear();
+  }
+
+  // The file is red for a second and a half and then blue. Every picture that the element holds
+  // while its new player catches up is the one of where it was, or of where it goes.
+  async function pictures() {
+    step = "the picture while a new player catches up";
+    var blob = await (await fetch("media-red-blue.webm")).blob();
+    var source = URL.createObjectURL(blob);
+    var first = place(video(source));
+    first.scrollIntoView();
+    await first.play();
+    await lengthKnown(first);
+    first.pause();
+    var sought = next(first, "seeked");
+    first.currentTime = 2;
+    await sought;
+    await until("it is blue", function () { return picture(first) === "blue"; });
+    var others = await eightPaused(source);
+    for (var round = 0; round < 3; round++) {
+      step = "the picture while a new player catches up, round " + round;
+      first.scrollIntoView();
+      var wrong = [];
+      var done = false;
+      var target = round % 2 ? 2 : 2.5;
+      next(first, "seeked").then(function () { done = true; });
+      first.currentTime = target;
+      for (var t = 0; !done && t < 2000; t++) {
+        if (picture(first) !== "blue") wrong.push(picture(first));
+        await sleep(0);
+      }
+      for (var i = 0; i < 20; i++) {
+        if (picture(first) !== "blue") wrong.push(picture(first));
+        await sleep(10);
+      }
+      expect("the seek is done", done, true);
+      expect("wrong pictures", wrong.slice(0, 5).join(), "");
+      for (var i = 0; i < others.length; i++) {
+        others[i].scrollIntoView();
+        await others[i].play();
+        others[i].pause();
+      }
+    }
+    clear();
+  }
+
+  // The file behind the address got shorter while the element had no player: the new one cannot
+  // go to where the element was. The page goes on, and a seek that it asked for ends.
+  async function shorter(source) {
+    var ways = ["play", "seek"];
+    for (var i = 0; i < ways.length; i++) {
+      step = "a file that got shorter, then " + ways[i];
+      await fetch("/shorter/reset");
+      var first = place(video("/shorter/clip.webm"));
+      first.scrollIntoView();
+      await first.play();
+      await lengthKnown(first);
+      first.pause();
+      var sought = next(first, "seeked");
+      first.currentTime = 8;
+      await sought;
+      await eightPaused(source);
+      await fetch("/shorter/now");
+      first.scrollIntoView();
+      if (ways[i] === "play") {
+        await first.play();
+        await until("the short file plays", function () { return picture(first) === "red"; });
+        await until("the short file ends", function () { return first.ended && first.paused; });
+      } else {
+        var done = false;
+        first.addEventListener("seeked", function () { done = true; });
+        first.currentTime = 5;
+        // The new player may tell the shorter length after that seek is done. The element
+        // then seeks to the new end, so `seeking` can be true again for a moment.
+        await until("seeked, and no seek left open", function () {
+          return done && !first.seeking;
+        });
+      }
+      clear();
+    }
+  }
+
+  run("media reclaim waits",
+    [allReset, refusedSeek, scrolledThere, thumbnails, pictures, shorter], 60000);
+</script>

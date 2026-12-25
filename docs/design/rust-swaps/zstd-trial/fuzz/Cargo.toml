@@ -1,0 +1,42 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The fuzzer of the trial: `cargo +nightly fuzz run compare`, with TRIAL_DECODER naming the candidate.
+
+[package]
+name = "zstd-trial-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[workspace.dependencies]
+zstd-trial = { path = ".." }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints]
+workspace = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zstd-trial = { workspace = true }
+
+[[bin]]
+name = "compare"
+path = "fuzz_targets/compare.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

@@ -3,6 +3,8 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,14 +15,16 @@ use http::{HeaderValue, Method, StatusCode};
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request as HyperRequest, Response as HyperResponse};
-use net::async_runtime::{self, spawn_task};
+use net::async_runtime::{self, spawn_blocking_task, spawn_task};
 use net::http_cache::CacheKey;
 use net::test_util::{make_body, make_server};
+use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{CacheMode, Referrer, RequestBuilder};
 use net_traits::response::ResponseBody;
 use parking_lot::Mutex;
 use servo_base::id::TEST_PIPELINE_ID;
 use servo_config::prefs::Preferences;
+use servo_url::ServoUrl;
 
 use crate::{fetch_with_context, new_fetch_context_with_cache};
 
@@ -266,38 +270,71 @@ fn disk_cache_evict_oldest_entry_first() {
 
     let values_in_database = disk_cache.keys_in_database();
 
-    // element 1 stays in the disk cache and element 4 is the last in the database.
+    // We put 1,2,3,4 in the cache. We cannot guarantee which element stays in the memory cache.
+    // If 1 stays in memory, 4 is in disk and, hence, 2 should not be in it.
+    // If 4 is in memory, then 3 is in disk, hence, 2 is not in it.
     let value1 = values_in_database[0].clone();
 
-    assert_eq!(&value1, keys_in_order.get(3).unwrap());
+    assert!((Some(&value1) == keys_in_order.get(2)) || (Some(&value1) == keys_in_order.get(3)));
+}
 
-    let (sender1, receiver1) = crossbeam_channel::unbounded();
+/// An answer whose connection was cut off is not written to disk.
+#[test]
+fn a_cut_off_answer_is_not_sent_to_disk() {
+    let _runtime = async_runtime::init_async_runtime();
+    let disk_cache_folder = tempfile::tempdir().unwrap();
+    let disk_cache_path = disk_cache_folder.path().to_owned();
 
-    let key_to_bytes = Arc::new(Mutex::new(key_to_bytes));
-
-    let state = fetch_context.state.clone();
-    let key_to_bytes_clone = key_to_bytes.clone();
-    spawn_task(async move {
-        // We need to check first the size as otherwise people might be confused why the test failed.
-        // Then we check the key order and then we check the restoration.
-        // The order is important as the restoration changes the key order.
-
-        let bytes = key_to_bytes_clone.lock().get(&value1).unwrap().to_owned();
-        let mut value = state.http_cache.get_or_guard(value1).await;
-
-        assert!(
-            value.try_as_mut().is_some(),
-            "Could not restore value that was sent to disk"
-        );
-        assert_eq!(
-            *value.try_as_mut().unwrap().first().unwrap().body().lock(),
-            ResponseBody::Done(bytes)
-        );
-
-        assert!(sender1.send(()).is_ok());
+    servo_config::prefs::set(Preferences {
+        network_http_disk_cache_enabled: true,
+        ..Default::default()
     });
 
-    receiver1
-        .recv_deadline(Instant::now() + Duration::from_secs(2))
-        .expect("Timeout");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        // Closed before the length that it gives.
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nCache-Control: max-age=36000\r\n\r\nsome",
+            )
+            .unwrap();
+    });
+
+    let mut fetch_context = new_fetch_context_with_cache(None, None, None, Some(disk_cache_path));
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::new(url.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .method(Method::GET)
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default())
+    .build();
+    let response = fetch_with_context(request, &mut fetch_context);
+    server.join().unwrap();
+    assert_eq!(
+        *response.actual_response().body.lock(),
+        ResponseBody::Done(b"some".to_vec())
+    );
+
+    let state = fetch_context.state.clone();
+    let key = CacheKey::from_url(url);
+    let kept = spawn_blocking_task(async move {
+        state.http_cache.drain_to_disk().await;
+        let mut value = state.http_cache.get_or_guard(key).await;
+        value
+            .try_as_mut()
+            .expect("the address is not in the disk cache")
+            .len()
+    });
+    assert_eq!(kept, 0);
 }

@@ -9,6 +9,13 @@
 
 use super::*;
 
+/// Whether a page of ours that has appeared takes the keyboard from where it is. A crash comes
+/// unasked, so its page takes it only from the page: a person who types in the address field
+/// goes on typing, and their Space presses no button.
+fn takes_keyboard(screen: &notice::Screen, focus: Focus) -> bool {
+    !screen.is_crash() || matches!(focus, Focus::Page | Focus::Stop(_))
+}
+
 impl App {
     /// When a page of ours has appeared, the keyboard goes to its first button (rule NK2): "Try
     /// again" on a page for a load that failed, "Go back" on a warning, and the page itself on the
@@ -16,19 +23,33 @@ impl App {
     /// have finished is not what it was, so that a page that fails again after "Try again" is new.
     pub(super) fn focus_new_notice(&mut self) -> Task<Message> {
         let screen = self.ours();
-        let key = screen.as_ref().map(|_| {
+        let key = screen.as_ref().map(|screen| {
             let page = &self.tabs.active().page;
-            (page.url.clone().unwrap_or_default(), page.loads)
+            // The page of a lost process stands before the engine's own page for it has loaded,
+            // and stays the same page when that has: the keyboard is not taken a second time.
+            let loads = if screen.is_crash() {
+                u64::MAX
+            } else {
+                page.loads
+            };
+            (page.url.clone().unwrap_or_default(), loads)
         });
         if key == self.notice_shown {
             return Task::none();
         }
         self.notice_shown.clone_from(&key);
         match (key, screen) {
-            (Some(_), Some(screen)) => self.set_focus(match screen.first_stop() {
-                Some(index) => Focus::Stop(index),
-                None => Focus::Page,
-            }),
+            (Some(_), Some(screen)) if takes_keyboard(&screen, self.focus) => {
+                // The leak test of the proxy reads this line to see which page is shown
+                // (`etc/ci/check_proxy_leaks.py`, XT3). It names no address.
+                if screen.which == notice::Which::Proxy {
+                    eprintln!("preck-shell: {}", screen.sentences.join(" "));
+                }
+                self.set_focus(match screen.first_stop() {
+                    Some(index) => Focus::Stop(index),
+                    None => Focus::Page,
+                })
+            },
             _ => Task::none(),
         }
     }
@@ -239,6 +260,9 @@ impl App {
                 self.site.close_panel();
                 Some(self.open_settings(OpenAt::Place))
             },
+            // "Settings for all sites" (rule SD8): the panel closes and Settings opens at
+            // "Privacy and protection". Nothing is changed by it.
+            Control::Settings => Some(self.open_settings(OpenAt::OpenSettings)),
             // "Open Windows settings", under the line that says that Windows does not let this
             // program use the location (rule LS4 of `docs/design/location.md`). The panel stays
             // open.
@@ -247,6 +271,30 @@ impl App {
                 Some(Task::none())
             },
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::PageState;
+
+    #[test]
+    fn a_crash_takes_the_keyboard_only_from_the_page() {
+        let page = PageState {
+            url: Some("https://example.org/".to_owned()),
+            crashed: Some("gone".to_owned()),
+            ..PageState::default()
+        };
+        let crash = notice::State::default()
+            .screen(&page)
+            .expect("a page of ours");
+        for focus in [Focus::Page, Focus::Stop(1)] {
+            assert!(takes_keyboard(&crash, focus), "{focus:?}");
+        }
+        for focus in [Focus::Address, Focus::Find, Focus::Tab(0), Focus::Line(0)] {
+            assert!(!takes_keyboard(&crash, focus), "{focus:?}");
         }
     }
 }

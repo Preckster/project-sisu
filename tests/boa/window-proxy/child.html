@@ -8,12 +8,16 @@
      The frame of the same origin as index.html. -->
 <meta charset="utf-8">
 <script>
-// The query of this document's address, which `location` does not give on Boa yet.
-var childName = document.URL.slice(document.URL.indexOf("?"));
+// The query of this document's address.
+var childName = location.search;
+function go(address) { location = address; }
 document.title = "child" + childName;
 var thisWasWindow = this === window && window === globalThis && self === window;
 var parentSaw = parent.variable;
 function readWritten() { return window.written; }
 var heard = 0;
 function handleEvent() { heard += 1; }
+// Called after the frame has navigated: names alone, which are read and written on this page's own window.
+function ownTitle() { return document.title; }
+function setOnclick(f) { onclick = f; }
 </script>

@@ -116,7 +116,7 @@ pub trait PlatformFontMethods: Sized {
     /// Whether this backend can make a system font from its bytes, with
     /// [`Self::new_from_local_font_data`]. If so, [`crate::FontContext`] gets the bytes from the
     /// [`crate::SystemFontService`], and a content process never opens a font file. A backend
-    /// that asks the operating system for its fonts by name (macOS, Windows) cannot, and keeps
+    /// that asks the operating system for its fonts by name (macOS) cannot, and keeps
     /// [`Self::new_from_local_font_identifier`].
     const LOCAL_FONTS_FROM_DATA: bool = false;
 
@@ -369,8 +369,7 @@ impl Font {
             PlatformFont::new_from_template(template.clone(), Some(descriptor.pt_size), &data)?;
 
         // A web font has no index. A system font's bytes come from the system font service,
-        // with the index of the face in the file. (Asking for the index is not free on
-        // Windows, so it is asked only when there are bytes.)
+        // with the index of the face in the file.
         let data_and_index = data
             .map(|data| {
                 OnceLock::from(FontDataAndIndex {

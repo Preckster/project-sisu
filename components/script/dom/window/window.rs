@@ -26,7 +26,7 @@ use cssparser::SourceLocation;
 use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
-    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScriptToEmbedderChan,
+    AlertResponse, ConfirmResponse, EmbedderMsg, PromptResponse, ScriptToEmbedderChan,
     SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
@@ -47,7 +47,7 @@ use js::rust::{
 };
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
-    ContainerTimingRecord, FragmentType, HitTestFlags, LCPCandidate, Layout,
+    ContainerTimingRecord, ContentBoxMapping, FragmentType, HitTestFlags, LCPCandidate, Layout,
     LayoutImageDestination, PendingImage, PendingImageState, PendingRasterizationImage,
     PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowStatistics, RestyleReason,
@@ -79,7 +79,7 @@ use script_bindings::principals::ServoJSPrincipals;
 #[cfg(not(feature = "spidermonkey"))]
 use script_bindings::principals::set_realm_principals;
 use script_bindings::reflector::DomObject;
-use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
+use script_traits::{ConstellationInputEvent, ScriptThreadMessage, ToldVisiblePart, WebViewState};
 use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
@@ -108,6 +108,7 @@ use style::properties::style_structs::Font;
 use style::selector_parser::{PseudoElement, SelectorParser};
 use style::str::HTML_SPACE_CHARACTERS;
 use style::stylesheets::{Origin as StyleOrigin, UrlExtraData};
+use style::values::computed::ScrollBehavior as ComputedScrollBehavior;
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use time::Duration as TimeDuration;
@@ -153,6 +154,7 @@ use crate::dom::bindings::weakref::DOMTracker;
 #[cfg(feature = "bluetooth")]
 use crate::dom::bluetooth::BluetoothExtraPermissionData;
 use crate::dom::closewatchermanager::CloseWatcherManager;
+use crate::dom::console::Console;
 use crate::dom::cookiestore::cookiestore::CookieStore;
 use crate::dom::csp::GlobalCspReporting;
 use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
@@ -169,8 +171,8 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
-use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::location::Location;
@@ -193,6 +195,7 @@ use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::speech::speechsynthesis::SpeechSynthesis;
 use crate::dom::storage::Storage;
+use crate::dom::svg::used_copies::UsedCopies;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
@@ -200,6 +203,7 @@ use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::window::barprop::BarProp;
 use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
@@ -364,6 +368,12 @@ pub(crate) struct Window {
     #[no_trace]
     unhandled_resize_event: DomRefCell<Option<(ViewportDetails, WindowSizeType)>>,
 
+    /// The part of this window's viewport that can be seen, as a parent page that runs in
+    /// another script thread said. See [`Window::visible_part`].
+    #[no_trace]
+    #[ignore_malloc_size_of = "plain numbers"]
+    visible_part: ToldVisiblePart,
+
     /// The viewport at the time of the last "run the resize steps".
     ///
     /// This allows us to detect ABA changes, and suppress firing the event in that case.
@@ -384,6 +394,17 @@ pub(crate) struct Window {
     /// The [`ViewportDetails`] of this [`Window`]'s frame.
     #[no_trace]
     viewport_details: Cell<ViewportDetails>,
+
+    /// The scroll nodes that were sent gliding, where painting may still have them on their
+    /// way. A scroll of one of them that is not smooth has to stop that.
+    #[no_trace]
+    #[ignore_malloc_size_of = "a few numbers"]
+    gliding: RefCell<HashSet<ExternalScrollId>>,
+
+    /// How many stops of a glide painting has yet to answer, for each node that has any.
+    #[no_trace]
+    #[ignore_malloc_size_of = "a few numbers"]
+    stops_unanswered: RefCell<FxHashMap<ExternalScrollId, u32>>,
 
     /// A handle for communicating messages to the bluetooth thread.
     #[no_trace]
@@ -537,6 +558,19 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-locationbar>
+    location_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-menubar>
+    menu_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-personalbar>
+    personal_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-scrollbars>
+    scrollbars: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-statusbar>
+    status_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-toolbar>
+    toolbar: MutNullableDom<BarProp>,
 }
 
 impl Window {
@@ -669,7 +703,8 @@ impl Window {
     }
 
     /// The origin and the internal ancestor origin objects list of the container document of
-    /// this window's frame, asked of the script thread that has that document.
+    /// this window's frame, answered by the constellation from what that document's script thread
+    /// told it.
     ///
     /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
     ///
@@ -901,9 +936,13 @@ impl Window {
 
     pub(crate) fn handle_image_rasterization_complete_notification(
         &self,
-        no_gc: &NoGC,
+        cx: &mut JSContext,
         response: RasterizationCompleteResponse,
     ) {
+        if let Some(refusal) = response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal);
+        }
+
         let mut images = self.pending_images_for_rasterization.borrow_mut();
         let nodes = images.entry((response.image_id, response.requested_size));
         let nodes = match nodes {
@@ -911,7 +950,7 @@ impl Window {
             Entry::Vacant(_) => return,
         };
         for node in nodes.get() {
-            node.dirty(no_gc, NodeDamage::Other);
+            node.dirty(cx.no_gc(), NodeDamage::Other);
         }
         nodes.remove();
     }
@@ -921,6 +960,10 @@ impl Window {
         response: PendingImageResponse,
         cx: &mut JSContext,
     ) {
+        if let Some(refusal) = &response.refusal {
+            Console::internal_warn(cx, self.upcast(), refusal.clone());
+        }
+
         // We take the images here, in order to prevent maintaining a mutable borrow when
         // image callbacks are called. These, in turn, can trigger garbage collection.
         // Normally this shouldn't trigger more pending image notifications, but just in
@@ -990,10 +1033,9 @@ impl Window {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#nav-stop>
-    fn stop_loading(&self, cx: &mut JSContext) {
+    pub(crate) fn stop_loading(&self, cx: &mut JSContext) {
         // 1. Let document be navigable's active document.
         let document = self.Document();
-        let was_loading = document.ReadyState() != DocumentReadyState::Complete;
 
         // 2. If document's unload counter is 0, and navigable's ongoing navigation is a navigation
         // ID, then set the ongoing navigation for navigable to null.
@@ -1012,13 +1054,6 @@ impl Window {
         // frames need to be notified that this frame is no longer blocking the load.
         // See <https://github.com/whatwg/html/issues/10252>.
         document.notify_constellation_that_load_finished(true /* aborted */);
-
-        if self.is_top_level() && was_loading {
-            self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
-                self.webview_id(),
-                LoadStatus::Stopped,
-            ));
-        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
@@ -1035,9 +1070,22 @@ impl Window {
         self.send_to_constellation(ScriptToConstellationMessage::DiscardTopLevelBrowsingContext);
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#close-a-top-level-traversable>
-    pub(crate) fn close(&self, cx: &mut JSContext) {
-        // Step 1. If traversable's is closing is true, then return.
+    /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
+    fn definitely_close(&self, cx: &mut JSContext) {
+        let document = self.Document();
+        // Step 1. Let toUnload be traversable's active document's inclusive descendant navigables.
+        //
+        // `check_if_unloading_is_cancelled` goes through the frames itself.
+        // Step 2. If the result of checking if unloading is canceled for toUnload is not "continue", then return.
+        if !document.check_if_unloading_is_cancelled(cx) {
+            return;
+        }
+        self.unload_and_destroy(cx);
+    }
+
+    /// Closes the page of a tab that the browser has closed, by itself or because it quits. The
+    /// constellation has already had `beforeunload` fired, and no answer could keep the tab.
+    pub(crate) fn close_by_the_browser(&self, cx: &mut JSContext) {
         if self
             .window_proxy
             .get()
@@ -1045,25 +1093,16 @@ impl Window {
         {
             return;
         }
-
-        // Step 2. Definitely close traversable.
-        self.definitely_close(cx);
+        self.unload_and_destroy(cx);
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
-    fn definitely_close(&self, cx: &mut JSContext) {
+    /// The rest of definitely closing a top-level traversable, once it is not cancelled.
+    fn unload_and_destroy(&self, cx: &mut JSContext) {
         let document = self.Document();
-        // Step 1. Let toUnload be traversable's active document's inclusive descendant navigables.
-        //
-        // Implemented by passing `false` into the method below
-        // Step 2. If the result of checking if unloading is canceled for toUnload is not "continue", then return.
-        if !document.check_if_unloading_is_cancelled(cx, false) {
-            return;
-        }
         // Step 3. Append the following session history traversal steps to traversable:
         // TODO
         // Step 3.2. Unload a document and its descendants given traversable's active document, null, and afterAllUnloads.
-        document.unload(cx, false);
+        document.unload(cx);
         // Step 3.1. Let afterAllUnloads be an algorithm step which destroys traversable.
         self.destroy_top_level_traversable(cx);
     }
@@ -2517,19 +2556,18 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         }
         let document = self.Document();
 
-        // https://html.spec.whatwg.org/multipage/#document-tree-child-browsing-context-name-property-set
-        let iframes: Vec<_> = document
+        // https://html.spec.whatwg.org/multipage/#document-tree-child-navigable-target-name-property-set
+        // Step 2. The first child navigable whose target name is `name`, in tree order. The standard's set of
+        // supported names leaves out a frame of another origin; Chrome, Firefox and Safari all give it (WPT
+        // frameElement.sub.html), and sites expect that, so its origin is not asked.
+        let frame = document
             .iframes()
             .iter()
-            .filter(|iframe| {
-                if let Some(window) = iframe.GetContentWindow() {
-                    return window.get_name() == name;
-                }
-                false
-            })
-            .collect();
-
-        let iframe_iter = iframes.iter().map(|iframe| iframe.upcast::<Element>());
+            .filter_map(|iframe| iframe.GetContentWindow())
+            .find(|window| window.get_name() == name);
+        if let Some(frame) = frame {
+            return Some(NamedPropertyValue::WindowProxy(frame));
+        }
 
         let name = Atom::from(name);
 
@@ -2546,21 +2584,11 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .map(|element| &**element)
             .filter(|elem| is_named_element_with_id_attribute(elem));
 
-        // Step 2.
-        for elem in iframe_iter.clone() {
-            if let Some(nested_window_proxy) = elem
-                .downcast::<HTMLIFrameElement>()
-                .and_then(|iframe| iframe.GetContentWindow())
-            {
-                return Some(NamedPropertyValue::WindowProxy(nested_window_proxy));
-            }
-        }
-
-        let mut elements = iframe_iter.chain(name_iter).chain(id_iter);
-
+        let mut elements = name_iter.chain(id_iter);
         let first = elements.next()?;
 
-        if elements.next().is_none() {
+        // The same element can be in both lists, by its `name` and by its `id`.
+        if elements.all(|other| other == first) {
             // Step 3.
             return Some(NamedPropertyValue::Element(DomRoot::from_ref(first)));
         }
@@ -2620,6 +2648,30 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     fn TrustedTypes(&self, cx: &mut JSContext) -> DomRoot<TrustedTypePolicyFactory> {
         self.trusted_types
             .or_init(|| TrustedTypePolicyFactory::new(cx, self.as_global_scope()))
+    }
+
+    fn Locationbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.location_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Menubar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.location_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Personalbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.personal_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Scrollbars(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.scrollbars.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Statusbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.status_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Toolbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.toolbar.or_init(|| BarProp::new(cx, self))
     }
 }
 
@@ -2757,7 +2809,13 @@ impl Window {
         // Step 10: If position is the same as the viewport’s current scroll position, and
         // the viewport does not have an ongoing smooth scroll, abort these steps.
         let scroll_offset = self.scroll_offset(cx);
-        if x == scroll_offset.x && y == scroll_offset.y {
+        if x == scroll_offset.x &&
+            y == scroll_offset.y &&
+            !self
+                .gliding
+                .borrow()
+                .contains(&self.pipeline_id().root_scroll_id())
+        {
             return;
         }
 
@@ -2782,9 +2840,13 @@ impl Window {
         x: f32,
         y: f32,
         scroll_id: ExternalScrollId,
-        _behavior: ScrollBehavior,
+        behavior: ScrollBehavior,
         element: Option<&Element>,
     ) {
+        // A number that is finite as `f64` may be infinite as `f32`: it means the end.
+        let x = x.clamp(f32::MIN, f32::MAX);
+        let y = y.clamp(f32::MIN, f32::MAX);
+
         // Step 1. Abort any ongoing smooth scroll for box.
         // TODO: Implement this when we have smooth scrolling.
 
@@ -2806,15 +2868,35 @@ impl Window {
         // then perform a smooth scroll of box to position; otherwise, perform an instant
         // scroll of box to position.
         //
-        // TODO(mrobinson, #18709): Add smooth scrolling support to WebRender so that we
-        // can properly process ScrollBehavior here.
-        let (reflow_phases_run, _) = self.reflow(
-            cx,
-            ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
-        );
-        if reflow_phases_run.needs_frame() {
-            self.paint_api()
-                .generate_frame(vec![self.webview_id().into()]);
+        // A smooth scroll is made where the page is drawn, which reports the offsets and so
+        // fires the scroll events. With less motion every scroll is instant.
+        if self.scrolls_smoothly(cx, behavior, element) {
+            self.prepare_to_glide(cx, scroll_id);
+            self.paint_api().smooth_scroll_node(
+                self.webview_id(),
+                self.pipeline_id(),
+                scroll_id,
+                Vector2D::new(x, y),
+            );
+            return;
+        }
+
+        let reflow_phases_run = self.reflow_for_scroll(cx, scroll_id, Vector2D::new(x, y));
+        // Painting may have the node on its way somewhere else, also when the offset that
+        // script knows did not change.
+        let was_gliding = self.gliding.borrow_mut().remove(&scroll_id);
+        if was_gliding || self.stops_unanswered.borrow().contains_key(&scroll_id) {
+            *self
+                .stops_unanswered
+                .borrow_mut()
+                .entry(scroll_id)
+                .or_default() += 1;
+            self.paint_api().stop_scroll_glide(
+                self.webview_id(),
+                self.pipeline_id(),
+                scroll_id,
+                Vector2D::new(x, y),
+            );
         }
 
         // Step 6. Wait until either the position has finished updating, or scrollPromise
@@ -2833,6 +2915,154 @@ impl Window {
 
         // Step 7.2. Resolve scrollPromise with a non-interrupted scroll result.
         // TODO: Implement this when we have smooth scrolling.
+    }
+
+    /// Lay out as needed to put the node at `position`, and show it.
+    fn reflow_for_scroll(
+        &self,
+        cx: &mut JSContext,
+        scroll_id: ExternalScrollId,
+        position: Vector2D<f32, LayoutPixel>,
+    ) -> ReflowPhasesRun {
+        let (reflow_phases_run, _) =
+            self.reflow(cx, ReflowGoal::UpdateScrollNode(scroll_id, position));
+        if reflow_phases_run.needs_frame() {
+            self.paint_api()
+                .generate_frame(vec![self.webview_id().into()]);
+        }
+        reflow_phases_run
+    }
+
+    /// Wait for no answer to a stop any more. One that was asked for while the page was being
+    /// left may have been dropped, and then none comes.
+    pub(crate) fn forget_scroll_stops(&self) {
+        self.stops_unanswered.borrow_mut().clear();
+    }
+
+    /// Whether to take in a report of painting about this node. One that was made before
+    /// painting heard of a stop would put the node back where the glide had it. `stopped`
+    /// says that the report answers a stop.
+    pub(crate) fn hears_scroll_report(&self, scroll_id: ExternalScrollId, stopped: bool) -> bool {
+        let mut unanswered = self.stops_unanswered.borrow_mut();
+        let Some(count) = unanswered.get_mut(&scroll_id) else {
+            return true;
+        };
+        if !stopped {
+            return false;
+        }
+        *count -= 1;
+        if *count > 0 {
+            return false;
+        }
+        unanswered.remove(&scroll_id);
+        true
+    }
+
+    /// Give painting the page as it is now, before it is asked to move a node of it.
+    fn prepare_to_glide(&self, cx: &mut JSContext, scroll_id: ExternalScrollId) {
+        let offset = self.scroll_offset_query_with_external_scroll_id(cx, scroll_id);
+        self.reflow_for_scroll(cx, scroll_id, offset);
+        self.gliding.borrow_mut().insert(scroll_id);
+    }
+
+    /// Whether a scroll of the box of `element`, or of the viewport, with this behavior
+    /// glides.
+    fn scrolls_smoothly(
+        &self,
+        cx: &mut JSContext,
+        behavior: ScrollBehavior,
+        element: Option<&Element>,
+    ) -> bool {
+        pref!(layout_scroll_glide_enabled) &&
+            !pref!(layout_prefers_reduced_motion) &&
+            match behavior {
+                ScrollBehavior::Smooth => true,
+                ScrollBehavior::Instant => false,
+                ScrollBehavior::Auto => self.asks_for_smooth_scrolling(cx, element),
+            }
+    }
+
+    /// Whether the box of `element`, or the viewport, was sent gliding and may still be on
+    /// its way.
+    pub(crate) fn is_gliding(&self, element: Option<&Element>) -> bool {
+        let scroll_id = self.scroll_id_of_box(element);
+        self.gliding.borrow().contains(&scroll_id)
+    }
+
+    /// The way that a box has yet to go after it was just asked to scroll to `position`:
+    /// none, unless it glides there.
+    pub(crate) fn way_left(
+        &self,
+        cx: &mut JSContext,
+        element: Option<&Element>,
+        position: Vector2D<f32, LayoutPixel>,
+        behavior: ScrollBehavior,
+    ) -> Vector2D<f32, LayoutPixel> {
+        if !self.scrolls_smoothly(cx, behavior, element) {
+            return Vector2D::zero();
+        }
+        let scroll_id = self.scroll_id_of_box(element);
+        let offset = self.scroll_offset_query_with_external_scroll_id(cx, scroll_id);
+        self.layout
+            .borrow()
+            .reachable_scroll_offset(scroll_id, position)
+            .map_or_else(Vector2D::zero, |destination| destination - offset)
+    }
+
+    /// Whether the computed `scroll-behavior` of the element, or of the root element for the
+    /// viewport, is `smooth`.
+    fn asks_for_smooth_scrolling(&self, cx: &mut JSContext, element: Option<&Element>) -> bool {
+        let root = self.Document().GetDocumentElement();
+        element
+            .or(root.as_deref())
+            .and_then(|element| element.style(cx))
+            .is_some_and(|style| {
+                style.get_box().slow_clone_scroll_behavior() == ComputedScrollBehavior::Smooth
+            })
+    }
+
+    /// A scrolling key moves the box of `element`, or the viewport, by `delta`.
+    pub(crate) fn scroll_by_key(
+        &self,
+        cx: &mut JSContext,
+        element: Option<&Element>,
+        delta: Vector2D<f32, LayoutPixel>,
+        repeat: bool,
+    ) {
+        let scroll_id = self.scroll_id_of_box(element);
+        self.prepare_to_glide(cx, scroll_id);
+        self.paint_api().scroll_node_by_key(
+            self.webview_id(),
+            self.pipeline_id(),
+            scroll_id,
+            delta,
+            repeat,
+        );
+    }
+
+    /// The viewport of this `WebView` was sent gliding by a key.
+    pub(crate) fn viewport_scrolled_by_key(&self) {
+        self.gliding
+            .borrow_mut()
+            .insert(self.pipeline_id().root_scroll_id());
+    }
+
+    /// The scroll node of the box of `element`, or of the viewport.
+    fn scroll_id_of_box(&self, element: Option<&Element>) -> ExternalScrollId {
+        match element {
+            Some(element) => self.scroll_id_of(element),
+            None => self.pipeline_id().root_scroll_id(),
+        }
+    }
+
+    fn scroll_id_of(&self, element: &Element) -> ExternalScrollId {
+        ExternalScrollId(
+            combine_id_with_fragment_type(
+                element.upcast::<Node>().to_opaque().id(),
+                FragmentType::FragmentBody,
+            ),
+            self.pipeline_id().into(),
+        )
     }
 
     pub(crate) fn device_pixel_ratio(&self) -> Scale<f32, CSSPixel, DevicePixel> {
@@ -3175,9 +3405,12 @@ impl Window {
             return;
         }
         let document = self.Document();
-        if !document.is_render_blocked() && document.update_the_rendering(cx).0.needs_frame() {
-            self.paint_api()
-                .generate_frame(vec![self.webview_id().into()]);
+        if !document.is_render_blocked() {
+            if document.update_the_rendering(cx).0.needs_frame() {
+                self.paint_api()
+                    .generate_frame(vec![self.webview_id().into()]);
+            }
+            document.send_rendering_epoch();
         }
     }
 
@@ -3317,6 +3550,19 @@ impl Window {
         self.box_area_query_without_reflow(node, area, exclude_transform_and_inline)
     }
 
+    pub(crate) fn content_box_mapping_query(
+        &self,
+        cx: &mut JSContext,
+        node: &Node,
+        rect: Rect<Au, CSSPixel>,
+        direction: ContentBoxMapping,
+    ) -> Option<Rect<Au, CSSPixel>> {
+        self.layout_reflow(cx, QueryMsg::BoxArea);
+        let layout = self.layout.borrow();
+        layout.ensure_stacking_context_tree(self.viewport_details.get());
+        layout.query_content_box_mapping(node.to_trusted_node_address(), rect, direction)
+    }
+
     pub(crate) fn box_areas_query(
         &self,
         cx: &mut JSContext,
@@ -3404,13 +3650,7 @@ impl Window {
         y: f32,
         behavior: ScrollBehavior,
     ) {
-        let scroll_id = ExternalScrollId(
-            combine_id_with_fragment_type(
-                element.upcast::<Node>().to_opaque().id(),
-                FragmentType::FragmentBody,
-            ),
-            self.pipeline_id().into(),
-        );
+        let scroll_id = self.scroll_id_of(element);
 
         // Step 6.
         // > Perform a scroll of box to position, element as the associated element and behavior as
@@ -3825,6 +4065,17 @@ impl Window {
         self.pending_media_query_evaluation.set(true);
     }
 
+    /// Takes up a change of the preference `layout_prefers_reduced_motion`, as
+    /// [`Window::refresh_theme`] does for the theme.
+    pub(crate) fn refresh_reduced_motion(&self) {
+        if !self.layout_mut().refresh_reduced_motion() {
+            return;
+        }
+        self.Document()
+            .add_restyle_reason(RestyleReason::ThemeChanged);
+        self.pending_media_query_evaluation.set(true);
+    }
+
     /// Returns true and clears the flag if a media-feature change has
     /// occurred since the last call.
     pub(crate) fn take_pending_media_query_evaluation(&self) -> bool {
@@ -3843,6 +4094,18 @@ impl Window {
     #[cfg(feature = "spidermonkey")]
     pub(crate) fn windowproxy_handler(&self) -> &'static WindowProxyHandler {
         self.dom_static.windowproxy_handler
+    }
+
+    /// The part of this window's viewport that the person can see, as the page that embeds it
+    /// said, when that page runs in another script thread. `None` if no part is, or if nothing
+    /// has been said yet.
+    pub(crate) fn visible_part(&self) -> Option<Rect<f32, CSSPixel>> {
+        self.visible_part.within(self.viewport_details().size)
+    }
+
+    /// Set [`Self::visible_part`]. Returns whether it changed.
+    pub(crate) fn set_visible_part(&self, part: Option<Rect<f32, CSSPixel>>) -> bool {
+        self.visible_part.set(part)
     }
 
     pub(crate) fn add_resize_event(&self, event: ViewportDetails, event_type: WindowSizeType) {
@@ -4245,8 +4508,10 @@ impl Window {
             }
         }
 
+        // What `<use>` elements show is the same for many icons, so the updates share it.
+        let used_copies = UsedCopies::default();
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
-            if svg.update_serialized_subtree(cx) {
+            if svg.update_serialized_subtree(cx, &used_copies) {
                 svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };
@@ -4267,9 +4532,11 @@ impl Window {
             .iter()
             .map(|svg| svg.upcast::<Node>().to_opaque())
             .collect();
-        let outdated_svgs = self
-            .Document()
-            .take_outdated_inline_svg_pictures(cx.no_gc(), &restyled);
+        let document = self.Document();
+        let outdated_svgs =
+            document
+                .inline_svg_pictures()
+                .find_outdated(cx.no_gc(), &document, &restyled);
         for svg in outdated_svgs {
             update(cx, &svg);
         }
@@ -4299,6 +4566,10 @@ impl Window {
             match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                    // Only the embedder asks for this, for the person.
+                    if let Some(button) = target.downcast::<HTMLButtonElement>() {
+                        button.resend_the_form_of_a_notice();
+                    }
                 },
                 Action::Focus => {
                     let Some(document) = self.document.get() else {
@@ -4522,8 +4793,11 @@ impl Window {
             #[cfg(feature = "bluetooth")]
             bluetooth_extra_permission_data: BluetoothExtraPermissionData::new(),
             unhandled_resize_event: Default::default(),
+            visible_part: Default::default(),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
+            gliding: Default::default(),
+            stops_unanswered: Default::default(),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
             current_state: Cell::new(WindowState::Alive),
             #[cfg(feature = "devtools")]
@@ -4574,6 +4848,12 @@ impl Window {
                 UserActivationTimestamp::PositiveInfinity,
             ),
             close_watcher_manager: CloseWatcherManager::new(),
+            location_bar: MutNullableDom::new(None),
+            menu_bar: MutNullableDom::new(None),
+            personal_bar: MutNullableDom::new(None),
+            scrollbars: MutNullableDom::new(None),
+            status_bar: MutNullableDom::new(None),
+            toolbar: MutNullableDom::new(None),
         });
 
         let window = WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win);

@@ -21,6 +21,8 @@
 //!    was shown (the server never read a request);
 //!    4a and 4b are the same from a server that resets connections during the handshake, once
 //!    and always (issue #506);
+//!    4c to 4e are a reload of a failed page, and Back to one from a failed page and from a
+//!    page that loaded (issue #1306);
 //! 5. the plain page again: the failure is gone;
 //! 6. a page with two links: one to a `mailto:` address, which is refused, so that the tab stays
 //!    where it is and the window can say so, and one to a page of the same server, which loads.
@@ -34,6 +36,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "support/processes.rs"]
+mod processes;
 
 use dpi::PhysicalSize;
 use preck_shell::broken::failure::{self, Facts, Kind};
@@ -71,6 +76,21 @@ fn answer(mut stream: TcpStream) {
         }
     }
     let (status, body) = match path {
+        // A page of which only the first part comes, long enough for the engine to show it.
+        "/held" => {
+            let part = format!(
+                "<!doctype html><title>held</title><body><p>{}</p>",
+                "part ".repeat(1000)
+            );
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{part}",
+                part.len() + 1
+            );
+            thread::sleep(STEP * 4);
+            return;
+        },
         "/" => (
             "200 OK",
             "<!doctype html><html><head><title>a plain page</title></head>\
@@ -219,6 +239,14 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut(&PageState) -> bool) 
     panic!("{what}: not within {STEP:?}: {:?}", engine.page());
 }
 
+/// Waits for a page that has loaded, with `title` at `address`. The title and the address reach
+/// the window in separate messages, and either can come first (issue #1206).
+fn shows(engine: &Engine, what: &str, title: &str, address: &str) -> PageState {
+    until(engine, what, |page| {
+        page.loaded && page.title.as_deref() == Some(title) && page.url.as_deref() == Some(address)
+    })
+}
+
 /// Lets the engine work for `time` more, for what is not to happen.
 fn keep_going(engine: &Engine, time: Duration) {
     let started = Instant::now();
@@ -261,6 +289,7 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     }
 
     let plain = format!("http://127.0.0.1:{port}/");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),
@@ -369,6 +398,40 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
         Kind::Handshake
     );
 
+    // 4c. A reload of a failed page: at no turn until it is read again does the window take
+    // the engine's page for a page that has loaded.
+    let first = format!("http://127.0.0.1:{closed}/");
+    let loads = fails(&engine, &first, LoadFailureKind::Error).loads;
+    engine.reload();
+    until(&engine, "the failed page, reloaded", |page| {
+        assert!(
+            !page.loaded || page.failure.is_some() || page.reading_failure,
+            "the engine's page was taken for a page: {page:?}"
+        );
+        page.loads > loads && page.failure.is_some()
+    });
+
+    // 4d. Back from one failed page to another, which has the same title and load status.
+    let second = "http://nohost.invalid/";
+    fails(&engine, second, LoadFailureKind::Error);
+    engine.go_back();
+    until(&engine, "back to the first failed page", |page| {
+        page.failure
+            .as_ref()
+            .is_some_and(|failure| failure.address == first)
+    });
+
+    // 4e. Back from a page that loaded to a failed one.
+    fails(&engine, second, LoadFailureKind::Error);
+    engine.load(Url::parse(&plain).unwrap());
+    shows(&engine, "a page after a failed one", "a plain page", &plain);
+    engine.go_back();
+    until(&engine, "back to the failed page", |page| {
+        page.failure
+            .as_ref()
+            .is_some_and(|failure| failure.address == second)
+    });
+
     // 5. The plain page again: the failure is gone, as soon as the load starts and after it.
     engine.load(Url::parse(&plain).unwrap());
     let page = until(&engine, "the plain page again", |page| {
@@ -381,19 +444,11 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     // 6. A page of two links. A click on the second, to a page of the same server, is let go.
     let links = format!("http://127.0.0.1:{port}/links");
     engine.load(Url::parse(&links).unwrap());
-    let page = until(&engine, "the page of links", |page| {
-        page.title.as_deref() == Some("two links") && page.loaded
-    });
-    assert_eq!(page.url.as_deref(), Some(links.as_str()));
+    shows(&engine, "the page of links", "two links", &links);
     keep_going(&engine, Duration::from_millis(500));
     click(&engine, 50.0, 150.0);
-    let page = until(&engine, "the next page", |page| {
-        page.title.as_deref() == Some("the next page") && page.loaded
-    });
-    assert_eq!(
-        page.url.as_deref(),
-        Some(format!("http://127.0.0.1:{port}/next").as_str())
-    );
+    let next = format!("http://127.0.0.1:{port}/next");
+    let page = shows(&engine, "the next page", "the next page", &next);
     assert!(engine.take_refused().is_empty());
     assert_eq!(page.failure, None);
 
@@ -401,10 +456,7 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     // which the browser cannot open: it is refused, the tab stays where it is, and the address
     // is there for the window to say so.
     engine.go_back();
-    let page = until(&engine, "back on the page of links", |page| {
-        page.title.as_deref() == Some("two links") && page.loaded
-    });
-    assert_eq!(page.url.as_deref(), Some(links.as_str()));
+    shows(&engine, "back on the page of links", "two links", &links);
     keep_going(&engine, Duration::from_millis(500));
     let loads = engine.page().loads;
     click(&engine, 50.0, 50.0);
@@ -430,10 +482,7 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     // window is told nothing, so it shows no line, and the page stays as it was (rule NM8).
     let framed = format!("http://127.0.0.1:{port}/framed");
     engine.load(Url::parse(&framed).unwrap());
-    let page = until(&engine, "the framed page", |page| {
-        page.title.as_deref() == Some("a framed page") && page.loaded
-    });
-    assert_eq!(page.url.as_deref(), Some(framed.as_str()));
+    shows(&engine, "the framed page", "a framed page", &framed);
     keep_going(&engine, Duration::from_secs(1));
     click(&engine, 50.0, 50.0);
     keep_going(&engine, Duration::from_secs(2));
@@ -443,6 +492,27 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
         "a frame's link to a mailto: address brought a line"
     );
     assert_eq!(engine.page().url.as_deref(), Some(framed.as_str()));
+
+    // 9. Back while the body of the next page is held back (issue #1245): the sign for loading,
+    // which the window draws while the engine says that the tab is loading, goes at once. It is
+    // there again on that page, which is still loading.
+    engine.load(Url::parse(&plain).unwrap());
+    shows(&engine, "the plain page once more", "a plain page", &plain);
+    let held = format!("http://127.0.0.1:{port}/held");
+    let loading_the_held_page = |what: &str| {
+        until(&engine, what, |page| {
+            engine.is_loading() && page.url.as_deref() == Some(held.as_str())
+        });
+    };
+    engine.load(Url::parse(&held).unwrap());
+    loading_the_held_page("the held page");
+    for _ in 0..2 {
+        engine.go_back();
+        shows(&engine, "back from the held page", "a plain page", &plain);
+        assert!(!engine.is_loading(), "{:?}", engine.page());
+        engine.go_forward();
+        loading_the_held_page("forward to the held page");
+    }
 }
 
 /// A click of the left button at `x`, `y`, as the window passes it on.

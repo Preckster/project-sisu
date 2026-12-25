@@ -868,6 +868,25 @@ fn test_accessibility_root_web_area_bounds_updated_after_resize() {
     );
 }
 
+// Issue #1358: the WebView's root node is sent again when its viewport changes, and that
+// update must not take the focus away from the document.
+#[test]
+fn test_accessibility_focus_stays_in_the_document_after_resize() {
+    let url = "data:text/html,<!DOCTYPE html><a href='/news'>News</a>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    press_tab_key(&webview);
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let focused_node = tree.state().focus().expect("Should be a focused node");
+    assert_eq!(focused_node.label(), Some("News".to_owned()));
+
+    webview.resize(PhysicalSize::new(600, 400));
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 2);
+
+    let focused_node = tree.state().focus().expect("Should be a focused node");
+    assert_eq!(focused_node.label(), Some("News".to_owned()));
+}
+
 #[test]
 fn test_accessibility_text_run_bounds() {
     let url = "data:text/html,<!DOCTYPE html>\

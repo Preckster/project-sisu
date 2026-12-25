@@ -11,9 +11,11 @@
 //! [`SvgFile`] keeps the SVG elements and their attributes as text, without scripts, event handlers
 //! and anything that is not SVG. So nothing in it can run or load something in the name of the page.
 //!
-//! For a picture (see [`SVGSVGElement`]), [`FileDefinitions`] writes a copy of each element that it
-//! needs, under a name that is made up for that picture. The ids of several files therefore cannot
-//! meet, and those of the page only if it has an id such as `svg-file-0` itself.
+//! For a picture (see [`SVGSVGElement`]), [`SvgFile::make_nodes`] makes DOM nodes of the elements
+//! that a `<use>` shows, in a document that is not shown and runs nothing, so that they get their
+//! styles. Of what these refer to, such as a gradient, [`FileDefinitions`] writes a copy under a
+//! name that is made up for that picture. The ids of several files therefore cannot meet, and those
+//! of the page only if it has an id such as `svg-file-0` itself.
 //!
 //! An `<a>`, an `<image>`, an animation or a `style` with an address of another place stays in the
 //! text. It loads nothing, but that is not looked after here: the text is only ever drawn as a
@@ -29,7 +31,7 @@ use std::rc::Rc;
 use bytes::Bytes;
 use data_url::mime::Mime;
 use encoding_rs::{Encoding, UTF_8};
-use html5ever::LocalName;
+use html5ever::{LocalName, QualName, local_name, ns};
 use js::context::JSContext;
 use net_traits::request::{CorsSettings, Destination, RequestId};
 use net_traits::{FetchMetadata, Metadata, NetworkError, ResourceFetchTiming};
@@ -38,13 +40,22 @@ use pixels::{CorsStatus, svg_entities_are_within_limit};
 use resvg::usvg::roxmltree;
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_url::ServoUrl;
+use style::attr::AttrValue;
+use style::properties::{PropertyDeclarationBlock, parse_style_attribute};
+use style::stylesheets::{CssRuleType, UrlExtraData};
 
+use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::refcounted::Trusted;
+use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::str::DOMString;
 use crate::dom::csp::{GlobalCspReporting, Violation};
 use crate::dom::document::Document;
+use crate::dom::element::{CustomElementCreationMode, Element, ElementCreator};
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::node::NodeTraits;
+use crate::dom::node::{Node, NodeTraits};
 use crate::dom::performance::performanceresourcetiming::InitiatorType;
+use crate::dom::svg::picture_style::set_style_attribute;
+use crate::dom::text::Text;
 use crate::event_loop::document_loader::LoadType;
 use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request};
 use crate::fetch::network_listener::{
@@ -64,11 +75,15 @@ const MAX_NODES_IN_FILE: u32 = 1_000_000;
 
 /// The largest number of elements that one picture takes from other files. The elements that a file
 /// refers to can lie inside of one another, and each is written on its own.
-const MAX_ELEMENTS_IN_PICTURE: usize = 100_000;
+pub(crate) const MAX_ELEMENTS_IN_PICTURE: usize = 100_000;
 
 /// The number of bytes at which one picture takes nothing more from other files. A long attribute is
 /// written again for each element around it that something refers to.
-const MAX_SOURCE_IN_PICTURE: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_IN_PICTURE: usize = 16 * 1024 * 1024;
+
+/// How many levels of elements the copy of an element can have, and how many `<use>` elements can
+/// lead to one another. The parser of the picture goes no deeper either.
+pub(crate) const MAX_LEVELS_IN_COPY: usize = 500;
 
 /// An element in another file.
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
@@ -106,6 +121,8 @@ struct FileElement {
     /// The attributes without a namespace, and `xlink:href` as `href`.
     attributes: Vec<(String, String)>,
     children: Vec<FileNode>,
+    /// The place of the element that this one is in.
+    parent: Option<usize>,
 }
 
 /// The SVG elements of another file.
@@ -178,7 +195,11 @@ impl SvgFile {
                 },
                 _ => {
                     let index = file.elements.len();
-                    if let Fate::Kept(parent) = parent {
+                    let parent = match parent {
+                        Fate::Kept(parent) => Some(parent),
+                        _ => None,
+                    };
+                    if let Some(parent) = parent {
                         file.elements[parent]
                             .children
                             .push(FileNode::Element(index));
@@ -190,6 +211,7 @@ impl SvgFile {
                         name: name.to_owned(),
                         attributes: Self::attributes(node),
                         children: Vec::new(),
+                        parent,
                     });
                     Fate::Kept(index)
                 },
@@ -223,6 +245,111 @@ impl SvgFile {
         }
     }
 
+    /// The address by which the file is known.
+    pub(crate) fn url(&self) -> &ServoUrl {
+        &self.url
+    }
+
+    /// The place of the element that a reference to this file is about.
+    pub(crate) fn find_reference(&self, reference: &FileReference) -> Option<usize> {
+        self.find(reference.id.as_deref())
+    }
+
+    /// Whether the element at `index` is the one at `ancestor` or in it.
+    pub(crate) fn is_in(&self, index: usize, ancestor: usize) -> bool {
+        std::iter::successors(Some(index), |index| self.elements[*index].parent)
+            .any(|index| index == ancestor)
+    }
+
+    /// Make DOM nodes in `document` of an element and everything in it, so that the engine can
+    /// compute their styles. They come in tree order. There is nothing if they are too many or too
+    /// deep.
+    ///
+    /// The document has to be one that is not shown and runs nothing.
+    pub(crate) fn make_nodes(
+        &self,
+        cx: &mut JSContext,
+        document: &Document,
+        index: usize,
+    ) -> Option<Vec<FileCopyNode>> {
+        let mut nodes: Vec<FileCopyNode> = Vec::new();
+        let first = FileNode::Element(index);
+        let mut pending: Vec<(&FileNode, Option<usize>, usize)> = vec![(&first, None, 0)];
+        while let Some((file_node, parent, depth)) = pending.pop() {
+            if nodes.len() >= MAX_ELEMENTS_IN_PICTURE || depth > MAX_LEVELS_IN_COPY {
+                warn!("An inline SVG uses too much of {}", self.url);
+                return None;
+            }
+            let copy = match file_node {
+                FileNode::Text(text) => {
+                    let text = Text::new(cx, DOMString::from(text.as_str()), document);
+                    FileCopyNode {
+                        node: DomRoot::upcast(text),
+                        element: None,
+                        reference: None,
+                    }
+                },
+                FileNode::Element(index) => {
+                    let element = &self.elements[*index];
+                    let children = element.children.iter().rev();
+                    pending.extend(children.map(|child| (child, Some(nodes.len()), depth + 1)));
+                    let href = element
+                        .attributes
+                        .iter()
+                        .find(|(name, _)| element.name == "use" && name == "href");
+                    FileCopyNode {
+                        node: DomRoot::upcast(self.make_element(cx, document, element)),
+                        element: Some(*index),
+                        reference: href
+                            .and_then(|(_, href)| self.resolve_href(&element.name, href)),
+                    }
+                },
+            };
+            if let Some(parent) = parent {
+                let _ = nodes[parent].node.AppendChild(cx, &copy.node);
+            }
+            nodes.push(copy);
+        }
+        Some(nodes)
+    }
+
+    fn make_element(
+        &self,
+        cx: &mut JSContext,
+        document: &Document,
+        file_element: &FileElement,
+    ) -> DomRoot<Element> {
+        let name = QualName::new(None, ns!(svg), LocalName::from(file_element.name.as_str()));
+        let element = Element::create(
+            cx,
+            name,
+            None,
+            document,
+            ElementCreator::ScriptCreated,
+            CustomElementCreationMode::Asynchronous,
+            None,
+        );
+        for (name, value) in &file_element.attributes {
+            if name == "style" {
+                let block = parse_style_attribute(
+                    value,
+                    &UrlExtraData(self.base_url.get_arc()),
+                    None,
+                    document.quirks_mode(),
+                    CssRuleType::Style,
+                );
+                set_style_attribute(cx, &element, value.clone(), block);
+                continue;
+            }
+            element.set_attribute_from_parser(
+                cx,
+                QualName::new(None, ns!(), LocalName::from(name.as_str())),
+                DOMString::from(value.as_str()),
+            );
+        }
+        element
+    }
+
     /// What the `href` of an element of this file refers to. Only a `<use>` can take something from
     /// another file.
     fn resolve_href(&self, element_name: &str, href: &str) -> Option<FileReference> {
@@ -254,6 +381,15 @@ impl SvgFile {
         }
         files
     }
+}
+
+/// A node that [`SvgFile::make_nodes`] made.
+pub(crate) struct FileCopyNode {
+    pub(crate) node: DomRoot<Node>,
+    /// The place of the element in the file, unless this is a text.
+    pub(crate) element: Option<usize>,
+    /// What the element refers to, if it is a `<use>`.
+    pub(crate) reference: Option<FileReference>,
 }
 
 /// Replace each `url(#id)` in the value of an attribute, where `name` gives the new id.
@@ -326,6 +462,51 @@ impl FileDefinitions {
         self.names.insert(reference.clone(), name.clone());
         self.pending.push(reference);
         name
+    }
+
+    /// Have an element of the picture, which was made of one of `file`, refer to what it needs of
+    /// that file under the names of this picture. The `href` of a `<use>` is left as it is, because
+    /// what that shows is a copy of its own.
+    pub(crate) fn rename_references(
+        &mut self,
+        cx: &mut JSContext,
+        file: &SvgFile,
+        element: &Element,
+    ) {
+        let attributes: Vec<(LocalName, String)> = element
+            .attrs()
+            .borrow()
+            .iter()
+            .map(|attribute| {
+                let value = String::from(&**attribute.value());
+                (attribute.local_name().clone(), value)
+            })
+            .collect();
+        for (name, value) in attributes {
+            if name == local_name!("href") {
+                let element_name = &**element.local_name();
+                if element_name != "use" &&
+                    let Some(reference) = file.resolve_href(element_name, &value)
+                {
+                    let value = format!("#{}", self.name(reference));
+                    element.set_attribute(cx, &name, AttrValue::String(value));
+                }
+                continue;
+            }
+            let Cow::Owned(value) = replace_url_references(&value, |id| {
+                self.name(FileReference {
+                    file: file.url.clone(),
+                    id: Some(id.to_owned()),
+                })
+            }) else {
+                continue;
+            };
+            if name == local_name!("style") {
+                set_style_attribute(cx, element, value, PropertyDeclarationBlock::new());
+            } else if name == name.to_ascii_lowercase() {
+                element.set_attribute(cx, &name, AttrValue::String(value));
+            }
+        }
     }
 
     /// The source of the elements, with everything that they refer to. An element of a file that
@@ -534,7 +715,8 @@ impl Document {
         for next_url in next_files {
             self.load_svg_file_at_level(next_url, level + 1);
         }
-        self.dirty_inline_svg_pictures_with_file(cx.no_gc(), &url);
+        self.inline_svg_pictures()
+            .dirty_those_with_file(cx.no_gc(), &url);
         self.finish_load(LoadType::Image(url), cx);
     }
 }

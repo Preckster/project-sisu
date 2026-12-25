@@ -19,7 +19,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::connector::{CACertificates, VerifierChoice, choose_verifier};
-use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route};
+use net::door::{Protocol, ProxyAddress, ProxyConfig, Refusal, Route, SystemProxy, system_proxy};
 use net::embedder::NetToEmbedderMsg;
 use net::fetch::methods::{FetchContext, WebSocketChannel};
 use net::http_loader::change_proxy;
@@ -768,6 +768,56 @@ fn test_a_proxy_that_fails_never_leads_to_a_direct_connection() {
 }
 
 #[test]
+fn test_a_proxy_that_is_not_there_is_named_as_such() {
+    // The window says that the proxy did not answer by these words, not that the site did not.
+    let words = "Nothing was sent, because the proxy could not be reached.";
+    for proxy in [nothing_listens(), format!("socks5://{}", nothing_listens())] {
+        for url in ["http://page.invalid/", "https://page.invalid/"] {
+            let response = get(manual(&proxy, ""), url);
+            assert_eq!(
+                response.get_network_error(),
+                Some(&NetworkError::HttpError(words.into())),
+                "{proxy} {url}"
+            );
+        }
+    }
+}
+
+/// What the page of settings shows of the environment (section 5 of the design).
+#[test]
+fn test_proxy_of_the_system_for_the_page_of_settings() {
+    let read = |variables: &[(&str, &str)]| {
+        system_proxy(|name| {
+            variables
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+    };
+    assert_eq!(read(&[]), None);
+    assert_eq!(
+        read(&[("all_proxy", "http://user:secret@proxy.example:3128")]),
+        Some(SystemProxy {
+            servers: vec!["proxy.example:3128".to_owned()],
+            unusable: false,
+            star: false,
+        })
+    );
+    assert_eq!(
+        read(&[
+            ("http_proxy", "socks4://proxy.example"),
+            ("https_proxy", "proxy.example:1"),
+            ("no_proxy", "a.example, *"),
+        ]),
+        Some(SystemProxy {
+            servers: vec!["proxy.example:1".to_owned()],
+            unusable: true,
+            star: true,
+        })
+    );
+}
+
+#[test]
 fn test_a_refused_request_says_why() {
     for (config, words) in [
         (
@@ -1343,4 +1393,140 @@ fn test_a_socks5_proxy_that_rejects_the_password_is_named() {
         );
     }
     assert_eq!(reached.load(Ordering::SeqCst), 0);
+}
+
+/// A redirect takes the request away from the proxy that was given the password: to a destination
+/// that is reached directly.
+#[test]
+fn test_the_password_is_not_carried_from_the_proxy_to_a_direct_destination() {
+    let (site, site_heads) = fake_proxy(&[OK]);
+    let redirect: &'static str = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://{site}/next\r\nContent-Length: 0\r\n\
+         Connection: close\r\n\r\n"
+    )
+    .leak();
+    let (address, proxy_heads) = fake_proxy(vec![redirect].leak());
+    let proxy = format!("http://user:secret@{address}");
+    let response = get(
+        system(&[("http_proxy", &proxy), ("no_proxy", "127.0.0.1")]),
+        "http://destination.invalid/",
+    );
+    assert!(response.get_network_error().is_none(), "{response:?}");
+
+    let first = proxy_heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(
+        !lines_named(&first, &["proxy-authorization"]).is_empty(),
+        "{first}"
+    );
+    let next = site_heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(next.starts_with("GET /next "), "{next}");
+    assert!(
+        lines_named(&next, &["proxy-authorization", "authorization"]).is_empty(),
+        "{next}"
+    );
+}
+
+/// From `http:`, which the proxy forwards, to `https:`, where what the request says is read by
+/// the destination and not by the proxy.
+#[test]
+fn test_the_password_is_not_carried_from_http_to_https() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let noted = sent.clone();
+    let (server, url) = make_ssl_server(
+        move |request: HyperRequest<Incoming>,
+              _: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            noted.lock().push(request.headers().clone());
+        },
+    );
+    let port = url.url().port().unwrap();
+    let redirect: &'static str = format!(
+        "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}/next\r\nContent-Length: 0\r\n\
+         Connection: close\r\n\r\n"
+    )
+    .leak();
+    let (address, proxy_heads) = fake_proxy(vec![redirect].leak());
+    let plain = format!("http://user:secret@{address}");
+    let secure = format!("http://user:secret@{}", tunnel_to(port));
+    let mut context = context(system(&[("http_proxy", &plain), ("https_proxy", &secure)]));
+    let state = Arc::get_mut(&mut context.state).unwrap();
+    for certificate in server.certificates.iter().flatten() {
+        state.override_manager.add_override(certificate);
+    }
+    let url = ServoUrl::parse("http://destination.invalid/").unwrap();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+        Referrer::NoReferrer,
+    )
+    .origin(mock_origin())
+    .policy_container(Default::default())
+    .build();
+    let response = fetch_with_context(request, &mut context);
+    server.close();
+    assert!(response.get_network_error().is_none(), "{response:?}");
+
+    let first = proxy_heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(
+        !lines_named(&first, &["proxy-authorization"]).is_empty(),
+        "{first}"
+    );
+    let sent = sent.lock();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        !sent[0].contains_key(http::header::PROXY_AUTHORIZATION),
+        "{sent:?}"
+    );
+    assert!(
+        !sent[0].contains_key(http::header::AUTHORIZATION),
+        "{sent:?}"
+    );
+}
+
+/// The password is for the proxy: a WebSocket that goes past it directly does not say it.
+#[test]
+fn test_the_password_is_not_in_the_handshake_of_a_direct_websocket() {
+    let (site, heads) = fake_proxy(&["HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"]);
+    let dead = format!("http://user:secret@{}", nothing_listens());
+    open_websocket(
+        system(&[("all_proxy", &dead), ("no_proxy", "127.0.0.1")]),
+        &format!("ws://{site}/chat"),
+    );
+    let head = heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(head.starts_with("GET /chat "), "{head}");
+    assert!(
+        lines_named(&head, &["proxy-authorization", "authorization"]).is_empty(),
+        "{head}"
+    );
+}
+
+/// A 407 of the proxy opens no prompt, to a request that it forwards and to `CONNECT`: what is
+/// typed into a prompt for the page would go to the wrong place.
+#[test]
+fn test_a_407_of_the_proxy_opens_no_prompt() {
+    for scheme in ["http", "https"] {
+        let (address, _heads) = fake_proxy(&["HTTP/1.1 407 Proxy Authentication Required\r\n\
+             Proxy-Authenticate: Basic\r\nContent-Length: 0\r\n\r\n"]);
+        // Only its certificates are used, and it is asked nothing.
+        let (server, _, asked) = site_of_407(false);
+        let url = ServoUrl::parse(&format!("{scheme}://destination.invalid/")).unwrap();
+        let traversable = TraversableForUserPrompts::TraversableNavigable(Default::default());
+        let (response, prompts, context) = navigate_to_407(
+            manual(&address, ""),
+            &server,
+            UrlWithBlobClaim::from_url_without_having_claimed_blob(url),
+            traversable,
+        );
+        server.close();
+
+        assert_eq!(prompts, 0, "{scheme}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "{scheme}");
+        assert!(
+            context.state.auth_cache.read().entries.is_empty(),
+            "{scheme}"
+        );
+        assert!(
+            response.get_network_error().is_some(),
+            "{scheme}: {response:?}"
+        );
+    }
 }

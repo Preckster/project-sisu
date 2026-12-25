@@ -5,12 +5,11 @@
 use std::sync::Arc;
 
 use log::debug;
-use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
+use malloc_size_of::{MallocSizeOf as MallocSizeOfTrait, MallocSizeOfOps};
 use malloc_size_of_derive::MallocSizeOf;
 use paint_api::CrossProcessPaintApi;
 use pixels::{CorsStatus, DecodedRasterImage, ImageCodec, ImageMetadata, RasterImage};
 use profile_traits::mem::Report;
-use resvg::usvg::{Font, fontdb};
 use serde::{Deserialize, Serialize};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, WebViewId};
@@ -22,24 +21,8 @@ use webrender_api::units::DeviceIntSize;
 use crate::FetchResponseMsg;
 use crate::request::CorsSettings;
 
-// ======================================================================
-// Aux structs and enums.
-// ======================================================================
-
 /// An interface for resolving font families and styles for SVG images.
-pub trait FontResolver: Sync + Send + MallocSizeOf {
-    /// Attempt to resolve a font reference using the provided database of fonts.
-    /// Adding new fonts to the database is allowed. Return an index into the database
-    /// if the font resolves to an entry, otherwise return None.
-    fn resolve(&self, font: &Font, database: &mut Arc<fontdb::Database>) -> Option<fontdb::ID>;
-    /// Backup resolve. Find a font that can represent `char` and is not in `excluded`.
-    fn resolve_fallback(
-        &self,
-        char: char,
-        excluded: &[fontdb::ID],
-        database: &mut Arc<fontdb::Database>,
-    ) -> Option<fontdb::ID>;
-}
+pub trait FontResolver: resvg::usvg::FontResolver + Sync + Send + MallocSizeOfTrait {}
 
 pub type VectorImageId = PendingImageId;
 
@@ -153,12 +136,18 @@ impl ImageLoadListener {
     }
 
     pub fn respond(&self, response: ImageResponse) {
+        self.respond_with_refusal(response, None);
+    }
+
+    /// Respond, and say why we refuse to show the image if we do.
+    pub fn respond_with_refusal(&self, response: ImageResponse, refusal: Option<String>) {
         debug!("Notifying listener");
         (self.callback)(ImageCacheResponseMessage::NotifyPendingImageLoadStatus(
             PendingImageResponse {
                 pipeline_id: self.pipeline_id,
                 response,
                 id: self.id,
+                refusal,
             },
         ));
     }
@@ -184,6 +173,8 @@ pub struct PendingImageResponse {
     pub pipeline_id: PipelineId,
     pub response: ImageResponse,
     pub id: PendingImageId,
+    /// A message for the page's console, if the image is beyond one of our limits.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -191,6 +182,9 @@ pub struct RasterizationCompleteResponse {
     pub pipeline_id: PipelineId,
     pub image_id: PendingImageId,
     pub requested_size: DeviceIntSize,
+    /// A message for the page's console, if the image is too much work to draw at this size. It is
+    /// transparent then.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Debug)]

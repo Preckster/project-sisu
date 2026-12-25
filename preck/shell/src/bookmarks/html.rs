@@ -71,9 +71,17 @@ fn write_items(items: &[Item], depth: usize, out: &mut String) {
                 date_attribute(link.added),
                 escape(&link.title)
             )),
+            // The folder of the bar with nothing in it was never made by the person.
+            Item::Folder(folder) if folder.bar && folder.items.is_empty() => {},
             Item::Folder(folder) => {
+                // Other browsers put this folder's pages on their own bar.
+                let bar = if folder.bar {
+                    " PERSONAL_TOOLBAR_FOLDER=\"true\""
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "{indent}<DT><H3{}>{}</H3>\n{indent}<DL><p>\n",
+                    "{indent}<DT><H3{}{bar}>{}</H3>\n{indent}<DL><p>\n",
                     date_attribute(folder.added),
                     escape(&folder.name)
                 ));
@@ -324,6 +332,7 @@ impl Reader {
         if let Some((name, added)) = self.pending.take() {
             self.top().push(Item::Folder(Folder {
                 name,
+                bar: false,
                 added,
                 items: Vec::new(),
             }));
@@ -378,6 +387,7 @@ impl Reader {
         match frame.name {
             Some((name, added)) => parent.push(Item::Folder(Folder {
                 name,
+                bar: false,
                 added,
                 items: frame.items,
             })),
@@ -504,6 +514,21 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_is_written_as_the_toolbar_and_an_empty_one_not_at_all() {
+        let mut bookmarks = Bookmarks::default();
+        let bar = bookmarks.ensure_bar("Bookmarks bar", 1);
+        assert!(!write(&bookmarks).contains("Bookmarks bar"));
+        bookmarks.add_link(&bar, "A", "https://a.test/", 3);
+        bookmarks.add_folder(&[], "Plain", 4);
+        let text = write(&bookmarks);
+        assert!(
+            text.contains("PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>"),
+            "{text}"
+        );
+        assert_eq!(text.matches("PERSONAL_TOOLBAR_FOLDER").count(), 1);
+    }
 
     fn names(items: &[Item]) -> Vec<String> {
         items.iter().map(|item| item.name().to_owned()).collect()

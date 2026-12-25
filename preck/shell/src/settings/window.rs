@@ -12,9 +12,10 @@
 //! **Left out, because the browser does not do what they say yet** (section 5.8 of the
 //! specification and rule EE10): the folder for downloads (nothing is downloaded yet, so a folder
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
-//! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
+//! `site_data.clear_on_close`, `connections.https_only`; of these, deleting on close is carried out
+//! when "Privacy first" turns it on, only its own row is not shown), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
-//! search engine, the bookmarks bar, motion, the stronger focus outline, contrast,
+//! search engine, the bookmarks bar, motion in the browser's own windows, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
 //! problem". Each is a line of the follow-ups of the pull request. "Licences and notices" is
 //! shown: it opens the page that `--licences` opens, in the window (issue #179).
@@ -26,8 +27,11 @@ use super::fixed::{self, Read};
 use super::keys::{CommandKeys, Keymap, SYSTEM_KEYS};
 use super::page::Facts;
 use super::profile::{Context, Engine, Profile};
+use super::proxy;
 use super::store::Store;
 use super::tree::Build;
+use crate::address::parse_address;
+use crate::broken::memory::WindowKind;
 use crate::commands::Command;
 use crate::look::Scheme;
 use crate::strings::settings as words;
@@ -36,17 +40,23 @@ use crate::tab::saved::SavedTabs;
 /// The things of the page that this browser carries out today.
 pub const SHOWN: &[&str] = &[
     "startup.open",
+    "network.proxy",
+    "network.proxy_server",
+    "network.proxy_bypass",
     "protection.mode",
     "blocking.enabled",
     "blocking.off_for_sites",
     "blocking.update_lists",
     "history.keep",
     "clear data",
+    "data.folder",
     "search.engine",
     "appearance.palette",
     "appearance.theme",
     "appearance.text_size",
     "keys.changed",
+    "accessibility.motion",
+    "accessibility.motion_pages",
     "accessibility.zoom",
     "location.place",
     // The system's location service is a choice only where this browser has one to ask (rules LS1
@@ -64,6 +74,9 @@ pub const LICENCES: &str = "licences";
 /// The button of Privacy and protection that clears what has been stored: it opens the history
 /// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
 pub const CLEAR_DATA: &str = "clear data";
+
+/// The button beside the folder where what the person does is kept, which opens it.
+pub const DATA_FOLDER: &str = "data.folder";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -86,6 +99,12 @@ pub fn context() -> Context {
         default_engine: Some("qwant".to_owned()),
         // The two checks are off until a qualified lawyer has answered (own requests, #233).
         release_checks: (false, false),
+        // The window reads the environment, with the engine's own reader (`app/startup.rs`).
+        system: proxy::Environment {
+            named: None,
+            windows: cfg!(windows),
+            linux: cfg!(target_os = "linux"),
+        },
     }
 }
 
@@ -160,6 +179,14 @@ pub fn load(
         None => (Profile::new(&context), None),
     };
     profile.lists.off_sites = off_sites.iter().cloned().collect();
+    // Rule XP3 of `docs/design/proxy.md`: with a file that cannot be read the browser does not
+    // know whether a proxy is used, so no value is chosen and nothing is sent until one is. The
+    // choice holds for this run, since the file is left as it is.
+    if unreadable.is_some() {
+        profile
+            .own
+            .insert(proxy::CHOICE.to_owned(), proxy::UNCHOSEN.to_owned());
+    }
     let text = fixed_file.and_then(|path| std::fs::read_to_string(path).ok());
     let read = fixed::read_file(text.as_deref(), context.build.packaged);
     fixed::apply(&mut profile, &read);
@@ -208,6 +235,49 @@ impl Loaded {
         }
     }
 
+    /// Keeps the tabs for the next start, because the window has to be started again (issue
+    /// #1032): whatever `startup.open` says, and only for that one start. Answers whether all of
+    /// them will come back, which is what the window may say. Nothing of a private window is
+    /// kept, and nothing where there is no profile or its settings could not be read.
+    pub fn keep_for_restart(&self, tabs: &SavedTabs, window: WindowKind) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        if self.unreadable.is_some() {
+            return false;
+        }
+        let mut kept = tabs.clone();
+        kept.retain(|address| parse_address(address).is_ok());
+        let written = if window == WindowKind::Private || kept.is_empty() {
+            store.clear_tabs_after_restart().map(|()| false)
+        } else {
+            store.write_tabs_after_restart(&kept).map(|()| true)
+        };
+        match written {
+            Ok(written) => written && kept.tabs.len() == tabs.tabs.len(),
+            Err(error) => {
+                eprintln!("preck-shell: the tabs could not be kept for the next start: {error}");
+                false
+            },
+        }
+    }
+
+    /// Whether this start opens the tabs that [`Loaded::keep_for_restart`] kept.
+    pub fn restarts_with_tabs(&self) -> bool {
+        self.unreadable.is_none() &&
+            self.store
+                .as_ref()
+                .is_some_and(Store::has_tabs_after_restart)
+    }
+
+    /// The tabs that [`Loaded::keep_for_restart`] kept, once.
+    pub fn take_tabs_after_restart(&self) -> Option<SavedTabs> {
+        if self.unreadable.is_some() {
+            return None;
+        }
+        self.store.as_ref()?.take_tabs_after_restart()
+    }
+
     /// Takes the file of the tabs of last time away, if the profile has one.
     pub fn forget_tabs(&self) {
         if let Some(store) = &self.store &&
@@ -230,14 +300,21 @@ impl Loaded {
             notices.push(words::PROFILE_NOT_WRITTEN.to_owned());
         }
         Facts {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: crate::version::version().to_owned(),
             folder: String::new(),
+            data_folder: self.store.as_ref().map(|store| {
+                std::path::absolute(store.directory())
+                    .unwrap_or_else(|_| store.directory().to_owned())
+                    .display()
+                    .to_string()
+            }),
             default_browser: None,
             lists_date: None,
             private: false,
             file_lines: fixed::unread_lines(&self.fixed),
             notices,
             contrast_theme: false,
+            system_less_motion: false,
         }
     }
 }
@@ -274,6 +351,18 @@ pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
     (percent / 100.0).clamp(1.0, 2.0)
 }
 
+/// Whether the window's own parts stand still: the system asks for less motion (`system`), or the
+/// person does with the setting `accessibility.motion` (rule EY1).
+pub fn reduces_motion(profile: &Profile, context: &Context, system: bool) -> bool {
+    system || profile.in_force(context, "accessibility.motion") == "reduce"
+}
+
+/// Whether web pages are told that the person wants less motion (the setting
+/// `accessibility.motion_pages`).
+pub fn asks_less_motion(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "accessibility.motion_pages") == "on"
+}
+
 /// The zoom of web pages: the setting `accessibility.zoom`, as a factor (rule EY4).
 pub fn zoom(profile: &Profile, context: &Context) -> f32 {
     let percent: f32 = profile
@@ -293,6 +382,11 @@ pub fn opens_last_tabs(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "startup.open") == "last_tabs"
 }
 
+/// Whether the new tab page counts what was blocked (rule EG5).
+pub fn counts_blocked(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "new_tab.blocked_count") != "off"
+}
+
 /// Whether the browser adds the pages that are visited to the history (the switch
 /// `history.keep`, rule HI3 of `docs/design/ux/history.md`).
 pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
@@ -302,6 +396,12 @@ pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
 /// Whether each download waits for the person to choose Save (the switch `downloads.ask`).
 pub fn asks_where_to_save(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "downloads.ask") == "on"
+}
+
+/// Whether a click with the middle button on a page scrolls it (the switch
+/// `scrolling.middle_button`).
+pub fn scrolls_with_middle_button(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "scrolling.middle_button") == "on"
 }
 
 /// The folder that downloads go to, if the person (or the file beside the program) chose one
@@ -366,6 +466,76 @@ mod tests {
     use super::*;
     use crate::settings::tree::thing;
 
+    fn profile_in(folder: &std::path::Path) -> Loaded {
+        load(Some(folder), None, &Default::default())
+    }
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a folder")
+    }
+
+    #[test]
+    fn the_tabs_come_back_once_whatever_startup_open_says() {
+        let folder = folder();
+        let loaded = profile_in(folder.path());
+        assert!(!opens_last_tabs(&loaded.profile, &context()));
+        let tabs = SavedTabs::read("https://example.org/\nhttps://example.net/\n");
+        assert!(loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        let next = profile_in(folder.path());
+        assert!(next.restarts_with_tabs());
+        assert_eq!(next.take_tabs_after_restart(), Some(tabs));
+        let after = profile_in(folder.path());
+        assert!(!after.restarts_with_tabs());
+        assert_eq!(after.take_tabs_after_restart(), None);
+    }
+
+    #[test]
+    fn nothing_of_a_private_window_is_kept() {
+        let folder = folder();
+        let loaded = profile_in(folder.path());
+        let tabs = SavedTabs::read("https://example.org/\n");
+        assert!(!loaded.keep_for_restart(&tabs, WindowKind::Private));
+        assert!(!loaded.restarts_with_tabs());
+        assert_eq!(loaded.take_tabs_after_restart(), None);
+    }
+
+    #[test]
+    fn the_tabs_are_not_promised_where_they_do_not_all_come_back() {
+        let tabs = SavedTabs::read("https://example.org/\n");
+        // No profile folder.
+        assert!(
+            !load(None, None, &Default::default()).keep_for_restart(&tabs, WindowKind::Ordinary)
+        );
+        // Settings that cannot be read: nothing is written beside them.
+        let unreadable = folder();
+        std::fs::write(unreadable.path().join("settings.json"), "{").expect("a file");
+        let loaded = profile_in(unreadable.path());
+        assert!(!loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        assert!(!loaded.restarts_with_tabs());
+        // The file cannot be written: something else stands in its place.
+        let blocked = folder();
+        std::fs::create_dir(blocked.path().join("tabs-after-restart.txt")).expect("a folder");
+        assert!(!profile_in(blocked.path()).keep_for_restart(&tabs, WindowKind::Ordinary));
+        // No tab with a page: what was kept a moment ago is taken away.
+        let emptied = folder();
+        let loaded = profile_in(emptied.path());
+        assert!(loaded.keep_for_restart(&tabs, WindowKind::Ordinary));
+        assert!(!loaded.keep_for_restart(&SavedTabs::default(), WindowKind::Ordinary));
+        assert!(!loaded.restarts_with_tabs());
+        // One of them has an address that a start would not open: the rest are kept, and the
+        // window does not say that the tabs come back.
+        let some = SavedTabs::read("https://example.org/\nftp://example.org/\n");
+        assert!(!loaded.keep_for_restart(&some, WindowKind::Ordinary));
+        assert_eq!(loaded.take_tabs_after_restart(), Some(tabs));
+    }
+
+    /// Issue #963: About says what `--version` says.
+    #[test]
+    fn about_is_given_the_version_of_this_build() {
+        let loaded = load(None, None, &BTreeSet::new());
+        assert_eq!(loaded.facts().version, crate::version::version());
+    }
+
     #[test]
     fn licences_is_shown_in_about_and_pressing_it_asks_the_window_to_open_the_page() {
         use crate::settings::page::{OpenAt, Page, Stop};
@@ -389,6 +559,47 @@ mod tests {
         // The press is taken once; the profile is not touched by it.
         assert!(page.take_pressed().is_empty());
         assert_eq!(page.profile, Profile::new(&context));
+    }
+
+    #[test]
+    fn less_motion_is_shown_in_accessibility_and_pressing_it_turns_it_on() {
+        use crate::settings::page::{OpenAt, Page, Stop};
+        use crate::settings::tree::Cat;
+        let context = context();
+        let mut page = Page::open(
+            context.clone(),
+            keymap(),
+            Profile::new(&context),
+            Facts::default(),
+            OpenAt::Menu,
+        );
+        page.show_category(Cat::Accessibility);
+        let switch = Stop::Thing("accessibility.motion_pages");
+        assert!(
+            page.stops().contains(&switch),
+            "Accessibility does not show the switch"
+        );
+        assert!(!asks_less_motion(&page.profile, &context));
+        page.click(switch);
+        assert!(asks_less_motion(&page.profile, &context));
+    }
+
+    #[test]
+    fn the_window_stands_still_when_the_system_or_the_person_asks() {
+        let context = context();
+        let mut profile = Profile::new(&context);
+        assert!(!reduces_motion(&profile, &context, false));
+        assert!(reduces_motion(&profile, &context, true));
+        profile
+            .own
+            .insert("accessibility.motion".to_owned(), "reduce".to_owned());
+        assert!(reduces_motion(&profile, &context, false));
+        // The setting that tells web pages does not change the window.
+        let mut profile = Profile::new(&context);
+        profile
+            .own
+            .insert("accessibility.motion_pages".to_owned(), "on".to_owned());
+        assert!(!reduces_motion(&profile, &context, false));
     }
 
     #[test]
@@ -467,6 +678,78 @@ mod tests {
             "not json"
         );
         assert!(loaded.facts().notices[0].contains("could not be read"));
+    }
+
+    #[test]
+    fn a_damaged_file_of_settings_sends_nothing_and_the_person_gets_out_of_it_on_the_page() {
+        use crate::settings::page::{Key, OpenAt, Page, Stop};
+        for damaged in [
+            "not json",
+            r#"{"form": 1, "mode": "user-friendly", "values": {"network.proxy": "automatic"}}"#,
+        ] {
+            let directory = tempfile::tempdir().expect("a folder");
+            let file = directory.path().join("settings.json");
+            std::fs::write(&file, damaged).expect("a file");
+            let mut loaded = load(Some(directory.path()), None, &BTreeSet::new());
+            let mut context = context();
+            // Also where the environment names a proxy.
+            context.system.named = Some(proxy::Named::default());
+            let told = |profile: &Profile| proxy::preferences(&context, profile).mode;
+            assert_eq!(told(&loaded.profile), "refuse", "{damaged}");
+            assert!(loaded.profile.changed_by_you(&context).is_empty());
+
+            let mut page = Page::open(
+                context.clone(),
+                keymap(),
+                loaded.profile.clone(),
+                loaded.facts(),
+                OpenAt::Proxy,
+            );
+            assert_eq!(page.focus, Stop::Thing(proxy::CHOICE));
+            assert!(
+                page.lines_of(thing(proxy::CHOICE))
+                    .contains(&words::PROXY_UNREADABLE.to_owned())
+            );
+            // "No proxy" asks first, and "Cancel" keeps everything closed.
+            page.choose(proxy::CHOICE, "none");
+            assert_eq!(page.focus, Stop::Cancel);
+            page.press(Key::Enter);
+            assert_eq!(told(&page.profile), "refuse");
+            page.choose(proxy::CHOICE, "none");
+            page.press(Key::Tab);
+            page.press(Key::Enter);
+            assert_eq!(told(&page.profile), "none");
+            assert!(
+                !page
+                    .lines_of(thing(proxy::CHOICE))
+                    .contains(&words::PROXY_UNREADABLE.to_owned())
+            );
+            // The choice holds for this run, and the file stays as it was.
+            loaded.keep(&page.profile);
+            assert_eq!(told(&loaded.profile), "none");
+            assert_eq!(std::fs::read_to_string(&file).expect("the file"), damaged);
+        }
+    }
+
+    #[test]
+    fn a_choice_of_the_proxy_is_kept_for_the_next_start() {
+        use crate::settings::profile::change;
+        let directory = tempfile::tempdir().expect("a folder");
+        let mut loaded = load(Some(directory.path()), None, &BTreeSet::new());
+        let mut context = context();
+        context.system.named = Some(proxy::Named::default());
+        let mut profile = change(&context, &loaded.profile, proxy::CHOICE, "none").after;
+        profile.lists.bypass = vec!["example.org".to_owned()];
+        profile.own.insert(
+            proxy::SERVER.to_owned(),
+            "socks5://proxy.example:".to_owned(),
+        );
+        loaded.keep(&profile);
+        let again = load(Some(directory.path()), None, &BTreeSet::new());
+        // "No proxy" is written, so the environment does not win over it.
+        assert_eq!(proxy::preferences(&context, &again.profile).mode, "none");
+        assert_eq!(again.profile.lists.bypass, ["example.org"]);
+        assert_eq!(proxy::Server::of(&again.profile).host, "proxy.example");
     }
 
     #[test]

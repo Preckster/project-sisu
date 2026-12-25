@@ -2,9 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-// NOTE: https://www.chromium.org/directwrite-font-proxy has useful
-// information for an approach that we'll likely need to take when the
-// renderer moves to a sandboxed process.
+// Every font here is made from bytes: those of a web font, or those that the system font service
+// read from a system font's file (`docs/design/process-fonts.md`, section 4). A content process
+// does not ask DirectWrite for the system's fonts and opens no font file.
 
 use std::ffi::c_void;
 use std::fmt;
@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use app_units::Au;
 use dwrote::{
-    DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_NONE,
-    FontCollection, FontFace, FontFile, FontSimulations,
+    DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_NONE, FontFace,
+    FontFile, FontSimulations,
 };
 use euclid::default::{Point2D, Rect, Size2D};
 use fonts_traits::{FontData, LocalFontIdentifier, SkrifaFont};
@@ -83,7 +83,29 @@ impl<T> Deref for Nondebug<T> {
     }
 }
 
+/// Load DirectWrite and make its factory, while this process may still load libraries. A
+/// content process calls this before it enters its lockdown: under the Windows lockdown token it
+/// cannot load `dwrite.dll` any more (`docs/design/process-lockdown-windows.md`, item 4).
+pub fn load_before_lockdown() {
+    // No bytes are no font, so there is no result. The call makes the factory and registers the
+    // loader that every font made from bytes goes through.
+    let _ = FontFile::new_from_buffer(Arc::new(Vec::<u8>::new()));
+}
+
 impl PlatformFont {
+    /// The face at `face_index` of the font file that `data` holds.
+    fn new_from_face_in_data(
+        data: &FontData,
+        face_index: u32,
+        pt_size: Option<Au>,
+    ) -> Result<Self, &'static str> {
+        let font_face = FontFile::new_from_buffer(Arc::new(data.clone()))
+            .ok_or("Could not create FontFile")?
+            .create_face(face_index, DWRITE_FONT_SIMULATIONS_NONE)
+            .map_err(|_| "Could not create FontFace")?;
+        Self::new(font_face, pt_size)
+    }
+
     fn new(font_face: FontFace, pt_size: Option<Au>) -> Result<Self, &'static str> {
         let pt_size = pt_size.unwrap_or(au_from_pt(12.));
         let du_per_em = font_face.metrics().metrics0().designUnitsPerEm as f32;
@@ -141,35 +163,26 @@ impl PlatformFontMethods for PlatformFont {
         data: &FontData,
         pt_size: Option<Au>,
     ) -> Result<Self, &'static str> {
-        let font_face = FontFile::new_from_buffer(Arc::new(data.clone()))
-            .ok_or("Could not create FontFile")?
-            .create_face(0 /* face_index */, DWRITE_FONT_SIMULATIONS_NONE)
-            .map_err(|_| "Could not create FontFace")?;
-        Self::new(font_face, pt_size)
+        Self::new_from_face_in_data(data, 0 /* face_index */, pt_size)
+    }
+
+    const LOCAL_FONTS_FROM_DATA: bool = true;
+
+    fn new_from_local_font_data(
+        font_identifier: LocalFontIdentifier,
+        data: &FontData,
+        pt_size: Option<Au>,
+    ) -> Result<Self, &'static str> {
+        Self::new_from_face_in_data(data, font_identifier.index(), pt_size)
     }
 
     fn new_from_local_font_identifier(
-        font_identifier: LocalFontIdentifier,
-        pt_size: Option<Au>,
+        _font_identifier: LocalFontIdentifier,
+        _pt_size: Option<Au>,
     ) -> Result<PlatformFont, &'static str> {
-        let mut font_face = FontCollection::system()
-            .font_from_descriptor(&font_identifier.font_descriptor)
-            .ok()
-            .flatten()
-            .ok_or("Could not create Font from descriptor")?
-            .create_font_face();
-
-        // If DirectWrite created this font face with simulations already applied, we need
-        // to strip them here. That way if Servo decides not to apply synthetic bold the
-        // face will reflect that.
-        if matches!(
-            font_face.simulations(),
-            FontSimulations::Bold | FontSimulations::BoldOblique
-        ) {
-            font_face = font_face.create_font_face_with_simulations(DWRITE_FONT_SIMULATIONS_NONE);
-        }
-
-        Self::new(font_face, pt_size)
+        // Only reached when the system font service sent no bytes. Looking the font up by name
+        // would open its file in this process.
+        Err("A system font is made from the bytes that the system font service sends")
     }
 
     fn copy_with_variations(self, variations: &[Variation]) -> Result<Self, &'static str> {
@@ -282,6 +295,15 @@ impl PlatformFontMethods for PlatformFont {
         // <https://github.com/servo/servo/issues/39637>
         if self.uses_synthetic_bold() {
             flags |= FontInstanceFlags::SYNTHETIC_BOLD;
+        }
+
+        // For a font of layered colour glyphs (Segoe UI Emoji) WebRender draws the layers only
+        // with this flag, and leaves rotations and skews to its shader: a colour glyph cannot
+        // be rasterized already rotated.
+        if self.table_for_tag(Tag::new(b"COLR")).is_some() &&
+            self.table_for_tag(Tag::new(b"CPAL")).is_some()
+        {
+            flags |= FontInstanceFlags::EMBEDDED_BITMAPS;
         }
 
         flags

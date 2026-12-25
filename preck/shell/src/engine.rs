@@ -18,9 +18,11 @@
 //! from another thread is the wake-up function that is given to [`Engine::new`].
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeId, TreeUpdate};
@@ -29,32 +31,41 @@ use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
-    DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, Image, ImeEvent, InputEvent, InputMethodType, JSValue, KeyboardEvent,
-    LoadStatus, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NavigationRequest, Notification, PermissionFeature, PermissionRequest, PixelFormat, PrefValue,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
+    EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
+    InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus, Modifiers, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts,
+    PermissionFeature, PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue,
+    Preferences, RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::closed_tabs::ClosedTabs;
+use crate::counter::Document;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
-use crate::limit;
 use crate::notification::Incoming;
+use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
+use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::settings::proxy;
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 use crate::switch::WindowKind;
+use crate::{keep_awake, limit};
 
 mod clear;
 mod find;
 mod location;
+mod stop;
+mod websites;
+
+pub use websites::forget_websites;
 #[cfg(windows)]
 mod windows_location;
 mod zoom;
@@ -132,6 +143,14 @@ pub enum PageWheel {
     Pixels { x: f32, y: f32 },
 }
 
+impl PageWheel {
+    /// Whether this is a step of a mouse wheel, which the page glides to. A touchpad sends
+    /// pixels or, on Windows, parts of a line, and the page follows those at once.
+    fn is_a_step(self) -> bool {
+        matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
+    }
+}
+
 /// One picture of the page, ready to be shown.
 pub struct Frame {
     pub width: u32,
@@ -139,6 +158,17 @@ pub struct Frame {
     /// `width * height * 4` bytes, RGBA, top row first.
     pub rgba: Vec<u8>,
     pub timing: FrameTiming,
+    /// From the start of the clock's last picture to the start of the engine's drawing.
+    pub after_the_clock: Option<Duration>,
+}
+
+/// The window's clock as the engine's: the engine's next picture starts when the clock says.
+struct Paced(Clock);
+
+impl RefreshDriver for Paced {
+    fn observe_next_frame(&self, start_frame_callback: Box<dyn Fn() + Send + 'static>) {
+        self.0.next_picture(start_frame_callback);
+    }
 }
 
 /// What the engine's delegate learns, shared with the [`Engine`].
@@ -151,15 +181,35 @@ struct Shared {
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
     crashed: RefCell<Option<String>>,
+    /// Whether the window has asked for a page since the crash. The crash is shown until a
+    /// document of what was asked for is there.
+    asked_after_crash: Cell<bool>,
+    /// Whether a title was not taken because the page had crashed: the title is read from the
+    /// engine again when the next document has loaded.
+    title_held: Cell<bool>,
     /// What the engine's own page for a load that failed says, while that page is on screen
     /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
     failure: RefCell<Option<LoadFailure>>,
+    /// The reading that a load asked for by the window put away, until a new document starts:
+    /// a load that is stopped before then leaves that page on screen.
+    replaced_failure: RefCell<Option<LoadFailure>>,
+    /// The address of the page that is waited for (`WebView::pending_load_url`).
+    pending: RefCell<Option<String>>,
+    /// The press of Escape that the page was given while it loaded and has not answered, and
+    /// whether it has answered one without using it (`engine/stop.rs`).
+    escape: Cell<Option<InputEventId>>,
+    escape_unused: Cell<bool>,
     /// The count of finished loads (`loads`) at the time the page was last read for a failure, so
     /// that one page is read once.
     failure_read_at: Cell<Option<u64>>,
     /// The count of finished loads at the time a reading of the page for a failure came back
     /// (whatever it found), so that the window can tell a reading that is still open (rule HI1).
     failure_read_done: Cell<Option<u64>>,
+    /// The press of the middle button that the page last left to the window.
+    middle_press: Cell<Option<u64>>,
+    /// The links that were clicked with the middle button and that the window has not opened,
+    /// each with the address of the document that holds it.
+    middle_links: RefCell<Vec<(Url, Url, LinkLoad)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -176,11 +226,12 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
-    /// The site's icon, and the site that it was given for.
-    icon: RefCell<Option<(SiteIcon, Site)>>,
+    /// The site's icon, and the site that it was given for. No site: the icon came before the
+    /// engine said the page's first address, which says it then.
+    icon: RefCell<Option<(SiteIcon, Option<Site>)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
-    permissions: RefCell<Vec<PermissionAsk>>,
+    permissions: RefCell<Waiting<PipelineId, PermissionAsk>>,
     /// Where the person is typing in the page, if a field of the page has the keyboard (the
     /// engine's request for an input method), so that the system's input method can be put
     /// beside it.
@@ -230,11 +281,25 @@ pub struct PermissionAsk {
     reply: Reply,
 }
 
+/// The document that a request of the page itself waits for (`permission/waiting.rs`).
+fn waits_for(source: &PermissionSource) -> Option<PipelineId> {
+    (!source.is_frame).then_some(source.pipeline_id)
+}
+
+/// The engine's number of a document, as `site_state.rs` keeps it.
+fn document_of(id: PipelineId) -> Document {
+    (id.namespace_id.0, id.index.0.get())
+}
+
 /// How a request is answered: a permission of the engine's list, or a page's read of the
 /// clipboard (issue #334), which the engine hands over with the document that reads.
 enum Reply {
     Permission(PermissionRequest),
     Clipboard(WebView, StringRequest),
+    /// A page's read of the clipboard that the engine has refused already
+    /// ([`ClipboardDelegate::read_refused`]): there is nothing to answer, whatever the window
+    /// decides.
+    Refused,
 }
 
 impl PermissionAsk {
@@ -267,6 +332,7 @@ impl PermissionAsk {
             Reply::Clipboard(webview, request) => {
                 DefaultClipboardDelegate.get_text(webview, request);
             },
+            Reply::Refused => {},
         }
     }
 
@@ -278,6 +344,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.deny(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 
@@ -287,6 +354,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.not_now(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 }
@@ -310,15 +378,29 @@ impl ClipboardDelegate for ClipboardGate {
         match request.reader().clone() {
             ClipboardReader::Person => DefaultClipboardDelegate.get_text(webview, request),
             ClipboardReader::Page(source) => {
-                self.0.permissions.borrow_mut().push(PermissionAsk {
+                let document = waits_for(&source);
+                let ask = PermissionAsk {
                     feature: None,
                     origin: source.origin,
                     is_frame: source.is_frame,
                     reply: Reply::Clipboard(webview, request),
-                });
+                };
+                self.0.permissions.borrow_mut().push(document, ask);
                 self.0.changed();
             },
         }
+    }
+
+    fn read_refused(&self, _webview: WebView, source: PermissionSource) {
+        let document = waits_for(&source);
+        let ask = PermissionAsk {
+            feature: None,
+            origin: source.origin,
+            is_frame: source.is_frame,
+            reply: Reply::Refused,
+        };
+        self.0.permissions.borrow_mut().push(document, ask);
+        self.0.changed();
     }
 
     fn set_text(&self, webview: WebView, new_contents: String) {
@@ -411,10 +493,27 @@ fn site_of(url: &Url) -> Option<Site> {
 }
 
 /// The kept icon, if the page is still on the site that it was given for.
-fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
-    let site = url.and_then(site_of);
-    kept.filter(|(_, of)| site.as_ref() == Some(of))
+fn icon_on(kept: Option<&(SiteIcon, Option<Site>)>, url: Option<&Url>) -> Option<SiteIcon> {
+    let site = url.and_then(site_of)?;
+    kept.filter(|(_, of)| of.as_ref() == Some(&site))
         .map(|(icon, _)| icon.clone())
+}
+
+impl Shared {
+    /// Keeps the icon that the engine has now, for the site of the address it has said.
+    fn keep_icon(&self, icon: Option<SiteIcon>) {
+        let site = self.url.borrow().as_ref().and_then(site_of);
+        *self.icon.borrow_mut() = icon.map(|icon| (icon, site));
+    }
+
+    /// Keeps the page's address. The engine says it and the icon on two channels and reads
+    /// them in no fixed order, so the first page's icon may be here first (issue #1621).
+    fn keep_address(&self, url: Url) {
+        if let Some((_, site @ None)) = self.icon.borrow_mut().as_mut() {
+            *site = site_of(&url);
+        }
+        *self.url.borrow_mut() = Some(url);
+    }
 }
 
 /// The engine's picture as the window keeps it.
@@ -462,11 +561,21 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, _webview: WebView, url: Url) {
-        *self.0.url.borrow_mut() = Some(url);
+        // The page shown for a crash has the address of the page that was lost. Another address
+        // is another page, which something other than the window asked for.
+        if self.0.url.borrow().as_ref() != Some(&url) {
+            *self.0.crashed.borrow_mut() = None;
+        }
+        self.0.keep_address(url);
         self.0.changed();
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        // The engine's page for a crash must not rename the tab.
+        if self.0.crashed.borrow().is_some() {
+            self.0.title_held.set(true);
+            return;
+        }
         *self.0.title.borrow_mut() = title;
         self.0.changed();
         read_failure(&self.0, &webview);
@@ -475,26 +584,62 @@ impl WebViewDelegate for Delegate {
     /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
     /// site for it, with or without this window.
     fn notify_favicon_changed(&self, webview: WebView) {
-        let icon = webview.favicon().and_then(|image| site_icon(&image));
-        let site = self.0.url.borrow().as_ref().and_then(site_of);
-        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0
+            .keep_icon(webview.favicon().and_then(|image| site_icon(&image)));
         self.0.changed();
     }
 
+    /// Told for every document, also for one after which the load status does not change.
+    fn notify_new_document(&self, webview: WebView, document: PipelineId) {
+        // The engine's page for a failure belongs to the document that it replaced.
+        self.0.document.set(self.0.document.get() + 1);
+        *self.0.failure.borrow_mut() = None;
+        *self.0.replaced_failure.borrow_mut() = None;
+        // The field of the old document has gone with it.
+        *self.0.input_method.borrow_mut() = None;
+        // A new document replaces the one on screen (the site button's rule SN3).
+        self.0
+            .seen
+            .borrow_mut()
+            .push(Seen::NewDocument(document_of(document)));
+        // What it asked for before this call is handed to the window now.
+        self.0.permissions.borrow_mut().announce(document);
+        // What the old document was told of the place goes with it (rule LQ3).
+        self.0.location.new_document(&webview, document);
+        // The status and the readings were the old document's too. A reload says nothing of
+        // its start, and a kept page that is shown again may say nothing at all: take the
+        // engine's status now, and read the page again if it is an engine's page (rule HI1).
+        self.0.status.set(Some(webview.load_status()));
+        self.0.failure_read_at.set(None);
+        self.0.failure_read_done.set(None);
+        self.0.changed();
+        read_failure(&self.0, &webview);
+    }
+
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if status == LoadStatus::Started {
-            // The engine's page for a failure belongs to the document that it replaced.
-            self.0.document.set(self.0.document.get() + 1);
-            *self.0.failure.borrow_mut() = None;
-            // The field of the old document has gone with it.
-            *self.0.input_method.borrow_mut() = None;
-            // A new document replaces the one on screen (the site button's rule SN3).
-            self.0.seen.borrow_mut().push(Seen::NewDocument);
-            // What the old document was told of the place goes with it (rule LQ3).
-            self.0.location.new_document(&webview);
+        // A document has arrived, so a reading that was put away is of a page that has gone.
+        if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+            *self.0.replaced_failure.borrow_mut() = None;
         }
-        if status == LoadStatus::Complete {
+        // What was asked for after a crash has a document now. Not `Stopped`: nothing came.
+        if matches!(
+            status,
+            LoadStatus::Started | LoadStatus::HeadParsed | LoadStatus::Complete
+        ) && self.0.asked_after_crash.take()
+        {
+            *self.0.crashed.borrow_mut() = None;
+        }
+        // A page that was stopped has loaded all that it is going to.
+        if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.0.loads.set(self.0.loads.get() + 1);
+        }
+        // The engine says nothing of a title that is the same as the one before, which may be
+        // one that was not taken.
+        if status == LoadStatus::Complete &&
+            self.0.crashed.borrow().is_none() &&
+            self.0.title_held.take()
+        {
+            *self.0.title.borrow_mut() = webview.page_title();
         }
         self.0.status.set(Some(status));
         self.0.changed();
@@ -525,12 +670,14 @@ impl WebViewDelegate for Delegate {
     fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
         let feature = feature_of(request.feature());
         let source = request.source().clone();
-        self.0.permissions.borrow_mut().push(PermissionAsk {
+        let document = waits_for(&source);
+        let ask = PermissionAsk {
             feature: Some(feature),
             origin: source.origin,
             is_frame: source.is_frame,
             reply: Reply::Permission(request),
-        });
+        };
+        self.0.permissions.borrow_mut().push(document, ask);
         self.0.changed();
     }
 
@@ -546,6 +693,27 @@ impl WebViewDelegate for Delegate {
             tag: notification.tag,
         });
         self.0.changed();
+    }
+
+    fn notify_pending_load_changed(&self, _webview: WebView, url: Option<Url>) {
+        *self.0.pending.borrow_mut() = url.map(String::from);
+        self.0.changed();
+    }
+
+    fn notify_input_event_handled(
+        &self,
+        _webview: WebView,
+        id: InputEventId,
+        result: InputEventResult,
+    ) {
+        if self.0.escape.get() != Some(id) {
+            return;
+        }
+        self.0.escape.set(None);
+        if !result.intersects(InputEventResult::DefaultPrevented | InputEventResult::Consumed) {
+            self.0.escape_unused.set(true);
+            self.0.changed();
+        }
     }
 
     fn notify_history_changed(&self, _webview: WebView, _entries: Vec<Url>, _current: usize) {
@@ -591,12 +759,32 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
+    fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
+        self.0.middle_press.set(Some(press.into()));
+        self.0.changed();
+    }
+
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        document_url: Url,
+        link: LinkLoad,
+    ) {
+        self.0
+            .middle_links
+            .borrow_mut()
+            .push((url, document_url, link));
+        self.0.changed();
+    }
+
     fn notify_new_frame_ready(&self, _webview: WebView) {
         self.0.frame_ready.set(true);
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         *self.0.crashed.borrow_mut() = Some(reason);
+        self.0.asked_after_crash.set(false);
         self.0.changed();
     }
 
@@ -607,8 +795,10 @@ impl WebViewDelegate for Delegate {
             // The tab's address is the page of a request whose referrer a referrer policy left
             // empty.
             let tab = webview.url().map(|url| url.to_string());
+            let document = load.request().pipeline_id.map(document_of);
             if let Some(asked) = hook.intercept_asked(load, tab.as_deref()) {
                 self.0.seen.borrow_mut().push(Seen::Answered {
+                    document,
                     cause: asked.cause,
                     answer: asked.answer,
                     kind: asked.question.kind,
@@ -720,6 +910,15 @@ fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure>
     })
 }
 
+/// The proxy that the environment names, read as the engine itself reads it.
+pub fn system_proxy() -> Option<proxy::Named> {
+    servo::system_proxy(|name| std::env::var_os(name)).map(|named| proxy::Named {
+        servers: named.servers,
+        unusable: named.unusable,
+        star: named.star,
+    })
+}
+
 /// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
 #[derive(Clone)]
 struct Waker(Arc<dyn Fn() + Send + Sync>);
@@ -766,8 +965,10 @@ fn head_of(head: &servo::DownloadHead) -> Head {
 
 /// Reads what the engine sends of a file. The engine's failure is a debug text; the window says
 /// that the connection was cut (rule DL6) and leaves the words to `download_transfer.rs`.
-fn source_of(events: Receiver<DownloadEvent>) -> impl FnMut(Duration) -> Poll + Send + 'static {
-    move |wait| match events.recv_timeout(wait) {
+fn source_of(
+    mut next: impl FnMut(Duration) -> Result<DownloadEvent, RecvTimeoutError> + Send + 'static,
+) -> impl FnMut(Duration) -> Poll + Send + 'static {
+    move |wait| match next(wait) {
         Ok(DownloadEvent::Answer(head, status)) => Poll::Event(FileEvent::Answer {
             status,
             length: head.length,
@@ -787,7 +988,7 @@ pub struct Offered {
     /// The place of the tab whose navigation it was (the places of the views and of the tabs
     /// are the same).
     pub view: usize,
-    events: Receiver<DownloadEvent>,
+    download: Download,
 }
 
 impl Offered {
@@ -795,13 +996,18 @@ impl Offered {
         Offered {
             head: head_of(&download.head),
             view,
-            events: download.events,
+            download,
         }
     }
 
     /// The source to read the bytes from.
     pub fn into_source(self) -> Source {
-        Box::new(source_of(self.events))
+        let download = self.download;
+        Box::new(source_of(move |wait| {
+            // The whole `Download` is held: dropping it stops the transfer.
+            let download = &download;
+            download.events.recv_timeout(wait)
+        }))
     }
 }
 
@@ -817,7 +1023,10 @@ impl View {
         PageState {
             url: self.shared.url.borrow().as_ref().map(Url::to_string),
             title: self.shared.title.borrow().clone(),
-            loaded: self.shared.status.get() == Some(LoadStatus::Complete),
+            loaded: matches!(
+                self.shared.status.get(),
+                Some(LoadStatus::Complete | LoadStatus::Stopped)
+            ),
             can_go_back: self.webview.can_go_back(),
             can_go_forward: self.webview.can_go_forward(),
             changes: self.shared.changes.get(),
@@ -856,10 +1065,11 @@ impl View {
 
     /// Whether the page has loaded some content that is still being fetched or run.
     fn is_loading(&self) -> bool {
-        matches!(
-            self.shared.status.get(),
-            Some(LoadStatus::Started | LoadStatus::HeadParsed)
-        )
+        self.shared.pending.borrow().is_some() ||
+            matches!(
+                self.shared.status.get(),
+                Some(LoadStatus::Started | LoadStatus::HeadParsed)
+            )
     }
 }
 
@@ -882,6 +1092,8 @@ pub struct Engine {
     scale: Cell<f32>,
     zoom: Cell<f32>,
     keyboard: Cell<bool>,
+    /// Whether the window is minimised: no page is shown then ([`Engine::set_minimised`]).
+    minimised: Cell<bool>,
     /// The place that pages that are allowed to know the location are told, for every page
     /// (`engine/location.rs`).
     place: location::SharedPlace,
@@ -890,6 +1102,95 @@ pub struct Engine {
     source: location::SharedSource,
     backend: location::SharedBackend,
     wake: location::Wake,
+    /// What times the pictures (issue #1224).
+    clock: Clock,
+    /// The pointer and the wheel, taken together for each picture.
+    gather: RefCell<Gather>,
+    /// The clock's picture in which the last call for `gather` was made.
+    gather_asked: Cell<Option<u64>>,
+    /// A picture that was not drawn because the window is hidden is waited for.
+    held: Arc<AtomicBool>,
+    /// The folder of what websites keep, where the window keeps it. The last field, so that it
+    /// is dropped after the engine has written its files.
+    websites: Option<websites::Websites>,
+}
+
+/// The program that runs the pages, if they are to run in content processes. Unset: they run in
+/// this process.
+static CONTENT_PROCESSES: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Has the engine run pages in content processes (`--multiprocess`), each of them `program`
+/// started again, or with `None` the program that is running now. The program must call
+/// [`crate::content_process::run_if_asked`] first in its `main`; the tests name `preck-shell`.
+/// Call it before the engine is started: afterwards it changes nothing.
+pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
+    let _ = CONTENT_PROCESSES.set(program);
+}
+
+/// Set if the pages are to be drawn on the system's graphics adapter; the value says whether
+/// the fast card is wanted.
+static CARD_FOR_PAGES: OnceLock<bool> = OnceLock::new();
+
+/// Has the engine draw the pages on the system's graphics adapter (`--card-for-pages`,
+/// issue #1221): the card that saves power, or with `high_performance` the fast one. Where
+/// that cannot start, the processor draws them. Call it before the engine is started.
+pub fn draw_pages_on_the_card(high_performance: bool) {
+    let _ = CARD_FOR_PAGES.set(high_performance);
+}
+
+/// What the engine draws the pages into: in software, unless the card was asked for. Either way
+/// `driver` times the pictures.
+fn page_context(
+    size: PhysicalSize<u32>,
+    driver: Rc<dyn RefreshDriver>,
+) -> Result<Rc<SoftwareRenderingContext>, EngineError> {
+    let processor = || SoftwareRenderingContext::new_with_refresh_driver(size, driver.clone());
+    let (context, on_card) = match CARD_FOR_PAGES.get() {
+        Some(&fast) => crate::drawing::card_or_processor(
+            || SoftwareRenderingContext::new_on_system_adapter(size, fast, driver.clone()),
+            processor,
+        ),
+        None => processor().map(|context| (context, false)),
+    }
+    .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
+    context
+        .make_current()
+        .map_err(|error| EngineError(format!("the rendering context is not usable: {error:?}")))?;
+    if on_card {
+        eprintln!(
+            "preck-shell: pages are drawn on the system's graphics adapter: {}",
+            context.gleam_gl_api().get_string(GL_RENDERER)
+        );
+    }
+    Ok(Rc::new(context))
+}
+
+const GL_RENDERER: u32 = 0x1F01;
+
+/// Set if content processes are to run under the system's lockdown.
+static LOCKDOWN: OnceLock<()> = OnceLock::new();
+
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does:
+/// the window's `--sandbox`, which its page tests ask for too. Call it before the engine is
+/// started.
+pub fn lock_down_content_processes() {
+    let _ = LOCKDOWN.set(());
+}
+
+/// The engine's options.
+fn options() -> Opts {
+    let Some(program) = CONTENT_PROCESSES.get() else {
+        return Opts::default();
+    };
+    Opts {
+        multiprocess: true,
+        content_process_program: program.clone(),
+        // The default ends the whole program when the process of a page is lost. Without it the
+        // tab shows the page for a crashed tab, and the other tabs go on.
+        hard_fail: false,
+        sandbox: LOCKDOWN.get().is_some(),
+        ..Opts::default()
+    }
 }
 
 impl Engine {
@@ -903,7 +1204,7 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None)
+        Engine::with_blocker(wake, size, scale, url, None, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
@@ -911,30 +1212,116 @@ impl Engine {
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
     /// opens at its start is not a way round it.
+    ///
+    /// `proxy` is what the window's settings say of the proxy; without it the engine reads the
+    /// environment, as `preck-headless` does. `less_motion` is what [`Engine::set_less_motion`]
+    /// takes, given here so that the first page is told from its start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+    ) -> Result<Self, EngineError> {
+        Engine::with_storage(wake, size, scale, url, blocker, proxy, less_motion, None)
+    }
+
+    /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
+    /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_storage(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
+        let keeper = keep_awake::of_this_system();
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            proxy,
+            less_motion,
+            storage,
+            keeper,
+        )
+    }
+
+    /// Like [`Engine::with_blocker`], with what keeps the screen on while a page holds a screen
+    /// wake lock given by the caller. Without one, every request for a lock is refused.
+    pub fn with_keeper(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        less_motion: bool,
+        keeper: Option<Box<dyn servo::WakeLockDelegate>>,
+    ) -> Result<Self, EngineError> {
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            None,
+            less_motion,
+            None,
+            keeper,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+        keeper: Option<Box<dyn servo::WakeLockDelegate>>,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         limit::step("making the rendering context");
-        let context = SoftwareRenderingContext::new(size)
-            .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
-        let context = Rc::new(context);
-        context.make_current().map_err(|error| {
-            EngineError(format!("the rendering context is not usable: {error:?}"))
-        })?;
+        let clock = Clock::default();
+        let driver = Rc::new(Paced(clock.clone()));
+        let context = page_context(size, driver)?;
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
-        let servo = ServoBuilder::default()
-            .event_loop_waker(Box::new(Waker(wake.clone())))
-            .build();
+        let mut preferences = Preferences::default();
+        if let Some(proxy) = proxy {
+            preferences.network_proxy_mode = proxy.mode.to_owned();
+            preferences.network_proxy_url.clone_from(&proxy.url);
+            preferences.network_proxy_bypass.clone_from(&proxy.bypass);
+        }
+        let websites = storage.map(websites::Websites::open);
+        let mut builder = ServoBuilder::default()
+            .preferences(preferences)
+            .opts(Opts {
+                storage_directory: websites
+                    .as_ref()
+                    .map(|websites| websites.folder().to_owned()),
+                ..options()
+            })
+            .event_loop_waker(Box::new(Waker(wake.clone())));
+        if let Some(keeper) = keeper {
+            builder = builder.wake_lock_delegate(keeper);
+        }
+        let servo = builder.build();
         servo.setup_logging();
         let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
         let drawing_stopped: Rc<Cell<bool>> = Rc::default();
@@ -956,6 +1343,8 @@ impl Engine {
             // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
             // without them (issue #663). `preck-headless` switches it on too.
             "dom_web_animations_enabled",
+            // A page may keep the screen on while it is shown (issue #1152): `keep_awake`.
+            "dom_wakelock_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -971,24 +1360,50 @@ impl Engine {
             scale: Cell::new(scale),
             zoom: Cell::new(1.0),
             keyboard: Cell::new(true),
+            minimised: Cell::new(false),
             place: Rc::default(),
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
             wake,
+            clock,
+            gather: RefCell::default(),
+            gather_asked: Cell::new(None),
+            held: Arc::default(),
+            websites,
         };
+        engine.set_less_motion(less_motion);
         limit::step("making the first page");
-        let first = engine.make_view(url);
+        let first = engine.make_view(url, None);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
         Ok(engine)
     }
 
+    /// Whether pages are told that the person wants less motion (the setting
+    /// `accessibility.motion_pages`): `prefers-reduced-motion` then answers `reduce` in every
+    /// page and frame, also in the pages that are open. Off, they are told nothing.
+    pub fn set_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
+    }
+
+    /// Whether the system asks for less motion: then nothing glides, and the steps of the
+    /// wheel and of keys jump. Pages are not told of this; see [`Engine::set_less_motion`].
+    pub fn set_system_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_scroll_glide_enabled", PrefValue::Bool(!on));
+    }
+
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
-    fn make_view(&self, url: Url) -> View {
+    fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared::default());
         shared.requested.borrow_mut().push(url.to_string());
-        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+        let mut builder = WebViewBuilder::new(&self.servo, self.context.clone());
+        if let Some(link) = link {
+            builder = builder.opened_by_link(link);
+        }
+        let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
@@ -1028,7 +1443,16 @@ impl Engine {
     /// engine does to keep sites apart (one process for each site, where it does so) is what it
     /// does for a tab; nothing here chooses.
     pub fn open_tab(&mut self, url: Url) -> usize {
-        let view = self.make_view(url);
+        self.add_view(url, None)
+    }
+
+    /// [`Engine::open_tab`] for a link of a page, with what [`Engine::take_middle_links`] gave.
+    pub fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> usize {
+        self.add_view(url, Some(link))
+    }
+
+    fn add_view(&mut self, url: Url, link: Option<LinkLoad>) -> usize {
+        let view = self.make_view(url, link);
         self.views.push(view);
         self.views.len() - 1
     }
@@ -1075,6 +1499,8 @@ impl Engine {
         if index >= self.views.len() || index == self.active {
             return;
         }
+        // What waits was for the page that is left.
+        self.give_all();
         let left = self.view();
         left.webview.set_focused(false);
         left.webview.hide();
@@ -1087,12 +1513,29 @@ impl Engine {
 
     fn show_active(&self) {
         let view = self.view();
-        view.webview.show();
+        // In a minimised window no page is shown, whichever tab comes to the front.
+        if !self.minimised.get() {
+            view.webview.show();
+        }
         view.webview.set_focused(self.keyboard.get());
         view.shared.frame_ready.set(true);
         view.shared.changed();
         // A page that watches and was told nothing while it was behind is told now (LP3).
         self.follow_location();
+    }
+
+    /// Says whether the window is minimised (issue #990). The page that is shown is hidden
+    /// while it is, and is shown again when the window comes back. It keeps its size, and its
+    /// sound goes on.
+    pub fn set_minimised(&self, minimised: bool) {
+        if self.minimised.replace(minimised) == minimised {
+            return;
+        }
+        if minimised {
+            self.view().webview.hide();
+        } else {
+            self.show_active();
+        }
     }
 
     /// Moves the page with this number to another place in the list. The one that is shown stays
@@ -1145,7 +1588,7 @@ impl Engine {
     pub fn take_permission_asks_of(&self, index: usize) -> Vec<PermissionAsk> {
         self.views
             .get(index)
-            .map(|view| view.shared.permissions.take())
+            .map(|view| view.shared.permissions.borrow_mut().take_ready())
             .unwrap_or_default()
     }
 
@@ -1164,7 +1607,7 @@ impl Engine {
     /// answered (`PermissionAsk::allow`, `deny`, `not_now`): the page goes on meanwhile, and a
     /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
-        self.view().shared.permissions.take()
+        self.view().shared.permissions.borrow_mut().take_ready()
     }
 
     /// The files that the navigations of any tab led to since the last call, in order (rule DL1
@@ -1196,13 +1639,18 @@ impl Engine {
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
-        let events = self.servo.network_manager().fetch_download(DownloadFetch {
+        let file = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
+            // The window has no private pages yet (issue #554).
+            private_session: None,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),
         })?;
-        Ok(Box::new(source_of(events)))
+        Ok(Box::new(source_of(move |wait| {
+            let file = &file;
+            file.events.recv_timeout(wait)
+        })))
     }
 
     /// The notifications that pages were allowed to show since the last call, in order (issue
@@ -1235,6 +1683,9 @@ impl Engine {
 
     /// Lets the engine do the work that is waiting. Call it after every wake-up.
     pub fn spin(&self) {
+        let due = self.gather.borrow_mut().due(self.clock.ticks());
+        self.give(due);
+        self.ask_for_the_gathered();
         self.servo.spin_event_loop();
         self.run_find_steps();
         self.follow_location();
@@ -1249,6 +1700,9 @@ impl Engine {
     /// Ends the thread that draws the shown page, for the test of what follows.
     #[doc(hidden)]
     pub fn break_drawing_for_testing(&self) {
+        // Says so in the log of a check: the panic that follows is not a fault (issue #1361).
+        eprintln!("preck-shell: ending drawing on purpose: WRSceneBuilder will panic");
+        crate::panics::drawing_ends_on_purpose();
         self.servo
             .break_drawing_thread_for_testing(&self.view().webview);
     }
@@ -1268,9 +1722,27 @@ impl Engine {
         self.view().is_loading()
     }
 
+    /// What each page was asked to load, for the page with this number.
+    pub fn requested_of(&self, index: usize) -> Vec<String> {
+        self.views
+            .get(index)
+            .map(|view| view.shared.requested.borrow().clone())
+            .unwrap_or_default()
+    }
+
     /// Every address the window has asked the engine to load, in order, the first one included.
     pub fn requested(&self) -> Vec<String> {
         self.view().shared.requested.borrow().clone()
+    }
+
+    /// Changes the proxy while the engine runs. The three preferences change at once, so that no
+    /// address is ever used with the exceptions of another.
+    pub fn set_proxy(&self, proxy: &proxy::Preferences) {
+        self.servo.set_preferences(vec![
+            ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
+            ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
+            ("network_proxy_bypass", PrefValue::Str(proxy.bypass.clone())),
+        ]);
     }
 
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
@@ -1330,24 +1802,44 @@ impl Engine {
             .shared
             .document
             .set(self.view().shared.document.get() + 1);
-        *self.view().shared.failure.borrow_mut() = None;
+        let replaced = self.view().shared.failure.borrow_mut().take();
+        if replaced.is_some() {
+            *self.view().shared.replaced_failure.borrow_mut() = replaced;
+        }
+        self.ask_after_crash();
+        self.forget_escape();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
+            self.ask_after_crash();
+            self.forget_escape();
             let _ = self.view().webview.go_back(1);
         }
     }
 
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
+            self.ask_after_crash();
+            self.forget_escape();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
+        self.ask_after_crash();
+        self.forget_escape();
         self.view().webview.reload();
+    }
+
+    /// The window asks for a page. A tab that crashed stays one until another address or a new
+    /// document is there, so that the engine's own page for a crash is not uncovered meanwhile.
+    fn ask_after_crash(&self) {
+        let shared = &self.view().shared;
+        shared
+            .asked_after_crash
+            .set(shared.crashed.borrow().is_some());
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.
@@ -1362,8 +1854,63 @@ impl Engine {
             .resize(PhysicalSize::new(size.width.max(1), size.height.max(1)));
     }
 
+    /// What times the pictures: the window tells it which screen it is on.
+    pub fn clock(&self) -> Clock {
+        self.clock.clone()
+    }
+
+    /// An input that the page need not be given more often than once a picture.
+    fn arrived(&self, input: Input) {
+        let now = self.gather.borrow_mut().arrived(input, self.clock.ticks());
+        self.give(now);
+        self.ask_for_the_gathered();
+    }
+
+    /// Has the clock wake the window while input may be waiting for the next picture.
+    fn ask_for_the_gathered(&self) {
+        let picture = self.clock.ticks();
+        if self.gather.borrow().waiting() &&
+            self.gather_asked.replace(Some(picture)) != Some(picture)
+        {
+            let wake = self.wake.clone();
+            self.clock.next_picture(move || wake());
+        }
+    }
+
+    /// Gives the page what waits, before something that must not overtake it.
+    fn give_all(&self) {
+        let all = self.gather.borrow_mut().all();
+        self.give(all);
+    }
+
+    fn give(&self, inputs: Vec<Input>) {
+        for input in inputs {
+            match input {
+                Input::Moved { x, y } => self.give_move(x, y),
+                Input::Wheel {
+                    lines,
+                    dx,
+                    dy,
+                    x,
+                    y,
+                } => {
+                    let wheel = if lines {
+                        PageWheel::Lines { x: dx, y: dy }
+                    } else {
+                        PageWheel::Pixels { x: dx, y: dy }
+                    };
+                    self.give_wheel(wheel, x, y);
+                },
+            }
+        }
+    }
+
     /// The pointer moved to `x`, `y` (physical pixels from the page's top left corner).
     pub fn mouse_moved(&self, x: f32, y: f32) {
+        self.arrived(Input::Moved { x, y });
+    }
+
+    fn give_move(&self, x: f32, y: f32) {
         let event = MouseMoveEvent::new(DevicePoint::new(x, y).into());
         let _ = self
             .view()
@@ -1371,21 +1918,91 @@ impl Engine {
             .notify_input_event(InputEvent::MouseMove(event));
     }
 
-    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) {
+    /// Passes a button on to the shown page. Returns the number of this event.
+    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) -> u64 {
+        self.give_all();
         let action = if pressed {
             MouseButtonAction::Down
         } else {
             MouseButtonAction::Up
         };
         let event = MouseButtonEvent::new(action, button.into(), DevicePoint::new(x, y).into());
-        let _ = self
-            .view()
+        self.view()
             .webview
-            .notify_input_event(InputEvent::MouseButton(event));
+            .notify_input_event(InputEvent::MouseButton(event))
+            .into()
+    }
+
+    /// The press of the middle button that the shown page has left to the window since this
+    /// was last asked (issue #1227), as `mouse_button` numbered it.
+    pub fn take_middle_press(&self) -> Option<u64> {
+        let mut shown = None;
+        for (index, view) in self.views.iter().enumerate() {
+            let press = view.shared.middle_press.take();
+            if index == self.active {
+                shown = press;
+            }
+        }
+        shown
+    }
+
+    /// The links that were clicked with the middle button in the shown tab, each with the
+    /// address of the document that it was in. Those of the other tabs are dropped.
+    pub fn take_middle_links(&self) -> Vec<(Url, Url, LinkLoad)> {
+        let mut shown = Vec::new();
+        for (index, view) in self.views.iter().enumerate() {
+            let links = view.shared.middle_links.take();
+            if index == self.active {
+                shown = links;
+            }
+        }
+        shown
+    }
+
+    /// Takes hold of the area at `x`, `y` of the shown page to scroll it (see
+    /// `WebView::start_autoscroll`): whether it can go sideways, and up and down.
+    pub fn start_autoscroll(&self, x: f32, y: f32) -> Option<(bool, bool)> {
+        self.view()
+            .webview
+            .start_autoscroll(DevicePoint::new(x, y))
+            .map(|axes| (axes.sideways, axes.up_and_down))
+    }
+
+    /// The speed of that scrolling, in physical pixels a second.
+    pub fn set_autoscroll_speed(&self, x: f32, y: f32) {
+        self.view()
+            .webview
+            .set_autoscroll_speed(DeviceVector2D::new(x, y));
+    }
+
+    /// Ends it, in whichever tab it was.
+    pub fn stop_autoscroll(&self) {
+        for view in &self.views {
+            view.webview.stop_autoscroll();
+        }
+    }
+
+    /// The number of the shown page's document: it changes when another is loaded.
+    pub fn document(&self) -> u64 {
+        self.view().shared.document.get()
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
     pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
+        let (lines, dx, dy) = match wheel {
+            PageWheel::Lines { x, y } => (true, x, y),
+            PageWheel::Pixels { x, y } => (false, x, y),
+        };
+        self.arrived(Input::Wheel {
+            lines,
+            dx,
+            dy,
+            x,
+            y,
+        });
+    }
+
+    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1398,7 +2015,8 @@ impl Engine {
             z: 0.0,
             mode: WheelMode::DeltaPixel,
         };
-        let event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
+        event.glide = wheel.is_a_step();
         let _ = self
             .view()
             .webview
@@ -1408,6 +2026,7 @@ impl Engine {
     /// A key was pressed or released with the keyboard on the page (`keys.rs` decides which keys
     /// come here). The page may use it, or not.
     pub fn key(&self, event: KeyboardEvent) {
+        self.give_all();
         let _ = self
             .view()
             .webview
@@ -1417,6 +2036,7 @@ impl Engine {
     /// The system's input method composed or committed some text for the field of the page that
     /// has the keyboard.
     pub fn ime(&self, event: ImeEvent) {
+        self.give_all();
         let _ = self
             .view()
             .webview
@@ -1440,12 +2060,33 @@ impl Engine {
         self.view().webview.set_focused(has);
     }
 
+    /// The name that OpenGL gives of what the pages are drawn with, for `--check-smooth`.
+    pub fn renderer_name(&self) -> Option<String> {
+        self.context.make_current().ok()?;
+        let name = self.context.gleam_gl_api().get_string(GL_RENDERER);
+        (!name.is_empty()).then_some(name)
+    }
+
     /// The next picture of the page, if the engine has drawn something new since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
-        if !self.view().shared.frame_ready.replace(false) {
+        if !self.view().shared.frame_ready.get() {
             return None;
         }
+        // A hidden or minimised window draws nothing. The clock holds the call back until the
+        // window is shown, and the picture is taken then.
+        if self.clock.hidden() {
+            if !self.held.swap(true, Ordering::SeqCst) {
+                let (held, wake) = (self.held.clone(), self.wake.clone());
+                self.clock.next_picture(move || {
+                    held.store(false, Ordering::SeqCst);
+                    wake();
+                });
+            }
+            return None;
+        }
+        self.view().shared.frame_ready.set(false);
 
+        let after_the_clock = self.clock.since_last();
         let started = Instant::now();
         if let Err(error) = self.context.make_current() {
             eprintln!("preck-shell: the rendering context is not usable: {error:?}");
@@ -1471,6 +2112,7 @@ impl Engine {
                 paint: painted - started,
                 read_back: read - painted,
             },
+            after_the_clock,
         })
     }
 }
@@ -1512,6 +2154,11 @@ impl Held {
         let route = ask.route();
         let outcome = match (ask.feature(), route) {
             (Some(feature), _) => permissions.request(feature),
+            // The engine refused it for want of an act of the user: the rules are told so,
+            // whatever click the window saw.
+            (None, Route::Ask(Kind::Clipboard)) if matches!(ask.reply, Reply::Refused) => {
+                permissions.refused_read()
+            },
             (None, Route::Ask(kind)) => permissions.request_kind(kind),
             (None, _) => Outcome::NotOffered,
         };
@@ -1639,6 +2286,23 @@ pub struct Step {
 }
 
 #[cfg(test)]
+mod wheel_tests {
+    use super::PageWheel;
+
+    #[test]
+    fn only_a_step_of_a_mouse_wheel_glides() {
+        let lines = |x, y| PageWheel::Lines { x, y }.is_a_step();
+        assert!(lines(0.0, 1.0));
+        assert!(lines(0.0, -3.0));
+        assert!(lines(1.0, 0.0));
+        assert!(!lines(0.0, 0.25));
+        assert!(!lines(0.5, 1.0));
+        assert!(!lines(1.0, -1.5));
+        assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
+    }
+}
+
+#[cfg(test)]
 mod icon_tests {
     use super::*;
 
@@ -1647,7 +2311,7 @@ mod icon_tests {
         let url = |address: &str| Url::parse(address).expect("an address");
         let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
         let site = site_of(&url("https://example.org/one")).expect("a site");
-        let kept = (icon.clone(), site);
+        let kept = (icon.clone(), Some(site));
         let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
         assert_eq!(on("https://example.org:443/two"), Some(icon));
         for other in [
@@ -1658,5 +2322,22 @@ mod icon_tests {
             assert_eq!(on(other), None, "{other}");
         }
         assert_eq!(icon_on(Some(&kept), None), None);
+    }
+
+    #[test]
+    fn an_icon_that_comes_before_the_address_is_shown_once_the_address_is_there() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let shared = Shared::default();
+        let shown = || icon_on(shared.icon.borrow().as_ref(), shared.url.borrow().as_ref());
+
+        shared.keep_icon(Some(icon.clone()));
+        assert_eq!(shown(), None);
+        shared.keep_address(url("https://example.org/one"));
+        assert_eq!(shown(), Some(icon));
+
+        // It is that site's from then on, and of no site that comes later.
+        shared.keep_address(url("https://example.com/"));
+        assert_eq!(shown(), None);
     }
 }

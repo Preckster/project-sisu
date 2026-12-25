@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
 use url::Url;
@@ -186,6 +189,7 @@ fn a_site_no_longer_sees_its_cookie_or_its_storage_after_clearing_and_the_cache_
     }
     let base = format!("http://127.0.0.1:{port}");
     // The engine starts on the first page of the test, as the window starts on its address.
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),

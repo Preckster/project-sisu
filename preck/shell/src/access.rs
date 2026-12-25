@@ -73,6 +73,7 @@ use crate::zoom::Indicator as ZoomIndicator;
 
 mod downloads;
 mod find;
+mod group_menu;
 mod menu;
 mod notice;
 mod pages;
@@ -82,10 +83,13 @@ mod report;
 mod settings;
 mod sidebar;
 mod suggestions;
+mod tab_menu;
 
 use self::downloads::downloads_nodes;
 pub use self::downloads::{download_panel_stop_node, download_panel_stop_of};
 use self::find::find_nodes;
+use self::group_menu::group_menu_nodes;
+pub use self::group_menu::{group_menu_stop_node, group_menu_stop_of};
 use self::menu::{menu_button_node, menu_nodes};
 pub use self::menu::{menu_stop_node, menu_stop_of};
 use self::notice::notice_nodes;
@@ -107,6 +111,8 @@ use self::sidebar::sidebar_nodes;
 pub use self::sidebar::{SIDE_NAV, side_entry_of, side_node};
 use self::suggestions::suggestion_nodes;
 pub use self::suggestions::{SuggestionList, suggestion_node, suggestion_of};
+use self::tab_menu::tab_menu_nodes;
+pub use self::tab_menu::{tab_menu_stop_node, tab_menu_stop_of};
 
 #[cfg(test)]
 mod tests;
@@ -246,12 +252,24 @@ pub const MENU: NodeId = NodeId(34);
 pub const MENU_LINE: NodeId = NodeId(35);
 pub const MENU_ZOOM: NodeId = NodeId(36);
 const MENU_STOP: u64 = 850_000;
+/// The menu of a tab (rule GR3 of `docs/design/ux/tab-groups.md`), and its entries from
+/// [`TAB_MENU_STOP`] on.
+pub const TAB_MENU: NodeId = NodeId(37);
+const TAB_MENU_STOP: u64 = 860_000;
+/// The menu of a group, and its controls from [`GROUP_MENU_STOP`] on.
+pub const GROUP_MENU: NodeId = NodeId(38);
+const GROUP_MENU_STOP: u64 = 870_000;
 pub const DOWNLOADS_PANEL: NodeId = NodeId(84);
 const DOWNLOADS_PANEL_LIST: NodeId = NodeId(85);
 pub const DOWNLOADS_PAGE: NodeId = NodeId(86);
-const DOWNLOADS_PAGE_LIST: NodeId = NodeId(87);
 const DOWNLOADS_PANEL_EMPTY: NodeId = NodeId(88);
 const DOWNLOADS_PAGE_EMPTY: NodeId = NodeId(89);
+const DOWNLOADS_PAGE_TITLE: NodeId = NodeId(72);
+const DOWNLOADS_PAGE_SENTENCE: NodeId = NodeId(73);
+const DOWNLOADS_PANEL_NOTE: NodeId = NodeId(74);
+/// The headings of the page of downloads and the lists under them, by their number.
+const DOWNLOAD_PAGE_HEADING: u64 = 870_000;
+const DOWNLOAD_PAGE_LIST: u64 = 880_000;
 const DOWNLOAD_PANEL_ROW: u64 = 800_000;
 const DOWNLOAD_PANEL_TEXT: u64 = 810_000;
 const DOWNLOAD_PANEL_STOP: u64 = 820_000;
@@ -322,6 +340,10 @@ pub fn node_of(focus: Focus) -> NodeId {
         Focus::MenuButton => MENU_BUTTON,
         Focus::Menu(None) => MENU,
         Focus::Menu(Some(stop)) => menu_stop_node(stop),
+        Focus::TabMenu(None) => TAB_MENU,
+        Focus::TabMenu(Some(stop)) => tab_menu_stop_node(stop),
+        Focus::GroupMenu(None) => GROUP_MENU,
+        Focus::GroupMenu(Some(stop)) => group_menu_stop_node(stop),
         Focus::Side(entry) => side_node(entry),
         Focus::Download(index) => download_panel_stop_node(index),
         Focus::Question(QuestionStop::Sentence) => QUESTION_SENTENCE,
@@ -382,6 +404,18 @@ pub fn focus_of(node: NodeId, tabs: usize) -> Option<Focus> {
     }
     if let Some(stop) = menu_stop_of(node) {
         return Some(Focus::Menu(Some(stop)));
+    }
+    if node == TAB_MENU {
+        return Some(Focus::TabMenu(None));
+    }
+    if node == GROUP_MENU {
+        return Some(Focus::GroupMenu(None));
+    }
+    if let Some(stop) = group_menu_stop_of(node) {
+        return Some(Focus::GroupMenu(Some(stop)));
+    }
+    if let Some(stop) = tab_menu_stop_of(node) {
+        return Some(Focus::TabMenu(Some(stop)));
     }
     if let Some(index) = download_panel_stop_of(node) {
         return Some(Focus::Download(index));
@@ -538,6 +572,12 @@ pub enum Part {
     Menu,
     MenuLine,
     MenuStop(crate::menu::Stop),
+    /// The open menu of a tab and an entry of it.
+    TabMenu,
+    TabMenuStop(crate::tab_menu::Stop),
+    /// The open menu of a group and a control of it.
+    GroupMenu,
+    GroupMenuStop(crate::group_menu::Stop),
     /// The downloads button, and its panel with one of its buttons by its number among the
     /// panel's stops; the page of downloads with one of its buttons by its number among the
     /// page's stops.
@@ -628,6 +668,8 @@ pub struct State {
     pub can_go_forward: bool,
     /// Whether there is an engine to reload with.
     pub can_reload: bool,
+    /// Whether the reload button is the stop button: a page is loading (NG1).
+    pub stop: bool,
     pub address: String,
     /// Where the caret of the address field is, and what is selected. `None` until the window
     /// has asked its field. It is a count of characters as `field.rs` counts them, and is kept
@@ -680,6 +722,10 @@ pub struct State {
     /// The menu, while it is open, and whether its button carries the dot.
     pub menu: Option<crate::menu::Menu>,
     pub menu_dot: bool,
+    /// The menu of a tab, while it is open.
+    pub tab_menu: Option<crate::tab_menu::TabMenu>,
+    /// The menu of a group of tabs, while it is open.
+    pub group_menu: Option<crate::group_menu::GroupMenu>,
 }
 
 impl State {
@@ -810,6 +856,12 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if state.menu.is_some() {
         window_children.push(MENU);
+    }
+    if state.tab_menu.is_some() {
+        window_children.push(TAB_MENU);
+    }
+    if state.group_menu.is_some() {
+        window_children.push(GROUP_MENU);
     }
     if state.question.is_some() {
         window_children.push(QUESTION);
@@ -958,7 +1010,11 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
             continue;
         };
         let mut button = Node::new(role_named(command.label()));
-        button.set_label(command.label());
+        button.set_label(if command == Command::Reload && state.stop {
+            strings::broken::LOAD_STOP
+        } else {
+            command.label()
+        });
         set_bounds(&mut button, layout, Part::Button(command));
         if state.enabled(command) {
             // A button that can be pressed can also take the keyboard. One that cannot is
@@ -1110,6 +1166,12 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     downloads_nodes(state, layout, &mut nodes);
     if let Some(menu) = &state.menu {
         menu_nodes(menu, layout, &mut nodes);
+    }
+    if let Some(menu) = &state.tab_menu {
+        tab_menu_nodes(menu, layout, &mut nodes);
+    }
+    if let Some(menu) = &state.group_menu {
+        group_menu_nodes(menu, layout, &mut nodes);
     }
     notice_nodes(state, layout, &mut nodes);
     find_nodes(state, layout, &mut nodes);

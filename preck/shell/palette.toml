@@ -101,14 +101,33 @@ window_buttons_before = 8.0
 # The space above and below the row of tabs, inside its band: with the ring round a tab it makes
 # the band 42 high.
 strip_padding = 4.0
-# The height that the tab row, the toolbar and the padding take from the window, used only to
-# guess the size of the page before the window has reported the real one.
-chrome_height = 103
+# The height that the tab row and the toolbar with its padding take from the window: what the
+# engine's first page is given before the window has been laid out. It has to be exact, since a
+# page can read it (issue #1310); a test lays the window out and holds it to this.
+chrome_height = 91
 # The pages of the window itself: the width of their text column and the space round it, the
 # width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0
 page_padding = 32.0
+# The new tab page: its column, the space over it, its heading, the space between its parts and
+# the icon of the line that counts what was blocked.
+new_tab_column = 620.0
+new_tab_top = 48.0
+new_tab_heading = 18.0
+new_tab_gap = 20.0
+icon_blocked_line = 18.0
 sidebar_width = 226.0
+# The pages for a load that failed and the warnings (issue #552): the width of their column and
+# the room over it; the side of the icon over the heading and of the one on "Try again"; the room
+# over and under the heading, between two sentences and over the buttons.
+failed_column = 600.0
+failed_top = 40.0
+failed_icon = 28.0
+failed_button_icon = 15.0
+failed_heading_top = 12.0
+failed_heading_bottom = 8.0
+failed_line_gap = 6.0
+failed_before_buttons = 18.0
 # The sidebar of the four pages (issue #548): the height of a row, the icon at its start, the
 # space inside a row and between the icon and the words, the space round the column and above its
 # second heading; then the same for the rows of a narrow window, and the width under which the
@@ -143,10 +162,40 @@ panel_max_height = 460.0
 # The panels that open from the toolbar (the site's, the downloads, a notification), the card of
 # a question, the find bar's field and count, and the button of the downloads with its line.
 panel_width = 380.0
-question_width = 540.0
-find_field_width = 320.0
+downloads_panel_width = 400.0
+question_width = 420.0
+# The site's panel and the card of a question (issue #552): the panel's width and the height at
+# which it scrolls, the size of its heading, the room in each of its parts, above and below and
+# at the sides, and the height of an answer and the side of its icon.
+site_panel_width = 440.0
+site_panel_max_height = 600.0
+panel_heading = 16.0
+panel_block_padding = 12.0
+panel_block_side = 16.0
+answer_height = 36.0
+icon_question = 18.0
+find_field_width = 220.0
+# The window width from which the find bar's row has room for all of that.
+find_field_full_from = 720.0
 find_count_width = 96.0
+# The line under the toolbar and the find bar (sketches 9 and 12): the space above and below what
+# they hold (one figure for both), at the left of both and at the right of the line, less the 4 of
+# each control's ring. Sketch 12 draws more room below only for its numbered badges.
+bar_block = 3.0
+bar_left = 14.0
+bar_right = 6.0
+# The space between their parts, which with the two rings makes the 10 of the sketch.
+bar_gap = 2.0
 downloads_line_height = 3.0
+# The panel of downloads: the room at its sides, measured from its edge, and the room over and
+# under its foot and between the foot's buttons and its note. The bar of a download's row: its
+# height, the room over it and the roundness of its ends.
+downloads_panel_side = 16.0
+downloads_foot_pad = 12.0
+downloads_foot_gap = 8.0
+downloads_bar_height = 4.0
+downloads_bar_gap = 6.0
+downloads_bar_radius = 2.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
 # opens one, on a tab, the star in the address field, and the site button's shape.
 icon_close = 12.0
@@ -157,12 +206,18 @@ icon_minimise = 14.0
 icon_maximise = 12.0
 icon_close_window = 15.0
 icon_site = 15.0
+# The information mark of the line under the toolbar.
+icon_line = 16.0
 # The sides of the icons in the field and on the rows and lists of Settings.
 icon_field = 15.0
+# The tick in a check box (`src/check_box.rs`).
+icon_tick = 18.0
 # Back and Forward, Reload, and the button of the downloads when it has no share to show.
 icon_history = 17.0
 icon_reload = 16.0
 icon_download = 16.0
+# The signs of the find bar's buttons in a narrow window.
+icon_find = 16.0
 # The panel under the address field (issue #551): as wide as the field, its rows and the column
 # of their titles. Its two sides are measured from the page area, which begins 10 inside the
 # window (the gap and the page's ring). Below the narrowest width it goes across the whole window.
@@ -224,16 +279,49 @@ list_head_bottom = 16.0
 list_group_top = 20.0
 list_group_bottom = 8.0
 list_row_pad = 8.0
+# Of a row of a download that has a bar.
+list_running_pad = 12.0
 list_row_gap = 12.0
 list_time_width = 36.0
 list_tile = 32.0
 list_tile_icon = 16.0
+# The arrow before a folder, and how far in what a folder holds stands.
+list_chevron = 16.0
+list_indent = 40.0
 list_button = 30.0
 list_button_icon = 16.0
 list_cross_icon = 15.0
 list_menu_width = 220.0
 list_menu_gap = 10.0
 list_bar_pad = 8.0
+
+# The first-run screen (issue #553): the window as it is drawn, the room round its column, the
+# space between its parts, within a part and between a heading and the line over it; the height
+# of a line of its words, as a share of their size.
+first_run_width = 470.0
+first_run_height = 560.0
+first_run_top = 22.0
+first_run_side = 26.0
+first_run_bottom = 20.0
+first_run_gap = 14.0
+first_run_part_gap = 8.0
+first_run_heading_gap = 2.0
+first_run_line = 1.45
+# Its buttons: the small ones inside the column and the ones under it, with the room at their
+# sides.
+first_run_small_button = 30.0
+first_run_small_side = 12.0
+first_run_button = 36.0
+first_run_button_side = 16.0
+# A dashed box: the room inside it, a dash and the space after it.
+first_run_box_pad = 12.0
+first_run_box_side = 14.0
+first_run_dash = 4.0
+first_run_dash_gap = 3.0
+# A mode: the space between its circle and its words, the circle's edge and the dot in it.
+first_run_mode_gap = 12.0
+first_run_radio_edge = 2.0
+first_run_dot = 8.0
 
 # Two colours that say nothing and that no text or line is read against, so nothing measures
 # them: the white that a page is shown on until it has painted, and the shadow under the tab that

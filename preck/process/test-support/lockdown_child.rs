@@ -16,12 +16,20 @@ mod lockdown_probe;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod linux {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
     use std::os::unix::process::CommandExt;
     use std::process::exit;
 
-    use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
+    use preck_process::{
+        CONTENT_PROCESS_ARGUMENT, ChildKind, LinuxLockdown, Lockdown, PathRule, enter_with,
+        hold_content_paths_only,
+    };
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, THREAD_VARIABLE, Tries};
+    use crate::lockdown_probe::{
+        FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, THREAD_VARIABLE, Tries,
+        WITHOUT_FILTER,
+    };
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -104,6 +112,15 @@ mod linux {
             }
         }
         Ok(())
+    }
+
+    /// `execv` in this process. It returns only if it failed.
+    fn execv(program: &str) -> std::io::Result<()> {
+        let path = std::ffi::CString::new(program).expect("a path with no NUL");
+        let arguments = [path.as_ptr(), std::ptr::null()];
+        // SAFETY: `path` and `arguments` outlive the call, and `arguments` ends with a null.
+        unsafe { libc::execv(path.as_ptr(), arguments.as_ptr()) };
+        Err(std::io::Error::last_os_error())
     }
 
     /// Start a program with `posix_spawn` itself and no attributes, and say what happened. Rust's
@@ -267,7 +284,8 @@ mod linux {
         }
         call!("fchmod", libc::SYS_fchmod, 2, 0o600);
         call!("fchmodat", libc::SYS_fchmodat, here, path, 0o640);
-        call!("fchmodat2", libc::SYS_fchmodat2, here, path, 0o604, 0);
+        // `fchmodat2` is 452 everywhere; `libc` does not have it on aarch64.
+        call!("fchmodat2", 452 as libc::c_long, here, path, 0o604, 0);
         call!("fchown", libc::SYS_fchown, 2, user, group);
         call!("fchownat", libc::SYS_fchownat, here, path, user, group, 0);
         call!(
@@ -355,10 +373,73 @@ mod linux {
         report
     }
 
+    /// Reach for the first process, which is outside this process's lockdown (issue #939). The
+    /// signal is one that does nothing to a process that has no handler for it.
+    fn reach_for(reach: &Reach) -> Vec<String> {
+        fn signal(what: &str, value: libc::c_long) -> String {
+            let value = if value == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            };
+            result(what, value)
+        }
+        let first = reach.first as libc::pid_t;
+        // SAFETY: `kill`, `tgkill` and `getpid` take numbers only.
+        let mut report = unsafe {
+            vec![
+                signal("kill", libc::kill(first, libc::SIGWINCH).into()),
+                signal(
+                    "tgkill",
+                    libc::syscall(libc::SYS_tgkill, first, first, libc::SIGWINCH),
+                ),
+                signal(
+                    "kill itself",
+                    libc::kill(libc::getpid(), libc::SIGWINCH).into(),
+                ),
+            ]
+        };
+        let connected = SocketAddr::from_abstract_name(&reach.socket)
+            .and_then(|address| UnixStream::connect_addr(&address));
+        report.push(result("connect", connected.map(|_| ())));
+        report
+    }
+
+    /// Make the call by which Landlock is asked for answer `EPERM` from here on.
+    fn refuse_landlock() {
+        #[cfg(target_arch = "x86_64")]
+        let architecture = seccompiler::TargetArch::x86_64;
+        #[cfg(target_arch = "aarch64")]
+        let architecture = seccompiler::TargetArch::aarch64;
+        let filter = seccompiler::SeccompFilter::new(
+            [(libc::SYS_landlock_create_ruleset, Vec::new())]
+                .into_iter()
+                .collect(),
+            seccompiler::SeccompAction::Allow,
+            seccompiler::SeccompAction::Errno(libc::EPERM as u32),
+            architecture,
+        )
+        .expect("a filter");
+        let program: seccompiler::BpfProgram = filter.try_into().expect("a program");
+        seccompiler::apply_filter(&program).expect("the filter is applied");
+    }
+
+    /// The kernel rules of the lockdown, without the system call filter.
+    struct WithoutFilter(PathRule);
+
+    impl Lockdown for WithoutFilter {
+        fn enter(&self, _: ChildKind) -> std::io::Result<()> {
+            hold_content_paths_only(self.0)
+        }
+    }
+
     /// Calls that are not on the allow list of issue #935 and that the test lockdown does not
     /// refuse, one of them with every signal blocked; one that it refuses; and a thread with a
     /// name, whose calls are on the list.
-    fn make_unlisted_calls(path: &str) -> Vec<String> {
+    ///
+    /// The call with every signal blocked is made only in the mode that writes the calls down:
+    /// with the list enforced, a trap would then end the process.
+    fn make_unlisted_calls(path: &str, with_signals_blocked: bool) -> Vec<String> {
         // Both calls return more than 0 when the kernel runs them; a call that was answered in
         // its place returns 0 or an error.
         let answer = |what: &str, value: libc::c_int| {
@@ -379,7 +460,7 @@ mod linux {
             libc::prctl(libc::PR_GET_DUMPABLE)
         }));
         // SAFETY: the sets are valid places, and the old one is put back.
-        let blocked = unsafe {
+        let blocked = with_signals_blocked.then(|| unsafe {
             let mut all: libc::sigset_t = std::mem::zeroed();
             let mut old: libc::sigset_t = std::mem::zeroed();
             libc::sigfillset(&mut all);
@@ -387,8 +468,10 @@ mod linux {
             let blocked = group();
             libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
             blocked
-        };
-        report.push(answer("getpgid with signals blocked", blocked));
+        });
+        if let Some(blocked) = blocked {
+            report.push(answer("getpgid with signals blocked", blocked));
+        }
         report.push(result("open", std::fs::File::open(path).map(|_| ())));
         report.push(result(
             "a thread",
@@ -414,6 +497,258 @@ mod linux {
         report
     }
 
+    /// What the allow list of issue #937 refuses, each call made so that the kernel alone
+    /// would answer it with something else than `EPERM`, and next to it what the list gives.
+    /// The test makes the same tries in a child with no lockdown.
+    fn try_the_allow_list() -> Vec<String> {
+        fn call(what: &str, value: libc::c_long) -> String {
+            result(
+                what,
+                if value < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                },
+            )
+        }
+        let mut report = Vec::new();
+        // SAFETY: each call is given numbers, or pointers to values that outlive it and have
+        // the size that the call is told. No call can change anything outside this process:
+        // signal 0 only asks, and the `clone`s are invalid for the kernel.
+        unsafe {
+            let parent = libc::getppid();
+            let own = libc::getpid();
+            let thread = libc::syscall(libc::SYS_gettid);
+            report.push(call("kill", libc::kill(parent, 0).into()));
+            report.push(call(
+                "tgkill another",
+                libc::syscall(libc::SYS_tgkill, parent, parent, 0),
+            ));
+            report.push(call(
+                "tgkill own",
+                libc::syscall(libc::SYS_tgkill, own, thread, 0),
+            ));
+            // A thread with no shared signal handlers is invalid (`EINVAL`), so that nothing
+            // is made where the filter does not answer first.
+            for (name, flag) in [
+                ("mount", libc::CLONE_NEWNS),
+                ("cgroup", libc::CLONE_NEWCGROUP),
+                ("uts", libc::CLONE_NEWUTS),
+                ("ipc", libc::CLONE_NEWIPC),
+                ("user", libc::CLONE_NEWUSER),
+                ("pid", libc::CLONE_NEWPID),
+                ("net", libc::CLONE_NEWNET),
+            ] {
+                let flags = (libc::CLONE_THREAD | flag) as libc::c_long;
+                report.push(call(
+                    &format!("clone {name}"),
+                    libc::syscall(libc::SYS_clone, flags, 0, 0, 0, 0),
+                ));
+            }
+            report.push(call("setns", libc::setns(-1, libc::CLONE_NEWNET).into()));
+            // Nothing to leave: the kernel alone answers this with success.
+            report.push(call("unshare", libc::unshare(0).into()));
+
+            let memory = libc::memfd_create(c"probe".as_ptr(), libc::MFD_NOEXEC_SEAL);
+            report.push(call("memfd_create", memory.into()));
+            report.push(call(
+                "memfd_create without the seal",
+                libc::memfd_create(c"probe".as_ptr(), 0).into(),
+            ));
+            report.push(call("ftruncate", libc::ftruncate(memory, 4096).into()));
+            report.push(call(
+                "fallocate",
+                libc::fallocate(memory, 0, 0, 8192).into(),
+            ));
+            let map = |protection, flags, descriptor| {
+                let address =
+                    libc::mmap(std::ptr::null_mut(), 4096, protection, flags, descriptor, 0);
+                if address == libc::MAP_FAILED {
+                    return -1;
+                }
+                libc::munmap(address, 4096);
+                0
+            };
+            let executable = libc::PROT_READ | libc::PROT_EXEC;
+            report.push(call(
+                "map a file as code",
+                map(executable, libc::MAP_PRIVATE, memory),
+            ));
+            report.push(call(
+                "map memory as code",
+                map(executable, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1),
+            ));
+
+            let page = libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            report.push(call(
+                "make memory writable and executable",
+                libc::mprotect(page, 4096, executable | libc::PROT_WRITE).into(),
+            ));
+
+            let mut pair = [0 as libc::c_int; 2];
+            report.push(call(
+                "socketpair",
+                libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()).into(),
+            ));
+            let byte = c"x".as_ptr().cast();
+            report.push(call(
+                "send",
+                libc::send(pair[0], byte, 1, 0) as libc::c_long,
+            ));
+            report.push(call(
+                "send MSG_OOB",
+                libc::send(pair[0], byte, 1, libc::MSG_OOB) as libc::c_long,
+            ));
+            // The other five, with nothing to send or to receive into: the kernel alone
+            // answers with an error of its own, or with no message at all.
+            let out_of_band = (libc::MSG_OOB | libc::MSG_DONTWAIT) as libc::c_long;
+            let none: libc::c_long = 0;
+            for (name, number) in [
+                ("sendmsg", libc::SYS_sendmsg),
+                ("recvmsg", libc::SYS_recvmsg),
+            ] {
+                report.push(call(
+                    &format!("{name} MSG_OOB"),
+                    libc::syscall(number, pair[0], none, out_of_band),
+                ));
+            }
+            for (name, number) in [
+                ("sendmmsg", libc::SYS_sendmmsg),
+                ("recvfrom", libc::SYS_recvfrom),
+                ("recvmmsg", libc::SYS_recvmmsg),
+            ] {
+                report.push(call(
+                    &format!("{name} MSG_OOB"),
+                    libc::syscall(number, pair[0], none, none, out_of_band, none, none),
+                ));
+            }
+
+            let mut value: libc::c_int = 0;
+            let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+            for (name, level, option) in [
+                ("getsockopt SO_SNDBUF", libc::SOL_SOCKET, libc::SO_SNDBUF),
+                ("getsockopt SO_TYPE", libc::SOL_SOCKET, libc::SO_TYPE),
+                (
+                    "getsockopt at another level",
+                    libc::IPPROTO_IP,
+                    libc::SO_SNDBUF,
+                ),
+            ] {
+                report.push(call(
+                    name,
+                    libc::getsockopt(pair[0], level, option, (&raw mut value).cast(), &mut length)
+                        .into(),
+                ));
+            }
+            // A socket filter that lets everything through.
+            let mut accept = libc::sock_filter {
+                code: (libc::BPF_RET | libc::BPF_K) as u16,
+                jt: 0,
+                jf: 0,
+                k: u32::MAX,
+            };
+            let program = libc::sock_fprog {
+                len: 1,
+                filter: &mut accept,
+            };
+            report.push(call(
+                "setsockopt SO_ATTACH_FILTER",
+                libc::setsockopt(
+                    pair[0],
+                    libc::SOL_SOCKET,
+                    libc::SO_ATTACH_FILTER,
+                    (&raw const program).cast(),
+                    size_of::<libc::sock_fprog>() as libc::socklen_t,
+                )
+                .into(),
+            ));
+
+            let mut waiting: libc::c_int = 0;
+            report.push(call(
+                "ioctl FIONREAD",
+                libc::ioctl(pair[0], libc::FIONREAD, &mut waiting).into(),
+            ));
+            report.push(call(
+                "ioctl TIOCSTI",
+                libc::ioctl(libc::STDERR_FILENO, libc::TIOCSTI, c"x".as_ptr()).into(),
+            ));
+            // An abstract name (it begins with a NUL), with the process's number in it.
+            let mut address: libc::sockaddr_un = std::mem::zeroed();
+            address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (place, byte) in address.sun_path[1..]
+                .iter_mut()
+                .zip(own.to_string().bytes())
+            {
+                *place = byte as libc::c_char;
+            }
+            let length = size_of::<libc::sockaddr_un>() as libc::socklen_t;
+            let address = (&raw const address).cast::<libc::sockaddr>();
+            report.push(call("bind", libc::bind(pair[0], address, length).into()));
+            report.push(call(
+                "connect",
+                libc::connect(pair[1], address, length).into(),
+            ));
+
+            report.push(call("getpgid", libc::getpgid(0).into()));
+            // `ARCH_GET_FS` of `asm/prctl.h`: only x86-64 has the call.
+            #[cfg(target_arch = "x86_64")]
+            {
+                let get_fs: libc::c_long = 0x1003;
+                let mut base: libc::c_ulong = 0;
+                report.push(call(
+                    "arch_prctl",
+                    libc::syscall(libc::SYS_arch_prctl, get_fs, &raw mut base),
+                ));
+            }
+            report.push(call("a call of the future", libc::syscall(500)));
+
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            report.push(call(
+                "set the limit on descriptors",
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit).into(),
+            ));
+            libc::getrlimit(libc::RLIMIT_CORE, &mut limit);
+            report.push(call(
+                "set another limit",
+                libc::setrlimit(libc::RLIMIT_CORE, &limit).into(),
+            ));
+            for (name, resource) in [
+                ("threads", libc::RLIMIT_NPROC),
+                ("addresses", libc::RLIMIT_AS),
+            ] {
+                libc::getrlimit(resource, &mut limit);
+                report.push(format!("most {name}: {}", limit.rlim_cur));
+            }
+
+            let mut cores: libc::cpu_set_t = std::mem::zeroed();
+            let size = size_of::<libc::cpu_set_t>();
+            libc::sched_getaffinity(0, size, &mut cores);
+            report.push(call(
+                "pin itself",
+                libc::sched_setaffinity(0, size, &cores).into(),
+            ));
+            report.push(call(
+                "pin another",
+                libc::sched_setaffinity(parent, size, &cores).into(),
+            ));
+            if let Some(root) = held_root() {
+                report.push(call(
+                    "write through the held root",
+                    libc::openat(root, c"proc/self/stat".as_ptr(), libc::O_WRONLY).into(),
+                ));
+            }
+        }
+        report
+    }
+
     /// For the test's control: the same child with nothing taken from it.
     struct NoLockdown;
 
@@ -431,17 +766,33 @@ mod linux {
         }
 
         let rule = std::env::var(RULE_VARIABLE).unwrap_or_default();
+        let rule = match rule.strip_prefix(NO_LANDLOCK) {
+            Some(rule) => {
+                // This thread is the one that locks itself down.
+                refuse_landlock();
+                rule.to_owned()
+            },
+            None => rule,
+        };
+        let (without_filter, rule) = match rule.strip_prefix(WITHOUT_FILTER) {
+            Some(rule) => (true, rule),
+            None => (false, rule.as_str()),
+        };
+        let path_rule = if rule == "landlock" {
+            PathRule::Landlock
+        } else {
+            PathRule::default()
+        };
         let lockdown = LinuxLockdown::new()
             .forbid_new_machine_code(std::env::var(FORBID_VARIABLE).is_ok_and(|v| v == "1"))
-            .path_rule(if rule == "landlock" {
-                PathRule::Landlock
-            } else {
-                PathRule::default()
-            });
+            .path_rule(path_rule);
+        let kernel_rules = WithoutFilter(path_rule);
         // `none` is a lockdown that does nothing: a child that was told to lock itself down
         // does not start without one.
         let lockdown: &dyn Lockdown = if rule == "none" {
             &NoLockdown
+        } else if without_filter {
+            &kernel_rules
         } else {
             &lockdown
         };
@@ -463,7 +814,17 @@ mod linux {
         let tries = bootstrap.started().expect("the launcher is still there");
 
         if tries.unlisted {
-            let report = make_unlisted_calls(&tries.path);
+            let report = make_unlisted_calls(&tries.path, tries.signals_blocked);
+            tries.reply.send(report).expect("the test is still there");
+            return;
+        }
+        if tries.allow_list {
+            let report = try_the_allow_list();
+            tries.reply.send(report).expect("the test is still there");
+            return;
+        }
+        if let Some(reach) = &tries.reach {
+            let report = reach_for(reach);
             tries.reply.send(report).expect("the test is still there");
             return;
         }
@@ -503,6 +864,8 @@ mod linux {
         });
         // 3. `posix_spawn` itself.
         report.push(format!("posix_spawn: {}", posix_spawn(&tries.program)));
+        // Without a new process before it, which the list does not give (issue #937).
+        report.push(result("execv", execv(&tries.program)));
 
         report.push(result(
             "map writable and executable",

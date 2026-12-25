@@ -234,15 +234,28 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The new tab page's switch is the stop before "Put all settings back", which ends General.
+    // The middle button's switch is two stops before "Put all settings back", which ends
+    // General: the proxy's choice stands between them.
     keys(
         &mut p,
-        &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
+        &[
+            "Enter",
+            "Tab",
+            "Enter",
+            "Shift+Tab",
+            "Shift+Tab",
+            "Space",
+            "Tab",
+            "Tab",
+            "Tab",
+        ],
     );
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
     assert!(p.undo.is_none());
-    assert_eq!(p.value("new_tab.blocked_count"), "off");
+    // The switch starts on for Windows and off elsewhere, and was turned once.
+    let turned = if cfg!(windows) { "off" } else { "on" };
+    assert_eq!(p.value("scrolling.middle_button"), turned);
 }
 
 #[test]
@@ -259,6 +272,8 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::Thing("scrolling.middle_button"),
+            Stop::Thing("network.proxy"),
             Stop::PutAllBack,
         ]
     );
@@ -306,6 +321,18 @@ fn a_setting_that_differs_carries_the_mark_and_a_put_back_button_that_follows_it
 }
 
 #[test]
+fn a_downloads_folder_written_by_hand_is_put_back_by_its_button() {
+    let mut p = page(
+        fresh().with_own(&[("downloads.folder", "kept elsewhere")]),
+        OpenAt::Menu,
+    );
+    p.click(Stop::PutBack("downloads.folder"));
+    assert!(!p.profile.own.contains_key("downloads.folder"));
+    assert_eq!(p.focus, Stop::Thing("downloads.folder"));
+    assert!(!p.stops().contains(&Stop::PutBack("downloads.folder")));
+}
+
+#[test]
 fn a_fixed_setting_has_neither_the_mark_nor_put_back_and_stays_a_stop() {
     let mut profile = fresh().with_own(&[("blocking.update_lists", "on")]);
     apply(
@@ -327,9 +354,9 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
     p.type_search("ip");
     assert_eq!(
         p.said.first().map(String::as_str),
-        Some("4 settings match \"ip\".")
+        Some("5 settings match \"ip\".")
     );
-    assert_eq!(p.shown().len(), 4);
+    assert_eq!(p.shown().len(), 5);
     p.type_search("language");
     assert_eq!(
         p.said,
@@ -341,13 +368,13 @@ fn searching_finds_a_setting_by_a_word_of_its_description_and_the_page_says_how_
 }
 
 #[test]
-fn the_button_that_shows_what_can_send_something_shows_eighteen() {
+fn the_button_that_shows_what_can_send_something_shows_twenty() {
     let mut p = page(fresh(), OpenAt::Menu);
     p.set_focus(Stop::Filter);
     keys(&mut p, &["Enter"]);
-    assert_eq!(p.shown().len(), 18);
+    assert_eq!(p.shown().len(), 20);
     keys(&mut p, &["Enter"]);
-    assert_ne!(p.shown().len(), 18);
+    assert_ne!(p.shown().len(), 20);
 }
 
 #[test]
@@ -652,4 +679,160 @@ fn a_contrast_theme_is_said_on_the_appearance_page() {
     assert!(!said_on_the_page(&p, words::CONTRAST_THEME));
     p.facts.contrast_theme = true;
     assert!(said_on_the_page(&p, words::CONTRAST_THEME));
+}
+
+/// Rule DF10 of the data folder: the folder is stated with a button that asks the window to
+/// open it, and where nothing is kept there is a sentence and no button.
+#[test]
+fn the_folder_is_stated_with_its_button_only_where_something_is_kept() {
+    let button = |p: &Page| {
+        crate::settings::describe::describe(p)
+            .iter()
+            .any(|item| item.name == crate::strings::settings::DATA_OPEN)
+    };
+    let stated = |p: &Page, words: &str| {
+        crate::settings::describe::describe(p)
+            .iter()
+            .any(|item| item.name.ends_with(words))
+    };
+    for folder in [None, Some("/somewhere/web-browser".to_owned())] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.facts.data_folder = folder.clone();
+        p.show_category(Cat::Privacy);
+        assert_eq!(button(&p), folder.is_some());
+        assert!(stated(
+            &p,
+            folder
+                .as_deref()
+                .unwrap_or(crate::strings::settings::DATA_NOWHERE)
+        ));
+        p.click(Stop::Thing("data.folder"));
+        let pressed = p.take_pressed();
+        assert_eq!(pressed.contains(&"data.folder"), folder.is_some());
+    }
+}
+
+const LESS_MOTION: &str = "accessibility.motion_pages";
+
+#[test]
+fn asking_websites_for_less_motion_is_off_until_the_person_turns_it_on() {
+    let mut p = page(fresh(), OpenAt::Menu);
+    let asks = |p: &Page| crate::settings::window::asks_less_motion(&p.profile, &p.context);
+    assert!(!asks(&p));
+    // The system asking for less motion does not turn it on.
+    p.facts.system_less_motion = true;
+    assert!(!asks(&p));
+    p.choose(LESS_MOTION, "on");
+    assert!(asks(&p));
+    p.choose(LESS_MOTION, "off");
+    assert!(!asks(&p));
+}
+
+#[test]
+fn the_setting_says_that_the_system_asks_for_less_motion_while_it_is_off() {
+    let mut p = page(fresh(), OpenAt::Menu);
+    p.show_category(Cat::Accessibility);
+    assert!(!said_on_the_page(&p, words::MOTION_SYSTEM));
+    p.facts.system_less_motion = true;
+    assert!(said_on_the_page(&p, words::MOTION_SYSTEM));
+    p.choose(LESS_MOTION, "on");
+    assert!(!said_on_the_page(&p, words::MOTION_SYSTEM));
+    // Nowhere else.
+    p.choose(LESS_MOTION, "off");
+    for cat in Cat::ALL {
+        p.show_category(cat);
+        assert_eq!(
+            said_on_the_page(&p, words::MOTION_SYSTEM),
+            cat == Cat::Accessibility,
+            "{cat:?}"
+        );
+    }
+}
+
+#[test]
+fn motion_and_animation_find_the_setting_and_it_is_among_those_that_can_send_something() {
+    for text in ["motion", "animation"] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.type_search(text);
+        assert!(said_on_the_page(&p, words::MOTION_PAGES_NAME), "{text}");
+    }
+    let mut p = page(fresh(), OpenAt::Menu);
+    p.set_focus(Stop::Filter);
+    keys(&mut p, &["Enter"]);
+    assert!(said_on_the_page(&p, words::MOTION_PAGES_NAME));
+}
+
+/// There are no private windows yet. A page opened from one changes the one profile that every
+/// window reads (rule EL8).
+#[test]
+fn a_private_window_has_the_same_setting() {
+    let context = Context::model();
+    let facts = Facts {
+        private: true,
+        ..Facts::default()
+    };
+    let profile = fresh().with_own(&[(LESS_MOTION, "on")]);
+    let mut p = Page::open(context, Keymap::model(), profile, facts, OpenAt::Menu);
+    assert_eq!(p.value(LESS_MOTION), "on");
+    p.choose(LESS_MOTION, "off");
+    assert!(!crate::settings::window::asks_less_motion(
+        &p.profile, &p.context
+    ));
+}
+
+/// The two states in which the value of the proxy in force is not one of the list: a settings
+/// file that could not be read, and on Windows a stored "the system's" with no variable.
+fn proxy_not_in_the_list() -> [Page; 2] {
+    let unreadable = fresh().with_own(&[(proxy::CHOICE, proxy::UNCHOSEN)]);
+    let mut context = Context::model();
+    context.system.windows = true;
+    context.system.named = None;
+    let system = fresh().with_own(&[(proxy::CHOICE, proxy::SYSTEM)]);
+    [
+        page(unreadable, OpenAt::Proxy),
+        Page::open(
+            context,
+            Keymap::model(),
+            system,
+            Facts::default(),
+            OpenAt::Proxy,
+        ),
+    ]
+}
+
+#[test]
+fn a_proxy_that_is_not_in_the_list_is_not_chosen_by_opening_and_closing_the_list() {
+    for by_click in [false, true] {
+        for mut p in proxy_not_in_the_list() {
+            let before = p.profile.clone();
+            for open in [true, false] {
+                if by_click {
+                    p.click(Stop::Thing(proxy::CHOICE));
+                } else {
+                    keys(&mut p, &["Enter"]);
+                }
+                assert_eq!(p.open, open, "by click: {by_click}");
+            }
+            assert_eq!(p.profile, before, "by click: {by_click}");
+        }
+    }
+}
+
+#[test]
+fn from_a_proxy_that_is_not_in_the_list_down_goes_to_the_first_value_and_up_to_the_last() {
+    for (arrow, value) in [("Down", proxy::NONE), ("Up", proxy::MANUAL)] {
+        for mut p in proxy_not_in_the_list() {
+            keys(&mut p, &["Enter", arrow]);
+            assert_eq!(p.on.as_deref(), Some(value), "{arrow}");
+            let before = p.value(proxy::CHOICE);
+            keys(&mut p, &["Enter"]);
+            // "No proxy" asks first; "Tab" goes from "Cancel" to the answer.
+            if value == proxy::NONE {
+                assert!(p.question.is_some());
+                assert_eq!(p.value(proxy::CHOICE), before);
+                keys(&mut p, &["Tab", "Enter"]);
+            }
+            assert_eq!(p.value(proxy::CHOICE), value, "{arrow}");
+        }
+    }
 }

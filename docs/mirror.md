@@ -12,7 +12,7 @@ This repository is copied to Preck.Dev's own Gitea server as a backup. GitHub st
 
 | What | Where |
 | --- | --- |
-| Source of truth | `https://github.com/Preckster/project-sisu` |
+| Source of truth | `https://github.com/preck-dev/project-sisu` |
 | Backup mirror | `https://gitea.preck.dev/Browser-bot/project-sisu` |
 | Issues on Gitea | The same repository, `Browser-bot/project-sisu` |
 | Branches that are copied | All of them: `dev` (the default branch on GitHub, where work lands), `main` (releases) and `servo-upstream` (pristine Servo) |
@@ -65,7 +65,7 @@ A Gitea access token for the `Browser-bot` account, with permission to read and 
 Compare the branches and tags on both sides. The two lists should be identical (the `refs/pull/*` lines from GitHub are left out):
 
 ```sh
-git ls-remote --heads --tags https://github.com/Preckster/project-sisu.git | sort -k2 > github.txt
+git ls-remote --heads --tags https://github.com/preck-dev/project-sisu.git | sort -k2 > github.txt
 git -c http.extraHeader="Authorization: token ${GITEA_TOKEN}" \
   ls-remote --heads --tags https://gitea.preck.dev/Browser-bot/project-sisu.git | sort -k2 > gitea.txt
 diff github.txt gitea.txt && echo "The mirror is current."

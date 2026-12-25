@@ -15,7 +15,8 @@
 //!
 //! It listens on `127.0.0.1` and, where the machine has IPv6, on `::1` at the same port, because
 //! the engine tries the addresses of `localhost` one after the other. With nothing at `::1`,
-//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried.
+//! Windows spends about two seconds on the refused connection before `127.0.0.1` is tried. It
+//! also listens on [`THIRD_SITE`] at that port, for the pages of a third site.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -64,6 +65,16 @@ const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
 /// frame's text holds what the server was told about the request for it.
 const CROSS_SITE_FRAME_PAGE: &str = include_str!("../tests/broker/cross-site-frame.html");
 const CROSS_SITE_FRAME_CHILD: &str = include_str!("../tests/broker/cross-site-frame-child.html");
+/// The page of the check that four heavy frames of other sites load at once (issue #532).
+const GALLERY_FRAMES_PAGE: &str = include_str!("../tests/broker/gallery-frames.html");
+/// The pages of the check that a frame navigates itself (issue #843): the page, a frame around the
+/// frame, and the frame, whose text holds how it was asked for.
+const SELF_NAVIGATION_PAGE: &str = include_str!("../tests/broker/self-navigation.html");
+const SELF_MIDDLE_PAGE: &str = include_str!("../tests/broker/self-middle.html");
+const SELF_FRAME_PAGE: &str = include_str!("../tests/broker/self-frame.html");
+/// The pages of the check that a frame of another site hears that it came into view (issue #711).
+const UNASKED_FRAME_PAGE: &str = include_str!("../tests/broker/unasked-frame.html");
+const UNASKED_FRAME_CHILD: &str = include_str!("../tests/broker/unasked-frame-child.html");
 /// The pages of the check of a page that is left while its frames load (issue #659).
 const LEFT_FRAMES_PAGE: &str = include_str!("../tests/broker/left-frames.html");
 const LEFT_FRAME: &str = include_str!("../tests/broker/left-frame.html");
@@ -76,9 +87,47 @@ const LEFT_BIG_PAGE: &str = include_str!("../tests/broker/left-big.html");
 /// The pages of the check of going back over a frame (issue #740).
 const BACK_FRAMES_PAGE: &str = include_str!("../tests/broker/back-frames.html");
 const BACK_FRAME: &str = include_str!("../tests/broker/back-frame.html");
+const BACK_TWO_FRAMES_PAGE: &str = include_str!("../tests/broker/back-two-frames.html");
 /// The pages of the check of `frame-ancestors` below a sandboxed frame (issue #659).
 const OPAQUE_TOP_PAGE: &str = include_str!("../tests/broker/opaque-top.html");
 const OPAQUE_MIDDLE_PAGE: &str = include_str!("../tests/broker/opaque-middle.html");
+/// The pages of the checks of the requests and the tasks of documents that go (issue #795).
+const GONE_PAGES: [(&str, &str); 7] = [
+    (
+        "/unending.html",
+        include_str!("../tests/broker/unending.html"),
+    ),
+    (
+        "/unending-tab.html",
+        include_str!("../tests/broker/unending-tab.html"),
+    ),
+    (
+        "/unending-video.html",
+        include_str!("../tests/broker/unending-video.html"),
+    ),
+    (
+        "/unending-keepalive.html",
+        include_str!("../tests/broker/unending-keepalive.html"),
+    ),
+    ("/flood.html", include_str!("../tests/broker/flood.html")),
+    (
+        "/flood-helper.html",
+        include_str!("../tests/broker/flood-helper.html"),
+    ),
+    (
+        "/flood-away.html",
+        include_str!("../tests/broker/flood-away.html"),
+    ),
+];
+/// The pages of the check that a sandbox holds after Back and after a reload (issue #925).
+const SANDBOX_BACK_PAGE: &str = include_str!("../tests/broker/sandbox-back.html");
+const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-frame.html");
+/// The pages of the check of frames of other sites on several levels (issue #737).
+const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
+const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
+/// The page of the check of two sites that hold frames of each other (issue #1260). Its frames
+/// are [`LEVELS_PAGE`].
+const EACH_OTHER_PAGE: &str = include_str!("../tests/broker/each-other.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -128,6 +177,11 @@ pub struct Hit {
     /// The number set with [`Server::set_run`] when the request arrived.
     pub run: usize,
     pub path: String,
+    /// What stood after the `?` of the address, or nothing.
+    pub query: String,
+    /// Whether the server has written its whole answer. It is `false` while the answer is
+    /// still being held back or written, and for good if writing it failed.
+    pub answered: bool,
     /// Whether the request asked to revalidate a copy it already had (`If-None-Match` or
     /// `If-Modified-Since`). That means the client kept a copy from before.
     pub conditional: bool,
@@ -135,7 +189,12 @@ pub struct Hit {
     pub part_from: Option<usize>,
 }
 
+/// A second address of this machine, for a page of a third site (`127.0.0.1` and `localhost` are
+/// the first two).
+pub const THIRD_SITE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
 pub struct Server {
+    address: Ipv4Addr,
     port: u16,
     hits: Arc<Mutex<Vec<Hit>>>,
     run: Arc<AtomicUsize>,
@@ -144,17 +203,59 @@ pub struct Server {
     threads: Vec<(SocketAddr, JoinHandle<()>)>,
 }
 
-/// Listens on a free port of `127.0.0.1` and on the same port of `::1`. A machine without IPv6
-/// has the first only.
+/// How many connections may wait until the server accepts them. The standard library asks for
+/// 128, and `gallery.html` opens 400 at once. Where the queue is full, Linux drops what a client
+/// sends, and the client sends it again only after 1 s, then 2 s, 4 s and so on: the answer to
+/// one of those fetches can then come later than the smoke test waits (issue #1067).
+#[cfg(unix)]
+const WAITING_CONNECTIONS: libc::c_int = 1024;
+
+/// Makes the queue of a listening socket [`WAITING_CONNECTIONS`] long. The system may cap it
+/// (`net.core.somaxconn` on Linux, 4096 unless it was changed).
+#[cfg(unix)]
+fn lengthen_queue(listener: &TcpListener) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: `listen` on a socket that is already listening only changes the length of its
+    // queue. The descriptor is open while `listener` is borrowed, and no memory is passed.
+    if unsafe { libc::listen(listener.as_raw_fd(), WAITING_CONNECTIONS) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn lengthen_queue(_: &TcpListener) -> io::Result<()> {
+    Ok(())
+}
+
+/// Listens on a free port of `127.0.0.1` and on the same port of [`THIRD_SITE`] and of `::1`,
+/// each with a queue for many connections at once. A machine without IPv6 has the first two only.
 fn listen() -> io::Result<Vec<TcpListener>> {
+    let listeners = bind()?;
+    for listener in &listeners {
+        lengthen_queue(listener)?;
+    }
+    Ok(listeners)
+}
+
+fn bind() -> io::Result<Vec<TcpListener>> {
     let mut taken = None;
-    // The port that is free for one address may be taken for the other: try other ports.
+    // The port that is free for one address may be taken for another: try other ports.
     for _ in 0..16 {
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, v4.local_addr()?.port())) {
-            Ok(v6) => return Ok(vec![v4, v6]),
+        let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = first.local_addr()?.port();
+        let third = match TcpListener::bind((THIRD_SITE, port)) {
+            Ok(third) => third,
+            Err(error) => {
+                taken = Some(error);
+                continue;
+            },
+        };
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Ok(v6) => return Ok(vec![first, third, v6]),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => taken = Some(error),
-            Err(_) => return Ok(vec![v4]),
+            Err(_) => return Ok(vec![first, third]),
         }
     }
     Err(taken.unwrap_or_else(|| io::ErrorKind::AddrInUse.into()))
@@ -163,11 +264,25 @@ fn listen() -> io::Result<Vec<TcpListener>> {
 impl Server {
     /// Starts serving `root` on a free port of the loopback interface.
     pub fn start(root: &Path) -> Result<Server> {
+        Server::start_on(Ipv4Addr::LOCALHOST, root)
+    }
+
+    /// [`start`](Server::start) on another loopback address. To the browser it is another site.
+    /// (Linux answers on all of `127.0.0.0/8`; other systems may not.)
+    pub fn start_on(address: Ipv4Addr, root: &Path) -> Result<Server> {
         let root = root.canonicalize().context(format!(
             "cannot read the pages directory {}",
             root.display()
         ))?;
-        let listeners = listen()?;
+        // The server of the loopback interface listens on all its addresses; another site's
+        // has the one.
+        let listeners = if address == Ipv4Addr::LOCALHOST {
+            listen()?
+        } else {
+            let listener = TcpListener::bind((address, 0))?;
+            lengthen_queue(&listener)?;
+            vec![listener]
+        };
         let port = listeners[0].local_addr()?.port();
         let hits = Arc::new(Mutex::new(Vec::new()));
         let run = Arc::new(AtomicUsize::new(0));
@@ -192,6 +307,7 @@ impl Server {
             threads.push((address, thread));
         }
         Ok(Server {
+            address,
             port,
             hits,
             run,
@@ -206,7 +322,7 @@ impl Server {
 
     /// The address of a path on this server.
     pub fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("http://{}:{}{path}", self.address, self.port)
     }
 
     /// From now on, requests are logged as belonging to run `number`.
@@ -235,10 +351,36 @@ impl Drop for Server {
 }
 
 fn handle(
+    stream: TcpStream,
+    root: &Path,
+    hits: &Mutex<Vec<Hit>>,
+    run: &AtomicUsize,
+) -> std::io::Result<()> {
+    let mut logged = None;
+    let result = serve(stream, root, hits, run, &mut logged);
+    mark_answered(hits, logged, &result);
+    result
+}
+
+/// Notes in the log of requests that the answer to the request at `logged` was written.
+fn mark_answered(hits: &Mutex<Vec<Hit>>, logged: Option<usize>, result: &std::io::Result<()>) {
+    if result.is_ok() &&
+        let Some(index) = logged &&
+        let Ok(mut hits) = hits.lock() &&
+        let Some(hit) = hits.get_mut(index)
+    {
+        hit.answered = true;
+    }
+}
+
+/// Reads one request, logs it, and answers it. `logged` is set to the place of the request in
+/// the log.
+fn serve(
     mut stream: TcpStream,
     root: &Path,
     hits: &Mutex<Vec<Hit>>,
     run: &AtomicUsize,
+    logged: &mut Option<usize>,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut raw = Vec::new();
@@ -289,9 +431,15 @@ fn handle(
         }
     }
     if let Ok(mut hits) = hits.lock() {
+        *logged = Some(hits.len());
         hits.push(Hit {
             run: run.load(Ordering::SeqCst),
             path: path.clone(),
+            query: target
+                .split_once('?')
+                .map_or("", |(_, query)| query)
+                .to_owned(),
+            answered: false,
             conditional,
             part_from,
         });
@@ -339,11 +487,74 @@ fn handle(
             &body,
         );
     }
+    // It answers a `GET` and a `POST`, and says which it got, and the body.
+    if path == "/self-frame.html" {
+        let sent = if body.is_empty() {
+            "-".to_owned()
+        } else {
+            // A form of letters only: nothing in it can end the script's string.
+            String::from_utf8_lossy(&body)
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '=')
+                .collect()
+        };
+        let page = SELF_FRAME_PAGE
+            .replace("{{METHOD}}", if method == "POST" { "POST" } else { "GET" })
+            .replace("{{BODY}}", &sent);
+        thread::sleep(pause);
+        return respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            page.as_bytes(),
+        );
+    }
     if method != "GET" && method != "HEAD" {
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
+    // Before the pause, so that `?delay=` counts from the release.
+    if asks(target, "gated") {
+        wait_at_the_back_gate();
+    }
     thread::sleep(pause);
+    // `?held`: not before the page that holds the frame has been left.
+    if asks(target, "held") {
+        wait_for(&LEFT_SCRIPTS_RELEASE);
+    }
     match path.as_str() {
+        "/back-hold" | "/back-release" | "/back-asked" => {
+            let answer = match path.as_str() {
+                "/back-hold" => {
+                    BACK_ASKED.store(0, Ordering::SeqCst);
+                    BACK_HOLDS.fetch_add(1, Ordering::SeqCst);
+                    "held"
+                },
+                "/back-release" => {
+                    BACK_RELEASES.store(BACK_HOLDS.load(Ordering::SeqCst), Ordering::SeqCst);
+                    "released"
+                },
+                _ if wait_until(BACK_PATIENCE, || BACK_ASKED.load(Ordering::SeqCst) > 0) => "asked",
+                _ => "not asked",
+            };
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                answer.as_bytes(),
+            )
+        },
+        "/left-release" => {
+            LEFT_SCRIPTS_RELEASE.store(true, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                b"released",
+            )
+        },
         "/isolation.html" | "/redirected.html" => respond(
             &mut stream,
             200,
@@ -402,28 +613,31 @@ fn handle(
         ),
         // A video that can be asked for in parts, as a media element does: the whole file from
         // `START` on (`Range: bytes=START-`).
-        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
-            let length = CROSS_SITE_VIDEO.len();
-            let type_ = "video/webm";
-            let caching = if path == CROSS_SITE_VIDEO_PATH {
-                ("Cache-Control", "no-store")
+        CROSS_SITE_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "no-store", part_from)
+        },
+        CROSS_SITE_CACHED_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "max-age=3600", part_from)
+        },
+        // A file that gets shorter while a page has it (issue #797): ten seconds, and two once
+        // `/shorter/now` was asked for, until `/shorter/reset` is.
+        "/shorter/clip.webm" => {
+            let video = if SHORTENED.load(Ordering::SeqCst) {
+                SHORT_VIDEO
             } else {
-                ("Cache-Control", "max-age=3600")
+                CROSS_SITE_VIDEO
             };
-            match part_from.filter(|&start| start < length) {
-                Some(start) => {
-                    let range = format!("bytes {start}-{}/{length}", length - 1);
-                    let headers = [caching, ("Content-Range", range.as_str())];
-                    respond(
-                        &mut stream,
-                        206,
-                        type_,
-                        &headers,
-                        &CROSS_SITE_VIDEO[start..],
-                    )
-                },
-                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
-            }
+            respond_video(&mut stream, video, "no-store", part_from)
+        },
+        "/shorter/now" | "/shorter/reset" => {
+            SHORTENED.store(path == "/shorter/now", Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                b"ok",
+            )
         },
         "/cross-site-answers.html" => respond(
             &mut stream,
@@ -470,6 +684,13 @@ fn handle(
             &[("Cache-Control", "no-store")],
             WINDOWS_CHILD.as_bytes(),
         ),
+        "/gallery-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GALLERY_FRAMES_PAGE.as_bytes(),
+        ),
         "/cross-site-frame.html" => respond(
             &mut stream,
             200,
@@ -491,6 +712,34 @@ fn handle(
                 )
                 .as_bytes(),
         ),
+        "/self-navigation.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_NAVIGATION_PAGE.as_bytes(),
+        ),
+        "/self-middle.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SELF_MIDDLE_PAGE.as_bytes(),
+        ),
+        "/unasked-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_PAGE.as_bytes(),
+        ),
+        "/unasked-frame-child.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            UNASKED_FRAME_CHILD.as_bytes(),
+        ),
         "/left-frames.html" => respond(
             &mut stream,
             200,
@@ -505,12 +754,32 @@ fn handle(
             &[("Cache-Control", "no-store")],
             BACK_FRAMES_PAGE.as_bytes(),
         ),
+        "/back-two-frames.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            BACK_TWO_FRAMES_PAGE.as_bytes(),
+        ),
         "/back-frame.html" => respond(
             &mut stream,
             200,
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             BACK_FRAME.as_bytes(),
+        ),
+        _ if path.starts_with("/unending/") => {
+            crate::unending::answer(&mut stream, target, CROSS_SITE_PIXEL)
+        },
+        _ if GONE_PAGES.iter().any(|(page, _)| *page == path) => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            GONE_PAGES
+                .iter()
+                .find(|(page, _)| *page == path)
+                .map_or(&[], |(_, text)| text.as_bytes()),
         ),
         "/left-away.html" => respond(
             &mut stream,
@@ -519,13 +788,37 @@ fn handle(
             &[("Cache-Control", "no-store")],
             LEFT_AWAY_PAGE.as_bytes(),
         ),
-        "/left-scripts.html" => respond(
+        "/levels-top.html" => respond(
             &mut stream,
             200,
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
-            LEFT_SCRIPTS_PAGE.as_bytes(),
+            LEVELS_TOP_PAGE.as_bytes(),
         ),
+        "/each-other.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            EACH_OTHER_PAGE.as_bytes(),
+        ),
+        "/levels.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            LEVELS_PAGE.as_bytes(),
+        ),
+        "/left-scripts.html" => {
+            LEFT_SCRIPTS_RELEASE.store(false, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                LEFT_SCRIPTS_PAGE.as_bytes(),
+            )
+        },
         "/left-big.html" => respond(
             &mut stream,
             200,
@@ -540,7 +833,9 @@ fn handle(
             &[("Cache-Control", "no-store")],
             LEFT_SCRIPTS_FRAME.as_bytes(),
         ),
-        "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts-split.html" => {
+            respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME, asks(target, "held-rest"))
+        },
         "/left-scripts-big.html" => respond_left_big(&mut stream),
         "/left-big-dropped" => {
             // The page that the left page went to asks for this. It says that the left page is
@@ -604,6 +899,20 @@ fn handle(
                 ("Content-Security-Policy", "frame-ancestors 'none'"),
             ],
             LEFT_FRAME.as_bytes(),
+        ),
+        "/sandbox-back.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_PAGE.as_bytes(),
+        ),
+        "/sandbox-back-frame.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SANDBOX_BACK_FRAME.as_bytes(),
         ),
         "/opaque-top.html" => respond(
             &mut stream,
@@ -733,6 +1042,29 @@ fn handle(
 /// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
 const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
 
+/// Whether `/shorter/clip.webm` is the short file now, and that file.
+static SHORTENED: AtomicBool = AtomicBool::new(false);
+const SHORT_VIDEO: &[u8] = include_bytes!("../tests/pages/media-red.webm");
+
+/// A video, whole or from `part_from` on (`Range: bytes=START-`), as a media element asks for it.
+fn respond_video(
+    stream: &mut TcpStream,
+    video: &[u8],
+    caching: &str,
+    part_from: Option<usize>,
+) -> std::io::Result<()> {
+    let length = video.len();
+    let caching = ("Cache-Control", caching);
+    match part_from.filter(|&start| start < length) {
+        Some(start) => {
+            let range = format!("bytes {start}-{}/{length}", length - 1);
+            let headers = [caching, ("Content-Range", range.as_str())];
+            respond(stream, 206, "video/webm", &headers, &video[start..])
+        },
+        None => respond(stream, 200, "video/webm", &[caching], video),
+    }
+}
+
 /// The requests for `/left-refused.html`.
 static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -740,17 +1072,48 @@ static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// the connection of the frame's response.
 static LEFT_BIG_AWAY: AtomicBool = AtomicBool::new(false);
 static LEFT_BIG_DROPPED: AtomicBool = AtomicBool::new(false);
+/// Whether the page that the check of the scripts of frames went to has said that the answers
+/// held back for that check may be sent.
+static LEFT_SCRIPTS_RELEASE: AtomicBool = AtomicBool::new(false);
 
-/// The longest the check of a large frame waits for either of the two.
+/// The longest the checks of frames of a left page wait for any of these.
 const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
+
+/// The gate of the check of going back over a frame (issue #1464). `/back-hold` closes it, and a
+/// request with `?gated` that comes then is answered after the next `/back-release`. The page asks
+/// `/back-asked` for such a request before it goes on, so no step of it has to guess how long the
+/// engine takes to make one.
+static BACK_HOLDS: AtomicUsize = AtomicUsize::new(0);
+static BACK_RELEASES: AtomicUsize = AtomicUsize::new(0);
+/// The requests that have waited at the gate since it was last closed.
+static BACK_ASKED: AtomicUsize = AtomicUsize::new(0);
+
+/// The longest a request waits at the gate, and `/back-asked` for a request.
+const BACK_PATIENCE: Duration = Duration::from_secs(30);
+
+/// Waits until `done`, at most for `patience`, and says whether it came in time.
+fn wait_until(patience: Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + patience;
+    while !done() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    done()
+}
+
+/// Holds a request back while the gate is closed.
+fn wait_at_the_back_gate() {
+    let hold = BACK_HOLDS.load(Ordering::SeqCst);
+    if BACK_RELEASES.load(Ordering::SeqCst) < hold {
+        BACK_ASKED.fetch_add(1, Ordering::SeqCst);
+        wait_until(BACK_PATIENCE, || {
+            BACK_RELEASES.load(Ordering::SeqCst) >= hold
+        });
+    }
+}
 
 /// Waits until `flag` is set, and says whether it was set in time.
 fn wait_for(flag: &AtomicBool) -> bool {
-    let deadline = Instant::now() + LEFT_BIG_PATIENCE;
-    while !flag.load(Ordering::SeqCst) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    flag.load(Ordering::SeqCst)
+    wait_until(LEFT_BIG_PATIENCE, || flag.load(Ordering::SeqCst))
 }
 
 /// The frame's page, made larger than what is kept of a response for a document, with the count of
@@ -800,8 +1163,8 @@ fn respond_left_big(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 /// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
-/// second and a half.
-fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
+/// second and a half, or, with `held_rest`, once the page that holds the frame has been left.
+fn respond_in_two(stream: &mut TcpStream, page: &str, held_rest: bool) -> std::io::Result<()> {
     let (first, rest) = page.split_once("<!-- cut -->").unwrap_or((page, ""));
     // The engine reads this much of a response before it parses any of it.
     let padding = " ".repeat(2000);
@@ -812,9 +1175,20 @@ fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
          Content-Length: {length}\r\nConnection: close\r\n\r\n{first}{padding}"
     )?;
     stream.flush()?;
-    thread::sleep(Duration::from_millis(1500));
+    if held_rest {
+        wait_for(&LEFT_SCRIPTS_RELEASE);
+    } else {
+        thread::sleep(Duration::from_millis(1500));
+    }
     stream.write_all(rest.as_bytes())?;
     stream.flush()
+}
+
+/// Whether the query of a request's address holds the word `word`.
+fn asks(target: &str, word: &str) -> bool {
+    target
+        .split_once('?')
+        .is_some_and(|(_, query)| query.split('&').any(|part| part == word))
 }
 
 /// The longest pause a request may ask for with `?delay=`.
@@ -918,6 +1292,68 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].run, 7);
         assert_eq!(hits[0].path, "/a.txt");
+    }
+
+    /// A page may open hundreds of connections before the server accepts the first of them
+    /// (issue #1067). Nothing is accepted here, so all of them have to fit in the queue.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn many_connections_at_once_wait_without_being_dropped() {
+        for listener in listen().expect("listen") {
+            let address = listener.local_addr().expect("address");
+            // More than the standard library's 128. A connection that finds the queue full is
+            // not set up before the client sends again, one second later.
+            let waiting: Vec<_> = (0..300)
+                .map(|number| {
+                    TcpStream::connect_timeout(&address, Duration::from_millis(500))
+                        .unwrap_or_else(|error| panic!("connection {number} to {address}: {error}"))
+                })
+                .collect();
+            drop(waiting);
+        }
+    }
+
+    #[test]
+    fn the_log_says_what_was_asked_and_whether_it_was_answered() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "a").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let ask = |target: &str| {
+            let mut stream = TcpStream::connect(("127.0.0.1", server.port())).expect("connect");
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: x\r\n\r\n").expect("send");
+            stream
+        };
+        let mut answered = String::new();
+        ask("/a.txt?n=3")
+            .read_to_string(&mut answered)
+            .expect("answer");
+        let _held_back = ask("/a.txt?delay=5000&n=4");
+        // Both are noted a moment after the client has, or has not, its answer.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while (server.hits().len() < 2 || !server.hits()[0].answered) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let hits = server.hits();
+        assert_eq!(hits[0].query, "n=3");
+        assert!(hits[0].answered);
+        assert_eq!(hits[1].query, "delay=5000&n=4");
+        assert!(!hits[1].answered);
+    }
+
+    #[test]
+    fn a_request_whose_answer_failed_is_not_marked_as_answered() {
+        let hits = Mutex::new(vec![Hit {
+            run: 0,
+            path: "/a".to_owned(),
+            query: String::new(),
+            answered: false,
+            conditional: false,
+            part_from: None,
+        }]);
+        mark_answered(&hits, Some(0), &Err(io::ErrorKind::BrokenPipe.into()));
+        assert!(!hits.lock().expect("hits")[0].answered);
+        mark_answered(&hits, Some(0), &Ok(()));
+        assert!(hits.lock().expect("hits")[0].answered);
     }
 
     #[test]
@@ -1070,6 +1506,36 @@ mod tests {
         );
         assert_eq!(answer_delay("/data.json?delay=soon"), Duration::ZERO);
         assert_eq!(answer_delay("/data.json?delay=999999999"), LONGEST_DELAY);
+    }
+
+    #[test]
+    fn a_gated_request_is_answered_after_the_release() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("a.txt"), "hello").expect("write");
+        let server = Server::start(dir.path()).expect("start");
+        let address = format!("127.0.0.1:{}", server.port());
+        let get = |path: &str| {
+            http::request(&address, "GET", path, None, Duration::from_secs(5)).expect("request")
+        };
+
+        // While the gate is open, nothing waits.
+        assert_eq!(get("/a.txt?gated").body, b"hello");
+
+        get("/back-hold");
+        let mut held = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).expect("connect");
+        write!(held, "GET /a.txt?gated HTTP/1.1\r\nHost: x\r\n\r\n").expect("send");
+        assert_eq!(get("/back-asked").body, b"asked");
+        held.set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("timeout");
+        let early = held.read(&mut [0u8; 1]);
+        assert!(early.is_err(), "answered before the release: {early:?}");
+
+        get("/back-release");
+        held.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let mut raw = Vec::new();
+        held.read_to_end(&mut raw).expect("read the answer");
+        assert_eq!(http::parse_response(&raw).expect("parse").body, b"hello");
     }
 
     #[test]

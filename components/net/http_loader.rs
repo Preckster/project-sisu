@@ -4,8 +4,10 @@
 
 use std::collections::HashSet;
 use std::iter::FromIterator;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc as StdArc;
+#[cfg(feature = "devtools")]
+use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -36,6 +38,7 @@ use hyper::Response as HyperResponse;
 use hyper::body::{Bytes, Frame};
 use hyper::ext::ReasonPhrase;
 use hyper::header::{HeaderName, TRANSFER_ENCODING};
+use hyper_util::client::legacy::connect::capture_connection;
 use ipc_channel::IpcError;
 use ipc_channel::ipc::{self, IpcSender};
 use ipc_channel::router::ROUTER;
@@ -48,15 +51,14 @@ use net_traits::policy_container::{EmbedderPolicyValue, RequestPolicyContainer};
 use net_traits::pub_domains::{is_same_site, reg_suffix};
 use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
-    Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
-    RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
-    UnreadableReport, get_cors_unsafe_header_names, is_cors_non_wildcard_request_header_name,
-    is_cors_safelisted_method, is_cors_safelisted_request_header,
+    Initiator, Origin, RedirectMode, Referrer, Request, RequestBody, RequestBuilder, RequestClient,
+    RequestMode, RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
+    UnreadableReport, is_cors_non_wildcard_request_header_name, is_cors_safelisted_method,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
 use net_traits::{
-    CookieSource, DOCUMENT_ACCEPT_HEADER_VALUE, DiscardFetch, NetworkError, RedirectEndValue,
-    RedirectStartValue, ReferrerPolicy, ResourceAttribute, ResourceFetchTiming,
+    ConnectionTimingInfo, CookieSource, DOCUMENT_ACCEPT_HEADER_VALUE, DiscardFetch, NetworkError,
+    RedirectEndValue, RedirectStartValue, ReferrerPolicy, ResourceAttribute, ResourceFetchTiming,
     ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType, ServoCipherSuite,
     ServoNamedGroup, ServoProtocolVersion, TlsSecurityInfo, TlsSecurityState,
 };
@@ -74,24 +76,22 @@ use servo_config::pref;
 use servo_url::origin::Scheme;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use tokio::sync::futures::OwnedNotified;
-use tokio::sync::mpsc::{
-    Receiver as TokioReceiver, Sender as TokioSender, UnboundedReceiver, UnboundedSender, channel,
-    unbounded_channel,
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 #[cfg(feature = "tracing")]
 use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
+use crate::connections::{self, ASKER, Asker};
 use crate::connector::{
-    CACertificates, CertificateErrorOverrideManager, ConnectionError, HandshakeCutOff, Road,
-    TlsHandshakeInfo, VerifierChoice, tls_config_with,
+    CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
+    RequestBoxedBody, Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
 };
 use crate::cookie::ServoCookie;
 use crate::cookie_storage::CookieStorage;
-use crate::decoder::Decoder;
+use crate::decoder::{Decoder, EndUnknown};
 #[cfg(feature = "devtools")]
 use crate::devtools::{
     body_for_devtools, prepare_devtools_request, send_request_to_devtools,
@@ -112,7 +112,7 @@ use crate::fetch::methods::{
 use crate::hsts::HstsList;
 use crate::http_cache::{
     CacheKey, CachedResourcesOrGuard, HttpCache, ValidationStatus, construct_response,
-    invalidate_cached_resources, refresh,
+    invalidate_cached_resources, refresh, wake_waiting,
 };
 use crate::resource_thread::AuthCache;
 use crate::websocket_loader::start_websocket;
@@ -511,9 +511,9 @@ enum BodyChunk {
 
 /// The stream side of the body passed to hyper.
 enum BodyStream {
-    /// A receiver that can be used in Body::wrap_stream,
-    /// for streaming the request over the network.
-    Chunked(TokioReceiver<Result<Frame<Bytes>, hyper::Error>>),
+    /// A receiver for [`streamed_body`], for streaming the request over the network,
+    /// and whether all of the body was put into it.
+    Chunked(UnboundedReceiver<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A body whose bytes are buffered
     /// and sent in one chunk over the network.
     Buffered(UnboundedReceiver<BodyChunk>),
@@ -522,8 +522,9 @@ enum BodyStream {
 /// The sink side of the body passed to hyper,
 /// used to enqueue chunks.
 enum BodySink {
-    /// A Tokio sender used to feed chunks to the network stream.
-    Chunked(TokioSender<Result<Frame<Bytes>, hyper::Error>>),
+    /// A Tokio sender used to put chunks into the network stream,
+    /// and the flag that says that the body is whole.
+    Chunked(UnboundedSender<Frame<Bytes>>, StdArc<AtomicBool>),
     /// A Crossbeam sender used to send chunks to the fetch worker,
     /// where they will be buffered
     /// in order to ensure they are not streamed them over the network.
@@ -533,13 +534,11 @@ enum BodySink {
 impl BodySink {
     fn transmit_bytes(&self, bytes: GenericSharedMemory) {
         match self {
-            BodySink::Chunked(sender) => {
-                let sender = sender.clone();
-                spawn_task(async move {
-                    let _ = sender
-                        .send(Ok(Frame::data(Bytes::copy_from_slice(&bytes))))
-                        .await;
-                });
+            // Put in here and now, so that the chunks keep the order in which they came:
+            // tasks that each send one chunk can overtake each other. The queue has no
+            // limit, as the next chunk is asked for without waiting for this one to go out.
+            BodySink::Chunked(sender, _) => {
+                let _ = sender.send(Frame::data(Bytes::copy_from_slice(&bytes)));
             },
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Chunk(bytes));
@@ -547,14 +546,74 @@ impl BodySink {
         }
     }
 
+    /// The body is whole. A sink that is dropped without this gives the body up: what is left
+    /// of it is not sent, and the server can tell that it did not get all of it.
     fn close(self) {
         match self {
-            BodySink::Chunked(_) => {},
+            // Before the sender goes, which ends the stream once every chunk is in it.
+            BodySink::Chunked(_, whole) => whole.store(true, Ordering::SeqCst),
             BodySink::Buffered(sender) => {
                 let _ = sender.send(BodyChunk::Done);
             },
         }
     }
+}
+
+/// Cancels `stalled` if the process that writes a request body says nothing of it for `limit`.
+/// Each message on the returned sender starts the time again, and dropping the sender ends the
+/// watch. The next chunk is asked for as soon as one has come, so a server that takes the body
+/// slowly does not count against the process.
+fn watch_for_a_stalled_body(limit: Duration, stalled: CancellationToken) -> UnboundedSender<()> {
+    let (came, mut comes) = unbounded_channel();
+    spawn_task(async move {
+        loop {
+            match tokio::time::timeout(limit, comes.recv()).await {
+                Ok(Some(())) => {},
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+        warn!("Nothing more of a request body came for {limit:?}.");
+        stalled.cancel();
+    });
+    came
+}
+
+/// The body of a streamed request. It ends as a whole body only if the sink said that it is
+/// one. A body that ends in any other way, or whose fetch is cancelled or whose process stalls
+/// first, ends in an error:
+/// hyper then leaves out the last chunk (HTTP/1.1) or resets the stream (HTTP/2).
+fn streamed_body(
+    receiver: UnboundedReceiver<Frame<Bytes>>,
+    whole: StdArc<AtomicBool>,
+    cancelled: OwnedNotified,
+    stalled: CancellationToken,
+    broken_off: StdArc<AtomicBool>,
+) -> RequestBoxedBody {
+    let state = Some((receiver, Box::pin(cancelled)));
+    let frames = futures::stream::unfold(state, move |state| {
+        let whole = whole.clone();
+        let broken_off = broken_off.clone();
+        let stalled = stalled.clone();
+        async move {
+            let (mut receiver, mut cancelled) = state?;
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {},
+                // The server may have answered already: the fetch's end does not reach hyper.
+                () = stalled.cancelled() => {},
+                frame = receiver.recv() => match frame {
+                    Some(frame) => return Some((Ok(frame), Some((receiver, cancelled)))),
+                    None if whole.load(Ordering::SeqCst) => return None,
+                    None => {},
+                },
+            }
+            broken_off.store(true, Ordering::SeqCst);
+            let error = std::io::Error::other("The request body broke off.");
+            Some((Err(error), None))
+        }
+    });
+    BoxBody::new(http_body_util::StreamBody::new(frames))
 }
 
 fn request_body_stream_closed_error(action: &str) -> NetworkError {
@@ -582,6 +641,7 @@ const FRAGMENT: &AsciiSet = &CONTROLS.add(b'|').add(b'{').add(b'}');
 
 #[servo_tracing::instrument(skip_all, fields(url=url.as_str()))]
 /// This sets up the callback infrastructure to send body frames to `body_sender` and fires the client request.
+#[expect(clippy::too_many_arguments)]
 async fn obtain_response(
     fetch_params: &mut FetchParams,
     road: &Road,
@@ -590,6 +650,7 @@ async fn obtain_response(
     request_id: Option<&Uuid>,
     context: &FetchContext,
     fetch_terminated: UnboundedSender<bool>,
+    stalled: CancellationToken,
 ) -> Result<(HyperResponse<Decoder>, DevtoolsResponse), NetworkError> {
     #[cfg(feature = "devtools")]
     let (destination, pipeline_id, browsing_context_id) = {
@@ -609,6 +670,17 @@ async fn obtain_response(
         .body
         .as_ref()
         .is_some_and(|body| body.source_is_null());
+    // A `keepalive` request outlives its page, and the process of that page (issue #1061): its
+    // body is kept when it is first read, and a redirect is sent from that copy.
+    let keeper = fetch_params
+        .request
+        .body
+        .clone()
+        .filter(|_| fetch_params.request.keep_alive);
+    let kept = keeper
+        .as_ref()
+        .and_then(|body| body.kept())
+        .map(<[u8]>::to_vec);
     let headers = &mut fetch_params.request.headers;
 
     #[cfg(feature = "devtools")]
@@ -617,14 +689,29 @@ async fn obtain_response(
     // https://url.spec.whatwg.org/#percent-encoded-bytes
     let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
 
-    let request = if let Some(chunk_requester) = body_sender {
+    // Set by a streamed body that ends before it is whole.
+    let broken_off = StdArc::new(AtomicBool::new(false));
+
+    let request = if let Some(bytes) = kept {
+        #[cfg(feature = "devtools")]
+        devtools_bytes.lock().extend_from_slice(&bytes);
+        let _ = fetch_terminated.send(false);
+        HyperRequest::builder()
+            .method(method)
+            .uri(encoded_url)
+            .body(Full::new(bytes.into()).map_err(|_| unreachable!()).boxed())
+    } else if let Some(chunk_requester) = body_sender {
         let (sink, stream) = if source_is_null {
             // Step 4.2 of https://fetch.spec.whatwg.org/#concept-http-network-fetch
             // TODO: this should not be set for HTTP/2(currently not supported?).
             headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
 
-            let (sender, receiver) = channel(1);
-            (BodySink::Chunked(sender), BodyStream::Chunked(receiver))
+            let (sender, receiver) = unbounded_channel();
+            let whole = StdArc::new(AtomicBool::new(false));
+            (
+                BodySink::Chunked(sender, whole.clone()),
+                BodyStream::Chunked(receiver, whole),
+            )
         } else {
             // Note: Hyper seems to already buffer bytes when the request appears not stream-able,
             // see https://github.com/hyperium/hyper/issues/2232#issuecomment-644322104
@@ -638,11 +725,12 @@ async fn obtain_response(
 
         #[cfg(feature = "devtools")]
         obtain_response_setup_router_callback(
-            Some(devtools_bytes.clone()),
+            Some(&devtools_bytes),
             chunk_requester,
             unreadable_report,
             sink,
             fetch_terminated,
+            stalled.clone(),
         )?;
 
         #[cfg(not(feature = "devtools"))]
@@ -652,13 +740,20 @@ async fn obtain_response(
             unreadable_report,
             sink,
             fetch_terminated,
+            stalled.clone(),
         )?;
 
         let body = match stream {
-            BodyStream::Chunked(receiver) => {
-                let stream = ReceiverStream::new(receiver);
-                BoxBody::new(http_body_util::StreamBody::new(stream))
-            },
+            BodyStream::Chunked(receiver, whole) => streamed_body(
+                receiver,
+                whole,
+                context
+                    .cancellation_listener
+                    .clone()
+                    .cancellation_notified(),
+                stalled,
+                broken_off.clone(),
+            ),
             BodyStream::Buffered(mut receiver) => {
                 // Accumulate bytes received over IPC into a vector.
                 let mut body = vec![];
@@ -666,6 +761,15 @@ async fn obtain_response(
                     match receiver.recv().await {
                         Some(BodyChunk::Chunk(bytes)) => {
                             body.extend_from_slice(&bytes);
+                            // The limit of 64 KiB is on the length that the writer declared.
+                            if keeper
+                                .as_ref()
+                                .and_then(RequestBody::len)
+                                .is_some_and(|declared| body.len() > declared)
+                            {
+                                warn!("A keepalive body is longer than it was declared.");
+                                return Err(NetworkError::ConnectionFailure);
+                            }
                         },
                         Some(BodyChunk::Done) => break,
                         // The route is gone, or gave the body up: there is no more to come.
@@ -674,6 +778,9 @@ async fn obtain_response(
                             return Err(NetworkError::ConnectionFailure);
                         },
                     }
+                }
+                if let Some(keeper) = &keeper {
+                    keeper.keep(&body);
                 }
                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
             },
@@ -756,9 +863,11 @@ async fn obtain_response(
         .set_attribute(ResourceAttribute::RequestStart);
 
     let gate = road.gate.clone();
-    let client_future = road
-        .client
-        .request(request)
+    let captured = capture_connection(&mut request);
+    let asker = Asker::of(&fetch_params.request, context.cancellation_listener.clone());
+    let response = connections::track(road.client.request(request), captured, asker.clone());
+    let client_future = ASKER
+        .scope(asker, response)
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]
@@ -821,6 +930,9 @@ async fn obtain_response(
             if causes().any(|cause| cause.is::<HandshakeCutOff>()) {
                 return NetworkError::HandshakeCutOff;
             }
+            if let Some(why) = causes().find_map(Distrust::of_cause) {
+                return NetworkError::HttpError(why.to_string());
+            }
             // hyper says no more than that the connection failed. Why the door refused it is
             // for the person to read. `source()` of a `ConnectionError` skips its own error.
             let refusal = causes().find_map(|cause| match cause.downcast_ref() {
@@ -843,6 +955,11 @@ async fn obtain_response(
     #[cfg(feature = "tracing")]
     let client_future = client_future.instrument(trace_span!("HyperRequest"));
     let result = client_future.await;
+
+    // hyper failed because of us: the page gets the error of the upload, not hyper's.
+    if result.is_err() && broken_off.load(Ordering::SeqCst) {
+        return Err(NetworkError::ConnectionFailure);
+    }
 
     // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
     // is not built.
@@ -873,15 +990,81 @@ fn without_credentials(uri: &mut http::Uri) {
     *uri = http::Uri::from_parts(parts).expect("a part of a valid address is valid");
 }
 
+/// <https://fetch.spec.whatwg.org/#clamp-and-coarsen-connection-timing-info>
+fn clamp_and_coarsen_connection_timing_info(
+    timing_info: &ConnectionTimingInfo,
+    default_start_time: CrossProcessInstant,
+) -> ConnectionTimingInfo {
+    // Step 1: If timingInfo's connection start time is less than defaultStartTime,
+    // then return a new connection timing info whose domain lookup start time is
+    // defaultStartTime, domain lookup end time is defaultStartTime, connection
+    // start time is defaultStartTime, connection end time is defaultStartTime,
+    // secure connection start time is defaultStartTime, and ALPN negotiated
+    // protocol is timingInfo's ALPN negotiated protocol.
+    if timing_info
+        .connection_start_time
+        .is_some_and(|time| time < default_start_time)
+    {
+        return ConnectionTimingInfo {
+            domain_lookup_start_time: Some(default_start_time),
+            connection_start_time: Some(default_start_time),
+            connection_end_time: Some(default_start_time),
+            // Only a secure connection has a secure connection start time to
+            // clamp. When a secure transport is not used, secureConnectionStart
+            // must be zero.
+            // <https://www.w3.org/TR/resource-timing-1/#dom-performanceresourcetiming-secureconnectionstart>
+            secure_connection_start_time: timing_info
+                .secure_connection_start_time
+                .map(|_| default_start_time),
+            // TODO: Set domain lookup end time and ALPN once modeled.
+        };
+    }
+
+    // Step 2: Return a new connection timing info whose domain lookup start time
+    // is the result of coarsen time given timingInfo's domain lookup start time
+    // and crossOriginIsolatedCapability, domain lookup end time is the result of
+    // coarsen time given timingInfo's domain lookup end time and
+    // crossOriginIsolatedCapability, connection start time is the result of
+    // coarsen time given timingInfo's connection start time and
+    // crossOriginIsolatedCapability, connection end time is the result of
+    // coarsen time given timingInfo's connection end time and
+    // crossOriginIsolatedCapability, secure connection start time is the result
+    // of coarsen time given timingInfo's connection end time and
+    // crossOriginIsolatedCapability, and ALPN negotiated protocol is
+    // timingInfo's ALPN negotiated protocol.
+    //
+    // Note: The specification currently says to use the connection end time for
+    // the secure connection start time; we coarsen the secure connection start
+    // time.
+    ConnectionTimingInfo {
+        domain_lookup_start_time: timing_info.domain_lookup_start_time.map(coarsen_time),
+        connection_start_time: timing_info.connection_start_time.map(coarsen_time),
+        connection_end_time: timing_info.connection_end_time.map(coarsen_time),
+        secure_connection_start_time: timing_info.secure_connection_start_time.map(coarsen_time),
+    }
+}
+
+/// <https://w3c.github.io/hr-time/#dfn-coarsen-time>
+///
+/// TODO: Implement coarsening properly.
+fn coarsen_time(time: CrossProcessInstant) -> CrossProcessInstant {
+    time
+}
+
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
 fn obtain_response_setup_router_callback(
-    devtools_bytes: Option<StdArc<Mutex<Vec<u8>>>>,
+    devtools_bytes: Option<&StdArc<Mutex<Vec<u8>>>>,
     chunk_requester: StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>,
     unreadable_report: UnreadableReport,
     sink: BodySink,
     fetch_terminated: UnboundedSender<bool>,
+    stalled: CancellationToken,
 ) -> Result<(), NetworkError> {
-    let (body_chan, body_port) = ipc::channel().unwrap();
+    // This process may have no descriptor left (#532).
+    let (body_chan, body_port) = ipc::channel().map_err(|error| {
+        warn!("No channel for a request body: {error}");
+        request_body_stream_closed_error("make a channel for the request body")
+    })?;
 
     {
         let mut lock = chunk_requester.lock();
@@ -912,10 +1095,21 @@ fn obtain_response_setup_router_callback(
         }
     }
 
-    let mut sink = Some(sink);
+    // The route lives until the process drops its sender, which a silent one does not do: it
+    // must not keep the copy of the body after the request has ended.
+    #[cfg(feature = "devtools")]
+    let devtools_bytes = devtools_bytes.map(StdArc::downgrade);
 
-    ROUTER.add_typed_route(
+    // Watched for as long as the sink is there: a body that is whole or given up does not stall.
+    let limit = Duration::from_secs(pref!(network_request_body_timeout));
+    let mut sink = Some((sink, watch_for_a_stalled_body(limit, stalled)));
+
+    // The process writes this channel: what the router keeps of its unfinished messages is
+    // counted against it.
+    let group = unreadable_report.group();
+    ROUTER.add_typed_route_in_group(
         body_port,
+        group,
         Box::new(move |message| {
             info!("Received message");
             // The process writes these, and this runs on the router, which is one thread for
@@ -927,7 +1121,7 @@ fn obtain_response_setup_router_callback(
                     unreadable_report.tell(&error.to_string());
                     // Before the sink goes: the answer must not be taken for a whole one.
                     let _ = fetch_terminated.send(true);
-                    // Not `close`: a buffered body that is not whole is not sent.
+                    // Not `close`: the body is not whole.
                     sink = None;
                     return;
                 },
@@ -943,7 +1137,7 @@ fn obtain_response_setup_router_callback(
                             "handling request body completion",
                         );
                     }
-                    if let Some(sink) = sink.take() {
+                    if let Some((sink, _)) = sink.take() {
                         sink.close();
                     }
 
@@ -959,25 +1153,26 @@ fn obtain_response_setup_router_callback(
                             "handling request body stream error",
                         );
                     }
-                    if let Some(sink) = sink.take() {
-                        sink.close();
-                    }
+                    // Not `close`: the body is not whole.
+                    sink = None;
 
                     return;
                 },
             };
 
             #[cfg(feature = "devtools")]
-            if let Some(devtools_bytes) = &devtools_bytes {
+            if let Some(devtools_bytes) = devtools_bytes.as_ref().and_then(Weak::upgrade) {
                 devtools_bytes.lock().extend_from_slice(&bytes);
             }
 
             // Step 5.1.2.2, transmit chunk over the network,
             // currently implemented by sending the bytes to the fetch worker.
             {
-                let Some(sink) = sink.as_ref() else {
+                let Some((sink, came)) = sink.as_ref() else {
                     return;
                 };
+                // Fails only after the watch has given the body up.
+                let _ = came.send(());
                 sink.transmit_bytes(bytes);
             }
 
@@ -996,9 +1191,7 @@ fn obtain_response_setup_router_callback(
                             "handling failure to request the next request body chunk",
                         );
                     }
-                    if let Some(sink) = sink.take() {
-                        sink.close();
-                    }
+                    sink = None;
                 }
             } else {
                 log_request_body_stream_closed("request the next request body chunk", None);
@@ -1008,9 +1201,7 @@ fn obtain_response_setup_router_callback(
                         "handling a closed request body stream while requesting the next chunk",
                     );
                 }
-                if let Some(sink) = sink.take() {
-                    sink.close();
-                }
+                sink = None;
             }
         }),
     );
@@ -1101,10 +1292,10 @@ pub(crate) async fn http_fetch(
 
                 // > There is at least one item in the CORS-unsafe request-header names with request's
                 // > header list for which there is no header-name cache entry match using request.
-                let header_mismatch = request.headers.iter().any(|(name, value)| {
-                    !cors_cache.match_header(request, name) &&
-                        !is_cors_safelisted_request_header(&name, &value)
-                });
+                let header_mismatch = request
+                    .cors_unsafe_header_names()
+                    .iter()
+                    .any(|name| !cors_cache.match_header(request, name));
                 (method_mismatch, header_mismatch)
             };
 
@@ -1146,7 +1337,17 @@ pub(crate) async fn http_fetch(
         // Step 4.5. If the TAO check for request and response returns failure,
         // then set request’s timing allow failed flag.
         if let Err(()) = tao_check(&fetch_params.request, &fetch_result) {
-            fetch_params.timing_info.inner().mark_timing_check_failed();
+            let request = &fetch_params.request;
+            let is_the_tabs_own_page = request.destination == Destination::Document &&
+                request
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| !client.is_nested_browsing_context);
+            let mut timing = fetch_params.timing_info.inner();
+            timing.mark_timing_check_failed();
+            if !is_the_tabs_own_page {
+                timing.clear_secure_connection_start();
+            }
         }
         fetch_result.return_internal = false;
         response = Some(fetch_result);
@@ -1481,6 +1682,11 @@ pub async fn http_redirect_fetch(
     // Step 14: If request’s body is non-null, then set request’s body to the body of the result of
     // safely extracting request’s body’s source.
     if let Some(body) = request.body.as_mut() {
+        // A 303 passes step 11 whatever the source is, and step 12 leaves the body of a `GET` or
+        // `HEAD` request in place. Without a source it cannot be sent again.
+        if body.source_is_null() {
+            return Response::network_error(NetworkError::ConnectionFailure);
+        }
         body.extract_source();
     }
 
@@ -1618,34 +1824,23 @@ async fn http_network_or_cache_fetch(
         // Step 8.10.2. Let group be httpRequest’s client’s fetch group.
         // Step 8.10.3. Let inflightRecords be the set of fetch records
         // in group whose request’s keepalive is true and done flag is unset.
+        // Step 8.10.4. For each fetchRecord of inflightRecords:
+        // Step 8.10.4.1. Let inflightRequest be fetchRecord’s request.
+        // Step 8.10.4.2. Increment inflightKeepaliveBytes by inflightRequest’s body’s length.
         let in_flight_keep_alive_bytes: u64 = context
             .in_flight_keep_alive_records
             .lock()
-            .get(
-                &http_request
+            // Don't double count this request. We have already added it in
+            // `fetch::methods::fetch`
+            .bytes_of_the_others(
+                http_request
                     .pipeline_id
                     .expect("Must always set a pipeline ID for keep-alive requests"),
-            )
-            .map(|records| {
-                // Step 8.10.4. For each fetchRecord of inflightRecords:
-                // Step 8.10.4.1. Let inflightRequest be fetchRecord’s request.
-                // Step 8.10.4.2. Increment inflightKeepaliveBytes by inflightRequest’s body’s length.
-                records
-                    .iter()
-                    .map(|record| {
-                        if record.request_id == http_request.id {
-                            // Don't double count for this request. We have already added it in
-                            // `fetch::methods::fetch`
-                            0
-                        } else {
-                            record.keep_alive_body_length
-                        }
-                    })
-                    .sum()
-            })
-            .unwrap_or_default();
+                http_request.id,
+                content_length,
+            );
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
-        if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
+        if content_length.saturating_add(in_flight_keep_alive_bytes) > 64 * 1024 {
             return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
         }
     }
@@ -1753,7 +1948,8 @@ async fn http_network_or_cache_fetch(
     }
 
     // TODO(#33616) Step 8.22 If there’s a proxy-authentication entry, use it as appropriate.
-    let should_wait = {
+    // `None`: ask again. Otherwise whether the body of a stored response is waited for.
+    let should_wait = 'critical: {
         // Enter critical section on cache entry.
         let mut cache_guard = block_for_cache_ready(
             context,
@@ -1802,6 +1998,7 @@ async fn http_network_or_cache_fetch(
                     .await;
             }
 
+            let mut validated = false;
             // Step 10.4 If the revalidatingFlag is set and forwardResponse’s status is 304, then:
             if revalidating_flag && forward_response.status == StatusCode::NOT_MODIFIED {
                 // Ensure done_chan is None,
@@ -1814,11 +2011,13 @@ async fn http_network_or_cache_fetch(
                 match &mut response {
                     Some(response) => {
                         response.cache_state = CacheState::Validated;
+                        validated = true;
                     },
-                    // The validated entry was no longer in the cache when we expected it to be.
+                    // What the 304 was about broke off, or left the cache, while it was asked
+                    // about.
                     None => {
                         *done_chan = None;
-                        return Response::network_error(NetworkError::CacheError);
+                        break 'critical None;
                     },
                 }
             }
@@ -1836,18 +2035,52 @@ async fn http_network_or_cache_fetch(
                     cache_guard.insert(http_request, forward_response);
                 }
             }
-            false
+            Some(validated)
         } else {
-            true
+            Some(true)
         }
     }; // Exit Critical Section on cache entry
 
-    if should_wait {
-        // If the cache constructed a response, and that is still receiving from the network,
-        // we must wait for it to finish in case it is still receiving from the network.
-        // Note: this means only the fetch from which the original network response originated
-        // will be able to stream it; all others receive a cached response in one chunk.
-        wait_for_inflight_requests(done_chan, &mut response).await;
+    // If the cache constructed a response, and that is still receiving from the network,
+    // we must wait for it to finish in case it is still receiving from the network.
+    // Note: this means only the fetch from which the original network response originated
+    // will be able to stream it; all others receive a cached response in one chunk.
+    let ask_again = match should_wait {
+        None => true,
+        Some(true) => {
+            wait_for_inflight_requests(done_chan, &mut response).await == Waited::BrokenOff
+        },
+        Some(false) => false,
+    };
+    if ask_again {
+        // What is stored is not the answer, and the cache no longer gives it out. Ask again,
+        // without the validators that were taken from it: `httpRequest` may be the request
+        // itself (step 8.1).
+        if revalidating_flag {
+            fetch_params
+                .request
+                .headers
+                .remove(header::IF_MODIFIED_SINCE);
+            fetch_params.request.headers.remove(header::IF_NONE_MATCH);
+        }
+        // A 304 that renewed nothing may have been about an answer that is still stored: one
+        // whose `Vary` names a validator matches only until the validator is added. No stored
+        // answer is used this time, or the server would be asked about it without end. The
+        // mode is put back afterwards: a redirect of this fetch may use the cache.
+        let cache_mode = fetch_params.request.cache_mode;
+        if should_wait.is_none() {
+            fetch_params.request.cache_mode = CacheMode::Reload;
+        }
+        let response = http_network_or_cache_fetch(
+            fetch_params,
+            authentication_fetch_flag,
+            cors_flag,
+            done_chan,
+            context,
+        )
+        .await;
+        fetch_params.request.cache_mode = cache_mode;
+        return response;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2103,26 +2336,43 @@ fn spawn_stale_while_revalidate(
     });
 }
 
+/// How the body that a request waited for in the cache ended.
+#[derive(PartialEq)]
+enum Waited {
+    /// The response is the one to use, or a network error.
+    Ended,
+    /// The body broke off: the load that brought it was cancelled, or its connection was cut.
+    BrokenOff,
+}
+
 /// Wait for a cached response from channel.
 /// Happens when a fetch gets a cache hit, and the resource is pending completion from the network.
-async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut Option<Response>) {
+/// The sender is the task that reads the body, which sends one of these when the body ends, at
+/// once and however the request that began the load fares.
+async fn wait_for_inflight_requests(
+    done_chan: &mut DoneChannel,
+    response: &mut Option<Response>,
+) -> Waited {
+    let mut waited = Waited::Ended;
     if let Some(ref mut ch) = *done_chan {
         // The cache constructed a response with a body of ResponseBody::Receiving.
         // We wait for the response in the cache to "finish",
-        // with a body of either Done or Cancelled.
+        // with a body of either Done or Cancelled, or for an error.
         assert!(response.is_some());
 
         loop {
             match ch.1.recv().await {
                 Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) => {},
-                // Only a change of the proxy configuration sends this to a waiting consumer.
+                // The body was cut off by a change of the proxy configuration, or could not be
+                // decompressed.
                 Some(Data::Error(error)) => {
                     *response = Some(Response::network_error(error));
                     break;
                 },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
-                    // The response was cancelled while the fetch was ongoing.
+                    // The body broke off while it was arriving.
+                    waited = Waited::BrokenOff;
                     break;
                 },
                 None => panic!("HTTP cache should always send Done or Cancelled"),
@@ -2131,6 +2381,7 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
     }
     // Set done_chan back to None, it's cache-related usefulness ends here.
     *done_chan = None;
+    waited
 }
 
 /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
@@ -2368,6 +2619,7 @@ async fn http_network_fetch(
                 request,
                 tls_config,
                 dom_action_receiver,
+                context.cancellation_listener.clone(),
             )
             .await
             {
@@ -2390,6 +2642,17 @@ async fn http_network_fetch(
         // Let connection be the result of obtaining a connection, given networkPartitionKey,
         // request’s current URL, includeCredentials, and newConnection.
         _ => {
+            // Every wait for the server ends when the fetch is cancelled: what is dropped then
+            // holds a connection, or a place in the queue for one.
+            let mut cancelled = pin!(
+                context
+                    .cancellation_listener
+                    .clone()
+                    .cancellation_notified()
+            );
+            // A process that stops writing the body ends the request: what is dropped then
+            // holds a connection and the part of the body that has come.
+            let stalled = CancellationToken::new();
             let road = context.state.road();
             let response_future = obtain_response(
                 fetch_params,
@@ -2399,13 +2662,41 @@ async fn http_network_fetch(
                 Some(&request_id),
                 context,
                 fetch_terminated_sender,
+                stalled.clone(),
             );
 
             // This will only get the headers, the body is read later
-            let (response_stream, msg) = match response_future.await {
-                Ok(wrapped_response) => wrapped_response,
-                Err(error) => return Response::network_error(error),
+            let (response_stream, msg) = tokio::select! {
+                biased;
+                () = &mut cancelled => {
+                    return Response::network_error(NetworkError::LoadCancelled);
+                },
+                () = stalled.cancelled() => {
+                    return Response::network_error(NetworkError::ConnectionFailure);
+                },
+                result = response_future => match result {
+                    Ok(wrapped_response) => wrapped_response,
+                    Err(error) => return Response::network_error(error),
+                },
             };
+
+            // Check if there was an error while streaming the request body. A server may answer
+            // before it has the whole body, so this is a wait as well.
+            let streamed = tokio::select! {
+                biased;
+                () = &mut cancelled => {
+                    return Response::network_error(NetworkError::LoadCancelled);
+                },
+                () = stalled.cancelled() => {
+                    return Response::network_error(NetworkError::ConnectionFailure);
+                },
+                streamed = fetch_terminated_receiver.recv() => streamed,
+            };
+            match streamed {
+                Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
+                Some(false) => {},
+                _ => warn!("Failed to receive confirmation request was streamed without error."),
+            }
             answering_road = Some(road);
             (response_stream, msg)
         },
@@ -2420,15 +2711,37 @@ async fn http_network_fetch(
         }
     }
 
-    // Check if there was an error while streaming the request body.
-    //
-    match fetch_terminated_receiver.recv().await {
-        Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
-        Some(false) => {},
-        _ => warn!("Failed to receive confirmation request was streamed without error."),
-    }
-
-    let timing = fetch_params.timing_info.inner().clone();
+    // Step 8: Run these steps, but abort when fetchParams is canceled:
+    // Step 8.2: Set timingInfo's final connection timing info to the result of
+    // calling clamp and coarsen connection timing info with connection's timing
+    // info, timingInfo's post-redirect start time, and fetchParams's
+    // cross-origin isolated capability.
+    // TODO: The timing allow check should gate the Resource Timing getters
+    // rather than whether the final connection timing info is stored.
+    let timing = {
+        let mut timing = fetch_params.timing_info.inner();
+        // TODO: Pass TimingInfo's post-redirect start time instead of fetch_start
+        // once it is modeled.
+        if timing.timing_check_passed &&
+            let Some(fetch_start) = timing.fetch_start
+        {
+            let mut timing_info = timing
+                .final_connection_timing_info
+                .clone()
+                .unwrap_or_default();
+            // Use the connection's recorded start time for the reuse check.
+            if let Some(connection_timing_info) =
+                response_stream.extensions().get::<ConnectionTimingInfo>()
+            {
+                timing_info.connection_start_time = connection_timing_info.connection_start_time;
+            }
+            timing.final_connection_timing_info = Some(clamp_and_coarsen_connection_timing_info(
+                &timing_info,
+                fetch_start,
+            ));
+        }
+        timing.clone()
+    };
     let mut response = Response::new(url.clone(), timing);
 
     if let Some(handshake_info) = response_stream.extensions().get::<TlsHandshakeInfo>() {
@@ -2545,6 +2858,7 @@ async fn http_network_fetch(
     let url2 = request.url();
     let gate = answering_road.map(|road| road.gate.clone());
     let aborted = response.aborted.clone();
+    let end_unknown = response.end_unknown.clone();
     spawn_task(async move {
         handle_response_stream(
             response_stream,
@@ -2556,6 +2870,7 @@ async fn http_network_fetch(
             timing_ptr2,
             gate,
             aborted,
+            end_unknown,
             #[cfg(feature = "devtools")]
             devtools_context,
         )
@@ -2605,6 +2920,9 @@ async fn http_network_fetch(
     response
 }
 
+/// How long the rest of a body that nobody takes may still arrive.
+const DISCARDED_BODY_TIME: Duration = Duration::from_secs(1);
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_response_stream(
     response_stream: http::Response<Decoder>,
@@ -2616,22 +2934,49 @@ async fn handle_response_stream(
     timing_ptr: ResourceFetchTimingContainer,
     gate: Option<Gate>,
     aborted: ServoArc<AtomicBool>,
+    end_unknown: ServoArc<AtomicBool>,
     #[cfg(feature = "devtools")] devtools_context: ResponseDevtoolsContext,
 ) {
+    let unclosed = response_stream.extensions().get::<EndUnknown>().cloned();
+    // Its length, its chunks or its HTTP/2 stream say where it ends.
+    let says_its_end = unclosed.is_none();
     let mut body_stream = response_stream.into_body();
 
     let response_body2 = response_body.clone();
     let done_sender2 = done_sender.clone();
-    let _ = async move {
-        while let Some(chunk) = body_stream.try_next().await? {
-            if cancellation_listener.cancelled() {
-                *response_body2.lock() = ResponseBody::Done(vec![]);
+    let aborted2 = aborted.clone();
+    let end = async move {
+        // Waited for together with the next chunk: a server may never send it.
+        let mut cancelled = pin!(cancellation_listener.clone().cancellation_notified());
+        // Nobody takes this body once a redirect, a preflight or a login has replaced the
+        // answer. What is on its way is still read, so that the connection can be used again.
+        let done_sender3 = done_sender2.clone();
+        let mut discarded = pin!(async move {
+            done_sender3.closed().await;
+            tokio::time::sleep(DISCARDED_BODY_TIME).await;
+        });
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = &mut cancelled => None,
+                () = &mut discarded => None,
+                chunk = body_stream.try_next() => match chunk {
+                    // A connection that was closed to make room ends like one that is done.
+                    _ if cancellation_listener.closed_for_room() => None,
+                    Ok(Some(chunk)) => Some(chunk),
+                    Ok(None) => break,
+                    Err(error) => return Err(error),
+                },
+            };
+            // `None`: cancelled or discarded while waiting.
+            let Some(chunk) = chunk.filter(|_| !cancellation_listener.cancelled()) else {
+                drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                 let _ = done_sender2.send(Data::Cancelled);
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Interrupted,
                     "Fetch aborted",
                 ));
-            }
+            };
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
@@ -2677,7 +3022,7 @@ async fn handle_response_stream(
                     };
 
                     if let Some(abort_reason) = abort_reason {
-                        *response_body2.lock() = ResponseBody::Done(vec![]);
+                        drop_cancelled_body(&response_body2, &aborted2, &cancellation_listener);
                         let _ = done_sender2.send(Data::Cancelled);
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::Interrupted,
@@ -2710,6 +3055,9 @@ async fn handle_response_stream(
         } else {
             None
         };
+        // Marked before the body ends, as below.
+        let unknown = unclosed.is_some_and(|unclosed| unclosed.0.load(Ordering::Acquire));
+        end_unknown.store(unknown, Ordering::Release);
         *body = ResponseBody::Done(completed_body);
         #[cfg(feature = "devtools")]
         send_response_values_to_devtools(
@@ -2722,17 +3070,21 @@ async fn handle_response_stream(
         );
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
+        // The request that started the load has its answer. Who waits for it in the cache,
+        // which does not keep it, asks the server.
+        if unknown { Data::Cancelled } else { Data::Done }
     }).map_err(|error| {
-        // What a change of the proxy configuration cut off is not the whole answer: it fails,
-        // and the cache does not keep it.
+        // The body broke off: the connection was cut, it could not be decompressed, or the load
+        // was cancelled. It is not the whole answer, and the cache must not give it out. Marked
+        // before the body ends, so that whoever finds it ended sees the mark.
+        aborted.store(true, Ordering::Release);
+        // What a change of the proxy configuration cut off fails.
         if gate.is_some_and(|gate| gate.is_closed()) {
-            aborted.store(true, Ordering::Release);
             *response_body.lock() = ResponseBody::Done(vec![]);
             timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-            let _ = done_sender.send(Data::Error(NetworkError::HttpError(
-                Refusal::Changed.to_string(),
-            )));
-            return;
+            let changed = Data::Error(NetworkError::HttpError(Refusal::Changed.to_string()));
+            let _ = done_sender.send(changed.clone());
+            return changed;
         }
         if let std::io::ErrorKind::InvalidData = error.kind() {
             debug!("Content decompression error for {:?}", url);
@@ -2749,8 +3101,37 @@ async fn handle_response_stream(
         };
         *body = ResponseBody::Done(completed_body);
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-        let _ = done_sender.send(Data::Done);
-    });
+        // `Other` is an error of the connection or the stream: a cancelled load gives
+        // `Interrupted`, a body that cannot be decompressed `InvalidData`. A body that only
+        // the end of the connection ends is taken as far as it came.
+        let _ = done_sender.send(if says_its_end && error.kind() == std::io::ErrorKind::Other {
+            Data::Error(NetworkError::BrokenOff)
+        } else {
+            Data::Done
+        });
+        match error.kind() {
+            std::io::ErrorKind::InvalidData => Data::Error(NetworkError::DecompressionError),
+            // Cut off or cancelled: who waits in the cache for this body asks the server again.
+            _ => Data::Cancelled,
+        }
+    }).unwrap_or_else(|end| end);
+    // The body is complete by now.
+    wake_waiting(&response_body, end);
+}
+
+/// Throw away the body of a cancelled load. The cache shares the body and the mark: the mark is
+/// set first, so that nobody takes the empty body for the whole one.
+fn drop_cancelled_body(
+    body: &Mutex<ResponseBody>,
+    aborted: &AtomicBool,
+    cancellation_listener: &CancellationListener,
+) {
+    aborted.store(true, Ordering::Release);
+    *body.lock() = ResponseBody::Done(vec![]);
+    #[cfg(feature = "test-util")]
+    cancellation_listener.hold_after_dropping_the_body();
+    #[cfg(not(feature = "test-util"))]
+    let _ = cancellation_listener;
 }
 
 struct BackpressureState {
@@ -2849,7 +3230,7 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
         ));
 
     // Step 4. Let headers be the CORS-unsafe request-header names with request’s header list.
-    let headers = get_cors_unsafe_header_names(&request.headers);
+    let headers = request.cors_unsafe_header_names();
 
     // Step 5 If headers is not empty, then:
     if !headers.is_empty() {
@@ -2958,7 +3339,7 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
         // Step 7.7 For each unsafeName of the CORS-unsafe request-header names with request’s header list,
         // if unsafeName is not a byte-case-insensitive match for an item in headerNames and request’s credentials
         // mode is "include" or headerNames does not contain `*`, return a network error.
-        let unsafe_names = get_cors_unsafe_header_names(&request.headers);
+        let unsafe_names = request.cors_unsafe_header_names();
         for unsafe_name in unsafe_names.iter() {
             if !header_names_set.contains(unsafe_name) &&
                 (request.credentials_mode == CredentialsMode::Include ||
@@ -3280,8 +3661,11 @@ fn set_the_sec_fetch_site_header(r: &mut Request) {
     // Step 3. Set header’s value to same-origin.
     let mut header = SecFetchSite::SameOrigin;
 
-    // TODO: Step 3. If r is a navigation request that was explicitly caused by a
+    // Step 4. If r is a navigation request that was explicitly caused by a
     // user’s interaction with the user agent, then set header’s value to none.
+    if r.is_navigation_request() && r.user_navigation {
+        header = SecFetchSite::None;
+    }
 
     // Step 5. If header’s value is not none, then for each url in r’s url list:
     if header != SecFetchSite::None {
@@ -3338,5 +3722,48 @@ fn set_requests_referrer_policy_on_redirect(request: &mut Request, response: &Re
     // Step 2: If policy is not the empty string, then set request’s referrer policy to policy.
     if referrer_policy != ReferrerPolicy::EmptyString {
         request.referrer_policy = referrer_policy;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::async_runtime::{async_runtime_initialized, init_async_runtime};
+
+    /// A process that stalls keeps its sender, and with it the route. The copy of the body that
+    /// the developer tools are given must end with the request all the same (issue #1423).
+    #[test]
+    fn test_route_of_a_request_body_does_not_keep_the_copy_of_it() {
+        if !async_runtime_initialized() {
+            // Not shut down: the runtime lasts as long as the test program.
+            std::mem::forget(init_async_runtime());
+        }
+        let (requester, asked) = ipc::channel().unwrap();
+        let (sink, mut sent) = unbounded_channel();
+        let (fetch_terminated, _terminated) = unbounded_channel();
+        let copy = StdArc::new(Mutex::new(vec![]));
+        obtain_response_setup_router_callback(
+            Some(&copy),
+            StdArc::new(Mutex::new(Some(requester))),
+            UnreadableReport::default(),
+            BodySink::Buffered(sink),
+            fetch_terminated,
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let Ok(BodyChunkRequest::Connect(process)) = asked.recv() else {
+            panic!("the network did not connect to the body");
+        };
+
+        process
+            .send(BodyChunkResponse::Chunk(GenericSharedMemory::from_bytes(
+                b"a part",
+            )))
+            .unwrap();
+        // The copy is made before the chunk is passed on.
+        assert!(sent.blocking_recv().is_some());
+
+        assert_eq!(*copy.lock(), b"a part");
+        assert_eq!(StdArc::strong_count(&copy), 1, "the route keeps the copy");
     }
 }

@@ -17,14 +17,15 @@ use preck_headless::shell::{Shell, ShellOptions};
 use preck_headless::smoke::{self, SmokeOptions};
 use preck_headless::{licences, signal};
 
-const USAGE: &str = "\
+const USAGE: &str = concat!(
+    "\
 preck-headless: run the engine with no window, for scripts, tests and AI agents.
 
 Usage:
   preck-headless load <URL|FILE> [--screenshot FILE] [--text FILE]
   preck-headless element <URL|FILE> <CSS-SELECTOR>
   preck-headless webdriver [--port PORT] [--address IP]
-  preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation]
+  preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation] [--page NAME]...
   preck-headless licences [--output FILE]
 
 Commands:
@@ -42,6 +43,7 @@ Commands:
              reach the port can drive the engine and read local files.
   smoke      Load the test pages and check them, then check that a second run shares nothing
              with the first. Exit code 0: all passed; 1: a check failed; 2: could not run.
+             With --page NAME (may be repeated) only those pages run.
   licences   Write the page of third-party licences (HTML) to a file: the licences of the packages
              this program is built from. It needs no network and no other file. The file is
              LICENCES.html in the current directory unless --output names another; --output -
@@ -62,26 +64,31 @@ Options for every command:
                        --sandbox, issue #92): on Linux they cannot open files, make sockets or
                        start programs, and servoshell's log says what each one asked for. A test
                        tool, not a security boundary. Pages that need what it refuses fail; that
-                       is the point (docs/design/process-lockdown-linux.md). On Windows it is
-                       the pieces of the Windows lockdown that today's engine runs under
-                       (issue #270): the content processes run at low integrity, each in a job
-                       of its own and under some mitigation policies, the pages are expected
-                       to pass, and `smoke` also asks Windows for the level and the policies
-                       of each (docs/design/process-lockdown-windows.md). It cannot be
-                       combined with --single-process.
+                       is the point (docs/design/process-lockdown-linux.md). On Windows the
+                       content processes run under a restricted token at untrusted integrity,
+                       without the window system, each in a job of its own and under
+                       mitigation policies (issue #945). The pages are expected to pass, and
+                       `smoke` also asks Windows for the level, the policies and the loaded
+                       libraries of each (docs/design/process-lockdown-windows.md, section
+                       5.15). It cannot be combined with --single-process.
 
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
                        run with the same DIR sees what this one left. For testing only.
 
-Source code: https://github.com/Preckster/project-sisu
+Source code: ",
+    env!("CARGO_PKG_REPOSITORY"),
+    "\n\
 Licences: this program is made available by Preck.Dev under the Mozilla Public License 2.0. The
 command `licences` writes the page of the licences of the packages it is built from, with the tag or
 commit that its source is at. The engine is the servoshell that this program starts; it carries a
 page of its own.
-";
+"
+);
 
 fn main() -> ExitCode {
+    // Before any child is started.
+    signal::default_child_signal();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
         print!("{USAGE}");
@@ -217,12 +224,17 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
                 .unwrap_or_else(default_pages_dir);
             let out_dir = args.value("--out")?.map(PathBuf::from);
             let skip_isolation = args.flag("--skip-isolation");
+            let mut only_pages = Vec::new();
+            while let Some(page) = args.value("--page")? {
+                only_pages.push(page);
+            }
             args.finish()?;
             let results = smoke::run(&SmokeOptions {
                 pages_dir,
                 load: options,
                 out_dir,
                 skip_isolation,
+                only_pages,
             })?;
             let failed = results.iter().filter(|result| !result.passed()).count();
             println!("smoke: {} passed, {failed} failed", results.len() - failed);

@@ -33,6 +33,8 @@ pub struct Paint {
     colours: Colours,
     /// Whether the ring of the keyboard is drawn (`focus::led_by_keyboard`).
     rings: bool,
+    /// Whether the window's parts move (`docs/design/ux/motion.md`).
+    motion: bool,
 }
 
 impl Paint {
@@ -40,7 +42,25 @@ impl Paint {
         Paint {
             colours,
             rings: true,
+            motion: true,
         }
+    }
+
+    /// The same colours, with movement or with none (less motion).
+    #[must_use]
+    pub fn with_motion(self, motion: bool) -> Paint {
+        Paint { motion, ..self }
+    }
+
+    /// Whether things slide.
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
+    /// Whether colours fade under the pointer: not in high contrast, where the two colours of
+    /// a change can be turned round and a mix of them hard to read.
+    pub fn fades(&self) -> bool {
+        self.motion && !self.colours.high_contrast()
     }
 
     /// The same colours, with the ring of the keyboard drawn or not.
@@ -105,6 +125,17 @@ impl Paint {
         }
     }
 
+    /// The room inside a button that is a whole row of words, such as the switch of the site
+    /// panel. In high contrast every button has a line round it, which the words must not
+    /// touch; elsewhere the row has no face at rest and its words stand in line with the rest.
+    pub fn row_button_padding(self) -> f32 {
+        if self.colours.high_contrast() {
+            look::GAP
+        } else {
+            0.0
+        }
+    }
+
     /// Whether a window with no title bar draws a border of its own: only in high contrast,
     /// where nothing else marks its edge.
     pub fn has_window_edge(self) -> bool {
@@ -140,6 +171,15 @@ impl Paint {
                 style.border.width = look::RING_WIDTH;
             }
             style
+        }
+    }
+
+    /// The window's own ground, under what slides over the page.
+    pub fn ground(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            ..container::Style::default()
         }
     }
 
@@ -214,6 +254,19 @@ impl Paint {
         }
     }
 
+    /// The mark of a colour in the group's menu, beside its name. In high contrast there is no
+    /// colour: the name alone tells it (rule GR12).
+    pub fn group_swatch(self, colour: Colour) -> impl Fn(&Theme) -> container::Style {
+        move |_| {
+            let mut style = container::Style::default();
+            if !self.colours.high_contrast() {
+                style.background = Some(Background::Color(self.group_colour(colour, 0)));
+                style.border.radius = look::BUTTON_RADIUS.into();
+            }
+            style
+        }
+    }
+
     fn group_colour(&self, colour: Colour, which: usize) -> Color {
         let [red, green, blue, opaque] = self.colours.group(colour as usize)[which];
         Color::from_rgba8(red, green, blue, f32::from(opaque) / 255.0)
@@ -273,8 +326,26 @@ impl Paint {
         self.field_ring(focused && self.rings)
     }
 
-    /// The ring of what says that it is in use however the keyboard came there: a text field, and
-    /// the row of the suggestions that Enter goes to.
+    /// The line inside the ring round the page, in the colour of the window. The ring is drawn
+    /// over the page, which may have any colour; this line keeps the two apart, as the clear
+    /// space round a control does. It is there with the ring and only then.
+    pub fn page_ring_line(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
+        let lit = focused && self.rings;
+        move |_| container::Style {
+            border: Border {
+                color: if lit {
+                    self.colour(Role::Background)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: look::RING_GAP,
+                radius: (look::RING_RADIUS - look::RING_WIDTH).into(),
+            },
+            ..container::Style::default()
+        }
+    }
+
+    /// The ring of what says that it is in use however the keyboard came there: a text field.
     pub fn field_ring(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
         #[cfg(test)]
         if focused {
@@ -447,6 +518,15 @@ impl Paint {
     pub fn rule(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             background: Some(Background::Color(self.colour(Role::Edge))),
+            ..container::Style::default()
+        }
+    }
+
+    /// The line under the toolbar: a band on the surface, with no edge of its own (sketch 12).
+    pub fn line_band(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Panel))),
             ..container::Style::default()
         }
     }
@@ -640,6 +720,28 @@ impl Paint {
         }
     }
 
+    /// What has arrived of a download, on its row's bar.
+    pub fn arrived(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| self.bar_part(Some(Role::Ring))
+    }
+
+    /// The whole length of a row's bar, under what has arrived. In high contrast it is not
+    /// drawn: the line that divides has there the colour of what has arrived.
+    pub fn not_arrived(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| self.bar_part((!self.colours.high_contrast()).then_some(Role::Edge))
+    }
+
+    fn bar_part(self, colour: Option<Role>) -> container::Style {
+        container::Style {
+            background: colour.map(|colour| Background::Color(self.colour(colour))),
+            border: Border {
+                radius: look::DOWNLOADS_BAR_RADIUS.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        }
+    }
+
     /// A choice of a group (the report page): a ring with a dot in it when it is the one chosen.
     pub fn radio(self) -> impl Fn(&Theme, radio::Status) -> radio::Style {
         move |_, status| {
@@ -763,6 +865,29 @@ mod tests {
         let hovered =
             light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
         assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn what_has_arrived_of_a_download_can_be_told_from_the_rest_in_every_look() {
+        for scheme in Scheme::ALL {
+            for variant in Variant::ALL {
+                let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+                let theme = paint.theme();
+                let under = Some(Background::Color(paint.colour(Role::Panel)));
+                let arrived = paint.arrived()(&theme).background;
+                // Where the rest is not drawn, what lies under it is seen.
+                let rest = paint.not_arrived()(&theme).background.or(under);
+                assert!(arrived.is_some(), "{scheme:?} {variant:?}");
+                assert_ne!(arrived, rest, "{scheme:?} {variant:?}");
+                assert_ne!(arrived, under, "{scheme:?} {variant:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_row_that_is_a_button_keep_off_its_line_in_high_contrast() {
+        assert_eq!(paint(Variant::Light).row_button_padding(), 0.0);
+        assert_eq!(paint(Variant::HighContrast).row_button_padding(), look::GAP);
     }
 
     #[test]

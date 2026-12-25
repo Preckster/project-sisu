@@ -9,7 +9,8 @@
 //! the accessibility tree is made from it (`access.rs`), so that what is drawn and what is said
 //! to a screen reader cannot differ (rules ED1 to ED6).
 
-use super::page::{ListButton, Page, Stop};
+use super::page::{ListButton, Page, ServerField, Stop};
+use super::proxy;
 use super::tree::{Cat, Control, Mode, Thing};
 use crate::strings::{location as location_words, settings as words};
 
@@ -644,6 +645,33 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                 items,
                 depth,
             );
+            if entry.id == proxy::SERVER {
+                server_fields(page, items, depth);
+            }
+        },
+        Control::DataFolder => {
+            let kept = page.facts.data_folder.as_deref();
+            let place = kept.unwrap_or(words::DATA_NOWHERE);
+            items.push(
+                Item::new(depth, region, Kind::Text, format!("{name}  {place}")).with(|item| {
+                    item.description = description.clone();
+                    // Without a button it is still a stop of the keyboard (rule EO2).
+                    if kept.is_none() {
+                        item.stop = Some(stop);
+                    }
+                }),
+            );
+            if kept.is_some() {
+                items.push(
+                    Item::new(depth + 1, region, Kind::Button, words::DATA_OPEN).with(|item| {
+                        item.stop = Some(stop);
+                        item.act = Act::Press(stop);
+                    }),
+                );
+            }
+            for line in &description {
+                items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
+            }
         },
         Control::Folder => {
             items.push(Item::new(
@@ -658,9 +686,16 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                     item.act = Act::Press(stop);
                 }),
             );
-            for line in &description {
-                items.push(Item::new(depth + 1, region, Kind::Text, line.clone()));
-            }
+            under(
+                page,
+                entry,
+                &name,
+                &description,
+                &lines,
+                changed,
+                items,
+                depth,
+            );
         },
         Control::Place => {
             let stored = page.value(entry.id);
@@ -736,6 +771,33 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
         },
         Control::List => list_items(page, entry, items, depth, &description, &lines),
         Control::Keys => keys_items(page, entry, items, depth, &description),
+    }
+}
+
+/// The fields of the proxy server (rule EG6), each under its label, and the line that says why
+/// nothing loads while one of the two is missing.
+fn server_fields(page: &Page, items: &mut Vec<Item>, depth: u8) {
+    let region = Region::Main;
+    for (field, label) in [
+        (ServerField::Host, words::SERVER_HOST),
+        (ServerField::Port, words::SERVER_PORT),
+    ] {
+        items.push(Item::new(depth + 1, region, Kind::Text, label));
+        items.push(
+            Item::new(depth + 1, region, Kind::Field, label).with(|item| {
+                item.value = page.server_text(field);
+                item.stop = Some(Stop::Field(field));
+                item.act = Act::Press(Stop::Field(field));
+            }),
+        );
+    }
+    if !proxy::Server::of(&page.profile).is_complete() {
+        items.push(Item::new(
+            depth + 1,
+            region,
+            Kind::Status,
+            words::SERVER_INCOMPLETE,
+        ));
     }
 }
 
@@ -818,6 +880,7 @@ fn list_items(
     let empty = match entry.id {
         "site_data.keep_for_sites" => words::KEEP_EMPTY,
         "blocking.off_for_sites" => words::OFFSITES_EMPTY,
+        proxy::BYPASS => words::BYPASS_EMPTY,
         _ => words::ANSWERS_EMPTY,
     };
     if rows.is_empty() {
@@ -845,7 +908,7 @@ fn list_items(
     }
     // Only the list with "Add a site" has the field.
     if let Some(field) = &page.adding &&
-        buttons.contains(&ListButton::Add)
+        field.list == entry.id
     {
         items.push(
             Item::new(depth + 1, region, Kind::Field, words::ADD_FIELD).with(|item| {
@@ -1201,6 +1264,42 @@ mod tests {
                 .iter()
                 .any(|line| line == "Changed by you")
         );
+    }
+
+    #[test]
+    fn the_downloads_folder_says_its_sentence_and_that_it_is_fixed_and_is_not_in_this_window() {
+        let folder = |context: Context, fixed: bool| {
+            let mut profile = Profile::new(&context);
+            let map = if fixed {
+                &mut profile.fixed
+            } else {
+                &mut profile.own
+            };
+            map.insert("downloads.folder".to_owned(), "kept elsewhere".to_owned());
+            let p = Page::open(
+                context,
+                Keymap::model(),
+                profile,
+                Facts::default(),
+                OpenAt::Menu,
+            );
+            (describe(&p), p.stops())
+        };
+        let put_back = Stop::PutBack("downloads.folder");
+        let sentence = "Files you download are saved in this folder.";
+
+        let (items, stops) = folder(Context::model(), true);
+        let said = names(&items);
+        assert!(said.iter().any(|name| name == sentence));
+        assert!(said.iter().any(|name| name == words::FIXED_LINE));
+        assert!(!said.iter().any(|name| name == words::CHANGED_MARK));
+        assert!(!stops.contains(&put_back));
+
+        // This browser's window does not show the setting (rule EE10): neither button nor stop.
+        let (items, stops) = folder(crate::settings::window::context(), false);
+        assert!(!names(&items).iter().any(|name| name == sentence));
+        assert!(items.iter().all(|item| item.stop != Some(put_back)));
+        assert!(!stops.contains(&put_back));
     }
 
     #[test]

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Players of media that are out of view</title>
+<style>
+  .post { height: 150vh; }
+</style>
+<p id="out">waiting</p>
+<div id="stage"></div>
+<script src="media-reclaim.js"></script>
+<script>
+  // Issue #797: a page may hold 8 players for video and 16 for audio elements. When they are
+  // taken, a paused or ended element that is out of view gives its player to the one that needs
+  // it, and the page is not told.
+  async function seeks(source) {
+    step = "seek of a taken video";
+    var videos = [];
+    for (var i = 0; i < VIDEOS + 2; i++) {
+      var element = place(video(source));
+      videos.push(element);
+      element.scrollIntoView();
+      await element.play();
+      await lengthKnown(element);
+      element.pause();
+    }
+    await sleep(100);
+    var seen = record(videos[0]);
+    var sought = next(videos[0], "seeked");
+    videos[0].currentTime = 1;
+    expect("currentTime right after it is set", videos[0].currentTime, 1);
+    await sought;
+    expect("the position after the seek", Math.abs(videos[0].currentTime - 1) < 0.1, true);
+    expect("events of the seek", seen.join(), "seeking,seeked");
+    expect("the picture after the seek", picture(videos[0]), "red");
+
+    step = "a video that ended";
+    var ended = videos[1];
+    ended.scrollIntoView();
+    var end = next(ended, "ended");
+    await ended.play();
+    await end;
+    // The player stops at its end and then reports the start; the element stays at the end.
+    await sleep(300);
+    expect("ended a while later", ended.ended, true);
+    step = "a video that ended, played again";
+    end = next(ended, "ended");
+    await ended.play();
+    await end;
+    await sleep(300);
+    step = "a looping video goes on after its end";
+    var looping = videos[2];
+    looping.scrollIntoView();
+    looping.loop = true;
+    await looping.play();
+    await next(looping, "seeked");
+    await next(looping, "seeked");
+    looping.pause();
+    looping.loop = false;
+    for (var i = 2; i < VIDEOS + 2; i++) {
+      videos[i].scrollIntoView();
+      await videos[i].play();
+      videos[i].pause();
+    }
+    await sleep(100);
+    expect("ended stays (position, duration, readyState, paused, error)",
+      ended.ended || [ended.currentTime, ended.duration, ended.readyState, ended.paused,
+        ended.error && ended.error.code].join(" "), true);
+    expect("its position", ended.currentTime, ended.duration);
+    expect("its picture", picture(ended), "red");
+    clear();
+  }
+
+  async function onlyWhenAllPlay(source) {
+    step = "all of them play";
+    var held = await fill(source, VIDEOS);
+    var ninth = video(source);
+    place(ninth);
+    var failed = await ninth.play().then(function () { return "played"; }, function (e) { return e.name; });
+    expect("play() of a ninth while eight play", failed, "NotSupportedError");
+
+    step = "preload none";
+    var lazy = video(source, { preload: "none" });
+    var seen = record(lazy);
+    place(lazy);
+    await sleep(300);
+    expect("events of preload=none while eight play", seen.join(), "loadstart,suspend");
+    expect("its networkState", lazy.networkState, lazy.NETWORK_IDLE);
+    expect("its readyState", lazy.readyState, 0);
+
+    step = "not started and out of view";
+    var idle = video(source);
+    var idleSeen = record(idle);
+    place(document.createElement("span"));
+    place(idle);
+    await sleep(300);
+    expect("events of one that waits for a player", idleSeen.join(), "loadstart");
+    expect("its networkState", idle.networkState, idle.NETWORK_LOADING);
+
+    step = "a pause frees a player";
+    held[0].pause();
+    held[0].style.left = "-1000px";
+    await until("the waiting one loads", function () { return idle.readyState === 4; });
+    await lazy.play();
+    await until("preload=none plays", function () { return lazy.currentTime > 0; });
+    clear();
+  }
+
+  async function allAtOnce(source) {
+    step = "nine in view that load at once";
+    var videos = [];
+    var loaded = 0;
+    var errors = 0;
+    for (var i = 0; i < VIDEOS + 1; i++) {
+      var element = video(source);
+      element.style.width = element.style.height = "20px";
+      element.addEventListener("loadeddata", function () { loaded++; });
+      element.addEventListener("error", function () { errors++; });
+      videos.push(element);
+      document.body.appendChild(element);
+    }
+    // The ninth finds every place held by one that still loads: it waits and is not refused.
+    await until("each of them loads or fails", function () { return loaded + errors === videos.length; });
+    expect("errors", errors, 0);
+    clear();
+  }
+
+  async function givenUp(source) {
+    step = "a blob address that was given up";
+    var gone = URL.createObjectURL(await (await fetch(source)).blob());
+    var held = [];
+    for (var i = 0; i < VIDEOS; i++) {
+      var element = place(video(gone));
+      held.push(element);
+      element.scrollIntoView();
+      await element.play();
+      await lengthKnown(element);
+      element.pause();
+    }
+    URL.revokeObjectURL(gone);
+    scrollTo(0, 0);
+    var ninth = place(video(source));
+    var failed = await ninth.play().then(function () { return "played"; }, function (e) { return e.name; });
+    expect("eight that cannot be asked again keep their players", failed, "NotSupportedError");
+    clear();
+
+    step = "an address given up after the player was taken";
+    var later = URL.createObjectURL(await (await fetch(source)).blob());
+    var first = place(video(later));
+    await first.play();
+    await lengthKnown(first);
+    first.pause();
+    var others = await fill(source, VIDEOS - 1);
+    var next_ = place(video(source));
+    next_.scrollIntoView();
+    await next_.play();
+    await lengthKnown(next_);
+    URL.revokeObjectURL(later);
+    next_.pause();
+    var from = first.currentTime;
+    first.scrollIntoView();
+    await first.play();
+    await until("it plays after its address was given up", function () { return first.currentTime > from; });
+    expect("its error", first.error, null);
+    clear();
+  }
+
+  run("media reclaim", [seeks, onlyWhenAllPlay, allAtOnce, givenUp]);
+</script>

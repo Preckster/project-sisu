@@ -25,7 +25,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use serde::de::VariantAccess;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::generic_channel::{GenericCallback, SendError, SendResult, use_ipc};
+use crate::generic_channel::{GenericCallback, RouterGroup, SendError, SendResult, use_ipc};
 
 /// Basic struct for [LazyCallback]
 #[derive(MallocSizeOf)]
@@ -223,7 +223,17 @@ where
     T: Serialize + for<'de> Deserialize<'de> + Send + 'static,
 {
     /// This sets the callback.
-    pub fn set_callback<F: FnMut(Result<T, SendError>) + Send + 'static>(self, mut callback: F) {
+    pub fn set_callback<F: FnMut(Result<T, SendError>) + Send + 'static>(self, callback: F) {
+        self.set_callback_in_group(RouterGroup::default(), callback);
+    }
+
+    /// [`set_callback`](Self::set_callback), for a callback that one content process sends its
+    /// messages to (see [`RouterGroup`]).
+    pub fn set_callback_in_group<F: FnMut(Result<T, SendError>) + Send + 'static>(
+        self,
+        group: RouterGroup,
+        mut callback: F,
+    ) {
         match self.0 {
             CallbackSetterVariants::InProcess(sender) => {
                 let callback = GenericCallback::new(callback).expect("Could not create callback");
@@ -235,7 +245,7 @@ where
                 let new_callback = move |msg: Result<T, ipc_channel::SerDeError>| {
                     callback(msg.map_err(|error| error.into()))
                 };
-                ROUTER.add_typed_route(ipc_receiver, Box::new(new_callback));
+                ROUTER.add_typed_route_in_group(ipc_receiver, group, Box::new(new_callback));
             },
         }
     }

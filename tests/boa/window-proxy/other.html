@@ -26,5 +26,6 @@ if (!document.URL.endsWith("?again")) {
   refused("parent function", () => parent.aFunction());
   refused("parent global", () => parent.window);
   refused("top", () => top.x);
+  refused("parent.location", () => parent.location.href);
 }
 </script>

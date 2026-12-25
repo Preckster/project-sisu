@@ -8,7 +8,7 @@
 name = "preck-broker"
 version = "0.1.0"
 authors = ["Preck.Dev"]
-repository = "https://github.com/Preckster/project-sisu"
+repository = "https://github.com/preck-dev/project-sisu"
 description = "What the first process checks of what a content process asks for: the process's own channels, the sites it holds, and the rules that refuse the rest (gap G7 of docs/design/process-split.md)."
 license.workspace = true
 edition.workspace = true
@@ -45,6 +45,7 @@ gamepad = ["embedder_traits/gamepad"]
 [dependencies]
 accesskit = { workspace = true }
 bytes = { workspace = true }
+content-security-policy = { workspace = true }
 crossbeam-channel = { workspace = true }
 embedder_traits = { workspace = true }
 euclid = { workspace = true }
@@ -56,6 +57,7 @@ log = { workspace = true }
 mime = { workspace = true }
 net_traits = { workspace = true }
 paint_api = { workspace = true }
+preck-media = { workspace = true }
 preck-process = { workspace = true }
 profile_traits = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -74,6 +76,8 @@ webxr-api = { workspace = true }
 [dev-dependencies]
 app_units = { workspace = true }
 cookie = { workspace = true }
+# With webrender, for the tests that draw what the gate lets through.
+dpi = { workspace = true }
 hyper_serde = { workspace = true }
 # The tests that fill what a process may have raise the limit on descriptors as the engine does.
 libc = { workspace = true }
@@ -83,6 +87,7 @@ profile = { workspace = true }
 servo-default-resources = { workspace = true }
 stylo = { workspace = true }
 stylo_atoms = { workspace = true }
+webrender = { workspace = true }
 
 # The flood tests count the handles of the test program on Windows.
 [target.'cfg(windows)'.dev-dependencies]

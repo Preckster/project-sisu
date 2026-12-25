@@ -51,6 +51,10 @@ servo-media-gstreamer-render-unix = { workspace = true, features = [
     "gl-egl",
 ] }
 
+# The pipe that the sound of a media process goes through (issue #460).
+[target.'cfg(target_os = "linux")'.dependencies]
+preck-media = { workspace = true }
+
 [target.'cfg(target_os = "android")'.dependencies]
 servo-media-gstreamer-render-android = { workspace = true }
 

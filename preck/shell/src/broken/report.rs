@@ -29,15 +29,18 @@ pub const REPORT_PAGE_EXISTS: bool = true;
 pub const FORM_HOST: &str = "github.com";
 /// The public form: the bare form, never filled in from the report (NW3). It is the repository's
 /// own page for a new issue, which asks a visitor who is not signed in to sign in (NW4).
-pub const FORM: &str = "https://github.com/Preckster/project-sisu/issues/new";
+pub const FORM: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new");
 /// The public list of sites that do not work yet (NL1). The file is a proposal and does not exist
 /// yet (follow-up 4 of the specification), so the report page does not offer the button until
 /// [`LIST_EXISTS`] is true: a sentence is shipped only while it is true (NV3).
-pub const LIST: &str = "https://github.com/Preckster/project-sisu/blob/dev/known-site-problems.csv";
+pub const LIST: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/blob/dev/known-site-problems.csv"
+);
 /// Whether the public list exists, so that the report page can offer to open it.
 pub const LIST_EXISTS: bool = false;
 /// The private form that `SECURITY.md` names, for a security problem (NW5).
-pub const PRIVATE_FORM: &str = "https://github.com/Preckster/project-sisu/security/advisories/new";
+pub const PRIVATE_FORM: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/security/advisories/new");
 
 /// The address that "Open the public form" loads. Whatever it is handed, the report included, is
 /// not used (NW3).
@@ -574,14 +577,29 @@ pub fn build(facts: &Facts, choices: &Choices) -> String {
     lines.join("\n")
 }
 
-/// The version of the running browser: the package's.
+/// The version of the running browser, as `crate::version` says it.
 pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    crate::version::version()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #1103: the three addresses come from the manifest and name the repository where it
+    /// is now.
+    #[test]
+    fn the_forms_and_the_list_are_the_repositorys() {
+        assert_eq!(FORM, "https://github.com/preck-dev/project-sisu/issues/new");
+        assert_eq!(
+            LIST,
+            "https://github.com/preck-dev/project-sisu/blob/dev/known-site-problems.csv"
+        );
+        assert_eq!(
+            PRIVATE_FORM,
+            "https://github.com/preck-dev/project-sisu/security/advisories/new"
+        );
+    }
 
     fn site(host: &str, address: &str) -> Facts {
         Facts::site(host, address, "1.4.2", "windows-x86_64")

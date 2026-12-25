@@ -20,6 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use preck_blocker::hook::{Asked, Hook};
 use preck_blocker::policy::Cause;
@@ -172,12 +175,15 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         })
     });
     let url = Url::parse(&format!("http://127.0.0.1:{port}/first")).unwrap();
+    processes::as_asked();
     let engine = Engine::with_blocker(
         || {},
         PhysicalSize::new(800, 600),
         1.0,
         url,
         Some(hook.clone()),
+        None,
+        false,
     )
     .expect("the engine starts");
 

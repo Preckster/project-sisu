@@ -109,6 +109,10 @@ pub enum WebStorageThreadMsg {
     /// send a reply when done cleaning up thread resources and then shut it down
     Exit(GenericSender<()>),
 
+    /// Drop everything that private pages stored; their session has ended. Only the
+    /// constellation sends this, and only to the threads of private pages.
+    EndPrivateSession,
+
     /// Measure memory used by this thread and send the report over the provided channel.
     CollectMemoryReport(ReportsChan),
 }

@@ -20,8 +20,8 @@ A request body that is collected before it is sent is not sent at all when a chu
 | --- | --- | --- |
 | A WebSocket's actions (`websocket_loader.rs`, `CallbackSetter::set_callback`) | **the content process** | the WebSocket fails; counted |
 | A request body's chunks (`http_loader.rs`) | **the content process** | the request fails; counted |
-| Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | logged and dropped, not counted. `paint::rule` has no `unwrap`, `expect`, index or assertion of its own, but two things that it calls on the same thread panic when the first process has no descriptors left: `gpu::interpose` (for `GenerateImageKey`) and the first use of the process's answer router, `RouterProxy::new` (for `GenerateFontKeys`). Neither depends on what the message holds. #532 settles both (pull request 713) |
-| The embedder's callback with one process (`ScriptToEmbedderChan::new`, `shared/embedder/lib.rs`) | the script threads of the one process. A content process of its own gets `new_checked` instead, which reads on a thread of its own | logged and dropped, as in `new_checked` |
+| Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | dropped; counted as `(unreadable)` on `paint`, and logged as a refusal is (#1372), but see **Whose doing** below. `paint::rule` has no `unwrap`, `expect`, index or assertion of its own, but one thing that it calls on the same thread panics when the first process has no descriptors left: `gpu::interpose` (for `GenerateImageKey`). It does not depend on what the message holds. #532 settles it (pull request 713) |
+| The embedder's callback with one process (`ScriptToEmbedderChan::new`, `shared/embedder/lib.rs`) | the script threads of the one process. A content process of its own gets `new_checked` instead, which reads on a thread of its own | logged and dropped |
 | A storage connection, towards the backend (`storage/connection.rs`) | **the content process** | logged and dropped, not counted |
 | The developer tools' channel (`script_to_devtools_callback`) | **the content process** | logged and dropped, not counted |
 | A shared worker manager's lifeline when the manager is a thread (`constellation/sharedworker.rs`, `SharedWorkerLifeline::Thread`) | the first process. A worker's process has a lifeline that is read on a thread of its own instead (issue #771) | the message is not looked at |
@@ -34,6 +34,8 @@ A request body that is collected before it is sent is not sent at all when a chu
 | A request body made from a string (`create_request_body_with_content`) | the network (`unwrap`); used by content processes only | the same |
 
 **The router also survives a panic in a callback** ([#917](917-router-panic.md)), as a second line of defence. It does not replace the handling here: a dropped route neither fails the WebSocket nor counts the message.
+
+**Whose doing (#1372).** A message can also be impossible to take because of the first process: it is at its limit on open descriptors, or has no memory to map a region, to hold a large message or to watch its channel. The `ipc-channel` fork says so (`SerDeError::is_receivers_fault`, topic `unreadable-cause`, whose row in the fork's `PRECK.md` has the limits). Such a message is refused, kept and logged, and does **not** count towards ending the process. `ProcessRecord::refuse` decides it, so it holds for every gate, painting's way and the network's reports alike. Everything else counts.
 
 **Mutants** (Linux, each taken out alone; the first five tests of `components/net/tests/unreadable_messages.rs`). All nine are caught:
 

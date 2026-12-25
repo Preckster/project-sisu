@@ -17,6 +17,7 @@ path = "lib.rs"
 atomic_refcell = { workspace = true }
 fontsan = { workspace = true }
 harfrust = { workspace = true }
+libz-rs-sys = { workspace = true }
 log = { workspace = true }
 malloc_size_of = { workspace = true }
 malloc_size_of_derive = { workspace = true }
@@ -37,6 +38,8 @@ webrender_api = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 dwrote = { workspace = true }
+winapi = { workspace = true, features = ["dwrite", "winerror"] }
+wio = { workspace = true }
 
 [lints]
 workspace = true

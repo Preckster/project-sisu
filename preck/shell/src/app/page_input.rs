@@ -55,8 +55,16 @@ impl App {
         else {
             return;
         };
+        // A press of Escape while a page loads stops the load, if the page leaves the key alone.
+        let stops = event.event.key == servo::Key::Named(servo::NamedKey::Escape) &&
+            event.event.state == servo::KeyState::Down &&
+            self.can_stop();
         if let Some(engine) = &self.engine {
-            engine.key(event);
+            if stops {
+                engine.escape_key(event);
+            } else {
+                engine.key(event);
+            }
         }
         if activation {
             self.permissions.click_on_page();

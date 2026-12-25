@@ -88,6 +88,7 @@ fn the_panel_is_a_dialog_with_a_heading_groups_and_a_switch() {
         "Blocking",
         "What this site may do",
         "Site not working?",
+        "Settings",
     ] {
         node_named(&update, Role::Group, group);
     }
@@ -169,6 +170,7 @@ fn a_control_of_the_panel_and_its_node_stand_for_each_other() {
         Control::UpdateList,
         Control::Site(0),
         Control::Site(7),
+        Control::Settings,
     ] {
         assert_eq!(control_of(control_node(control)), Some(control));
         assert_eq!(

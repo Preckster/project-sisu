@@ -281,7 +281,7 @@ It is the panel of [section 5.6 of the UX direction](../ux-direction.md#56-how-p
 
 **SP5. Labels do not change; states are words.** The switch's label is "Block ads and trackers on this site", whatever its state, and the state is shown as the word "On" or "Off" in the switch, not by colour or position alone.[1] The W3C's guide to such controls calls it "critical" that a switch's label does not change with its state.[14] The UX direction's drawing had "Blocking ads and trackers on this site", which reads as a statement of fact even when the switch beside it is off.
 
-**SP6. Size.** The panel is 360 logical pixels wide at the ordinary text size, and wider with larger text. It is as tall as its contents, and never taller than the page area; beyond that it scrolls inside, with the heading staying in view. Text wraps; nothing in the panel is cut off with `…` except an address in the list of section 8. The width is a judgement.
+**SP6. Size.** The panel is 440 logical pixels wide at the ordinary text size, and wider with larger text ([the design of the main window](main-window.md)). It is as tall as its contents, and never taller than the page area; beyond that it scrolls inside, with the heading staying in view. Text wraps; nothing in the panel is cut off with `…` except an address in the list of section 8. The width is a judgement.
 
 **SP7. Opening the panel sends nothing.** Not for the certificate, not for the list, not for an icon ([principle 4 of the UX direction](../ux-direction.md#51-principles)). [Section 11.4](#114-st4-opening-the-panel-sends-nothing) is the test.
 
@@ -750,7 +750,7 @@ The last column of the table in [section 3.4](#34-worked-examples) is this descr
 
 **SA3. The number and the words "Not secure" are not separate elements.** They are part of the button, and what they say is in its description.
 
-**SA4. The panel** has the type `Dialog` and the name **Site information**. Its description is the first line about the connection and the sentence about blocking, so that the two most important facts are heard when it opens: "The connection is encrypted. Blocking is on. 11 requests blocked on this page." Focus is on the heading (SK1), whose text is the site name, of the type `Heading`. Each section is a `Group` with a name: "Connection", "Blocking", "What this site may do", "Site not working?", "Site data". The line that names the protection mode and its button are in the group "Blocking" (changed by decision 3 of the UX direction).
+**SA4. The panel** has the type `Dialog` and the name **Site information**. Its description is the first line about the connection and the sentence about blocking, so that the two most important facts are heard when it opens: "The connection is encrypted. Blocking is on. 11 requests blocked on this page." Focus is on the heading (SK1), whose text is the site name, of the type `Heading`. Each section is a `Group` with a name: "Connection", "Blocking", "What this site may do", "Site not working?", "Site data", "Settings". The line that names the protection mode and its button are in the group "Blocking" (changed by decision 3 of the UX direction).
 
 **SA5. Nothing a person needs is in unfocusable text alone.** In an application, text that is not a control is passed over by the Tab key, and a person moving with Tab would never hear it. So each such sentence is also the description of the panel or of the control beside it:
 

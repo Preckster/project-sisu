@@ -170,6 +170,12 @@ impl TransferableUrlWithBlobClaim {
         BlobUrlTransferGuard(self.token.clone())
     }
 
+    /// Look at, or change, the claim on a `blob` URL while the address is on its way. `None` if
+    /// the address holds no claim.
+    pub fn with_claim<R>(&self, f: impl FnOnce(&mut BlobToken) -> R) -> Option<R> {
+        self.token.as_ref()?.token.lock().as_mut().map(f)
+    }
+
     pub fn into_url(self) -> UrlWithBlobClaim {
         UrlWithBlobClaim {
             url: self.url,
@@ -337,26 +343,45 @@ impl BlobTokenCommunicator {
 }
 
 impl BlobToken {
+    /// A new token for the same file. If none is given (the request is refused, or the network
+    /// has gone), the result is a token that opens nothing: the address that carries it cannot be
+    /// loaded.
     fn refresh(&self) -> Self {
-        let (new_token_sender, new_token_receiver) = generic_channel::channel().unwrap();
-        let refresh_request = BlobTokenRefreshRequest {
-            blob_id: self.file_id,
-            new_token_sender,
-        };
-        self.communicator
-            .lock()
-            .refresh_token_sender
-            .send(CoreResourceMsg::RefreshTokenForFile(refresh_request))
-            .unwrap();
-        let new_token = new_token_receiver.recv().unwrap();
+        let new_token = generic_channel::channel().and_then(|(new_token_sender, receiver)| {
+            self.communicator
+                .lock()
+                .refresh_token_sender
+                .send(CoreResourceMsg::RefreshTokenForFile(
+                    BlobTokenRefreshRequest {
+                        blob_id: self.file_id,
+                        new_token_sender,
+                    },
+                ))
+                .ok()?;
+            receiver.recv().ok()
+        });
 
         BlobToken {
-            token: new_token,
+            token: new_token.unwrap_or(Uuid::nil()),
             file_id: self.file_id,
             communicator: self.communicator.clone(),
-            disowned: false,
+            // There is nothing to revoke where no token was given.
+            disowned: new_token.is_none(),
             origin: self.origin.clone(),
         }
+    }
+
+    /// Revoke and refresh this token through other channels from now on. The channels that the
+    /// token shared with other tokens stay theirs.
+    pub fn set_channels(
+        &mut self,
+        revoke_sender: GenericSender<CoreResourceMsg>,
+        refresh_token_sender: GenericSender<CoreResourceMsg>,
+    ) {
+        self.communicator = Arc::new(Mutex::new(BlobTokenCommunicator {
+            revoke_sender,
+            refresh_token_sender,
+        }));
     }
 
     /// Prevents this token from revoking itself when it is dropped.
@@ -465,6 +490,37 @@ mod tests {
             },
             receiver,
         )
+    }
+
+    /// A refresh that gets no token (#788): the address goes on with a token that opens nothing,
+    /// and there is nothing to revoke.
+    #[test]
+    fn a_refresh_without_an_answer_gives_a_token_that_opens_nothing() {
+        for network_gone in [false, true] {
+            let (claim, receiver) = transfer();
+            let claim = claim.into_url();
+            // The request is read and dropped, as a refusal does, or nobody reads at all.
+            let network = if network_gone {
+                drop(receiver);
+                None
+            } else {
+                Some(std::thread::spawn(move || {
+                    let request = receiver.recv().expect("a request");
+                    assert!(matches!(request, CoreResourceMsg::RefreshTokenForFile(..)));
+                    drop(request);
+                    receiver
+                }))
+            };
+            let claim = claim.into_transfer();
+            assert_eq!(claim.with_claim(|token| token.token), Some(Uuid::nil()));
+            if let Some(network) = network {
+                let receiver = network.join().expect("the network");
+                // The token that the claim was made from is revoked, and no other.
+                assert_revoked(&receiver);
+                drop(claim);
+                assert!(receiver.try_recv().is_err());
+            }
+        }
     }
 
     fn assert_revoked(receiver: &GenericReceiver<CoreResourceMsg>) {

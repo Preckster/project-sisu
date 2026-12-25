@@ -674,9 +674,9 @@ class UnforgeableTests(unittest.TestCase):
             with self.subTest(file=path):
                 names = self.unforgeable_table(self.real[path])
                 self.assertTrue(names)
-        # What other origins can reach has no holder, and says so; a global has its own `Wrap`; a proxy's go to
-        # its expando object.
-        for name in ("Window", "Location", "DissimilarOriginWindow"):
+        # What other origins can reach has no holder, and says so (`Location` for the same origin has one, issue
+        # 626); a global has its own `Wrap`; a proxy's go to its expando object.
+        for name in ("Window", "DissimilarOriginWindow"):
             with self.subTest(interface=name):
                 text = self.real[f"Bindings/{name}Binding.rs"]
                 self.assertNotIn("create_unforgeable_holder(", text)
@@ -798,7 +798,7 @@ class ProxyTests(unittest.TestCase):
                 for part in ("PROXY", "create_proxy_handler", "proxy_get", "generic_proxy"):
                     self.assertNotIn(part, text)
 
-    def test_every_proxy_of_the_real_set_has_its_traps_and_location_says_it_waits(self) -> None:
+    def test_every_proxy_of_the_real_set_has_its_traps_and_location_is_not_one_of_them(self) -> None:
         proxies = {
             path.split("/")[1][: -len("Binding.rs")]
             for path, text in self.real.items()
@@ -818,8 +818,6 @@ class ProxyTests(unittest.TestCase):
         ):
             self.assertIn(name, proxies)
         self.assertNotIn("Location", proxies)
-        text = self.real["Bindings/LocationBinding.rs"]
-        self.assertIn("// boa: not yet written: proxy handler (6e)", text)
         for name in proxies:
             with self.subTest(interface=name):
                 self.assertNotIn("proxy handler", self.real[f"Bindings/{name}Binding.rs"])
@@ -1285,11 +1283,47 @@ class GlobalTests(unittest.TestCase):
                 self.assertNotIn("(issue 22)", text)
                 self.assertNotIn("not yet ported: issue 22", text)
 
+    def test_location_has_every_member_in_its_holder_and_the_handler_that_checks_origins(self) -> None:
+        text = self.real["Bindings/LocationBinding.rs"]
+        self.assertNotIn("not yet written", text)
+        table = text[text.index("pub const UNFORGEABLE_MEMBERS") :]
+        table = table[: table.index("\n    ];")]
+        for name in (
+            "href",
+            "origin",
+            "protocol",
+            "host",
+            "hostname",
+            "port",
+            "pathname",
+            "search",
+            "hash",
+            "ancestorOrigins",
+            "assign",
+            "replace",
+            "reload",
+            "toString",
+        ):
+            with self.subTest(member=name):
+                self.assertIn(f'name: "{name}",', table)
+        self.assertIn("create_window_checked_handler(\n        cx,\n        PrototypeList::ID::Location,\n    );", text)
+        self.assertLess(text.index("    create_interface("), text.index("    create_window_checked_handler("))
+
+    def test_only_location_has_the_handler_that_checks_origins(self) -> None:
+        files = [path for path, text in self.real.items() if "create_window_checked_handler(\n" in text]
+        self.assertEqual(["Bindings/LocationBinding.rs"], files)
+
+    def test_window_and_document_give_location_and_put_href_through_it(self) -> None:
+        for name in ("Window", "Document"):
+            with self.subTest(interface=name):
+                text = self.real[f"Bindings/{name}Binding.rs"]
+                self.assertIn('name: "location",', text)
+                self.assertIn('js::dom::interface::forward_put(cx, this, "location", "href", args.get(0))', text)
+
     def test_the_window_proxy_and_the_cross_origin_window_still_wait_for_6e(self) -> None:
         for path in (
             "Bindings/WindowBinding.rs",
             "Bindings/DissimilarOriginWindowBinding.rs",
-            "Bindings/LocationBinding.rs",
         ):
             with self.subTest(file=path):
                 self.assertIn("6e", self.real[path])

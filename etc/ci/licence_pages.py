@@ -27,14 +27,17 @@ See docs/checks.md, "Dependencies", and docs/building.md.
 """
 
 import argparse
+import contextlib
 import difflib
 import html
+import io
 import json
 import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -63,6 +66,7 @@ ICED_PACKAGES = [
     "iced_renderer",
     "iced_runtime",
     "iced_tiny_skia",
+    "iced_wgpu",
     "iced_widget",
     "iced_winit",
 ]
@@ -224,6 +228,34 @@ class Failure(Exception):
     pass
 
 
+# What cargo-about 0.9.3 says when it cannot use an entry of about.toml, most often because it could not
+# download the licence file from the package's repository (issue #1297). It is only a warning, also with
+# `--fail`: the exit code is 0 and the page shows the licence's standard wording, without the notice.
+CLARIFY_FAILED = "failed to validate all files specified in clarification"
+
+# The seconds to wait before each further attempt.
+RETRY_PAUSES = [10, 30, 90]
+
+
+def run_until_clarified(command: list, run: Callable = subprocess.run, sleep: Callable = time.sleep) -> None:
+    """Run `cargo about generate`, and again while it says that it could not use an entry of about.toml."""
+    for pause in [*RETRY_PAUSES, None]:
+        done = run(command, cwd=ROOT, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise Failure(f"cargo about failed (exit {done.returncode}):\n{done.stdout}{done.stderr}")
+        warnings = "\n".join(line for line in done.stderr.splitlines() if CLARIFY_FAILED in line)
+        if not warnings:
+            return
+        if pause is None:
+            raise Failure(
+                f"cargo about could not use an entry of about.toml in {len(RETRY_PAUSES) + 1} attempts, so the page "
+                f"would lack a copyright notice. A download failed, or the file is not the one of the checksum:\n"
+                f"{warnings}"
+            )
+        print(f"cargo about could not use an entry of about.toml; again in {pause} s:\n{warnings}", file=sys.stderr)
+        sleep(pause)
+
+
 def run_cargo_about(manifest: str, features: str) -> str:
     """The page that cargo-about writes for one program, as text."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -244,9 +276,7 @@ def run_cargo_about(manifest: str, features: str) -> str:
         if features:
             command += ["--features", features]
         command.append(TEMPLATE)
-        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-        if done.returncode != 0:
-            raise Failure(f"cargo about failed for {manifest} (exit {done.returncode}):\n{done.stdout}{done.stderr}")
+        run_until_clarified(command)
         return out.read_text(encoding="utf-8")
 
 
@@ -654,8 +684,40 @@ def self_test() -> int:
     assert LEAD + CHECKED_IN_REF + "." not in sample
     assert check_pins() == [], check_pins()
     notice_self_test()
+    retry_self_test()
     print("licence_pages.py self-test: ok")
     return 0
+
+
+def retry_self_test() -> None:
+    """The further attempts of run_until_clarified, with a made-up cargo-about (issue #1297)."""
+    warning = f"2026-01-01T00:00:00Z [WARN] {CLARIFY_FAILED} for crate pkg 1.0.0: failed to send request"
+
+    def attempts(*results: tuple) -> tuple:
+        """The failure (or None), the number of runs and the pauses, for these (exit code, stderr)."""
+        left = list(results)
+        pauses: list = []
+
+        def run(command, **_):
+            code, stderr = left.pop(0)
+            return subprocess.CompletedProcess(command, code, "", stderr)
+
+        try:
+            # What it prints between the attempts is made up too, and would mislead a reader of the log.
+            with contextlib.redirect_stderr(io.StringIO()):
+                run_until_clarified([], run, pauses.append)
+        except Failure as failure:
+            return str(failure), len(results) - len(left), pauses
+        return None, len(results) - len(left), pauses
+
+    ok = (0, "[WARN] something else")
+    bad = (0, warning)
+    assert attempts(ok) == (None, 1, [])
+    assert attempts(bad, bad, ok) == (None, 3, RETRY_PAUSES[:2])
+    failure, runs, pauses = attempts(*[bad] * (len(RETRY_PAUSES) + 1))
+    assert failure is not None and warning in failure and pauses == RETRY_PAUSES, failure
+    failure, runs, pauses = attempts((1, "broken"))
+    assert failure is not None and "broken" in failure and runs == 1, failure
 
 
 def notice_self_test() -> None:

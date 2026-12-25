@@ -22,6 +22,7 @@ mod controls;
 mod downloads;
 mod failure_pages;
 mod find;
+mod group_menu;
 mod keyboard;
 mod menu;
 mod notification;
@@ -33,6 +34,7 @@ mod settings;
 mod sidebar;
 mod site_panel;
 mod suggestions;
+mod tab_menu;
 
 struct NoChanges;
 
@@ -53,6 +55,7 @@ fn state() -> State {
         can_go_back: true,
         can_go_forward: false,
         can_reload: true,
+        stop: false,
         address: "http://example.org/".to_owned(),
         caret: None,
         site: crate::site_button::button(Connection::NotEncrypted, Some(Blocking::On), 3),
@@ -72,6 +75,8 @@ fn state() -> State {
         downloads: None,
         downloads_page: None,
         menu: None,
+        tab_menu: None,
+        group_menu: None,
         menu_dot: false,
         star: Star::default(),
         find: None,
@@ -277,6 +282,7 @@ fn settings_state() -> State {
         can_go_back: false,
         can_go_forward: false,
         can_reload: false,
+        stop: false,
         address: "about:settings".to_owned(),
         caret: None,
         site: crate::site_button::button(Connection::NotEncrypted, None, 0),
@@ -296,6 +302,8 @@ fn settings_state() -> State {
         downloads: None,
         downloads_page: None,
         menu: None,
+        tab_menu: None,
+        group_menu: None,
         menu_dot: false,
         star: Star::default(),
         find: None,

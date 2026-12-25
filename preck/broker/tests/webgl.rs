@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use euclid::default::Size2D;
+use paint_api::{ImageUpdate, PaintMessage};
 use pixels::PixelFormat;
 use preck_broker::webgl::check;
 use preck_broker::{
@@ -32,7 +33,7 @@ use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespace
 use servo_canvas_traits::webgl::{
     GlType, TexDataType, TexFormat, WebGLChan, WebGLCommand, WebGLContextId,
     WebGLCreateContextResult, WebGLMsg, WebGLMsgSender, WebGLPipeline, WebGLSLVersion,
-    WebGLVersion, WebXRCommand, WebXRLayerManagerId, YAxisTreatment,
+    WebGLSamplerId, WebGLVersion, WebXRCommand, WebXRLayerManagerId, YAxisTreatment,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
@@ -479,6 +480,41 @@ fn check_34_an_image_key_is_one_that_the_first_process_gave_the_process() {
     assert_eq!(gl.bogus(), 0);
 }
 
+/// Issue #953: the thread adds, changes and deletes the image of a context's key, so nothing else
+/// may use that key.
+#[test]
+fn check_34_an_image_key_is_for_one_context_and_for_nothing_else() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let [first, second] = [1, 2].map(|key| ImageKey::new(IdNamespace(3), key));
+    mine.record.hold_image_keys([first, second]);
+
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, first)]);
+    assert_eq!(mine.record.refused(), 0, "{:?}", mine.record.refusals());
+    for context in [id, marker] {
+        mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(context, first)]);
+    }
+    let delete = PaintMessage::UpdateImages(
+        PainterId::from(first.0),
+        vec![ImageUpdate::DeleteImage(first)].into(),
+    );
+    assert!(preck_broker::paint::rule(&mine.record, delete).is_none());
+    assert_eq!(mine.record.refused(), 3);
+    assert_eq!(gl.count(id.0, "SetImageKey"), 1);
+    assert_eq!(gl.count(marker.0, "SetImageKey"), 0);
+
+    // The thread deletes the image when the context gets another key, and when it is removed.
+    assert!(mine.record.holds_image_key(first));
+    mine.send_all(&gl, marker, vec![WebGLMsg::SetImageKey(id, second)]);
+    assert!(!mine.record.holds_image_key(first));
+    assert!(mine.record.holds_image_key(second));
+    mine.send_all(&gl, marker, vec![WebGLMsg::RemoveContext(id)]);
+    assert!(!mine.record.holds_image_key(second));
+    assert_eq!(mine.record.refused(), 3, "{:?}", mine.record.refusals());
+}
+
 /// Issue #780: the WebGL thread's `SetImageKey`, read after the process was collected.
 #[test]
 fn check_34_a_late_image_key_is_dropped_and_not_counted() {
@@ -705,6 +741,120 @@ fn check_34_an_upload_whose_data_is_shorter_than_it_names_is_refused() {
     assert_eq!(gl.bogus(), 0);
 }
 
+/// Issue #910: a command that says too little or the wrong thing about memory by itself does not
+/// reach the thread. Each is sent as another process would, through the gate; the control beside
+/// it arrives.
+#[test]
+fn check_34_a_command_that_says_too_little_about_memory_is_refused() {
+    const COLOR: u32 = 0x1800;
+    const DEPTH: u32 = 0x1801;
+    const STENCIL: u32 = 0x1802;
+    const DEPTH_STENCIL: u32 = 0x84F9;
+    const TEXTURE_2D: u32 = 0x0DE1;
+    const TEXTURE_3D: u32 = 0x806F;
+    const TEXTURE_2D_ARRAY: u32 = 0x8C1A;
+    const TEXTURE_CUBE_MAP: u32 = 0x8513;
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    let id = mine.context().sender.context_id();
+    let marker = mine.context().sender.context_id();
+    let sampler = WebGLSamplerId::new(NonZeroU32::MIN);
+    let int = |name| {
+        let (reply, _) = channel().expect("a channel");
+        WebGLCommand::GetSamplerParameterInt(sampler, name, reply)
+    };
+    let float = |name| {
+        let (reply, _) = channel().expect("a channel");
+        WebGLCommand::GetSamplerParameterFloat(sampler, name, reply)
+    };
+    let flat = |target, levels, width, height| {
+        WebGLCommand::TexStorage2D(target, levels, TexFormat::RGBA8, width, height)
+    };
+    let deep = |target, levels, width, height, depth| {
+        WebGLCommand::TexStorage3D(target, levels, TexFormat::RGBA8, width, height, depth)
+    };
+
+    let passed = vec![
+        WebGLCommand::ClearBufferfv(COLOR, 0, vec![0.; 4]),
+        WebGLCommand::ClearBufferfv(DEPTH, 0, vec![0.]),
+        WebGLCommand::ClearBufferiv(COLOR, 0, vec![0; 4]),
+        WebGLCommand::ClearBufferiv(STENCIL, 0, vec![0]),
+        WebGLCommand::ClearBufferuiv(COLOR, 0, vec![0; 4]),
+        // MIN_FILTER, MAG_FILTER, WRAP_S, WRAP_T, WRAP_R, COMPARE_MODE, COMPARE_FUNC; MIN_LOD,
+        // MAX_LOD: what the script asks for.
+        int(0x2801),
+        int(0x2800),
+        int(0x2802),
+        int(0x2803),
+        int(0x8072),
+        int(0x884C),
+        int(0x884D),
+        float(0x813A),
+        float(0x813B),
+        // The eight targets of WebGL.
+        WebGLCommand::BindBuffer(0x8892, None),
+        WebGLCommand::BindBuffer(0x8893, None),
+        WebGLCommand::BindBuffer(0x8F36, None),
+        WebGLCommand::BindBuffer(0x8F37, None),
+        WebGLCommand::BindBuffer(0x88EB, None),
+        WebGLCommand::BindBuffer(0x88EC, None),
+        WebGLCommand::BindBuffer(0x8C8E, None),
+        WebGLCommand::BindBuffer(0x8A11, None),
+        // As many levels as a texture has: 4 by 1 has three. The layers of an array do not count,
+        // the depth of a 3D texture does.
+        flat(TEXTURE_2D, 1, 1, 1),
+        flat(TEXTURE_2D, 3, 4, 1),
+        flat(TEXTURE_2D, 15, 16_384, 16_384),
+        flat(TEXTURE_CUBE_MAP, 3, 4, 4),
+        deep(TEXTURE_3D, 4, 1, 1, 8),
+        deep(TEXTURE_2D_ARRAY, 1, 1, 1, 8),
+    ];
+    let refused = vec![
+        WebGLCommand::ClearBufferfv(COLOR, 0, vec![0.; 3]),
+        WebGLCommand::ClearBufferfv(DEPTH, 0, Vec::new()),
+        WebGLCommand::ClearBufferfv(DEPTH_STENCIL, 0, vec![0.; 4]),
+        WebGLCommand::ClearBufferiv(COLOR, 0, vec![0; 3]),
+        WebGLCommand::ClearBufferiv(STENCIL, 0, Vec::new()),
+        WebGLCommand::ClearBufferuiv(COLOR, 0, vec![0; 3]),
+        // BORDER_COLOR, and a name that is none.
+        int(0x1004),
+        float(0x1004),
+        int(0x1234),
+        // QUERY_BUFFER, TEXTURE_BUFFER, and a target that is none.
+        WebGLCommand::BindBuffer(0x9192, None),
+        WebGLCommand::BindBuffer(0x8C2A, None),
+        WebGLCommand::BindBuffer(0x1234, None),
+        flat(TEXTURE_2D, 0, 4, 4),
+        flat(TEXTURE_2D, 4, 4, 4),
+        flat(TEXTURE_2D, u32::MAX, 4, 4),
+        flat(TEXTURE_2D, 1, 0, 4),
+        flat(TEXTURE_2D, 1, 4, 0),
+        flat(TEXTURE_2D, 1, 1 << 31, 1),
+        flat(TEXTURE_CUBE_MAP, 1, 4, 8),
+        flat(TEXTURE_3D, 1, 4, 4),
+        deep(TEXTURE_2D, 1, 4, 4, 1),
+        deep(TEXTURE_3D, 1, 4, 4, 0),
+        deep(TEXTURE_3D, 1, 4, 4, u32::MAX),
+        deep(TEXTURE_2D_ARRAY, 2, 1, 1, 8),
+    ];
+    for (commands, arrives) in [(passed, 1), (refused, 0)] {
+        for command in commands {
+            let name = format!("{command:?}");
+            let message = WebGLMsg::WebGLCommand(id, command, backtrace());
+            let (before, counted) = (gl.count(id.0, "WebGLCommand"), mine.record.refused());
+            assert_eq!(
+                check(&mine.record, &message).is_ok(),
+                arrives == 1,
+                "{name}"
+            );
+            mine.send_all(&gl, marker, vec![message]);
+            assert_eq!(gl.count(id.0, "WebGLCommand"), before + arrives, "{name}");
+            assert_eq!(mine.record.refused(), counted + 1 - arrives, "{name}");
+        }
+    }
+    assert_eq!(gl.bogus(), 0);
+}
+
 #[test]
 fn check_34_a_removed_context_is_not_named_again() {
     let gl = Gl::new();
@@ -749,6 +899,36 @@ fn check_34_the_answer_carries_the_gate_of_the_process_and_not_the_threads_sende
     mine.send_all(&gl, marker, Vec::new());
     assert_eq!(gl.bogus(), 0, "the answer carried the thread's own sender");
     assert!(mine.record.refused() >= 1);
+}
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+#[test]
+fn check_50_a_page_that_asks_for_too_many_contexts_does_not_end_its_process() {
+    let gl = Gl::new();
+    let mine = process(&gl, 3);
+    never_ends::never_ends(&mine.record, || {
+        assert!(mine.ask(mine.painter, 8193, 8192).is_err());
+    });
+    let area = process(&gl, 5);
+    let contexts = MOST_WEBGL_PIXELS / (8192 * 8192);
+    for _ in 0..contexts {
+        area.ask(area.painter, 8192, 8192)
+            .expect("a context within the bound");
+    }
+    never_ends::never_ends(&area.record, || {
+        assert!(area.ask(area.painter, 1, 1).is_err());
+    });
+    let number = process(&gl, 7);
+    for _ in 0..MOST_WEBGL_CONTEXTS {
+        number
+            .ask(number.painter, 1, 1)
+            .expect("a context within the bound");
+    }
+    never_ends::never_ends(&number.record, || {
+        assert!(number.ask(number.painter, 1, 1).is_err());
+    });
 }
 
 #[test]

@@ -141,10 +141,10 @@ impl IDBTransaction {
         mode: IDBTransactionMode,
         durability: IDBTransactionDurability,
         scope: &DOMStringList,
-    ) -> DomRoot<IDBTransaction> {
+    ) -> Fallible<DomRoot<IDBTransaction>> {
         let serial_number =
-            IDBTransaction::create_transaction(global, connection.get_name(), mode, scope);
-        IDBTransaction::new_with_serial(
+            IDBTransaction::create_transaction(global, connection.get_name(), mode, scope)?;
+        Ok(IDBTransaction::new_with_serial(
             cx,
             global,
             connection,
@@ -152,7 +152,7 @@ impl IDBTransaction {
             durability,
             scope,
             serial_number,
-        )
+        ))
     }
 
     pub(crate) fn new_with_serial(
@@ -182,7 +182,7 @@ impl IDBTransaction {
         db_name: DOMString,
         mode: IDBTransactionMode,
         scope: &DOMStringList,
-    ) -> u64 {
+    ) -> Fallible<u64> {
         let backend_mode = match mode {
             IDBTransactionMode::Readonly => IndexedDBTxnMode::Readonly,
             IDBTransactionMode::Readwrite => IndexedDBTxnMode::Readwrite,
@@ -192,20 +192,16 @@ impl IDBTransaction {
             .filter_map(|i| scope.Item(i))
             .map(String::from)
             .collect();
-        let (sender, receiver) = channel(global.time_profiler_chan().clone()).unwrap();
-
         global
             .storage_threads()
-            .send(IndexedDBThreadMsg::Sync(SyncOperation::CreateTransaction {
-                sender,
-                origin: global.origin().immutable().clone(),
-                db_name: String::from(db_name),
-                mode: backend_mode,
+            .create_indexeddb_transaction(
+                global.origin().immutable().clone(),
+                String::from(db_name),
+                backend_mode,
                 scope,
-            }))
-            .expect("Failed to send IndexedDBThreadMsg::Sync");
-
-        receiver.recv().unwrap().expect("CreateTransaction failed")
+                global.time_profiler_chan().clone(),
+            )
+            .ok_or_else(|| Error::Operation(Some("No transaction could be created.".to_owned())))
     }
 
     /// <https://w3c.github.io/IndexedDB/#transaction-lifecycle>

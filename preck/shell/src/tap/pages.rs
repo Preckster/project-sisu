@@ -68,7 +68,7 @@ struct Window<'a> {
 
 impl<'a> Window<'a> {
     fn new(mut page: View<'a>, size: Size) -> Window<'a> {
-        let renderer = iced::Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&page);
         let limits = layout::Limits::new(Size::ZERO, size);
         let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
@@ -304,6 +304,11 @@ fn a_bookmark_acts_at_the_lift() {
             |stop| format!("{stop:?}"),
             true,
             None,
+            crate::bookmarks_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: INSIDE.to_string(),
+            },
         )
     };
     check(make, WIDE, any);
@@ -333,9 +338,23 @@ fn a_row_of_downloads_acts_at_the_lift() {
             started: 0,
         });
     }
-    let screen = Screen::page(&list);
-    let make =
-        || crate::download_view::page(paint(), &screen, None, |stop| format!("{stop:?}"), None);
+    let zone = jiff::tz::TimeZone::system();
+    let screen = Screen::page(&list).arranged("", &zone, crate::history::now());
+    let make = || {
+        let around = crate::download_view::Around {
+            narrow: false,
+            scale: 1.0,
+            close: String::new(),
+        };
+        crate::download_view::page(
+            paint(),
+            &screen,
+            None,
+            |stop| format!("{stop:?}"),
+            None,
+            around,
+        )
+    };
     check(make, WIDE, any);
 }
 
@@ -350,6 +369,8 @@ fn a_row_of_the_sidebar_beside_a_page_acts_at_the_lift() {
             1.0,
             |entry| format!("side {entry:?}"),
             Space::new().into(),
+            std::time::Duration::ZERO,
+            None,
         )
     };
     check(make, WIDE, of_the_sidebar);

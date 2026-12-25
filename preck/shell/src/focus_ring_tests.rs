@@ -112,6 +112,11 @@ fn in_bookmarks(page: &bookmarks_page::Page, rings: bool) -> usize {
             |_| (),
             true,
             None,
+            bookmarks_view::Around {
+                narrow: false,
+                scale: 1.0,
+                close: (),
+            },
         ));
     })
 }
@@ -198,12 +203,18 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
     let filled = bookmarks_page::Page::new(bookmarks, None);
     let mut import = filled.clone();
     import.click(bookmarks_page::Stop::Import);
+    let mut edit = filled.clone();
+    edit.click(bookmarks_page::Stop::More(vec![0]));
+    edit.click(bookmarks_page::Stop::Edit(vec![0]));
     let mut fields = 0;
-    for mut page in [filled, import] {
+    for mut page in [filled, import, edit] {
         for _ in 0..page.stops().len() {
             let field = matches!(
                 page.focus,
-                bookmarks_page::Stop::Search | bookmarks_page::Stop::File
+                bookmarks_page::Stop::Search |
+                    bookmarks_page::Stop::File |
+                    bookmarks_page::Stop::Name |
+                    bookmarks_page::Stop::Address
             );
             fields += usize::from(field);
             assert_eq!(in_bookmarks(&page, true), 1, "{:?}", page.focus);
@@ -216,8 +227,8 @@ fn after_a_click_bookmarks_have_a_ring_on_a_field_only() {
             page.press(bookmarks_page::Key::Tab);
         }
     }
-    // The search field of each of the two, and the field of the file.
-    assert_eq!(fields, 3);
+    // The search field of each of the three, the field of the file, and the two of the form.
+    assert_eq!(fields, 6);
 }
 
 #[test]
@@ -242,6 +253,7 @@ fn after_a_click_the_report_has_a_ring_on_its_two_fields_only() {
                     edit: |_| (),
                     press: |_| (),
                 },
+                1.0,
             ));
         })
     };
@@ -293,6 +305,7 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         open: (),
         left: (),
         context: (),
+        tab_context: (),
     };
     for (keyboard, button_keyboard, label_keyboard) in [
         (Some(0), false, None),
@@ -302,14 +315,18 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         for rings in [true, false] {
             let tabs = tab_view::Tabs {
                 labels: &labels,
+                ids: &[1],
+                room: 600.0,
                 shown: 0,
                 keyboard,
                 button_keyboard,
                 scale: 1.0,
                 marks: &marks,
                 pointed: None,
+                hints: true,
                 groups: &groups,
                 label_keyboard,
+                marked: None,
             };
             let count = lit(|| {
                 drop(tab_view::tab_row(paint(rings), &tabs, &strip, &handlers));
@@ -320,6 +337,29 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
                 "{keyboard:?}, {label_keyboard:?}, {rings}"
             );
         }
+    }
+    // What a dragged tab is held on is marked by the pointer, so without the keyboard's rings
+    // too (rule GR5 of `tab-groups.md`).
+    for marked in [group_row::Hit::Tab(0), group_row::Hit::Label(1)] {
+        let tabs = tab_view::Tabs {
+            labels: &labels,
+            ids: &[1],
+            room: 600.0,
+            shown: 0,
+            keyboard: None,
+            button_keyboard: false,
+            scale: 1.0,
+            marks: &marks,
+            pointed: None,
+            hints: true,
+            groups: &groups,
+            label_keyboard: None,
+            marked: Some(marked),
+        };
+        let count = lit(|| {
+            drop(tab_view::tab_row(paint(false), &tabs, &strip, &handlers));
+        });
+        assert_eq!(count, 1, "{marked:?}");
     }
 }
 

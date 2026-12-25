@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait old">
+<meta charset="utf-8">
+<title>Only the style of a symbol changes, and inline SVGs use it directly and through others</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .fill { fill: #00aa00; }
+  .old .fill { fill: red; }
+  .stroke { fill: none; stroke: #00aa00; stroke-width: 10; }
+  .old .stroke { stroke: red; stroke-width: 1; }
+  .hidden { fill: red; visibility: hidden; }
+  .old .hidden { visibility: visible; }
+</style>
+<!-- Each symbol is in an SVG of its own, and only those of the first line change. The rules with .old
+     do not reach what a use element shows, so the squares are green from the start and stay so. -->
+<svg class="sprite"><symbol id="fill" viewBox="0 0 10 10"><rect class="fill" width="10" height="10"/></symbol></svg>
+<svg class="sprite"><symbol id="stroke" viewBox="0 0 10 10"><path class="stroke" d="M0 5h10"/></symbol></svg>
+<svg class="sprite"><symbol id="hidden" viewBox="0 0 10 10"><rect class="hidden" width="10" height="10"/></symbol></svg>
+<svg class="sprite"><symbol id="same" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></symbol></svg>
+<svg class="sprite"><symbol id="through-one" viewBox="0 0 10 10"><use href="#fill"/></symbol></svg>
+<svg class="sprite"><symbol id="through-two" viewBox="0 0 10 10"><use href="#through-one"/></symbol></svg>
+
+<!-- Directly. -->
+<svg viewBox="0 0 10 10"><use href="#fill"/></svg>
+<svg viewBox="0 0 10 10"><use href="#stroke"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#hidden"/></svg>
+<!-- Through other symbols. -->
+<svg viewBox="0 0 10 10"><use href="#through-one"/></svg>
+<svg viewBox="0 0 10 10"><use href="#through-two"/></svg>
+<!-- After another symbol that stays as it is. -->
+<svg viewBox="0 0 10 10"><use href="#same"/><use href="#fill"/></svg>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  window.onload = async () => {
+    await drawn();
+    // Not with a new style sheet: that styles every element anew, the SVGs that use the symbols too.
+    document.documentElement.classList.remove("old");
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>

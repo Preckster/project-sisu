@@ -76,7 +76,7 @@ The label "Use your location?" in the field; the question with an icon of its ki
 
 ![Sketch 5. A new tab: the address field has the keyboard, and the page has Your sites, a dashed tile with a plus sign, and the line that counts what was blocked.](main-window/05-new-tab.png)
 
-The tab's own icon (a plus sign); the field empty, with "Search or enter an address" and the ring; "Your sites", a dashed tile "Pin a site", "Nothing is here until you pin a site."; a dividing line; a shield, "Blocked in the last 7 days: 214 requests on 37 sites." and "Counted on this computer. Never sent anywhere." Built by #552.
+The tab's own icon (a plus sign); the field empty, with "Search or enter an address" and the ring; "Your sites", a dashed tile "Pin a site", "Nothing is here until you pin a site."; a dividing line; a shield, "Blocked in the last 7 days: 214 requests." and "Counted on this computer. Never sent anywhere." Built by #552. The picture also says "on 37 sites", which is left out: counting each site once over several days would need its name to be kept. The tile waits for pinning.
 
 ### 6. The menu
 
@@ -122,7 +122,7 @@ At 600 pixels: tabs at their least width that scroll, the folded group "Shop 2" 
 
 ![Sketch 12. The window with every control, numbered 1 to 18 in the order of the Tab key, with a zoom button, a line under the toolbar and the find bar.](main-window/12-keyboard-order.png)
 
-The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line are built by #552.
+The order of [the commands, section 4](commands.md#4-f6-and-the-order-of-the-keyboard), unchanged. It also draws the zoom button "125%" inside the field, before the star; the line under the toolbar; and the find bar with "Find in page", "Previous match", "Next match" and "Close find bar". The find bar and the line run from edge to edge under the toolbar, each with a thin line below it; the line is on the surface, the bar on the background, and their buttons have an edge. In a window narrower than 640 logical pixels the buttons of the bar become signs, and they go to a second row only below 360 ([rule FP3](find-and-zoom.md)).
 
 ### 13 and 14. Set aside
 
@@ -305,7 +305,7 @@ A rule changes in the pull request of the issue named. "Old" is the text or the 
 | [G9, G10](address-field.md#41-the-rules) | "Each kind also has its own icon shape" | A row's icon is the site's own; the words at its end say the kind. Title and address stand side by side | #551 |
 | [PQ5](permission-prompts.md#32-the-rules) | A label beside the site button | Drawn as a button with an edge; the question has an icon of its kind and three buttons of equal width | #552 |
 | [Site panel 5.1](site-button.md#51-what-it-looks-like) | The drawing in text | The layout of sketch 3, with a switch and icons on the last two buttons | #552 |
-| [SP6](site-button.md#52-the-rules) | The panel is 360 wide | 440 wide | #552 |
+| [SP6](site-button.md#52-the-rules) | The panel is 360 wide | 440 wide, at most 600 high before it scrolls | #552 |
 | [MN12](menu.md#2-what-we-do-and-why) | The menu is as wide as its longest entry and key need | 330 wide, and never wider than the window | #547 |
 | [NM3](broken-site.md#41-the-rules) | "The line has no icon that carries meaning" | An information icon, which carries none, on Surface | #552 |
 | [Broken site 5](broken-site.md#5-a-page-that-could-not-be-loaded) | Four parts | The same four in a centred column under an icon | #552 |
@@ -326,6 +326,8 @@ The design is not redrawn here. Where something in it would harm privacy or acce
 9. **The word "On" or "Off" stays beside each switch** (sketches 3 and 7 draw none), so that colour and position are not the only sign ([SP5](site-button.md#52-the-rules), [EE7](settings.md#41-the-rules); #548, #552).
 10. **"Deleting them signs you out of every site."** (sketch 7) is untrue where a site is kept. The sentence says that the sites a person keeps stay signed in (#548).
 11. **"nowhere.example could not be found"** (sketch 9) is shown only once the engine tells this case from other failures ([NP7](broken-site.md#41-the-rules)); until then the page is "This page could not be loaded".
+
+**The page goes to the edges of the window** (#827). A page of the web starts right under the line of the toolbar and has no margin. When the keyboard has moved to it, its ring is drawn inside its edges, over the page, with a line of 2 in the colour of the window inside the ring; the page does not move or change its size. The window's own pages and the panels and cards that hang over the page keep their 6 and the ring's 4 from the edges. The line under the toolbar and the find bar go to the edges too, and the page starts right under their line (#552). In a window with its own title bar the outer 4 at each edge resize it, also over the page; a maximised window has no such strip.
 
 **Built by #545, and not yet as drawn:** the toolbar's buttons are 8 apart and not 4, because every control has room for its ring round it; the line that fills the downloads button is there only while a file is coming.
 
@@ -350,6 +352,8 @@ The drawn words replace the specified ones. Where a shorter label loses a fact t
 | "Show the full text" | "Read the full privacy notice", "Read the full terms of use" | Named "Show the full text of the privacy notice" and "Show the full text of the terms of use" | #553 |
 | "Compare the two" | "Compare the two modes" | Named "Compare the two modes" | #553 |
 | "Pages you visited, newest first. Kept on this computer only." | no sentence | | #549 |
+| "Pages you keep. Stored on this computer." | no sentence | | #549 |
+| "Bookmarks bar", "Other bookmarks" | no parts; the folder button said "None (the top)" for the top level | The top level is "Other bookmarks" | #549 |
 
 ## 8. What the pictures do not draw
 

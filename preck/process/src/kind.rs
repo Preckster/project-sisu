@@ -17,8 +17,8 @@ pub enum ChildKind {
     /// A service worker manager or a shared worker manager, in a process of its own.
     Worker,
     /// The audio and video decoder of one content process (issue #460,
-    /// `docs/design/process-broker.md`, section 8). It has a lockdown of its own, on Linux only,
-    /// and is not started on another system.
+    /// `docs/design/process-broker/454-media-process.md`). It has a lockdown of its own, on
+    /// Linux only, and is not started on another system.
     Media,
 }
 
@@ -29,6 +29,15 @@ impl ChildKind {
             ChildKind::Content => "content process",
             ChildKind::Worker => "worker process",
             ChildKind::Media => "media process",
+        }
+    }
+
+    /// Whether a child of this kind draws text, and so loads what that needs before it locks
+    /// itself down. A media process draws none.
+    pub fn needs_fonts(self) -> bool {
+        match self {
+            ChildKind::Content | ChildKind::Worker => true,
+            ChildKind::Media => false,
         }
     }
 }
@@ -51,5 +60,17 @@ impl From<bool> for Confinement {
         } else {
             Confinement::Open
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChildKind;
+
+    #[test]
+    fn a_media_process_needs_no_fonts() {
+        assert!(ChildKind::Content.needs_fonts());
+        assert!(ChildKind::Worker.needs_fonts());
+        assert!(!ChildKind::Media.needs_fonts());
     }
 }

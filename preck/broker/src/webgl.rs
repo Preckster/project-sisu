@@ -8,7 +8,7 @@
 //! `docs/design/process-broker.md`).
 //!
 //! WebGL runs in **a thread of the first process** that owns every GL context: a page's script sends
-//! `WebGLMsg`s, among them `WebGLCommand`, which is 227 commands, and each message that is for one
+//! `WebGLMsg`s, among them `WebGLCommand`, which is 228 commands, and each message that is for one
 //! context names it by a number (`WebGLContextId`, a counter that the thread makes). The sender
 //! was the same one for every process, and the thread believed the number. A content process that
 //! had been taken over could:
@@ -40,14 +40,16 @@ use servo_base::id::PainterId;
 use servo_canvas_traits::webgl::{
     MAX_CLIENT_WAIT_TIMEOUT_WEBGL, WebGLChan, WebGLCommand, WebGLContextId,
     WebGLCreateContextResult, WebGLMsg, WebGLMsgSender, WebGLPipeline, WebXRCommand,
-    tex_upload_data_len,
+    clear_buffer_has_its_values, is_webgl_buffer_target, is_webgl_sampler_parameter,
+    tex_storage_is_sound, tex_upload_data_len,
 };
 use webxr_api::Error as WebXRError;
 
 use crate::Refused;
-use crate::canvas::image_key_held;
-use crate::gate::gate_direct_inner;
+use crate::canvas::{image_key_held, image_key_refused};
+use crate::gate::{failed, gate_direct_inner};
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
+use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
 
 pub const CHANNEL: &str = "webgl";
@@ -88,14 +90,16 @@ fn painter_held(
     Err(Refused::new(
         message,
         format!("it named {painter}, a window that it holds no page of"),
-    ))
+    )
+    // A service worker draws for the window of the page that registered it (check 50).
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// The pixels of a drawing buffer of `width` by `height`, within what a process may ask for.
 fn pixels_of(message: &'static str, width: u32, height: u32) -> Result<u64, Refused> {
     let pixels = u64::from(width) * u64::from(height);
     if pixels > MOST_WEBGL_AREA {
-        return Err(Refused::new(
+        return Err(Refused::asked_by_a_page(
             message,
             format!(
                 "it named a drawing buffer of {width} by {height} pixels, and a context may hold \
@@ -112,7 +116,7 @@ fn resize_allowed(record: &ProcessRecord, id: WebGLContextId, pixels: u64) -> Re
     let before = record.context_pixels_of(id.0).unwrap_or(0);
     let others = record.context_pixels_held().saturating_sub(before);
     if others.saturating_add(pixels) > MOST_WEBGL_PIXELS {
-        return Err(Refused::new(
+        return Err(Refused::asked_by_a_page(
             "ResizeContext",
             format!("its WebGL contexts would hold more than {MOST_WEBGL_PIXELS} pixels"),
         ));
@@ -127,7 +131,7 @@ pub fn check(record: &ProcessRecord, message: &WebGLMsg) -> Result<(), Refused> 
             painter_held(record, "CreateContext", *painter)?;
             let pixels = pixels_of("CreateContext", size.width, size.height)?;
             record.may_have_context(pixels).map_err(|reason| {
-                Refused::new(
+                Refused::asked_by_a_page(
                     "CreateContext",
                     format!("it asked for a context, and {reason}"),
                 )
@@ -180,8 +184,16 @@ const PACK_SKIP_PIXELS: u32 = 0x0D04;
 /// shorter than what it names: GL reads as many bytes as the size, depth, format, type and
 /// alignment call for, however long the data is.
 ///
-/// A wildcard arm is right here: 227 commands, and what these do inside a context that the
-/// process holds is for F34.
+/// Refused as well (#910) is what says too little or the wrong thing about memory by itself: a
+/// `ClearBuffer…` with fewer values than GL reads, a `GetSamplerParameter…` of a parameter that
+/// WebGL does not have, a `BindBuffer` to a target that WebGL does not have, and a `TexStorage…`
+/// of sizes or levels that no texture has. What depends on the state of the context (which
+/// buffer is bound, and how long it is) only the WebGL thread can check, and does.
+///
+/// A wildcard arm is right here: 228 commands, and what these do inside a context that the
+/// process holds is for F34. Which of them hand the driver an address, an offset or a length,
+/// and what checks each, is listed in
+/// `docs/design/process-broker/910-what-a-webgl-command-needs.md`.
 fn check_command(command: &WebGLCommand) -> Result<(), Refused> {
     match command {
         WebGLCommand::ClientWaitSync(_, _, timeout, _) => {
@@ -278,8 +290,83 @@ fn check_command(command: &WebGLCommand) -> Result<(), Refused> {
             (size.width, size.height, *depth),
             data.len(),
         ),
+        WebGLCommand::BindBuffer(target, _) => {
+            if is_webgl_buffer_target(*target) {
+                return Ok(());
+            }
+            Err(Refused::new(
+                "BindBuffer",
+                format!("it named the target {target:#x}, which WebGL does not have"),
+            ))
+        },
+        WebGLCommand::ClearBufferfv(buffer, _, values) => {
+            clear_buffer_held("ClearBufferfv", *buffer, values.len())
+        },
+        WebGLCommand::ClearBufferiv(buffer, _, values) => {
+            clear_buffer_held("ClearBufferiv", *buffer, values.len())
+        },
+        WebGLCommand::ClearBufferuiv(buffer, _, values) => {
+            clear_buffer_held("ClearBufferuiv", *buffer, values.len())
+        },
+        WebGLCommand::GetSamplerParameterInt(_, name, _) => {
+            sampler_parameter("GetSamplerParameterInt", *name)
+        },
+        WebGLCommand::GetSamplerParameterFloat(_, name, _) => {
+            sampler_parameter("GetSamplerParameterFloat", *name)
+        },
+        WebGLCommand::TexStorage2D(target, levels, _, width, height) => {
+            tex_storage("TexStorage2D", 2, *target, *levels, (*width, *height, 1))
+        },
+        WebGLCommand::TexStorage3D(target, levels, _, width, height, depth) => tex_storage(
+            "TexStorage3D",
+            3,
+            *target,
+            *levels,
+            (*width, *height, *depth),
+        ),
         _ => Ok(()),
     }
+}
+
+fn clear_buffer_held(message: &'static str, buffer: u32, held: usize) -> Result<(), Refused> {
+    if clear_buffer_has_its_values(buffer, held) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it sent {held} values for the buffer {buffer:#x}, and GL reads more or takes none"
+        ),
+    ))
+}
+
+fn sampler_parameter(message: &'static str, name: u32) -> Result<(), Refused> {
+    if is_webgl_sampler_parameter(name) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it asked for the parameter {name:#x}, which a sampler of WebGL does not have"),
+    ))
+}
+
+fn tex_storage(
+    message: &'static str,
+    dimensions: u8,
+    target: u32,
+    levels: u32,
+    (width, height, depth): (u32, u32, u32),
+) -> Result<(), Refused> {
+    if tex_storage_is_sound(dimensions, target, levels, width, height, depth) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it named a texture of {width} by {height} by {depth} texels with {levels} levels for \
+             the target {target:#x}, and there is none"
+        ),
+    ))
 }
 
 /// An upload of `(width, height, depth)` texels, for which GL reads `named` bytes (`None`: it would
@@ -411,13 +498,9 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
         message => message,
     };
     match check(record, &message) {
-        // Late: the image keys went with the process (check 33).
-        Ok(()) if record.is_closed() && matches!(message, WebGLMsg::SetImageKey(..)) => {
-            return None;
-        },
         Ok(()) => {},
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.turn_away(CHANNEL, &refused);
             answer_refusal(message);
             return None;
         },
@@ -429,8 +512,21 @@ pub fn rule(record: &Arc<ProcessRecord>, message: WebGLMsg) -> Option<WebGLMsg> 
             match interpose_context(record, reply) {
                 Ok(reply) => WebGLMsg::CreateContext(painter, version, size, attributes, reply),
                 Err(refused) => {
-                    record.refuse(CHANNEL, refused.message, refused.reason);
+                    record.turn_away(CHANNEL, &refused);
                     let _ = spare.send(Err("refused by the broker".to_owned()));
+                    return None;
+                },
+            }
+        },
+        WebGLMsg::SetImageKey(context, key) => {
+            match record.give_key_to_context(context.0, key) {
+                ForCanvas::Free => WebGLMsg::SetImageKey(context, key),
+                // The process has ended, or its window is gone (check 33).
+                ForCanvas::Late => return None,
+                // Another of the process's gates has used it up since the check.
+                ForCanvas::No => {
+                    let refused = image_key_refused("SetImageKey", key);
+                    record.refuse(CHANNEL, refused.message, refused.reason);
                     return None;
                 },
             }
@@ -466,7 +562,9 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         || {},
         None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
-    );
+        None,
+    )
+    .unwrap_or_else(|why| failed(record, why));
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

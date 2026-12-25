@@ -143,6 +143,15 @@ fn every_way(change: Change) -> Vec<(&'static str, CoreResourceMsg)> {
     ways
 }
 
+/// The ways that may carry any method and header of a script (check 47): `cors` with the flag
+/// that `Request` and `XMLHttpRequest` set, `same-origin` and a WebSocket.
+fn ways_with_a_preflight(change: Change) -> Vec<(&'static str, CoreResourceMsg)> {
+    let flagged = |builder: RequestBuilder| change(builder).unsafe_request(true);
+    let mut ways = subresources(&flagged);
+    ways.retain(|(name, _)| matches!(*name, "cors" | "same-origin" | "a WebSocket"));
+    ways
+}
+
 /// The request as it goes on to the network, or why it is refused.
 fn passed(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Result<RequestBuilder, String> {
     match resource::rule(record, message) {
@@ -196,7 +205,14 @@ fn check_43_a_request_with_a_mark_of_the_first_process_is_refused() {
         // The refusals used nothing up: the same requests without the mark go on.
         for (name, message) in every_way(&|builder| builder) {
             let builder = passed(&record, message).expect(name);
-            assert_eq!(builder.purpose, RequestPurpose::Normal, "{name}");
+            // A prefetch goes on with a sender of the first process (#532), which therefore
+            // marks it, as the network would have.
+            let marked = if name == "a prefetch" {
+                RequestPurpose::ReadingAhead
+            } else {
+                RequestPurpose::Normal
+            };
+            assert_eq!(builder.purpose, marked, "{name}");
         }
     }
 
@@ -291,7 +307,7 @@ fn check_43_a_header_that_a_page_may_write_goes_on() {
         "X-Origin",
     ] {
         let record = process();
-        for (name, message) in every_way(&with_header(header)) {
+        for (name, message) in ways_with_a_preflight(&with_header(header)) {
             let builder = passed(&record, message).expect(name);
             assert!(builder.headers.contains_key(header), "{name}, {header}");
         }
@@ -300,11 +316,13 @@ fn check_43_a_header_that_a_page_may_write_goes_on() {
 }
 
 /// The window may give a load any header (`UrlRequest::headers`), and the page's process sends it
-/// with the navigation. The gate cannot tell it from one that the process wrote.
+/// with the navigation. The constellation says which ones the load has (check 52).
 #[test]
 fn check_43_a_navigation_keeps_the_headers_that_the_window_gave_it() {
     for header in ["Accept-Encoding", "Referer", "Sec-Fetch-Site"] {
         let record = process();
+        let load = with_header(header)(request(RequestMode::Navigate)).headers;
+        record.note_load(TEST_PIPELINE_ID, &load, false);
         for (name, message) in navigations(&with_header(header)) {
             let builder = passed(&record, message).expect(name);
             assert!(builder.headers.contains_key(header), "{name}, {header}");
@@ -357,7 +375,7 @@ fn check_43_a_method_that_no_script_may_write_is_refused() {
 fn check_43_a_method_that_a_script_may_write_goes_on() {
     for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "TRACES"] {
         let record = process();
-        for (name, message) in every_way(&with_method(method)) {
+        for (name, message) in ways_with_a_preflight(&with_method(method)) {
             let builder = passed(&record, message).expect(name);
             assert_eq!(builder.method.as_str(), method, "{name}");
         }
@@ -371,7 +389,7 @@ fn check_43_a_method_that_a_script_may_write_goes_on() {
         ("X-Method", "TRACE"),
     ] {
         let record = process();
-        for (name, message) in every_way(&with_values(header, &[value])) {
+        for (name, message) in ways_with_a_preflight(&with_values(header, &[value])) {
             let builder = passed(&record, message).expect(name);
             assert_eq!(builder.headers[header], value, "{name}, {header}");
         }

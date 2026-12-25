@@ -4,12 +4,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::io::PipeReader;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use std::{io, thread};
+#[cfg(windows)]
+use std::{io::PipeWriter, os::windows::io::AsRawHandle};
 
 use ipc_channel::TryRecvError;
 use ipc_channel::ipc::{IpcReceiver, IpcSender};
@@ -18,7 +21,10 @@ use crate::environment::set_child_environment;
 use crate::error::StartError;
 use crate::first_channel::{Accepted, Meeting};
 use crate::kind::{ChildKind, Confinement};
-use crate::lockdown::{Lockdown, lockdown_for_this_system};
+#[cfg(windows)]
+use crate::lockdown::Inherited;
+use crate::lockdown::{Lockdown, lockdown_for_this_system, start_unconfined};
+use crate::output::Output;
 use crate::process::ChildProcess;
 use crate::protocol::{FromChild, ToChild};
 use crate::{Payload, lifetime};
@@ -128,8 +134,10 @@ impl Launcher {
         confinement: Confinement,
         payload: P,
     ) -> Result<ChildProcess, StartError> {
+        // Before the child exists: how it ends is for this process to read (issue #1269).
+        crate::child_signal::take_back();
         // The media process has a lockdown on Linux only, and is not started anywhere else
-        // (`docs/design/process-broker.md`, section 8.3).
+        // (`docs/design/process-broker/454-media-process.md`, section 8.3).
         let has_media = cfg!(all(
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -184,6 +192,17 @@ impl Launcher {
         command.arg(CONTENT_PROCESS_ARGUMENT).arg(meeting.token());
         // Only what is on the list, and before the lockdown adds what it has to say.
         set_child_environment(&mut command, confinement);
+        // No standard stream of this process (issue #936): each child writes to pipes of its
+        // own. Before `prepare`, so that a test's lockdown can send a child's output elsewhere.
+        let pipes = Pipes::new(&mut command).map_err(|error| {
+            StartError::new(
+                kind,
+                error.kind(),
+                format!("the pipes for its output could not be made ({error})"),
+            )
+        })?;
+        // Also before `prepare`, which may hand the child a descriptor (issue #935).
+        lifetime::close_other_descriptors(&mut command);
         if let Some(lockdown) = lockdown {
             lockdown.prepare(kind, &mut command).map_err(|error| {
                 StartError::new(
@@ -199,11 +218,19 @@ impl Launcher {
 
         // A lockdown may have to start the child itself (`Lockdown::start`): on Windows the
         // token, the handles that are inherited and the policies are given when a process is
-        // made. Without a lockdown the child is started as Rust starts any program.
-        let started = meeting.spawn(&mut command, |command, inherited| match lockdown {
-            Some(lockdown) => lockdown.start(kind, command, inherited),
-            None => ChildProcess::spawn(kind, command),
+        // made. Without a lockdown a child on Windows is given its written list of handles too
+        // (issue #1066).
+        let started = meeting.spawn(&mut command, |command, inherited| {
+            #[cfg(windows)]
+            let inherited = &pipes.add_to(inherited);
+            match lockdown {
+                Some(lockdown) => lockdown.start(kind, command, inherited),
+                None => start_unconfined(kind, command, inherited),
+            }
         });
+        // The command holds this process's copies of the child's ends of the pipes. They go now,
+        // so that each pipe closes when the child ends.
+        drop(command);
         let mut process = started.map_err(|error| {
             StartError::new(
                 kind,
@@ -215,6 +242,18 @@ impl Launcher {
             )
         })?;
         lifetime::after_spawn(&process);
+        process.set_thread_limit(lockdown.and_then(|lockdown| lockdown.thread_limit(kind)));
+        match pipes.forward(kind, process.pid()) {
+            Ok(output) => process.set_output(output),
+            Err(error) => {
+                process.kill();
+                return Err(StartError::new(
+                    kind,
+                    error.kind(),
+                    format!("the threads that read its output could not be started ({error})"),
+                ));
+            },
+        }
 
         // From here the child exists, and every way out ends it.
         match self.finish_start(&mut process, meeting, lockdown, payload) {
@@ -464,6 +503,52 @@ impl Launcher {
             ));
         }
         Ok(())
+    }
+}
+
+/// The pipes that a child writes to, from before it is started until they are read.
+struct Pipes {
+    output: PipeReader,
+    error: PipeReader,
+    /// The child's ends, for the making of a process on Windows, which does not see what the
+    /// command says about them.
+    #[cfg(windows)]
+    for_child: [PipeWriter; 2],
+}
+
+impl Pipes {
+    /// Make the pipes, and give `command` their writing ends and nothing to read from.
+    fn new(command: &mut Command) -> io::Result<Pipes> {
+        let (output, output_end) = io::pipe()?;
+        let (error, error_end) = io::pipe()?;
+        #[cfg(windows)]
+        let for_child = [output_end.try_clone()?, error_end.try_clone()?];
+        command
+            .stdin(Stdio::null())
+            .stdout(output_end)
+            .stderr(error_end);
+        #[cfg(windows)]
+        crate::windows::keep_standard_handles_and_console(command);
+        Ok(Pipes {
+            output,
+            error,
+            #[cfg(windows)]
+            for_child,
+        })
+    }
+
+    /// `inherited`, with the child's ends of the pipes named.
+    #[cfg(windows)]
+    fn add_to(&self, inherited: &Inherited) -> Inherited {
+        let [output, error] = &self.for_child;
+        inherited
+            .clone()
+            .with_output(output.as_raw_handle(), error.as_raw_handle())
+    }
+
+    /// Close this process's copies of the child's ends, and pass on what the child writes.
+    fn forward(self, kind: ChildKind, pid: u32) -> io::Result<Output> {
+        Output::forward(kind, pid, self.output, self.error)
     }
 }
 

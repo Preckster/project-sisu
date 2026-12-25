@@ -103,11 +103,11 @@ fn a_page_is_kept_found_edited_moved_deleted_and_taken_back_across_restarts() {
     page.focus = Stop::Search;
     page.press(Key::Escape);
     assert_eq!(page.search, "");
-    page.click(Stop::Edit(vec![0]));
+    choose(&mut page, Stop::Edit(vec![0]));
     clear_field(&mut page);
     type_into(&mut page, "The guide");
     page.press(Key::Enter);
-    assert_eq!(page.focus, Stop::Edit(vec![0]));
+    assert_eq!(page.focus, Stop::More(vec![0]));
     write_changes(&mut page, Some(&store)).expect("written");
     drop(page);
 
@@ -125,10 +125,12 @@ fn a_page_is_kept_found_edited_moved_deleted_and_taken_back_across_restarts() {
     type_into(&mut page, "Reading");
     page.press(Key::Enter);
     assert_eq!(page.bookmarks.get(&[1]).map(Kept::name), Some("Reading"));
-    page.click(Stop::Edit(vec![0]));
+    choose(&mut page, Stop::Edit(vec![0]));
     while page.focus != Stop::Folder {
         assert!(page.press(Key::Tab));
     }
+    // The button goes from "Other bookmarks" to the bookmarks bar, and then to the folder.
+    page.press(Key::Enter);
     page.press(Key::Enter);
     page.press(Key::Tab);
     assert_eq!(page.focus, Stop::Save);
@@ -148,11 +150,11 @@ fn a_page_is_kept_found_edited_moved_deleted_and_taken_back_across_restarts() {
 
     // It is deleted, and the deletion is taken back, and deleted again, and that is kept.
     page.open(OpenAt::Top);
-    page.click(Stop::Delete(vec![0, 0]));
+    choose(&mut page, Stop::Delete(vec![0, 0]));
     assert_eq!(page.bookmarks.count(), 0);
     page.click(Stop::Undo);
     assert_eq!(page.bookmarks.count(), 1);
-    page.click(Stop::Delete(vec![0, 0]));
+    choose(&mut page, Stop::Delete(vec![0, 0]));
     write_changes(&mut page, Some(&store)).expect("written");
     drop(page);
     let (_store, page) = start(folder.path());
@@ -226,6 +228,14 @@ const CHROME_FILE: &str = concat!(
     "/tests/data/bookmarks-chrome.html"
 );
 
+/// "Edit" and "Delete" are in the menu of the row's dots.
+fn choose(page: &mut Page, stop: Stop) {
+    if let Stop::Edit(path) | Stop::Delete(path) = &stop {
+        page.click(Stop::More(path.clone()));
+    }
+    page.click(stop);
+}
+
 /// What a person does: presses the button, types the place of the file, presses Enter. The
 /// window does what the page asked for after each key, as `transfer::run` does here.
 fn through_the_form(page: &mut Page, button: Stop, file: &str) {
@@ -287,7 +297,7 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
     assert_eq!(link.added, 1_700_000_200);
     assert_eq!(folder_names(&page, &[1, 1, 1]), ["The Rust Book"]);
     assert_eq!(folder_names(&page, &[1, 2]), ["Un été en ligne"]);
-    assert_eq!(page.focus, Stop::Edit(vec![1]));
+    assert_eq!(page.focus, Stop::More(vec![1]));
     write_changes(&mut page, Some(&store)).expect("written");
     drop(page);
 
@@ -374,7 +384,7 @@ fn a_file_from_firefox_and_one_from_chrome_import_with_their_folders_and_our_exp
     // The import of a whole import is taken back with one Delete and Undo.
     page.press(Key::Escape);
     assert_eq!(page.focus, Stop::Export);
-    page.click(Stop::Delete(vec![2]));
+    choose(&mut page, Stop::Delete(vec![2]));
     assert_eq!(page.bookmarks.count(), 6);
     page.click(Stop::Undo);
     assert_eq!(page.bookmarks.count(), 10);

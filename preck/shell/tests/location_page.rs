@@ -12,9 +12,13 @@
 //!
 //! The engine starts once in a process, so this is one test.
 
+#[path = "support/processes.rs"]
+mod processes;
+
 #[test]
 fn a_page_that_is_allowed_is_told_the_place_and_nothing_else_and_the_engines_own_source_is_not_reached()
  {
+    processes::as_asked();
     let steps = preck_shell::check_location::run().unwrap_or_else(|error| panic!("{error}"));
     for step in &steps {
         eprintln!("ok: {step}");

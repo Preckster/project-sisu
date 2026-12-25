@@ -9,28 +9,32 @@
 //!
 //! One test for each check, and in the tests of the messages a table with one row for each
 //! message, made with the same builder (`every`), so that a message that is added to the engine's
-//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads section 5.6
-//! of the design note and fails if a message has no row there). Each check was shown to be needed
-//! by making it pass everything, alone (section 4.1c of the design note).
+//! `EmbedderMsg` has to be built here (the rule has no wildcard arm, and a test reads
+//! `docs/design/process-broker/398-embedder-messages.md` and fails if a message has no row there).
+//! Each check was shown to be needed by making it pass everything, alone
+//! (`docs/design/process-broker/398-embedder-and-clipboard.md`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
-    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, KeyboardEvent, LoadStatus,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Notification,
-    PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
-    ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TouchEvent,
-    TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId,
+    InputEventId, KeyboardEvent, LinkLoad, LoadStatus, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature,
+    PermissionSource, PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration,
+    RegisterOrUnregister, SimpleDialogRequest, TouchEvent, TouchEventType, TouchId,
+    TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
+use preck_broker::embedder::Timing;
 use preck_broker::{
-    Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
-    UserInput, WRITE_WINDOW, embedder,
+    Allowed, MOST_OPEN_QUESTIONS, MOST_REFUSALS_IN_WINDOW, PASTE_WINDOW, ProcessRecord,
+    READ_WINDOW, RELEASED_GRACE, UserInput, WRITE_WINDOW, embedder,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, channel};
@@ -39,9 +43,116 @@ use servo_base::id::{
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::ServoUrl;
+use servo_url::{MutableOrigin, ServoUrl};
 use webrender_api::IdNamespace;
 use webrender_api::units::DevicePoint;
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+/// Check 50: what a page's script asks of the window without the person, or too often.
+#[test]
+fn check_50_a_page_that_asks_the_window_too_much_does_not_end_its_process() {
+    let world = world();
+    let refused_for_ever = |name: &str| {
+        never_ends::never_ends(&world.record, || {
+            let asked = message(name, world.webview, world.page);
+            assert!(embedder::rule(&world.record, asked).is_none(), "{name}");
+        });
+    };
+    refused_for_ever("SetClipboardText");
+    refused_for_ever("RequestGeolocationPosition");
+
+    // Questions that the window has not answered.
+    let asked = || message("RequestPermission", world.webview, world.page);
+    let open: Vec<_> = (0..MOST_OPEN_QUESTIONS)
+        .map(|_| embedder::rule(&world.record, asked()).expect("a question within the bound"))
+        .collect();
+    refused_for_ever("RequestPermission");
+    drop(open);
+}
+
+/// Check 50: what names a page that the process had and that was closed longer ago than the grace
+/// is refused and does not end the process. What names a page that was put into another process
+/// does.
+#[test]
+fn check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_process() {
+    // `control_held`, `watch_held`, `document_that_asks`, `not_counted_if_closed`.
+    let world = world();
+    let record = &world.record;
+    let given_away = PipelineId::new();
+    record.give_away_pipeline(given_away);
+    // A window that still holds a page of the process, but one that was left for another site's.
+    let left_webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (left_page, closed_there) = (pipeline(1, 4), pipeline(1, 5));
+    let own = url("http://www.own.example/page.html");
+    record.hold_pipeline(left_page, left_webview, &own);
+    record.hold_pipeline(closed_there, left_webview, &own);
+    let long_ago = Instant::now() - RELEASED_GRACE * 2;
+    record.leave_tab_at(left_page, long_ago);
+    // A frame of the same site, whose number the process made, in a window of its own (#1425).
+    let frame_webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (own_frame, never_a_page) = (PipelineId::new(), PipelineId::new());
+    record.hold_pipeline_as(own_frame, frame_webview, &own, true, true);
+    // The page closed in a window that shows another page of the process, in one that has no other,
+    // in the one that was left, and in the frame's, which has no other.
+    let closed = [
+        (world.webview, world.frame),
+        (world.second_webview, world.second_page),
+        (left_webview, closed_there),
+        (frame_webview, own_frame),
+    ];
+    for (_, page) in closed {
+        record.release_pipeline_at(page, long_ago);
+    }
+
+    let read = |webview, page| {
+        let reader = ClipboardReader::Page(source(page, false));
+        EmbedderMsg::GetClipboardText(webview, reader, callback())
+    };
+    let named = |webview, page| {
+        [
+            "HideEmbedderControl",
+            "MiddleClickedLink",
+            "RequestPermission",
+            "ShowEmbedderControl",
+            "ShowSimpleDialog",
+            "StartGeolocationWatch",
+            "StopGeolocationWatch",
+        ]
+        .map(|name| message(name, webview, page))
+        .into_iter()
+        .chain([read(webview, page)])
+    };
+    let counts = |asked: &EmbedderMsg| {
+        let refused = embedder::check(record, asked);
+        refused.expect_err(asked.into()).counts
+    };
+    for (webview, page) in closed {
+        for asked in named(webview, page) {
+            assert!(!counts(&asked), "{asked:?} of a closed page");
+        }
+        for asked in named(webview, given_away) {
+            assert!(counts(&asked), "{asked:?} of another process's page");
+        }
+    }
+    for asked in named(frame_webview, never_a_page) {
+        assert!(
+            counts(&asked),
+            "{asked:?} of a number that was never a page"
+        );
+    }
+
+    let refused = |page| {
+        let asked = EmbedderMsg::StopGeolocationWatch(watch(world.webview, page));
+        assert!(embedder::rule(record, asked).is_none());
+    };
+    never_ends::never_ends(record, || refused(world.frame));
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        refused(given_away);
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+}
 
 /// How long a test waits for an answer that must come.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -229,6 +340,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             EmbedderMsg::GetClipboardText(webview, ClipboardReader::Person, callback()),
         ),
         (
+            "ClipboardReadRefused",
+            EmbedderMsg::ClipboardReadRefused(webview, source(page, false)),
+        ),
+        (
             "SetClipboardText",
             EmbedderMsg::SetClipboardText(webview, "text".to_owned()),
         ),
@@ -247,6 +362,20 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         (
             "SetCursor",
             EmbedderMsg::SetCursor(webview, Cursor::default()),
+        ),
+        (
+            "UnusedMiddlePress",
+            EmbedderMsg::UnusedMiddlePress(webview, press()),
+        ),
+        (
+            "MiddleClickedLink",
+            EmbedderMsg::MiddleClickedLink(
+                webview,
+                page,
+                url("http://www.own.example/next.html").into_url(),
+                url("http://www.own.example/page.html").into_url(),
+                Default::default(),
+            ),
         ),
         (
             "SetFavicon",
@@ -269,8 +398,12 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
         ),
         (
+            "NotifyNewDocument",
+            EmbedderMsg::NotifyNewDocument(webview, page),
+        ),
+        (
             "NotifyLoadStatusChanged",
-            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started),
+            EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started, false),
         ),
         (
             "GetSelectedBluetoothDevice",
@@ -396,11 +529,19 @@ fn message(name: &str, webview: WebViewId, page: PipelineId) -> EmbedderMsg {
 
 /// What the rule says of `message`: `Ok`, or the reason that it was refused.
 fn says(record: &ProcessRecord, message: &EmbedderMsg) -> Result<(), String> {
-    embedder::check(record, message).map_err(|refused| {
-        let name: &'static str = message.into();
-        assert_eq!(refused.message, name, "the refusal names the message");
-        refused.reason
-    })
+    match embedder::check(record, message) {
+        Ok(_) => Ok(()),
+        Err(refused) => {
+            let name: &'static str = message.into();
+            assert_eq!(refused.message, name, "the refusal names the message");
+            Err(refused.reason)
+        },
+    }
+}
+
+/// The number of an input event, as a press of the middle button is named.
+fn press() -> InputEventId {
+    InputEventAndId::from(InputEvent::EditingAction(ClipboardAction::Copy)).id
 }
 
 fn click() -> UserInput {
@@ -428,12 +569,12 @@ const WINDOW_ONLY: &[&str] = &[
     "AllowUnload",
     "RegisterCursor",
     "SetCursor",
+    "UnusedMiddlePress",
     "SetFavicon",
     "ClearCursors",
     "GetWindowRect",
     "GetScreenMetrics",
     "NotifyFullscreenStateChanged",
-    "NotifyLoadStatusChanged",
     "StopGeolocationWatch",
     "ShowConsoleApiMessage",
     "ShowEmbedderControl",
@@ -443,9 +584,12 @@ const WINDOW_ONLY: &[&str] = &[
 
 /// The ones that only the first process sends.
 const FIRST_PROCESS_ONLY: &[&str] = &[
+    "ClipboardReadRefused",
     "OnDevtoolsStarted",
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
+    "NotifyLoadStatusChanged",
+    "NotifyNewDocument",
 ];
 
 /// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and
@@ -459,9 +603,10 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "StartGeolocationWatch",
     "ShowNotification",
     "AccessibilityTreeUpdate",
+    "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (31 of the 33
+/// The list is of every kind of message that the engine builds without the gamepad (35 of the 37
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -469,8 +614,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 31);
-    assert_eq!(unique.len(), 31, "{names:?}");
+    assert_eq!(names.len(), 35);
+    assert_eq!(unique.len(), 35, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -486,20 +631,13 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     assert_eq!(unique, in_classes);
 }
 
-/// Section 5.6 of the design note has a row for each message: the 29 that F3 listed, the two that
-/// were checked, and the two that the list left out (the cursors), 33 in all, and 31 of them
-/// built here (the other two, the gamepad's, only with its feature).
+/// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
+/// listed, the two that were checked, the two that the list left out (the cursors), the two of the
+/// middle button, the news of a refused read (issue #1061) and the one for a new document, 37 in
+/// all, and 35 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
-    let note = include_str!("../../../docs/design/process-broker.md");
-    let start = note
-        .find("### 5.6 The embedder")
-        .expect("section 5.6 of the design note");
-    let end = note[start..]
-        .find("### 5.7 ")
-        .map(|at| start + at)
-        .expect("section 5.7 after it");
-    let section = &note[start..end];
+    let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
     // A row of a table whose first cell is one message in backticks.
     let rows: Vec<&str> = section
         .lines()
@@ -521,8 +659,9 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        33,
-        "29 listed by F3, 2 checked, 2 cursors: {row_names:?}"
+        37,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read, 1 for a \
+         new document: {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {
@@ -630,6 +769,109 @@ fn check_26_a_message_may_speak_only_for_a_window_the_process_holds_a_page_of() 
     let last = refusals.last().expect("a refusal");
     assert_eq!(last.channel, "embedder");
     assert_eq!(last.message, "SetCursor");
+}
+
+/// A command of the window is no click on the page, and a link to a file is only said by a
+/// process that holds a page of a file. Neither is counted, and neither uses an act up.
+#[test]
+fn a_middle_clicked_link_is_dropped_without_a_click_or_a_file_page() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    world.record.note_input(
+        world.page,
+        UserInput {
+            command: true,
+            ..Default::default()
+        },
+    );
+    let fate =
+        |link: &EmbedderMsg| embedder::check(&world.record, link).map_err(|refused| refused.reason);
+    assert_eq!(fate(&link), Ok(Timing::TooLate));
+
+    world.record.note_input(world.page, click());
+    let to_a_file = EmbedderMsg::MiddleClickedLink(
+        world.webview,
+        world.page,
+        url("file:///tmp/secret.html").into_url(),
+        url("http://www.own.example/page.html").into_url(),
+        Default::default(),
+    );
+    assert_eq!(fate(&to_a_file), Ok(Timing::TooLate));
+    assert_eq!(fate(&link), Ok(Timing::InTime));
+}
+
+/// A link that was clicked with the middle button opens a tab, so the message is passed on only
+/// after an act of the person (issue #1227). Without one it is dropped and not counted.
+#[test]
+fn a_middle_clicked_link_takes_an_act_of_the_person() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    let fate = || embedder::check(&world.record, &link).map_err(|refused| refused.reason);
+    assert_eq!(fate(), Ok(Timing::TooLate));
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+}
+
+/// One act of the person opens at most one tab. Two clicks that a busy page says afterwards
+/// open two, and a link leaves the page its read of the clipboard.
+#[test]
+fn one_act_of_the_person_passes_one_middle_clicked_link() {
+    let world = world();
+    let link = message("MiddleClickedLink", world.webview, world.page);
+    let fate = || embedder::check(&world.record, &link).map_err(|refused| refused.reason);
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::TooLate));
+    assert!(
+        world
+            .record
+            .use_activation(world.page, world.webview, WRITE_WINDOW)
+    );
+
+    world.record.note_input(world.page, click());
+    world.record.note_input(world.page, click());
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::InTime));
+    assert_eq!(fate(), Ok(Timing::TooLate));
+}
+
+/// A document is believed to be a file only at an address that it was put at.
+#[test]
+fn a_middle_clicked_link_is_refused_from_a_false_file_address() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link = EmbedderMsg::MiddleClickedLink(
+        world.webview,
+        world.page,
+        url("file:///tmp/secret.html").into_url(),
+        url("file:///tmp/page.html").into_url(),
+        Default::default(),
+    );
+    assert!(embedder::check(&world.record, &link).is_err());
+}
+
+/// The new tab's request is made for the origin that the message names, so it is one of the
+/// sender's (issue #1348).
+#[test]
+fn a_middle_clicked_link_is_refused_with_the_origin_of_another_site() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link_from = |origin: &str| {
+        EmbedderMsg::MiddleClickedLink(
+            world.webview,
+            world.page,
+            url("http://www.own.example/next.html").into_url(),
+            url("http://www.own.example/page.html").into_url(),
+            LinkLoad {
+                origin: Some(MutableOrigin::new(url(origin).origin()).snapshot()),
+                ..Default::default()
+            },
+        )
+    };
+    let other = link_from("http://www.other.example/");
+    assert!(embedder::check(&world.record, &other).is_err());
+    let own = link_from("http://www.own.example/");
+    assert!(embedder::check(&world.record, &own).is_ok());
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.
@@ -1017,6 +1259,62 @@ fn check_5_a_page_reads_only_with_its_own_unused_activation_and_not_four_seconds
     );
 }
 
+/// Issue #1061: the window is told of a page's read that is refused for want of an act, so
+/// that it can show that the page asked. It gets the document and no way to answer, at most
+/// once a second for a page, and nothing of a read in another document's name.
+#[test]
+fn a_page_read_refused_for_want_of_an_act_is_told_to_the_window_and_no_other_refusal_is() {
+    let world = world();
+    let read = |reader: ClipboardReader| {
+        let (callback, answer) =
+            GenericCallback::<Result<String, String>>::new_blocking().expect("a callback");
+        let passed = embedder::rule(
+            &world.record,
+            EmbedderMsg::GetClipboardText(world.webview, reader, callback),
+        );
+        (passed, answer)
+    };
+    let own = || ClipboardReader::Page(source(world.page, false));
+    let other = ClipboardReader::Page(PermissionSource {
+        origin: "https://shop.other.example".to_owned(),
+        is_frame: false,
+        pipeline_id: world.page,
+    });
+    assert!(read(other).0.is_none(), "another document's name");
+    assert!(read(ClipboardReader::Person).0.is_none(), "no paste");
+
+    let (passed, answer) = read(own());
+    match passed {
+        Some(EmbedderMsg::ClipboardReadRefused(webview, told)) => {
+            assert_eq!(webview, world.webview);
+            assert_eq!(told.pipeline_id, world.page);
+        },
+        other => panic!("{:?}", other.as_ref().map(<&'static str>::from)),
+    }
+    assert!(answer.recv().expect("an answer").is_err());
+    let (passed, answer) = read(own());
+    assert!(passed.is_none(), "told twice within a second");
+    assert!(answer.recv().expect("an answer").is_err());
+    thread::sleep(Duration::from_millis(1100));
+    assert!(read(own()).0.is_some(), "a second later");
+
+    // Check 44: nothing is told of a page that the window has not shown for a while.
+    thread::sleep(Duration::from_millis(1100));
+    let long_ago = Instant::now()
+        .checked_sub(RELEASED_GRACE + Duration::from_secs(1))
+        .expect("a time before now");
+    world.record.leave_tab_at(world.page, long_ago);
+    assert!(read(own()).0.is_none(), "a page in the session history");
+    world.record.enter_tab(world.page);
+
+    // A read that has its act goes on as itself.
+    world.record.note_input(world.page, click());
+    assert!(matches!(
+        read(own()).0,
+        Some(EmbedderMsg::GetClipboardText(..))
+    ));
+}
+
 /// Check 11, what a process may say about the document that asks for a permission, besides its
 /// origin: `document_that_asks`, `ProcessRecord::is_frame` and `open_question`.
 #[test]
@@ -1287,13 +1585,13 @@ fn dropped(record: &Arc<ProcessRecord>, name: &str, webview: WebViewId, page: Pi
     passed.is_none() && record.refused() == before
 }
 
-/// Check 26, a late message (issue #695): a page sends its load status, the next page takes the
+/// Check 26, a late message (issue #695): a page sends its title, the next page takes the
 /// tab, and the first process reads the message then. It is not passed on and not counted.
 #[test]
-fn check_26_a_late_load_status_of_a_page_that_lost_the_tab_is_dropped_and_not_counted() {
+fn check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted() {
     let world = world();
     let (webview, page, next) = (world.webview, world.page, pipeline(1, 10));
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         // The next page is in the same process: its messages are the tab's, so what comes from
         // the process is passed on, as before.
         let same = record_of(webview, &[(page, false), (next, false)]);
@@ -1455,7 +1753,7 @@ fn check_26_only_the_active_top_level_page_updates_the_accessibility_tree() {
 
 /// Check 26, the tab's own things: `top_page_held` in `src/embedder.rs`.
 #[test]
-fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_load_state() {
+fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_or_icon() {
     let world = world();
     let (webview, page, frame) = (world.webview, world.page, world.frame);
     let (next, third) = (pipeline(1, 10), pipeline(1, 11));
@@ -1464,9 +1762,9 @@ fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_l
     // dropped.
     let late =
         |record: &Arc<ProcessRecord>, name: &'static str| dropped(record, name, webview, page);
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
-        // A page at the top whose navigation has started and that is not yet the window's page
-        // (the load status `Started` comes before that), and one that is.
+    for name in ["ChangePageTitle", "SetFavicon"] {
+        // A page at the top whose navigation has started and that is not yet the window's page,
+        // and one that is.
         let waiting = record_of(webview, &[(page, false)]);
         assert!(top(&waiting, name).is_ok(), "{name}: loading");
         waiting.activate_top_level(page, Epoch(1));
@@ -1597,7 +1895,7 @@ fn check_26_a_top_page_of_one_window_does_not_speak_for_another_window_of_the_pr
         true,
     );
     record.activate_top_level(page_a, Epoch(1));
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         assert!(
             says(&record, &message(name, a, page_a)).is_ok(),
             "{name}: window A, whose page it holds"
@@ -1611,7 +1909,7 @@ fn check_26_a_top_page_of_one_window_does_not_speak_for_another_window_of_the_pr
     }
     // Made active by the constellation, an iframe is still not window B's page.
     record.activate_top_level(frame_b, Epoch(2));
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         assert!(says(&record, &message(name, b, frame_b)).is_err(), "{name}");
     }
 }
@@ -1629,7 +1927,7 @@ fn check_26_a_navigation_in_one_window_leaves_the_active_pages_of_the_others() {
     record.activate_top_level(page_a, Epoch(3));
     record.activate_top_level(page_b, Epoch(7));
     // Both windows' pages speak for their windows, with the epochs that were set for them.
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         assert!(
             says(&record, &message(name, a, page_a)).is_ok(),
             "{name}: A"
@@ -1649,7 +1947,6 @@ fn check_26_a_navigation_in_one_window_leaves_the_active_pages_of_the_others() {
     assert!(says(&record, &tree_update(b, tree_of(page_b), 8)).is_err());
     assert!(says(&record, &message("ChangePageTitle", b, page_b)).is_ok());
     assert!(says(&record, &message("SetFavicon", b, page_b)).is_ok());
-    assert!(says(&record, &message("NotifyLoadStatusChanged", b, page_b)).is_ok());
     // Window A's old page is left (its tree is refused, the next page's goes on), and the page
     // that took its place speaks for the window.
     assert!(says(&record, &tree_update(a, tree_of(page_a), 3)).is_err());

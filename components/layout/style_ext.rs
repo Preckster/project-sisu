@@ -8,6 +8,7 @@ use app_units::Au;
 use fonts::TypographicMode;
 use layout_api::{AxesOverflow, LayoutElementType, LayoutNode, LayoutNodeType};
 use malloc_size_of_derive::MallocSizeOf;
+use paint_api::display_list::TouchAction;
 use servo_config::pref;
 use style::Zero;
 use style::color::AbsoluteColor;
@@ -43,7 +44,7 @@ use webrender_api::units::LayoutTransform;
 use crate::containing_block::{ContainingBlock, IndefiniteContainingBlock};
 use crate::context::LayoutContext;
 use crate::dom::NodeExt;
-use crate::dom_traversal::{Contents, NodeAndStyleInfo, has_inline_level_content};
+use crate::dom_traversal::{Contents, NodeAndStyleInfo, has_only_inline_level_boxes};
 use crate::fragment_tree::FragmentFlags;
 use crate::geom::{
     AuOrAuto, LengthPercentageOrAuto, LogicalSides, LogicalSides1D, LogicalVec2, PhysicalSides,
@@ -84,13 +85,13 @@ impl DisplayGeneratingBox {
         info: &NodeAndStyleInfo,
         context: &LayoutContext,
     ) -> Self {
-        // A `-webkit-box` is laid out as a flex container, but as a block if it has
-        // inline-level content, so that text with a link in it stays one text. A `<fieldset>`
+        // A `-webkit-box` is laid out as a flex container, but as a block if its boxes are
+        // all inline-level, so that text with a link in it stays one text. A `<fieldset>`
         // is always laid out as a block, as in Firefox.
         if let Self::OutsideInside { outside, .. } = self &&
             info.style.get_box().display.inside() == stylo::DisplayInside::WebkitBox &&
             !matches!(contents, Contents::Replaced(_)) &&
-            (info.node.is_html_fieldset_element() || has_inline_level_content(info, context))
+            (info.node.is_html_fieldset_element() || has_only_inline_level_boxes(info, context))
         {
             return Self::OutsideInside {
                 outside: *outside,
@@ -245,7 +246,7 @@ impl AspectRatio {
         ratio_dependent_axis: LogicalAxis,
         ratio_determining_size: Au,
     ) -> Au {
-        match ratio_dependent_axis {
+        let dependent_size = match ratio_dependent_axis {
             // Calculate the inline size from the block size
             LogicalAxis::Inline => {
                 (ratio_determining_size + self.box_sizing_adjustment.block).scale_by(self.i_over_b) -
@@ -257,7 +258,10 @@ impl AspectRatio {
                     .scale_by(1.0 / self.i_over_b) -
                     self.box_sizing_adjustment.block
             },
-        }
+        };
+
+        // Floor by zero, since the inner size of a box cannot be negative.
+        Au::zero().max(dependent_size)
     }
 
     pub(crate) fn from_logical_content_ratio(i_over_b: CSSFloat) -> Self {
@@ -350,16 +354,6 @@ pub(crate) trait ComputedValuesExt {
         box_size: LogicalVec2<Size<Au>>,
         pbm: &PaddingBorderMargin,
     ) -> LogicalVec2<Size<Au>>;
-    fn content_min_box_size_for_min_size(
-        &self,
-        box_size: LogicalVec2<Size<Au>>,
-        pbm: &PaddingBorderMargin,
-    ) -> LogicalVec2<Size<Au>>;
-    fn content_max_box_size_for_max_size(
-        &self,
-        box_size: LogicalVec2<Size<Au>>,
-        pbm: &PaddingBorderMargin,
-    ) -> LogicalVec2<Size<Au>>;
     fn border_style_color(
         &self,
         containing_block_writing_mode: WritingMode,
@@ -399,10 +393,12 @@ pub(crate) trait ComputedValuesExt {
         &self,
         natural_aspect_ratio: Option<CSSFloat>,
         padding_border_sums: &LogicalVec2<Au>,
+        target_writing_mode: WritingMode,
     ) -> Option<AspectRatio>;
     fn preferred_aspect_ratio_for_non_replaced(
         &self,
         padding_border_sums: &LogicalVec2<Au>,
+        target_writing_mode: WritingMode,
     ) -> Option<AspectRatio>;
     fn background_is_transparent(&self) -> bool;
     /// Whether at least one layer of `mask-image` is not `none`.
@@ -434,6 +430,14 @@ pub(crate) trait ComputedValuesExt {
     /// Whether this style indicates that a `Fragment` will participate in hit testing
     /// based on the vairous style properties that affect it.
     fn participates_in_hit_testing(&self, fragment_flags: FragmentFlags) -> bool;
+    /// The effective `touch-action` for this box and its descendants. The restriction
+    /// chains from the box up through its ancestors, but starts fresh at boxes that
+    /// can be panned by touch themselves.
+    fn effective_touch_action(
+        &self,
+        fragment_flags: FragmentFlags,
+        parent_touch_action: TouchAction,
+    ) -> TouchAction;
 }
 
 impl ComputedValuesExt for ComputedValues {
@@ -515,42 +519,13 @@ impl ComputedValuesExt for ComputedValues {
     ) -> LogicalVec2<Size<Au>> {
         match self.get_position().box_sizing {
             BoxSizing::ContentBox => box_size,
-            // These may be negative, but will later be clamped by `min-width`/`min-height`
-            // which is clamped to zero.
             BoxSizing::BorderBox => box_size.map_inline_and_block_sizes(
-                |value| value - pbm.padding_border_sums.inline,
-                |value| value - pbm.padding_border_sums.block,
-            ),
-        }
-    }
-
-    fn content_min_box_size_for_min_size(
-        &self,
-        min_box_size: LogicalVec2<Size<Au>>,
-        pbm: &PaddingBorderMargin,
-    ) -> LogicalVec2<Size<Au>> {
-        match self.get_position().box_sizing {
-            BoxSizing::ContentBox => min_box_size,
-            // Clamp to zero to make sure the used size components are non-negative
-            BoxSizing::BorderBox => min_box_size.map_inline_and_block_sizes(
+                // https://www.w3.org/TR/css-sizing-3/#valdef-box-sizing-border-box
+                // > the content box width and height are calculated by subtracting the border
+                // > and padding in the corresponding axis from the specified <length-percentage>,
+                // > and flooring the result at zero (as the inner size of a box cannot be negative)
                 |value| Au::zero().max(value - pbm.padding_border_sums.inline),
                 |value| Au::zero().max(value - pbm.padding_border_sums.block),
-            ),
-        }
-    }
-
-    fn content_max_box_size_for_max_size(
-        &self,
-        max_box_size: LogicalVec2<Size<Au>>,
-        pbm: &PaddingBorderMargin,
-    ) -> LogicalVec2<Size<Au>> {
-        match self.get_position().box_sizing {
-            BoxSizing::ContentBox => max_box_size,
-            // This may be negative, but will later be clamped by `min-width`
-            // which itself is clamped to zero.
-            BoxSizing::BorderBox => max_box_size.map_inline_and_block_sizes(
-                |value| value - pbm.padding_border_sums.inline,
-                |value| value - pbm.padding_border_sums.block,
             ),
         }
     }
@@ -1097,9 +1072,10 @@ impl ComputedValuesExt for ComputedValues {
     fn preferred_aspect_ratio_for_non_replaced(
         &self,
         padding_border_sums: &LogicalVec2<Au>,
+        target_writing_mode: WritingMode,
     ) -> Option<AspectRatio> {
         if pref!(layout_css_aspect_ratio_enabled) {
-            self.preferred_aspect_ratio(None, padding_border_sums)
+            self.preferred_aspect_ratio(None, padding_border_sums, target_writing_mode)
         } else {
             None
         }
@@ -1112,6 +1088,7 @@ impl ComputedValuesExt for ComputedValues {
         &self,
         natural_aspect_ratio: Option<CSSFloat>,
         padding_border_sums: &LogicalVec2<Au>,
+        target_writing_mode: WritingMode,
     ) -> Option<AspectRatio> {
         let &GenericAspectRatio {
             ref auto,
@@ -1125,7 +1102,7 @@ impl ComputedValuesExt for ComputedValues {
         }
 
         let to_logical_ratio = |physical_ratio| {
-            if self.writing_mode.is_horizontal() {
+            if target_writing_mode.is_horizontal() {
                 physical_ratio
             } else {
                 1.0 / physical_ratio
@@ -1329,6 +1306,23 @@ impl ComputedValuesExt for ComputedValues {
         }
         true
     }
+
+    fn effective_touch_action(
+        &self,
+        fragment_flags: FragmentFlags,
+        parent_touch_action: TouchAction,
+    ) -> TouchAction {
+        let overflow = self.effective_overflow(fragment_flags);
+        let scrolls_via_user_input =
+            |overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+        let touch_action = TouchAction::from(self.get_box().touch_action);
+        if scrolls_via_user_input(overflow.x) || scrolls_via_user_input(overflow.y) {
+            // This box can be panned by touch itself, so the chain starts fresh here.
+            touch_action
+        } else {
+            parent_touch_action.intersect(touch_action)
+        }
+    }
 }
 
 pub(crate) enum LayoutStyle<'a> {
@@ -1416,11 +1410,11 @@ impl LayoutStyle<'_> {
         });
         let content_box_size = style.content_box_size_for_box_size(box_size, &pbm);
         let min_size = min_size.percentages_relative_to_basis(&containing_block_size_or_zero);
-        let content_min_box_size = style.content_min_box_size_for_min_size(min_size, &pbm);
+        let content_min_box_size = style.content_box_size_for_box_size(min_size, &pbm);
         let max_size = max_size.map_with(&containing_block_size, |size, basis| {
             size.resolve_percentages_for_max(*basis)
         });
-        let content_max_box_size = style.content_max_box_size_for_max_size(max_size, &pbm);
+        let content_max_box_size = style.content_box_size_for_box_size(max_size, &pbm);
         ContentBoxSizesAndPBM {
             content_box_sizes: LogicalVec2 {
                 block: Sizes::new(

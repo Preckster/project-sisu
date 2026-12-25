@@ -15,7 +15,7 @@ Do not open a public issue. Follow [SECURITY.md](SECURITY.md).
 3. **Keep the change focused.** One pull request should do one thing.
 4. **Sign off every commit** (see below).
 5. **Add the licence header** to every new file (see below). The `Style` check fails on a new file of ours without it.
-6. **Open a pull request** against `dev` of `Preckster/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
+6. **Open a pull request** against `dev` of `preck-dev/project-sisu`, following the rule in the next section, and explain what it changes and why. Link the issue it relates to.
 
 Nothing lands on `dev` or `main` without a pull request. Every change is reviewed, and a pull request may be asked to change before it is merged.
 
@@ -23,12 +23,12 @@ Please write documents in British English ("licence", "colour") and in plain lan
 
 ## Branches and releases
 
-- **`dev` is the default branch.** Every pull request targets it, and it is squash-merged there once its checks have passed. Branch from `origin/dev`.
+- **`dev` is the default branch.** Every pull request targets it, and it is squash-merged there once its checks have passed. Branch from `origin/dev`. The rulesets of `dev` and `main` require 15 checks: `Clippy`, `Dependencies`, `Sign-off`, `Style`, `Linux changed files`, `Linux part (build, smoke tests, window)`, `Linux part (engine tests)`, `Linux part (page tests)`, `Linux part (servoshell on Boa)`, `Linux part (unit tests)`, `Windows changed files`, `Windows part (browser window, UI Automation)`, `Windows part (build, smoke tests, crates)`, `Windows part (servoshell on Boa)` and `Windows part (unit tests)` ([what they do](docs/checks.md#the-checks)). A draft does not count as checked: its two `changed files` checks have other names.
 - **`main` moves only when a release is cut.** It always holds a state that the project is willing to call a version. Nobody opens a pull request against it except for a release, and nobody commits to it directly.
-- **A release is a pull request from `dev` into `main`, merged with a merge commit.** The maintainers open and merge it: `gh pr merge <number> --merge --repo Preckster/project-sisu`. It is never squashed and never rebased. A squash or a rebase would give `main` new commits that `dev` does not have, and the next release pull request would then clash with them.
+- **A release is a pull request from `dev` into `main`, merged with a merge commit.** It comes from a branch `release/<version>`, which starts at one commit of `dev` and adds one commit with the number and the texts; afterwards `main` is merged back into `dev`. The maintainers open and merge it: `gh pr merge <number> --merge --repo preck-dev/project-sisu`. It is never squashed and never rebased. A squash or a rebase would give `main` new commits that `dev` does not have, and the next release pull request would then clash with them.
 - **A fix that `main` needs between releases is made on `dev`** and goes out with the next release. It is not committed to `main`. A security fix that cannot wait for the rest of `dev` goes out in a release of its own, from a branch that starts at the last tag; afterwards `main` is merged back into `dev`. The steps are in [`docs/decisions/0002-dev-and-main.md`](docs/decisions/0002-dev-and-main.md#a-security-release-between-two-ordinary-ones).
-- **The version that About shows is a number in the code, and the release pull request sets it (issue #472, W8).** It is the `version` in `preck/shell/Cargo.toml`, with its line in `Cargo.lock` and the line `preck-shell <version>` in `preck/shell/LICENCES.html`. The pull request that opens the release changes all three to the number of the tag (`python3 etc/ci/licence_pages.py check` fails when the page and the code disagree). Nothing else sets it: `0.2.0` was published while the window said 0.1.0.
-- **A published release gets its builds automatically (issue #234).** After the release pull request is merged and the tag is cut, publish the release on GitHub (`gh release create <tag> --repo Preckster/project-sisu`, with the release notes); publishing starts the workflow `release-build.yml`, which builds the browser window for Windows from the tag and, after starting it once from the unzipped copy, attaches `shell-<version>-windows-x64.zip` and its `.sha256` file to the release. The build of the window alone takes about 38 minutes and the whole run about 50, with the job that tries a release build with content processes: do not announce the release before both files are there (`gh release view <tag> --repo Preckster/project-sisu`). The tag must hold the workflow, so cut it from `main` after the release pull request has brought it. **If the upload fails,** or the run is red, read the failed step in [the runs of the workflow](https://github.com/Preckster/project-sisu/actions/workflows/release-build.yml); a download that failed is re-run with **Re-run failed jobs**, and the files can be made again by hand with `gh workflow run release-build.yml --repo Preckster/project-sisu --ref dev -f tag=<tag>`. A tag that fails the licence check or does not start is not released: fix it on `dev` and cut the next version. What the workflow does, and the rules it keeps, are in [`docs/checks.md`](docs/checks.md#releases).
+- **The version that About shows is a number in the code, and the release pull request sets it (issue #472, W8).** It is the `version` in `preck/shell/Cargo.toml`, with its line in `Cargo.lock` and the line `preck-shell <version>` in `preck/shell/LICENCES.html`. **The number is raised before the release is merged into `main`, and so before the tag:** on the `release/<version>` branch, from which it reaches `dev` when `main` is merged back. All three are changed to the number of the tag (`python3 etc/ci/licence_pages.py check` fails when the page and the code disagree, and `python3 etc/ci/check_release_version.py <tag> preck/shell/Cargo.toml` when the tag and the code do; the release build runs that too and attaches nothing if it fails). Nothing else raises it, so between releases `dev` keeps the number of the last one. Only the release build shows the number alone: every other build adds its commit, for example `1.2.3 (abc1234def)`.
+- **A published release gets its builds automatically (issue #234).** After the release pull request is merged and the tag is cut, publish the release on GitHub (`gh release create <tag> --repo preck-dev/project-sisu`, with the release notes); publishing starts the workflow `release-build.yml`, which builds the browser window for Windows from the tag and, after starting it once from the unzipped copy, attaches `shell-<version>-windows-x64.zip` and its `.sha256` file to the release. The run takes about an hour once it has begun, with the job that tries a release build with content processes: do not announce the release before both files are there (`gh release view <tag> --repo preck-dev/project-sisu`). The tag must hold the workflow, so cut it from `main` after the release pull request has brought it. **If the upload fails,** or the run is red, read the failed step in [the runs of the workflow](https://github.com/preck-dev/project-sisu/actions/workflows/release-build.yml); a download that failed is re-run with **Re-run failed jobs**, and the files can be made again by hand with `gh workflow run release-build.yml --repo preck-dev/project-sisu --ref dev -f tag=<tag>`. A tag that fails the licence check or does not start is not released: fix it on `dev` and cut the next version. What the workflow does, and the rules it keeps, are in [`docs/checks/releases.md`](docs/checks/releases.md#releases).
 - **A release that publishes a build has a checklist (issue #192).** The build has to carry the licences of its parts and say where its source is, and the release note may claim no more than is true. The steps are in [`docs/releasing.md`](docs/releasing.md), each with the command or the file that shows it is done (for the blocker's lists, whose release check is not written, the test that will). Run the commands marked "before the tag" before the release pull request is merged, go through every step once the files are attached, and write what was found in a comment on the release pull request. Several steps cannot be ticked yet; the page says which, and what each waits for.
 - **The monthly merge of Servo** also lands on `dev`, through a pull request merged with a merge commit.
 - **`servo-upstream`** is unchanged: nobody commits to it and nobody opens a pull request against it.
@@ -43,7 +43,7 @@ GitHub makes a description given with `--body` the whole message of the squash, 
 
 ```sh
 n=<number of the pull request>
-repo=Preckster/project-sisu
+repo=preck-dev/project-sisu
 msg="${TMPDIR:-/tmp}/squash-$n.txt"
 body=$(gh api "repos/$repo/pulls/$n" --jq .body) &&
 title=$(gh api "repos/$repo/pulls/$n" --jq '"\(.title) (#\(.number))"') &&
@@ -62,39 +62,39 @@ Each step runs only if the one before it succeeded. If GitHub answers an error (
 
 `--author-email` sets the email address that GitHub writes into the author field of the squashed commit. The address above is the no-reply address of the GitHub account that the maintainers merge from. Always give it, so that no personal address reaches the history: `dev` cannot be rewritten, and an address that has landed there stays.
 
-Afterwards, check the commit that landed: `git fetch origin && git show -s --format=%B origin/dev` must end with the `Signed-off-by` lines, and the `Sign-off` run for the push to `dev` must pass. A release (a pull request into `main`) is merged with `--merge` and has no squash message to keep (see above). Why `Sign-off` does not read the co-authors of the squash instead is in [`docs/checks.md`](docs/checks.md), under "Sign-off".
+Afterwards, check the commit that landed: `git fetch origin && git show -s --format=%B origin/dev` must end with the `Signed-off-by` lines, and the `Sign-off` run for the push to `dev` must pass. A release (a pull request into `main`) is merged with `--merge` and has no squash message to keep (see above). Why `Sign-off` does not read the co-authors of the squash instead is in [`docs/checks/sign-off.md`](docs/checks/sign-off.md).
 
 ## Where to open your pull request
 
 This repository is a GitHub fork of Servo (`servo/servo`), and so is every fork of it that you make. GitHub treats all of them as one network, and both the `gh` command line and the GitHub website may aim your pull request at Servo's repository instead of ours. Servo is not expecting it and cannot use it.
 
-**Every pull request is opened in `Preckster/project-sisu`. None is ever opened in `servo/servo`.**
+**Every pull request is opened in `preck-dev/project-sisu`. None is ever opened in `servo/servo`.**
 
 ### With the `gh` command line
 
 1. Once in every clone, before any other `gh` command, tell `gh` which repository is ours:
 
    ```
-   gh repo set-default Preckster/project-sisu
+   gh repo set-default preck-dev/project-sisu
    gh repo set-default --view
    ```
 
-   The second command must print `Preckster/project-sisu`. If the first one says that the repository "does not correspond to any git remotes", your clone has no remote that points at ours (this happens if you cloned your own fork). Add one, then run both commands again: `git remote add project https://github.com/Preckster/project-sisu.git`. The setting belongs to one clone, so repeat it in every new clone.
+   The second command must print `preck-dev/project-sisu`. If the first one says that the repository "does not correspond to any git remotes", your clone has no remote that points at ours (this happens if you cloned your own fork). Add one, then run both commands again: `git remote add project https://github.com/preck-dev/project-sisu.git`. The setting belongs to one clone, so repeat it in every new clone.
 2. Open the pull request with the repository, the base and the head all named:
 
    ```
-   gh pr create --repo Preckster/project-sisu --base dev --head <your-branch>
+   gh pr create --repo preck-dev/project-sisu --base dev --head <your-branch>
    ```
 
    For a branch in your own fork, write `--head <your-user-name>:<your-branch>`.
-3. Read the address that `gh` prints. It must start with `https://github.com/Preckster/project-sisu/pull/`. If it does not, close the pull request at once (step 5) and start again.
-4. Add `--repo Preckster/project-sisu` to every other `gh` command that reads or changes a pull request or an issue, for example `gh pr view`, `gh pr close` and `gh issue comment`.
+3. Read the address that `gh` prints. It must start with `https://github.com/preck-dev/project-sisu/pull/`. If it does not, close the pull request at once (step 5) and start again.
+4. Add `--repo preck-dev/project-sisu` to every other `gh` command that reads or changes a pull request or an issue, for example `gh pr view`, `gh pr close` and `gh issue comment`.
 5. If a pull request is opened in `servo/servo` by mistake, close it at once with `gh pr close <number> --repo servo/servo --comment "Opened by mistake; please ignore."`, and tell us in the pull request or issue you meant to open.
 
 ### On the GitHub website
 
-1. Open `https://github.com/Preckster/project-sisu/compare/dev...<your-branch>?expand=1`. For a branch in your own fork, the address is `https://github.com/Preckster/project-sisu/compare/dev...<your-user-name>:<your-branch>?expand=1`.
-2. Before you press the button, check that the page names `Preckster/project-sisu` as the base repository, with `dev` as the base branch.
+1. Open `https://github.com/preck-dev/project-sisu/compare/dev...<your-branch>?expand=1`. For a branch in your own fork, the address is `https://github.com/preck-dev/project-sisu/compare/dev...<your-user-name>:<your-branch>?expand=1`.
+2. Before you press the button, check that the page names `preck-dev/project-sisu` as the base repository, with `dev` as the base branch.
 3. Do not use the "Contribute" button or the "Compare & pull request" banner, and do not use an address that has only one branch in it, such as `…/compare/dev`. The decision record says not to use them, because on a fork GitHub may send them to a comparison on Servo's repository.
 
 ### What this was checked against

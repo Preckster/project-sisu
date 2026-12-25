@@ -108,20 +108,20 @@ The first page of a private window (its new tab page) shows this, with the curso
 
 Read in the code on the development branch, 22 December 2026. Nothing was run for this section.
 
-**The engine has half of it.** `components/net/resource_thread.rs` (`create_http_states`) and `components/storage/storage_thread.rs` (`new_storage_threads`) make an ordinary and a private set, and `components/constellation/event_loop.rs` gives a page the set that its `is_private` says. `WebViewBuilder::private` (`components/servo/webview.rs`) says which a new view is; the window does not use it yet. Frames and pages opened by a page inherit it. There is no way to drop the private set while the engine runs.
+**The engine has half of it.** `components/net/resource_thread.rs` (`create_public_http_state`, `create_private_http_state`) and `components/storage/storage_thread.rs` (`new_storage_threads`) make an ordinary and a private set, and `components/constellation/event_loop.rs` gives a page the set that its `is_private` says. `WebViewBuilder::private` (`components/servo/webview.rs`) says which a new view is; the window does not use it yet. Frames and pages opened by a page inherit it. When the last private web view is closed, the engine ends the private session ([#606](https://github.com/preck-dev/project-sisu/issues/606)), in this order: hung scripts of the private pages are told to stop, their shared and service workers are told to exit, later private pages get new and empty network and storage threads, and the old threads cancel every request (downloads too) and drop all that they hold. An old page holds senders of the old threads only, so what it writes late reaches no one. The old threads end when no event loop of theirs is left.
 
 | Kind of data | Apart today? | What is missing, and where |
 | --- | --- | --- |
-| Cookies, HTTP cache, authentication, HSTS, CORS cache, history state, certificate exceptions, connections | Yes (`resource_thread.rs`; private cache is memory) | A way to empty the set (PV4). |
-| `localStorage`, `sessionStorage`, Cache API, `storage` events | Yes, in memory (`storage/webstorage/`, `cache_storage.rs`, `constellation.rs`) | Emptying. |
-| IndexedDB, client storage | Yes, in memory (`vedro/registry.rs`, `SqliteEngine::without_files`). A database holds at most about 1 GiB, SQLite's limit for one in memory | Emptying. |
-| Shared workers | Yes: keyed by origin and `is_private` | Stopped at the end of the session. |
-| `BroadcastChannel` | Yes: keyed by origin and kind (`constellation/broadcastchannel.rs`) | Emptying. |
-| Service workers | Yes: a manager for each origin and kind, with the network threads of that kind (`constellation.rs`). Off by default in every window (`config/prefs.rs`) | Stopped at the end of the session. The kind filter in the install flow (`UpdateWorkerState`) and the kind in the key for `postMessage` to a service worker (`ForwardDOMMessage`) have tests (`servo/tests/private_pages.rs`). |
-| `blob:` addresses | Yes: a store for each kind (`net/resource_thread.rs`) | Emptying. |
+| Cookies, HTTP cache, authentication, HSTS, CORS cache, history state, certificate exceptions, connections | Yes (`resource_thread.rs`; private cache is memory) | Nothing. |
+| `localStorage`, `sessionStorage`, Cache API, `storage` events | Yes, in memory (`storage/webstorage/`, `cache_storage.rs`, `constellation.rs`) | Nothing. |
+| IndexedDB, client storage | Yes, in memory (`vedro/registry.rs`, `SqliteEngine::without_files`). A database holds at most about 1 GiB, SQLite's limit for one in memory | Nothing. |
+| Shared workers | Yes: keyed by origin and `is_private` | Nothing. |
+| `BroadcastChannel` | Yes: keyed by origin and kind (`constellation/broadcastchannel.rs`) | Nothing. |
+| Service workers | Yes: a manager for each origin and kind, with the network threads of that kind (`constellation.rs`). Off by default in every window (`config/prefs.rs`) | Nothing. The kind filter in the install flow (`UpdateWorkerState`) and the kind in the key for `postMessage` to a service worker (`ForwardDOMMessage`) have tests (`servo/tests/private_pages.rs`). `UpdateFound` is filtered by kind in the same way; a manager that is a process names its own origin only, in both messages (check #1307). The state updates that wait for pages are kept for each origin and kind of manager, a bounded number for each, and go when the manager ends (`serviceworker_updates.rs`). |
+| `blob:` addresses | Yes: a store for each kind (`net/resource_thread.rs`) | Nothing. |
 | The page that replaces a crashed one | Yes: it has the old page's kind (`constellation.rs`, since [#604](https://github.com/preck-dev/project-sisu/issues/604)) | Nothing. |
-| Downloads asked again, and resumed | **No:** `fetch_download` uses the ordinary threads (`servo/network_manager.rs`) | A kind on `DownloadFetch`. |
-| Clearing and listing site data and cache | Both sets at once (`servo/site_data_manager.rs`); `cookies_for_url` reads the ordinary one | A kind on the calls (SD7). |
+| Downloads asked again, and resumed | Yes: `DownloadFetch::private_session` (`servo/network_manager.rs`). A download keeps the session that it began in and fails once that has ended | The window asks before it closes (PV5, step 9). |
+| Clearing and listing site data and cache | Yes: a `PageKind` on the calls (`servo/site_data_manager.rs`) | The window passes the kind (SD7, step 9). Setting a cookie and `cookies_for_url_async` are for ordinary pages only. |
 | Writing at exit | Only the ordinary set is written | Nothing. |
 | Sites' icons | The window keeps and shows none yet | The store of [#537](https://github.com/Preckster/project-sisu/issues/537) is built to the row of PV2. |
 

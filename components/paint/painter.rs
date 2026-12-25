@@ -6,12 +6,15 @@ use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
-    InputEvent, InputEventAndId, InputEventId, InputEventResult, PaintHitTestResult,
-    ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
+    EventLoopWaker, InputEvent, InputEventAndId, InputEventId, InputEventResult,
+    PaintHitTestResult, ScreenshotCaptureError, Scroll, TouchAction, ViewportDetails, WebViewPoint,
+    WebViewRect,
 };
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
@@ -19,7 +22,7 @@ use image::RgbaImage;
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
-    PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
+    DisplayListDepth, PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
 };
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
@@ -46,14 +49,14 @@ use webrender::{
     ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
-    DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
-    WorldPoint,
+    DevicePixel, DevicePoint, DeviceVector2D, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform,
+    LayoutVector2D, WorldPoint,
 };
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
-    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
-    ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace,
+    ImageData, ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
     PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
     SampledScrollOffset, SpaceAndClipInfo, SpatialId, TransformStyle,
 };
@@ -61,9 +64,12 @@ use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
 use crate::drawing::DrawingWatch;
+use crate::embedded_pages::EmbeddedPages;
 use crate::font_resources::KnownFonts;
 use crate::paint::{RepaintReason, WebRenderDebugOption};
-use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
+use crate::refresh_driver::{
+    AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
+};
 use crate::render_notifier::RenderNotifier;
 use crate::screenshot::ScreenshotTaker;
 use crate::web_content_animation::WebContentAnimator;
@@ -126,6 +132,10 @@ pub(crate) struct Painter {
     /// `ScriptThread` display list construction.
     pub(crate) frame_delayer: FrameDelayer,
 
+    /// Wakes the event loop when a frame may have waited [`CANVAS_IMAGE_WAIT`] for its canvas
+    /// images.
+    canvas_image_timer: CanvasImageTimer,
+
     /// The channel on which messages can be sent to the constellation.
     embedder_to_constellation_sender: Sender<EmbedderToConstellationMessage>,
 
@@ -139,6 +149,9 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Which page embeds which, in the display lists that WebRender holds.
+    embedded_pages: EmbeddedPages,
 
     /// The fonts that this painter's WebRender instance has been given.
     fonts: KnownFonts,
@@ -313,7 +326,12 @@ impl Painter {
             webrender_document,
             webrender_gl,
             last_mouse_move_position: None,
-            frame_delayer: Default::default(),
+            frame_delayer: FrameDelayer::new(opts::get().multiprocess),
+            canvas_image_timer: CanvasImageTimer {
+                event_loop_waker: paint.event_loop_waker.clone_box(),
+                timer_refresh_driver: (*timer_refresh_driver).clone(),
+                scheduled: Default::default(),
+            },
             fonts: Default::default(),
             drawing,
             drawing_end_noticed: false,
@@ -323,6 +341,7 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            embedded_pages: Default::default(),
         };
         painter.assert_gl_framebuffer_complete();
         painter.clear_background();
@@ -341,11 +360,11 @@ impl Painter {
         let scroll_offset_updates: Vec<_> = self
             .webview_renderers
             .values_mut()
-            .filter_map(|webview_renderer| {
-                let (zoom, scroll_result) = webview_renderer
+            .flat_map(|webview_renderer| {
+                let (zoom, scroll_results) = webview_renderer
                     .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
-                scroll_result
+                scroll_results
             })
             .collect();
 
@@ -355,6 +374,21 @@ impl Painter {
             dynamic_properties_updated,
             scroll_offset_updates,
         );
+
+        self.stop_waiting_for_late_canvas_images();
+    }
+
+    /// Draw the frame that waits for canvas images without them, if it has waited for
+    /// [`CANVAS_IMAGE_WAIT`]. Otherwise make sure that this is looked at again by then. With every
+    /// page in this process there is no limit, and this does nothing.
+    fn stop_waiting_for_late_canvas_images(&mut self) {
+        let now = Instant::now();
+        if self.frame_delayer.give_up_on_late_images(now) {
+            warn!("Drawing a frame without its canvas images: none in {CANVAS_IMAGE_WAIT:?}");
+            self.generate_frame_for_script();
+        } else if let Some(deadline) = self.frame_delayer.deadline() {
+            self.canvas_image_timer.schedule(deadline - now);
+        }
     }
 
     #[track_caller]
@@ -667,6 +701,7 @@ impl Painter {
                     pipeline_id,
                     point_in_viewport: Point2D::from_untyped(item.point_in_viewport.to_untyped()),
                     external_scroll_id,
+                    touch_action: TouchAction::decode(item.tag.1),
                 }
             })
             .collect()
@@ -974,6 +1009,9 @@ impl Painter {
 
         webview_renderer.set_frame_tree(frame_tree);
         self.send_root_pipeline_display_list();
+        // A screenshot may wait for a page that has just been left.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
     }
 
     pub(crate) fn set_throttled(
@@ -1011,12 +1049,20 @@ impl Painter {
                 .is_some_and(|webview_renderer| {
                     webview_renderer.pipeline_exited(pipeline_id, pipeline_exit_source)
                 });
+        // A screenshot may wait for a page that is closing.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
 
         // Once every part of Servo has finished with this `Pipeline`, drop its
         // retained scene state (built display list, spatial/clip data) from
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            // The constellation names it in no further reply to a screenshot request.
+            if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+                webview_renderer.left_pipelines.remove(&pipeline_id);
+            }
+            self.embedded_pages.remove(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
             self.send_transaction(transaction);
@@ -1035,6 +1081,7 @@ impl Painter {
         let starting_epoch = Epoch(0);
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
         details.display_list_epoch = Some(starting_epoch);
+        self.embedded_pages.remove(pipeline_id);
 
         let mut txn = Transaction::new();
         txn.set_display_list(starting_epoch.into(), (pipeline_id, Default::default()));
@@ -1055,6 +1102,7 @@ impl Painter {
         };
 
         let pipeline_id = pipeline_id.into();
+        webview_renderer.cancel_scroll_glide(pipeline_id, external_scroll_id);
         let Some(pipeline_details) = webview_renderer.pipelines.get_mut(&pipeline_id) else {
             return;
         };
@@ -1086,15 +1134,106 @@ impl Painter {
         self.send_transaction(transaction);
     }
 
-    pub(crate) fn scroll_viewport_by_delta(
+    /// Move the glides of this `WebView` on. Returns whether some are still on their way.
+    pub(crate) fn advance_scroll_glides(&mut self, webview_id: WebViewId) -> bool {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return false;
+        };
+        let scroll_results = webview_renderer.advance_scroll_glides(Instant::now());
+        let keep_observing = webview_renderer.keep_observing_scroll_glides();
+        // A driven node gets its next frame also when this one moved nothing.
+        let driving = webview_renderer.autoscroll_driving();
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, scroll_results);
+        keep_observing
+    }
+
+    pub(crate) fn start_autoscroll(
         &mut self,
         webview_id: WebViewId,
+        point: DevicePoint,
+    ) -> Option<(bool, bool)> {
+        self.webview_renderers
+            .get_mut(&webview_id)?
+            .start_autoscroll(&self.webrender_api, point)
+    }
+
+    pub(crate) fn set_autoscroll_speed(&mut self, webview_id: WebViewId, speed: DeviceVector2D) {
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer.set_autoscroll_speed(speed);
+            // The first frame: a speed moves nothing until one is painted.
+            let driving = webview_renderer.autoscroll_driving();
+            self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, Vec::new());
+        }
+    }
+
+    pub(crate) fn stop_autoscroll(&mut self, webview_id: WebViewId) {
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer.stop_autoscroll();
+        }
+    }
+
+    pub(crate) fn scroll_node_by_key(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
         delta: LayoutVector2D,
+        repeat: bool,
     ) {
         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
             return;
         };
-        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
+        let scroll_results = webview_renderer.scroll_node_by_key(
+            pipeline_id,
+            external_scroll_id,
+            delta,
+            repeat,
+            Instant::now(),
+        );
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn smooth_scroll_node(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let scroll_results =
+            webview_renderer.smooth_scroll_node(pipeline_id, external_scroll_id, offset);
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn stop_scroll_glide(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let scroll_results =
+            webview_renderer.stop_scroll_glide(pipeline_id, external_scroll_id, offset);
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn scroll_viewport_by_key(
+        &mut self,
+        webview_id: WebViewId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let (pinch_zoom_result, scroll_results) =
+            webview_renderer.scroll_viewport_by_key(delta, repeat);
         let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
             did_pinch_zoom,
@@ -1147,6 +1286,8 @@ impl Painter {
             display_list_descriptor,
             display_list_info,
             display_list_data,
+            // Nobody has looked at how deep it goes.
+            DisplayListDepth::default(),
         );
     }
 
@@ -1156,6 +1297,7 @@ impl Painter {
         display_list_descriptor: BuiltDisplayListDescriptor,
         display_list_info: PaintDisplayListInfo,
         display_list_data: SerializableDisplayListPayload,
+        display_list_depth: DisplayListDepth,
     ) {
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
@@ -1174,6 +1316,16 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
+        let too_deep = match self.embedded_pages.install(
+            pipeline_id,
+            &display_list_info.iframes,
+            display_list_depth,
+        ) {
+            Ok(too_deep) => too_deep,
+            Err(reason) => {
+                return warn!("The display list of {pipeline_id:?} {reason}");
+            },
+        };
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
 
         details.install_new_scroll_tree_and_iframes(
@@ -1229,6 +1381,10 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        for page in too_deep {
+            warn!("The display list of {page:?} is too deep for the place that it is embedded in");
+            transaction.remove_pipeline(page);
+        }
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
         self.send_transaction(transaction);
@@ -1371,6 +1527,11 @@ impl Painter {
         }
     }
 
+    /// What [`crate::font_resources::new_font_keys`] takes the keys of this window from.
+    pub(crate) fn fonts_of_the_window(&mut self) -> (IdNamespace, &mut KnownFonts) {
+        (self.webrender_api.get_namespace_id(), &mut self.fonts)
+    }
+
     pub(crate) fn add_font_instance(
         &mut self,
         instance_key: FontInstanceKey,
@@ -1452,6 +1613,7 @@ impl Painter {
 
         let mut transaction = Transaction::new();
         for pipeline_id in webview_renderer.pipelines.keys() {
+            self.embedded_pages.remove(pipeline_id.into());
             transaction.remove_pipeline(pipeline_id.into());
         }
         self.send_transaction(transaction);
@@ -1680,7 +1842,13 @@ impl Painter {
             self.refresh_cursor()
         }
 
-        if repaint_needed || self.animation_callbacks_running() {
+        // A glide moves on when a frame is painted, also after one that looks like the last.
+        if repaint_needed ||
+            self.animation_callbacks_running() ||
+            self.webview_renderers
+                .values()
+                .any(WebViewRenderer::scroll_glides_running)
+        {
             self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
         }
 
@@ -1715,6 +1883,41 @@ impl Painter {
     }
 }
 
+/// How long a frame waits for the canvas images that belong to it, at most, when pages run in
+/// processes of their own. After that it is drawn with the pictures that the canvases had before,
+/// and the new ones are drawn when they come. The images come from other threads, at the word of a
+/// page's process: a process that announces an image and does not send it must not stop the window,
+/// which other pages share.
+///
+/// With every page in this process nobody can do that, and a frame waits as long as it takes: a
+/// slow picture then holds a screenshot back, and is not missing from it.
+const CANVAS_IMAGE_WAIT: Duration = Duration::from_secs(1);
+
+/// A timer that wakes the event loop, so that [`Painter::perform_updates`] looks at how long a
+/// frame has waited. At most one is under way.
+struct CanvasImageTimer {
+    event_loop_waker: Box<dyn EventLoopWaker>,
+    timer_refresh_driver: Rc<TimerRefreshDriver>,
+    scheduled: Arc<AtomicBool>,
+}
+
+impl CanvasImageTimer {
+    fn schedule(&self, after: Duration) {
+        if self.scheduled.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let scheduled = self.scheduled.clone();
+        let event_loop_waker = self.event_loop_waker.clone_box();
+        self.timer_refresh_driver.queue_timer(
+            after,
+            Box::new(move || {
+                scheduled.store(false, Ordering::Relaxed);
+                event_loop_waker.wake();
+            }),
+        );
+    }
+}
+
 /// A struct that is reponsible for delaying frame requests until all new canvas images
 /// for a particular "update the rendering" call in the `ScriptThread` have been
 /// sent to WebRender.
@@ -1723,7 +1926,9 @@ impl Painter {
 /// is then requested if:
 ///
 ///  - The renderer has received a GenerateFrame message from a `ScriptThread`.
-///  - All pending image updates have finished and have been noted in the [`FrameDelayer`].
+///  - All pending image updates have finished and have been noted in the [`FrameDelayer`], or,
+///    when pages run in processes of their own, the frame has waited for them for
+///    [`CANVAS_IMAGE_WAIT`].
 #[derive(Default)]
 pub(crate) struct FrameDelayer {
     /// The latest [`Epoch`] of canvas images that have been sent to WebRender. Note
@@ -1732,21 +1937,45 @@ pub(crate) struct FrameDelayer {
     image_epochs: FxHashMap<ImageKey, Epoch>,
     /// A map of all pending canvas images
     pending_canvas_images: FxHashMap<ImageKey, Epoch>,
+    /// The canvas images that a frame was drawn without, because they did not come in time. When
+    /// one comes, it needs a frame of its own.
+    late_canvas_images: FxHashMap<ImageKey, Epoch>,
     /// Whether or not we have a pending frame.
     pub(crate) pending_frame: bool,
+    /// Since when we have a pending frame.
+    pending_since: Option<Instant>,
+    /// How long a pending frame waits for canvas images at most. `None`: until they are there.
+    longest_wait: Option<Duration>,
     /// A list of pipelines that should be notified when we are no longer waiting for
     /// canvas images.
     waiting_pipelines: FxHashSet<PipelineId>,
 }
 
 impl FrameDelayer {
+    /// `multiprocess`: whether pages run in processes of their own.
+    fn new(multiprocess: bool) -> Self {
+        Self {
+            longest_wait: multiprocess.then_some(CANVAS_IMAGE_WAIT),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn delete_image(&mut self, image_key: ImageKey) {
         self.image_epochs.remove(&image_key);
         self.pending_canvas_images.remove(&image_key);
+        self.late_canvas_images.remove(&image_key);
     }
 
     pub(crate) fn update_image(&mut self, image_key: ImageKey, epoch: Epoch) {
         self.image_epochs.insert(image_key, epoch);
+        if self
+            .late_canvas_images
+            .get(&image_key)
+            .is_some_and(|late| *late <= epoch)
+        {
+            self.late_canvas_images.remove(&image_key);
+            self.set_pending_frame(true);
+        }
         let Entry::Occupied(entry) = self.pending_canvas_images.entry(image_key) else {
             return;
         };
@@ -1785,6 +2014,27 @@ impl FrameDelayer {
 
     pub(crate) fn set_pending_frame(&mut self, value: bool) {
         self.pending_frame = value;
+        // What is asked for while a frame waits does not make it wait for longer.
+        self.pending_since = value.then(|| self.pending_since.unwrap_or_else(Instant::now));
+    }
+
+    /// When a frame that waits for canvas images is to be drawn without them, if ever.
+    fn deadline(&self) -> Option<Instant> {
+        if self.pending_canvas_images.is_empty() {
+            return None;
+        }
+        Some(self.pending_since? + self.longest_wait?)
+    }
+
+    /// Stop waiting for the pending canvas images, if a frame has waited for them until the
+    /// [`Self::deadline`]. Returns whether that is so: the frame is then ready.
+    fn give_up_on_late_images(&mut self, now: Instant) -> bool {
+        if self.deadline().is_none_or(|deadline| now < deadline) {
+            return false;
+        }
+        self.late_canvas_images
+            .extend(self.pending_canvas_images.drain());
+        true
     }
 
     pub(crate) fn take_waiting_pipelines(&mut self) -> Vec<PipelineId> {
@@ -1877,7 +2127,7 @@ fn animation_frame(
 
 #[cfg(test)]
 mod tests {
-    use embedder_traits::EventLoopWaker;
+    use servo_base::id::TEST_PIPELINE_ID;
     use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
 
     use super::*;
@@ -1920,5 +2170,135 @@ mod tests {
         assert!(!has_frame_at(key, 17));
         assert!(!has_frame_at(key, -1));
         assert!(!has_frame_at(ImageKey::new(IdNamespace(1), 2), 0));
+    }
+
+    /// A delayer with a frame that waits for the image `key`, of epoch 2.
+    fn delayer_waiting_for(key: ImageKey, multiprocess: bool) -> FrameDelayer {
+        let mut delayer = FrameDelayer::new(multiprocess);
+        delayer.add_delay(TEST_PIPELINE_ID, Epoch(2), vec![key]);
+        delayer.set_pending_frame(true);
+        assert!(!delayer.ready_to_generate_frame());
+        delayer
+    }
+
+    #[test]
+    fn a_frame_waits_for_a_canvas_image_for_a_second_and_not_longer() {
+        assert_eq!(CANVAS_IMAGE_WAIT, Duration::from_secs(1));
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let mut delayer = delayer_waiting_for(key, true);
+        let since = delayer.pending_since.expect("a frame waits");
+        let after = |milliseconds| since + Duration::from_millis(milliseconds);
+
+        assert!(!delayer.give_up_on_late_images(after(999)));
+        assert!(!delayer.ready_to_generate_frame());
+
+        // More of the same does not put it off.
+        let other = ImageKey::new(IdNamespace(1), 2);
+        delayer.add_delay(TEST_PIPELINE_ID, Epoch(3), vec![key, other]);
+        delayer.set_pending_frame(true);
+        assert_eq!(delayer.deadline(), Some(after(1000)));
+
+        assert!(delayer.give_up_on_late_images(after(1000)));
+        assert!(delayer.ready_to_generate_frame());
+        assert_eq!(delayer.take_waiting_pipelines(), vec![TEST_PIPELINE_ID]);
+
+        // The next frame has a second of its own.
+        delayer.set_pending_frame(false);
+        assert_eq!(delayer.pending_since, None);
+        assert!(!delayer.give_up_on_late_images(after(5000)));
+    }
+
+    #[test]
+    fn with_every_page_in_one_process_a_frame_waits_until_the_image_is_there() {
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let mut delayer = delayer_waiting_for(key, false);
+        let since = delayer.pending_since.expect("a frame waits");
+
+        assert_eq!(delayer.deadline(), None);
+        assert!(!delayer.give_up_on_late_images(since + Duration::from_secs(3600)));
+        assert!(!delayer.ready_to_generate_frame());
+
+        delayer.update_image(key, Epoch(2));
+        assert!(delayer.ready_to_generate_frame());
+    }
+
+    /// Says when it was woken.
+    #[derive(Clone)]
+    struct WakeTimes(crossbeam_channel::Sender<Instant>);
+
+    impl EventLoopWaker for WakeTimes {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(self.clone())
+        }
+
+        fn wake(&self) {
+            let _ = self.0.send(Instant::now());
+        }
+    }
+
+    #[test]
+    fn the_timer_of_a_wait_wakes_the_event_loop_once_for_each_wait() {
+        const AFTER: Duration = Duration::from_millis(200);
+        let (sender, wakes) = crossbeam_channel::unbounded();
+        let next_wake = || wakes.recv_timeout(Duration::from_secs(30));
+        let timer = CanvasImageTimer {
+            event_loop_waker: Box::new(WakeTimes(sender)),
+            timer_refresh_driver: Rc::new(TimerRefreshDriver::default()),
+            scheduled: Default::default(),
+        };
+
+        // The thread of the timers is held up until both calls are made, so that the second one
+        // surely comes while the first timer is under way.
+        let (release, held) = crossbeam_channel::bounded::<()>(0);
+        timer.timer_refresh_driver.queue_timer(
+            Duration::ZERO,
+            Box::new(move || {
+                let _ = held.recv();
+            }),
+        );
+        let start = Instant::now();
+        timer.schedule(AFTER);
+        timer.schedule(Duration::ZERO);
+        drop(release);
+        let first = next_wake().expect("the first wait ends");
+        assert!(first >= start + AFTER, "woken too early");
+
+        // The next wait has a timer of its own.
+        let start = Instant::now();
+        timer.schedule(AFTER);
+        let second = next_wake().expect("the second wait ends");
+        assert!(second >= start + AFTER, "woken too early");
+
+        // This ends the thread of the timers.
+        drop(timer);
+        assert!(wakes.try_recv().is_err(), "two waits, two wakes");
+    }
+
+    #[test]
+    fn a_canvas_image_that_comes_late_is_drawn() {
+        let key = ImageKey::new(IdNamespace(1), 1);
+        let late = || {
+            let mut delayer = delayer_waiting_for(key, true);
+            let deadline = delayer.deadline().expect("a frame waits");
+            assert!(delayer.give_up_on_late_images(deadline));
+            delayer.set_pending_frame(false);
+            delayer
+        };
+        let mut delayer = late();
+        delayer.update_image(key, Epoch(1));
+        assert!(!delayer.ready_to_generate_frame(), "an older picture");
+        delayer.update_image(key, Epoch(2));
+        assert!(delayer.ready_to_generate_frame());
+
+        // Once.
+        delayer.set_pending_frame(false);
+        delayer.update_image(key, Epoch(3));
+        assert!(!delayer.ready_to_generate_frame());
+
+        // One that is deleted does not come any more.
+        let mut delayer = late();
+        delayer.delete_image(key);
+        delayer.update_image(key, Epoch(2));
+        assert!(!delayer.ready_to_generate_frame());
     }
 }

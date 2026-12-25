@@ -23,17 +23,18 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    CredentialsMode, Destination, Referrer, RequestBuilder, RequestClient, RequestMode,
+    CredentialsMode, Destination, Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
     ServiceWorkersMode,
 };
 use net_traits::{
-    CoreResourceThread, FetchResponseMsg, ResourceFetchTiming, ResourceThreads, fetch_async,
+    CoreResourceThread, FetchResponseMsg, ResourceFetchTiming, ResourceThreads,
+    cancel_and_forget_async_fetch, fetch_async,
 };
 use paint_api::CrossProcessPaintApi;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_arc::Arc as ServoArc;
-use servo_base::id::{PainterId, WebViewId};
+use servo_base::id::{PainterId, PipelineId, WebViewId};
 use servo_config::pref;
 use servo_url::ServoUrl;
 use skrifa::font::Blob;
@@ -169,6 +170,9 @@ pub struct FontContext {
     /// finish.
     currently_downloading_fonts: Mutex<HashMap<ServoUrl, Vec<WebFontDownloadState>>>,
 
+    /// The fetches of web fonts. Locked before `currently_downloading_fonts`.
+    web_font_fetches: Mutex<WebFontFetches>,
+
     /// The set of `@font-face` rules that are currently present in the CSS cascade. This is not necessarily
     /// equivalent to the rules that actually apply to the page, because rules that are invalid or not
     /// yet downloaded are also included.
@@ -208,6 +212,9 @@ pub struct WebFontDocumentContext {
     pub document_url: ServoUrl,
     pub csp_handler: Box<dyn CspViolationHandler>,
     pub network_timing_handler: Box<dyn NetworkTimingHandler>,
+    /// The page that the fonts are for, which ends their loads when it goes. `None` for a
+    /// worker that several pages can share.
+    pub pipeline_id: Option<PipelineId>,
 }
 
 impl Clone for WebFontDocumentContext {
@@ -218,6 +225,7 @@ impl Clone for WebFontDocumentContext {
             document_url: self.document_url.clone(),
             csp_handler: self.csp_handler.clone(),
             network_timing_handler: self.network_timing_handler.clone(),
+            pipeline_id: self.pipeline_id,
         }
     }
 }
@@ -266,10 +274,28 @@ impl FontContext {
                 system_font_service_proxy: Some(system_font_service_proxy),
             },
             currently_downloading_fonts: Default::default(),
+            web_font_fetches: Default::default(),
             known_font_face_rules: Default::default(),
             font_feature_value_map: Default::default(),
             number_of_loading_web_fonts: Default::default(),
             finished_web_font_loads: Default::default(),
+        }
+    }
+
+    /// Cancel the fetches of web fonts and start no more, for a global that is going away.
+    /// Nothing is told that was waiting for one of them.
+    pub fn end_web_font_loads(&self) {
+        let (requests, _waiting) = {
+            let mut fetches = self.web_font_fetches.lock();
+            fetches.ended = true;
+            (
+                std::mem::take(&mut fetches.requests),
+                // Each of these holds this font context.
+                std::mem::take(&mut *self.currently_downloading_fonts.lock()),
+            )
+        };
+        if !requests.is_empty() {
+            cancel_and_forget_async_fetch(requests, &self.resource_threads.lock());
         }
     }
 
@@ -1394,6 +1420,14 @@ impl WebFontLoadInitiator {
     }
 }
 
+#[derive(Default, MallocSizeOf)]
+struct WebFontFetches {
+    /// Every request made, to cancel those that are still under way.
+    requests: Vec<RequestId>,
+    /// The global is going away: no more fetches.
+    ended: bool,
+}
+
 struct RemoteWebFontDownloader {
     /// The URL of the font currently being loaded.
     url: ServoArc<Url>,
@@ -1426,6 +1460,11 @@ impl RemoteWebFontDownloader {
 
         let webview_id = state.webview_id;
         let document_context = state.document_context.clone();
+        // Held until the fetch is sent, so that the end of the loads cancels it.
+        let mut fetches = font_context.web_font_fetches.lock();
+        if fetches.ended {
+            return;
+        }
         if !font_context.handle_web_font_request_started(url.clone().into(), state) {
             // This URL is already being fetched for another font, and we will be
             // notified when that request completes.
@@ -1442,7 +1481,9 @@ impl RemoteWebFontDownloader {
         .credentials_mode(CredentialsMode::CredentialsSameOrigin)
         .service_workers_mode(ServiceWorkersMode::All)
         .policy_container(document_context.policy_container.clone())
-        .client(document_context.request_client.clone());
+        .client(document_context.request_client.clone())
+        .pipeline_id(document_context.pipeline_id);
+        fetches.requests.push(request.id);
 
         let core_resource_thread_clone = font_context.resource_threads.lock().clone();
 
@@ -1455,6 +1496,7 @@ impl RemoteWebFontDownloader {
             document_context,
             font_context: font_context.clone(),
         };
+        let callback_font_context = font_context.clone();
 
         fetch_async(
             &core_resource_thread_clone,
@@ -1467,7 +1509,8 @@ impl RemoteWebFontDownloader {
                         downloader.process_downloaded_font_and_signal_completion()
                     },
                     DownloaderResponseResult::Failure => {
-                        font_context.handle_web_font_request_failed(downloader.url.clone().into());
+                        callback_font_context
+                            .handle_web_font_request_failed(downloader.url.clone().into());
                     },
                 }
             }),
@@ -1551,6 +1594,7 @@ impl RemoteWebFontDownloader {
                     .reserve(size.saturating_sub(self.response_data.len()));
                 DownloaderResponseResult::InProcess
             },
+            FetchResponseMsg::Accepted(..) => DownloaderResponseResult::InProcess,
         }
     }
 }

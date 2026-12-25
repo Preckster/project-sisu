@@ -70,6 +70,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             res.set_manifest_file("platform/windows/servoshell.exe.manifest");
             res.compile().unwrap();
         }
+        // As a content process this program is not to load the window system (preck).
+        if target_env == "msvc" {
+            let list = "../../preck/process/window_system_libraries.txt";
+            println!("cargo:rerun-if-changed={list}");
+            for library in std::fs::read_to_string(list)?
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            {
+                println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+            }
+            println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        }
         #[cfg(not(windows))]
         panic!("Cross-compiling to windows is currently not supported");
     } else if target_os == "android" {
@@ -100,6 +112,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     // linker to locate them. See `man dyld` for more info.
     if target_os == "macos" {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib/");
+    }
+
+    // On Linux the program exports none of zlib's names, which the system's libraries would take
+    // for the C zlib's (issue #1251, the file says why).
+    if target_os == "linux" && target_env != "ohos" {
+        let version_script = Path::new(&manifest_dir).join("../../etc/zlib-names-local.ver");
+        println!("cargo:rerun-if-changed={}", version_script.display());
+        println!(
+            "cargo:rustc-link-arg-bins=-Wl,--version-script={}",
+            version_script.display()
+        );
     }
 
     // On OpenHarmony, libservoshell.so is loaded by ArkTS as a NAPI module.

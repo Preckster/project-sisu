@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>One thing at a time changes in what an inline SVG shows, and nothing else in the page does</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+</style>
+<svg class="sprite"><symbol id="attribute" viewBox="0 0 10 10"><polygon fill="#00aa00" points="0,0 1,0 1,1"/></symbol></svg>
+<svg class="sprite"><symbol id="symbol-goes" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol></svg>
+<div><svg class="sprite" id="sprite"><symbol id="sprite-goes" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol></svg></div>
+<svg class="sprite"><symbol id="id-goes" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></symbol></svg>
+
+<!-- In a symbol: an attribute that is no style. Then the symbol goes, its sprite, and its id. -->
+<svg viewBox="0 0 10 10"><use href="#attribute"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#symbol-goes"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#sprite-goes"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/><use href="#id-goes"/></svg>
+<!-- In the SVG itself: an attribute that is no style, and the text of a style sheet. -->
+<svg viewBox="0 0 10 10"><g><polygon id="own" fill="#00aa00" points="0,0 1,0 1,1"/></g></svg>
+<svg viewBox="0 0 10 10"><style id="sheet">.own-sheet { fill: red; }</style><rect class="own-sheet" width="10" height="10"/></svg>
+<script>
+  // The pictures have to be on the screen before the next change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  const byId = id => document.getElementById(id);
+  const square = "0,0 10,0 10,10 0,10";
+  const changes = [
+    () => byId("attribute").firstChild.setAttribute("points", square),
+    () => byId("symbol-goes").remove(),
+    () => byId("sprite").remove(),
+    () => byId("id-goes").removeAttribute("id"),
+    () => byId("own").setAttribute("points", square),
+    () => byId("sheet").firstChild.data = ".own-sheet { fill: #00aa00; }",
+  ];
+  window.onload = async () => {
+    await drawn();
+    for (const change of changes) {
+      change();
+      await drawn();
+    }
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>

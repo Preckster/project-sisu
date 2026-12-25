@@ -63,18 +63,6 @@ impl RelativePos {
         }
     }
 
-    /// Slice the inner sliced range by repositioning
-    pub fn slice_inner(&self, rel_pos: &RelativePos) -> RelativePos {
-        RelativePos {
-            start: self.start + rel_pos.start,
-            end: match (self.end, rel_pos.end) {
-                (Some(old_end), Some(rel_end)) => Some(old_end + rel_end),
-                (old, None) => old,
-                (None, rel) => rel,
-            },
-        }
-    }
-
     /// Compute absolute range by giving the total size
     /// <https://w3c.github.io/FileAPI/#slice-method-algo>
     pub fn to_abs_range(&self, size: usize) -> Range<usize> {
@@ -107,14 +95,14 @@ impl RelativePos {
         }
     }
 
-    // Per <https://fetch.spec.whatwg.org/#concept-scheme-fetch> step 3.blob.14.8:
-    // "A range header denotes an inclusive byte range, while the slice blob algorithm input range does not.
-    // To use the slice blob algorithm, we have to increment rangeEnd."
-    pub fn to_abs_blob_range(&self, size: usize) -> Range<usize> {
-        let orig_range = self.to_abs_range(size);
-        let start = orig_range.start;
-        let end = usize::min(orig_range.end + 1, size);
-        Range { start, end }
+    /// The slice `inner` of the slice `self` of `size` bytes, as positions within those bytes.
+    pub fn slice(&self, inner: RelativePos, size: usize) -> RelativePos {
+        let outer = self.to_abs_range(size);
+        let part = inner.to_abs_range(outer.len());
+        RelativePos {
+            start: (outer.start + part.start) as i64,
+            end: Some((outer.start + part.end) as i64),
+        }
     }
 }
 
@@ -127,10 +115,11 @@ pub enum FileManagerThreadMsg {
         GenericCallback<EmbedderControlResponse>,
     ),
 
-    /// Read FileID-indexed file in chunks, optionally check URL validity based on boolean flag
+    /// Read a part of a FileID-indexed file in chunks
     ReadFile(
         GenericCallback<FileManagerResult<ReadFileProgress>>,
         Uuid,
+        RelativePos,
         ImmutableOrigin,
     ),
 
@@ -142,6 +131,8 @@ pub enum FileManagerThreadMsg {
     AddSlicedURLEntry(
         Uuid,
         RelativePos,
+        // The slice's own type, empty if it has none.
+        String,
         GenericSender<Result<Uuid, BlobURLStoreError>>,
         ImmutableOrigin,
     ),

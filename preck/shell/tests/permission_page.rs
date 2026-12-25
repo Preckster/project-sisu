@@ -32,10 +32,14 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/processes.rs"]
+mod processes;
+
 use dpi::PhysicalSize;
 use iced::keyboard::{self, key};
 use preck_shell::engine::{Engine, Held, PageButton};
 use preck_shell::keys::{Decision, Owner, PageKeys};
+use preck_shell::permission::world::GUARD_MS;
 use preck_shell::permission::{Answer, Kind, Outcome, Permissions, Pressed, Remembered, RowState};
 use preck_shell::settings::profile::Context;
 use preck_shell::settings::window::{self, Loaded};
@@ -281,7 +285,7 @@ impl Window {
             .engine
             .take_seen()
             .iter()
-            .any(|seen| matches!(seen, Seen::NewDocument));
+            .any(|seen| matches!(seen, Seen::NewDocument(_)));
         let asks = self.engine.take_permission_asks();
         self.sources.extend(
             asks.iter()
@@ -297,6 +301,8 @@ impl Window {
             asks,
         );
         self.outcomes.extend(step.outcomes);
+        // What the window does with its pictures: they show the question, if one is open.
+        self.permissions.seen(self.permissions.showing());
         self.permissions.keep(&mut self.loaded);
     }
 
@@ -447,7 +453,8 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     // A failed check ends the process at once: with the page waiting for an answer, stopping the
     // engine after a panic does not come back.
     std::panic::set_hook(Box::new(|info| {
-        eprintln!("{info}");
+        // Straight to standard error, which the test harness does not hold back.
+        let _ = writeln!(std::io::stderr(), "{info}");
         std::process::exit(1);
     }));
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
@@ -461,6 +468,7 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     let click = format!("http://127.0.0.1:{port}/click");
 
     let profile = tempfile::tempdir().expect("a folder for the profile");
+    processes::as_asked();
     let engine = Engine::new(
         || {},
         PhysicalSize::new(800, 600),
@@ -488,6 +496,9 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     // 2. After a click the question appears (rule PQ13), and the page goes on (rule PQ5).
     window.load(&click);
     window.wait(1_000);
+    // The clock of the rules stands still from before the question appears until after the
+    // press of step 3, so that the press is in the half second on a machine of any speed.
+    window.permissions.hold_clock();
     window.click();
     window.until("the question", |w| w.asked());
     let question = window.permissions.question().expect("the question");
@@ -503,7 +514,8 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     let (pressed, closed) = window.permissions.press(Answer::Once);
     assert_eq!((pressed, closed), (Pressed::Dropped, None));
     assert!(window.asked());
-    thread::sleep(Duration::from_millis(700));
+    // The half second, which started again with that press, is over.
+    window.permissions.release_clock(GUARD_MS);
 
     // "Allow this time": the page is given what it asked for; nothing is written (rule PA4).
     assert_eq!(window.press(Answer::Once), Pressed::Answered(Answer::Once));
@@ -733,6 +745,23 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     assert!(window.title().ends_with(":default"), "{}", window.title());
     assert!(!window.asked());
     assert!(window.loaded.profile.lists.answers.is_empty());
+
+    // The same document cannot bring the question up again (rule PG6); after a reload the new
+    // one can (rule PQ9).
+    window.click();
+    window.until("the quiet refusal", |w| w.again().1 == 3);
+    assert!(!window.asked(), "a second question in one document");
+    let (document, _) = window.again();
+    window.engine.reload();
+    window.until("the reloaded page", |w| {
+        let (now, answers) = w.again();
+        !now.is_empty() && now != document && answers == 1
+    });
+    window.wait(500);
+    window.click();
+    window.until("the question after a reload", |w| w.asked());
+    window.dismiss();
+    window.until("the page's answer", |w| w.again().1 == 2);
 
     // 12. A key press on the page is a click for the next request, but Escape, and Shift on its
     // own, are not (rule PG1): a page that asks after one of them is refused quietly.

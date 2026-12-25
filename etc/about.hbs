@@ -49,7 +49,7 @@
                 The engine is the work of the Servo project and its contributors; this program is not a product of the Servo project.
                 <!-- end-if -->
                 Its source code is licensed under the <a href="https://www.mozilla.org/en-US/MPL/2.0/">Mozilla Public License Version 2.0 (MPL)</a>
-                and is at <a href="https://github.com/Preckster/project-sisu">https://github.com/Preckster/project-sisu</a>,
+                and is at <a href="https://github.com/preck-dev/project-sisu">https://github.com/preck-dev/project-sisu</a>,
                 at the tag or commit PLACEHOLDER: the tag or commit of this build.
                 In builds made with the <code>boa</code> feature, the JavaScript engine is a changed version of Boa.
                 The source of that version is at <a href="https://github.com/Preckster/boa">https://github.com/Preckster/boa</a>,
@@ -86,7 +86,7 @@
                     in the Windows download, are not listed here: their licence texts are in the folder
                     <code>licences</code> beside the programs, and <code>licences/index.txt</code> says which text covers
                     which file and where its source is. The list of both kinds, with versions, is
-                    <a href="https://github.com/Preckster/project-sisu/blob/dev/docs/licences-native.md">docs/licences-native.md</a>.
+                    <a href="https://github.com/preck-dev/project-sisu/blob/dev/docs/licences-native.md">docs/licences-native.md</a>.
                 </p>
                 <!-- if-package mozjs_sys -->
                 <h4>SpiderMonkey's own libraries</h4>
@@ -862,7 +862,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</pre>
                 <!-- end-if -->
                 <!-- if-package aws-lc-sys -->
                 <h4>AWS-LC</h4>
-                <p>In every build: the cryptography library of <code>aws-lc-sys</code> 0.47.0 (AWS-LC 5.12.0), which rustls uses. The Apache License 2.0 that this text refers to is the one listed above under Apache-2.0.</p>
+                <p>In every build: the cryptography library of <code>aws-lc-sys</code> 0.48.0 (AWS-LC 5.16.0), which rustls uses. The Apache License 2.0 that this text refers to is the one listed above under Apache-2.0.</p>
                 <h5>AWS-LC and the code it contains</h5>
                 <pre class="license-text">AWS Libcrypto (AWS-LC)
 
@@ -1220,7 +1220,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                 <!-- end-if -->
                 <!-- if-package libz-sys -->
                 <h4>zlib</h4>
-                <p>In every build: <code>libz-sys</code> 1.1.33 compiles zlib into the program where the system has no zlib (on Windows always; on Linux the program uses the system's copy).</p>
+                <p>On Windows: <code>libz-sys</code> 1.1.33 compiles zlib into ANGLE's <code>libGLESv2.dll</code>. The programs themselves use zlib-rs, a zlib in Rust, which is listed with the crates.</p>
                 <h5>zlib</h5>
                 <pre class="license-text">Copyright notice:
 
@@ -1282,7 +1282,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</pre>
                 <!-- end-if -->
                 <!-- if-package fontsan -->
                 <h4>OpenType Sanitiser (OTS) and its libraries</h4>
-                <p>In every build: <code>fontsan</code> 0.7.0 holds OTS 9.2.0 and LZ4 1.10.0 (the notice of LZ4 is above).</p>
+                <p>In every build: <code>fontsan</code> 0.8.0 holds OTS 9.2.0 and LZ4 1.10.0 (the notice of LZ4 is above).</p>
                 <h5>OTS</h5>
                 <pre class="license-text">Copyright (c) 2009-2017 The OTS Authors. All rights reserved.
 
@@ -1368,7 +1368,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</pre>
                 <!-- end-if -->
                 <!-- if-package libsqlite3-sys -->
                 <h4>SQLite</h4>
-                <p>In every build: <code>libsqlite3-sys</code> 0.36.0 holds SQLite 3.51.1. SQLite is in the public domain. Its source files say: &ldquo;The author disclaims copyright to this source code. In place of a legal notice, here is a blessing: May you do good and not evil. May you find forgiveness for yourself and forgive others. May you share freely, never taking more than you give.&rdquo;</p>
+                <p>In every build: <code>libsqlite3-sys</code> 0.41.0 holds SQLite 3.55.0. SQLite is in the public domain. Its source files say: &ldquo;The author disclaims copyright to this source code. In place of a legal notice, here is a blessing: May you do good and not evil. May you find forgiveness for yourself and forgive others. May you share freely, never taking more than you give.&rdquo;</p>
                 <!-- end-if -->
                 <!-- if-package tikv-jemalloc-sys -->
                 <h4>jemalloc</h4>

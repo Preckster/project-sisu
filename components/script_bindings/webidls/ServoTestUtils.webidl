@@ -21,7 +21,20 @@ namespace ServoTestUtils {
 
   undefined panic();
 
+  // Say `times` over, to the first process, what it refuses as breaking its rules: a message
+  // for a page that this process does not hold (check 50 ends such a process).
+  [Exposed=Window]
+  undefined speakForAnotherPage(unsigned long times);
+
+  // From now on this page's script thread states no sandboxing flags to the constellation, as a
+  // process that was taken over could.
+  [Exposed=Window]
+  undefined stateNoSandboxingFlags();
+
   undefined ensureAccessibilityActive();
+
+  // How many blobs and files this global keeps the data of.
+  unsigned long keptBlobCount();
 
   [Exposed=Window]
   AccessibilityUpdateResult forceAccessibilityUpdate();
@@ -33,6 +46,10 @@ namespace ServoTestUtils {
   // Take a scroll report from painting that names `scrollId`.
   [Exposed=Window]
   undefined reportScroll(unsigned long long scrollId);
+
+  // Ask for `beforeunload` in the frames of other threads, as a process may at any time.
+  [Exposed=Window]
+  undefined fireBeforeUnloadInFrames();
 
   // How many Largest Contentful Paint candidates the document holds.
   [Exposed=Window]

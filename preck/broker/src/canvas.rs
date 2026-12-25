@@ -39,8 +39,9 @@ use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
 use webrender_api::ImageKey;
 
 use crate::Refused;
-use crate::gate::gate_direct_inner;
+use crate::gate::try_gate_direct_then;
 use crate::gpu::{MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, interpose};
+use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
 
 pub const CHANNEL: &str = "canvas";
@@ -55,7 +56,7 @@ fn pixels_of(message: &'static str, width: u64, height: u64) -> Result<u64, Refu
         height > MOST_CANVAS_SIDE ||
         width.saturating_mul(height) > MOST_CANVAS_AREA
     {
-        return Err(Refused::new(
+        return Err(Refused::asked_by_a_page(
             message,
             format!(
                 "it named a canvas of {width} by {height} pixels, and a canvas may be at most \
@@ -72,7 +73,7 @@ fn pixels_of(message: &'static str, width: u64, height: u64) -> Result<u64, Refu
 pub fn creation(record: &ProcessRecord, width: u64, height: u64) -> Result<u64, Refused> {
     let pixels = pixels_of("CreateCanvasPaintThread", width, height)?;
     record.may_have_canvas(pixels).map_err(|reason| {
-        Refused::new(
+        Refused::asked_by_a_page(
             "CreateCanvasPaintThread",
             format!("it asked for a canvas, and {reason}"),
         )
@@ -118,11 +119,12 @@ pub fn interpose_creation(
 
 /// The process's own channel to the canvas thread. When the process is gone, the canvases that it
 /// still held are destroyed, which the thread would never do (it keeps a canvas until it is told).
+/// `None`, refused and recorded, if the first process cannot make it.
 fn admit(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CanvasMsg>,
-) -> GenericSender<CanvasMsg> {
-    gate_direct_inner(
+) -> Option<GenericSender<CanvasMsg>> {
+    try_gate_direct_then(
         record,
         CHANNEL,
         target,
@@ -132,10 +134,10 @@ fn admit(
                 let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
             }
         },
-        || {},
-        None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
     )
+    .map_err(|reason| record.refuse_asked(CHANNEL, "CreateCanvasPaintThread", reason))
+    .ok()
 }
 
 /// What the commands of one message do to the canvases that the process holds, worked out before
@@ -147,6 +149,8 @@ struct Plan {
     sizes: HashMap<u64, Option<u64>>,
     /// The pixels of all the canvases, as this message leaves them.
     total: Option<u64>,
+    /// The canvases that this message gives an image key, with the key.
+    image_keys: Vec<(u64, ImageKey)>,
 }
 
 impl Plan {
@@ -198,7 +202,7 @@ impl Plan {
                 let total = self.total(record);
                 let after = total.saturating_sub(before).saturating_add(pixels);
                 if after > MOST_CANVAS_PIXELS {
-                    return Err(Refused::new(
+                    return Err(Refused::asked_by_a_page(
                         "Recreate",
                         format!("its canvases would hold more than {MOST_CANVAS_PIXELS} pixels"),
                     ));
@@ -214,7 +218,14 @@ impl Plan {
                 self.sizes.insert(id.0, None);
                 Ok(())
             },
-            CanvasCommand::SetImageKey(key) => image_key_held(record, "SetImageKey", *key),
+            CanvasCommand::SetImageKey(key) => {
+                image_key_held(record, "SetImageKey", *key)?;
+                if self.image_keys.iter().any(|(_, given)| given == key) {
+                    return Err(image_key_refused("SetImageKey", *key));
+                }
+                self.image_keys.push((id.0, *key));
+                Ok(())
+            },
             CanvasCommand::DrawImageInOther(other, ..) => {
                 self.held(record, "DrawImageInOther", *other)
             },
@@ -254,8 +265,21 @@ impl Plan {
         }
     }
 
-    /// The message is passed on: the record says what the process holds from now on.
-    fn commit(self, record: &ProcessRecord) {
+    /// The message is passed on: the record says what the process holds from now on. False if it
+    /// is not to be passed on after all, because it gives a canvas a key and comes late.
+    fn commit(self, record: &ProcessRecord) -> Result<bool, Refused> {
+        // First, because a canvas that this message destroys as well takes its key with it. The
+        // process's other gates are other threads, and use up keys too, so this looks once more.
+        match record.give_keys_to_canvases(&self.image_keys) {
+            ForCanvas::Free => {},
+            ForCanvas::Late => return Ok(false),
+            ForCanvas::No => {
+                return Err(Refused::new(
+                    "SetImageKey",
+                    "it named an image key that another of its messages has used".to_owned(),
+                ));
+            },
+        }
         for (id, size) in self.sizes {
             match size {
                 Some(pixels) => {
@@ -266,6 +290,7 @@ impl Plan {
                 },
             }
         }
+        Ok(true)
     }
 }
 
@@ -273,32 +298,31 @@ impl Plan {
 /// the key that a canvas was given with the canvas's pixels. A process may give a canvas only a
 /// key that the first process gave **that process**: the keys of a window are shared by every
 /// process that holds a page of it (a frame of another site is another process), and a key of
-/// another process's would replace or delete its image.
+/// another process's would replace or delete its image. And only one that it has not used: the
+/// thread deletes the image of a key with its canvas, so no other canvas and no message to
+/// painting may go on to change it (`crate::images`).
 pub fn image_key_held(
     record: &ProcessRecord,
     message: &'static str,
     key: ImageKey,
 ) -> Result<(), Refused> {
-    // A key that the process held until it ended is one that it had the right to name: the rule
-    // drops the message that comes late, and does not count it.
-    if record.holds_image_key(key) || record.held_image_key_at_end(key) {
-        return Ok(());
+    match record.image_key_for_canvas(key) {
+        // A key that the process held until it ended is one that it had the right to name: the
+        // rule drops the message that comes late, and does not count it.
+        ForCanvas::Free | ForCanvas::Late => Ok(()),
+        ForCanvas::No => Err(image_key_refused(message, key)),
     }
-    Err(Refused::new(
-        message,
-        format!(
-            "it named the image key {key:?}, which the first process did not give it ({})",
-            PainterId::from(key.0)
-        ),
-    ))
 }
 
-fn names_an_image_key(command: &CanvasCommand) -> bool {
-    match command {
-        CanvasCommand::SetImageKey(_) => true,
-        CanvasCommand::ProcessBatchMessages(commands) => commands.iter().any(names_an_image_key),
-        _ => false,
-    }
+pub(crate) fn image_key_refused(message: &'static str, key: ImageKey) -> Refused {
+    Refused::new(
+        message,
+        format!(
+            "it named the image key {key:?} ({}), which the first process did not give it, or \
+             which it has used already",
+            PainterId::from(key.0)
+        ),
+    )
 }
 
 fn command_name(command: &CanvasCommand) -> &'static str {
@@ -345,15 +369,12 @@ pub fn check(record: &ProcessRecord, message: &CanvasMsg) -> Result<(), Refused>
 /// answered: the sender in it is dropped with the message and the page that waits sees the channel
 /// close (it is the process's own sender: F31).
 pub fn rule(record: &Arc<ProcessRecord>, message: CanvasMsg) -> Option<CanvasMsg> {
-    match plan(record, &message) {
-        // Late: the keys went with the process. Nothing is to be updated for it.
-        Ok(_) if record.is_closed() && names_an_image_key(&message.1) => None,
-        Ok(plan) => {
-            plan.commit(record);
-            Some(message)
-        },
+    match plan(record, &message).and_then(|plan| plan.commit(record)) {
+        Ok(true) => Some(message),
+        // Late: the process has ended, or its window is gone. Nothing is to be updated for it.
+        Ok(false) => None,
         Err(refused) => {
-            record.refuse(CHANNEL, refused.message, refused.reason);
+            record.turn_away(CHANNEL, &refused);
             None
         },
     }

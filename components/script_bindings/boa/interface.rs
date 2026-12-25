@@ -41,7 +41,8 @@ use js::dom::interface::{
 use js::dom::proxy::{ProxyTraps, create_proxy_handler as create_proxy_handler_object};
 use js::dom::{
     ContextAccess, DomObject, DomRoot, HasPrototype, MaybeUnreflectedDom, PrototypeInitializer,
-    world_exposure, world_interface_object, world_prototype,
+    create_window_checked_handler as create_window_checked_handler_object, world_exposure,
+    world_interface_object, world_prototype,
 };
 use js::interop::{object_to_pointer, pointer_to_object};
 use js::rust::{HandleObject, MutableHandleObject};
@@ -330,6 +331,12 @@ pub fn create_proxy_handler(cx: &mut JSContext, id: PrototypeList::ID, traps: &'
     create_proxy_handler_object(cx, id as u16, traps);
 }
 
+/// Makes the handler of the interface `id` in the current realm, whose objects refuse a realm that may not reach
+/// the window that they are of (`Location`): every object of the interface that is made after it is a proxy.
+pub fn create_window_checked_handler(cx: &mut JSContext, id: PrototypeList::ID) {
+    create_window_checked_handler_object(cx, id as u16);
+}
+
 /// Makes the global object of a global interface: SpiderMonkey's `create_global_object` and what the generated `Wrap`
 /// of a global does with it (issue 22 of `docs/design/boa-swap/milestone-3.md`). A new realm is made whose global
 /// object is the wrapper of `object` (`js::dom::MaybeUnreflectedDom::reflect_as_global`, over the host's
@@ -366,9 +373,9 @@ where
 }
 
 /// Makes `prototype` the prototype of the global object, which is its interface's prototype object: SpiderMonkey's
-/// `JS_SetPrototype` of the generated `Wrap`. The prototype is not immutable, as WebIDL says it is for the global
-/// object of an interface that has `[Global]` (`JS_SetImmutablePrototype`): Boa has no such object without a proxy
-/// around it, and the proxy is `WindowProxy`, which is 6e's.
+/// `JS_SetPrototype` of the generated `Wrap`. The global object itself stays ordinary (no
+/// `JS_SetImmutablePrototype`): script reaches a window only through its `WindowProxy`, which refuses a new
+/// prototype (`js::dom::window_proxy`). A global that is its own `this` (a worker's) has no such guard.
 ///
 /// # Panics
 /// If the global object cannot have its prototype set.

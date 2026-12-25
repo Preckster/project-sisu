@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use euclid::default::{Rect, Size2D, Transform2D};
-use paint_api::PaintMessage;
+use paint_api::{ImageUpdate, PaintMessage, SerializableImageData};
 use pixels::SharedSnapshot;
 use preck_broker::canvas::{CreateReply, check, creation};
 use preck_broker::constellation::rule;
@@ -29,7 +29,8 @@ use preck_broker::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,
     MOST_PENDING_REPLIES, ProcessRecord,
 };
-use servo_base::generic_channel::{GenericReceiver, GenericSender, channel};
+use servo_base::Epoch;
+use servo_base::generic_channel::{GenericReceiver, GenericSender, GenericSharedMemory, channel};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
 use servo_canvas_traits::canvas::{
     CanvasCommand, CanvasId, CanvasMsg, CompositionOptions, CompositionOrBlending,
@@ -40,7 +41,7 @@ use servo_constellation_traits::ScriptToConstellationMessage;
 use servo_default_resources as _;
 use servo_url::ServoUrl;
 use style::color::AbsoluteColor;
-use webrender_api::{IdNamespace, ImageKey};
+use webrender_api::{IdNamespace, ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey};
 
 /// What a process reads its answer to a request for a canvas from.
 type Answers = GenericReceiver<Option<(GenericSender<CanvasMsg>, CanvasId)>>;
@@ -726,6 +727,135 @@ fn check_33_an_image_key_is_one_that_the_first_process_gave_the_process() {
     assert_eq!(thread.bogus(), 0);
 }
 
+/// An `UpdateImages` of the process that adds the image of `key`, or deletes it.
+fn image_message(process: &Process, key: ImageKey, add: bool) -> PaintMessage {
+    let update = if add {
+        let flags = ImageDescriptorFlags::empty();
+        let descriptor = ImageDescriptor::new(1, 1, ImageFormat::BGRA8, flags);
+        let data = SerializableImageData::Raw(GenericSharedMemory::from_byte(0, 4));
+        ImageUpdate::AddImage(key, descriptor, data, false)
+    } else {
+        ImageUpdate::DeleteImage(key)
+    };
+    PaintMessage::UpdateImages(process.own_painter, vec![update].into())
+}
+
+/// The keys that painting is told to wait for, when the process asks it to wait for `keys`.
+fn waited_for(process: &Process, keys: &[ImageKey]) -> Vec<ImageKey> {
+    let message = PaintMessage::DelayNewFrameForCanvas(
+        process.webview,
+        process.pipeline,
+        Epoch(1),
+        keys.to_vec(),
+    );
+    match preck_broker::paint::rule(&process.record, message) {
+        Some(PaintMessage::DelayNewFrameForCanvas(_, _, _, keys)) => keys,
+        _ => panic!("the message is passed on"),
+    }
+}
+
+/// Issue #953: the thread adds, changes and deletes the image of a canvas's key, so nothing else
+/// may use that key.
+#[test]
+fn check_33_an_image_key_is_for_one_canvas_and_for_nothing_else() {
+    let thread = Canvas::new();
+    let mine = process(3);
+    let (gate, id) = mine.canvas(&thread);
+    let (_, other) = mine.canvas(&thread);
+    let (_, marker) = mine.canvas(&thread);
+    let [first, second, added, twice] = [1, 2, 3, 4].map(|key| ImageKey::new(IdNamespace(3), key));
+    mine.record.hold_image_keys([first, second, added, twice]);
+    let send = |id, commands: Vec<CanvasCommand>| {
+        let message = (id, CanvasCommand::ProcessBatchMessages(commands));
+        send_all(&gate, &thread, marker, vec![message]);
+    };
+    let paint = |message| preck_broker::paint::rule(&mine.record, message);
+
+    // Painting waits for a canvas's image, before and after the canvas has it.
+    assert_eq!(waited_for(&mine, &[first]), [first]);
+    send(id, vec![CanvasCommand::SetImageKey(first)]);
+    assert_eq!(waited_for(&mine, &[first]), [first]);
+    assert_eq!(mine.record.refused(), 0, "{:?}", mine.record.refusals());
+
+    // Not for the same canvas again, not for another, and not for a message to painting.
+    send(id, vec![CanvasCommand::SetImageKey(first)]);
+    send(other, vec![CanvasCommand::SetImageKey(first)]);
+    assert!(paint(image_message(&mine, first, true)).is_none());
+    assert!(paint(image_message(&mine, first, false)).is_none());
+    assert_eq!(mine.record.refused(), 4);
+    // Not one that the process has used for an image of its own, and not twice in one message.
+    assert!(paint(image_message(&mine, added, true)).is_some());
+    send(id, vec![CanvasCommand::SetImageKey(added)]);
+    send(
+        id,
+        vec![
+            CanvasCommand::SetImageKey(twice),
+            CanvasCommand::SetImageKey(twice),
+        ],
+    );
+    assert_eq!(mine.record.refused(), 6);
+    assert_eq!(thread.count(id.0, "SetImageKey"), 1);
+    assert_eq!(thread.count(other.0, "SetImageKey"), 0);
+
+    // The thread deletes the image when the canvas gets another key, and when it is destroyed.
+    send(id, vec![CanvasCommand::SetImageKey(second)]);
+    assert_eq!(waited_for(&mine, &[first, second]), [second]);
+    send(id, vec![CanvasCommand::Destroy]);
+    assert!(waited_for(&mine, &[first, second]).is_empty());
+    // One message that does both leaves none behind.
+    send(
+        other,
+        vec![CanvasCommand::SetImageKey(twice), CanvasCommand::Destroy],
+    );
+    assert!(waited_for(&mine, &[twice]).is_empty());
+    assert_eq!(mine.record.refused(), 6, "{:?}", mine.record.refusals());
+}
+
+/// The gate of the canvas thread and the one of painting are two threads: a key that both are
+/// given at once is used by one of them.
+#[test]
+fn check_33_two_gates_do_not_use_one_image_key() {
+    let thread = Canvas::new();
+    let mine = process(3);
+    let (_, id) = mine.canvas(&thread);
+    let keys = || (0..20_000).map(|key| ImageKey::new(IdNamespace(3), key));
+    mine.record.hold_image_keys(keys());
+    // Both threads begin with a key at the same moment.
+    let arrived = AtomicUsize::new(0);
+    let meet = |round: usize| {
+        arrived.fetch_add(1, Ordering::SeqCst);
+        while arrived.load(Ordering::SeqCst) < 2 * (round + 1) {
+            thread::yield_now();
+        }
+    };
+    let for_each_key = |uses: &dyn Fn(ImageKey) -> bool| {
+        let mut used = Vec::new();
+        for (round, key) in keys().enumerate() {
+            meet(round);
+            used.push(uses(key));
+        }
+        used
+    };
+    let (canvas, painting) = thread::scope(|scope| {
+        let canvas = scope.spawn(|| {
+            for_each_key(&|key| {
+                let message = (id, CanvasCommand::SetImageKey(key));
+                preck_broker::canvas::rule(&mine.record, message).is_some()
+            })
+        });
+        let painting = scope.spawn(|| {
+            for_each_key(&|key| {
+                let message = image_message(&mine, key, true);
+                preck_broker::paint::rule(&mine.record, message).is_some()
+            })
+        });
+        (canvas.join().unwrap(), painting.join().unwrap())
+    });
+    for (key, (canvas, painting)) in canvas.into_iter().zip(painting).enumerate() {
+        assert!(canvas != painting, "the key {key}: {canvas}, {painting}");
+    }
+}
+
 /// The third order of issue #780: a message that names an image key is read after the keys were
 /// emptied at the end of the process. For a key that the process held, it is dropped and not
 /// counted; for any other, refused and counted.
@@ -820,7 +950,7 @@ fn check_33_the_keys_that_are_recorded_are_bounded_and_not_kept_when_the_process
             .record
             .holds_image_key(ImageKey::new(IdNamespace(3), 0))
     );
-    // Nothing is recorded for a process that has ended.
+    // A process that has ended holds none, not even one that it is given late.
     mine.record
         .hold_image_keys([ImageKey::new(IdNamespace(3), 1)]);
     assert!(
@@ -828,6 +958,42 @@ fn check_33_the_keys_that_are_recorded_are_bounded_and_not_kept_when_the_process
             .record
             .holds_image_key(ImageKey::new(IdNamespace(3), 1))
     );
+}
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
+
+#[test]
+fn check_50_a_page_that_asks_for_too_many_canvases_does_not_end_its_process() {
+    let thread = Canvas::new();
+    let mine = process(3);
+    never_ends::never_ends(&mine.record, || {
+        assert!(mine.ask(&thread, 65_536, 1).is_none());
+    });
+    let other = process(5);
+    let mut held = Vec::new();
+    for _ in 0..MOST_CANVASES {
+        held.push(other.ask(&thread, 1, 1).expect("a canvas within the bound"));
+    }
+    never_ends::never_ends(&other.record, || {
+        assert!(other.ask(&thread, 1, 1).is_none());
+    });
+
+    // Nor for answers that are still on their way.
+    let waiting = process(7);
+    let ask = || {
+        let (reply, answers) =
+            channel::<Option<(GenericSender<CanvasMsg>, CanvasId)>>().expect("a channel");
+        let message = (
+            waiting.webview,
+            waiting.pipeline,
+            ScriptToConstellationMessage::CreateCanvasPaintThread(Size2D::new(1, 1), reply),
+        );
+        (rule(&waiting.record, message), answers)
+    };
+    let unanswered: Vec<_> = (0..MOST_PENDING_REPLIES).map(|_| ask()).collect();
+    never_ends::never_ends(&waiting.record, || assert!(ask().0.is_none()));
+    drop(unanswered);
 }
 
 #[test]
