@@ -522,18 +522,27 @@ fn cookie_listener_of_the_process(
 /// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
 /// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
 /// constellation lets go of the process, and the record gives its listeners up (`close`), before
-/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
-/// still may not remove one that another process holds, and a record that is not closed may remove
-/// only its own.
+/// that message arrives, so a record that is closed may remove a number that nobody holds now, in a
+/// namespace that it may make numbers in (a process registers no others). It still may not remove
+/// one that another process holds, and a record that is not closed may remove only its own.
+///
+/// The record can be closed on another thread between two questions. So whether the number is the
+/// process's is asked first, and whether the record is closed only before a refusal: `close` says
+/// that it is closed before it gives the listeners up.
 fn cookie_listener_of_the_process_or_left_behind(
     record: &ProcessRecord,
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+    let own = cookie_listener_of_the_process(record, message, id);
+    if own.is_err() &&
+        record.is_closed() &&
+        record.may_make_numbers_in(id.namespace_id) &&
+        !record.cookie_listener_is_taken(id)
+    {
         return Ok(());
     }
-    cookie_listener_of_the_process(record, message, id)
+    own
 }
 
 fn cookie_listener_that_is_free(
@@ -982,7 +991,60 @@ fn request_rules(
     only_a_person_says_a_person_asked(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
     tab_of_the_process(record, message, builder)?;
-    a_page_of_the_process_asks(record, message, builder)
+    a_page_of_the_process_asks(record, message, builder)?;
+    a_keepalive_request_can_be_counted(message, builder)
+}
+
+/// **Check 19, what can be added up** (issue #1541). The network counts a `keepalive` request by
+/// the length that its body declares, and the process writes that, as it writes the kind
+/// (`destination`). So a `keepalive` request is passed on only with the kind that script sends
+/// (none: `fetch`, `sendBeacon` and `fetchLater`), with a body only if its length is known (a
+/// stream's is not, and the Fetch Standard refuses it), and with no more bytes kept than that
+/// length. What the
+/// body streams is held to the length by the network. A navigation is never a `keepalive`
+/// request, also not when the process follows its redirect (`FetchRedirect`).
+fn a_keepalive_request_can_be_counted(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.keep_alive {
+        return Ok(());
+    }
+    let refused = |what: &str| {
+        format!(
+            "it made a `keepalive` request for {} {what}",
+            fetched_address(builder)
+        )
+    };
+    // A navigation is loaded for its page; it does not outlive it.
+    if builder.mode == RequestMode::Navigate {
+        return Err(Refused::new(message, refused("that loads a page")));
+    }
+    if builder.destination != Destination::None {
+        return Err(Refused::new(
+            message,
+            refused(&format!("of the kind {:?}", builder.destination)),
+        ));
+    }
+    let Some(body) = &builder.body else {
+        return Ok(());
+    };
+    match body.len() {
+        // A page can bring this about, with a `Request` that already has a stream for its body.
+        Some(length) if !body.source_is_null() => {
+            if body.kept().is_some_and(|kept| kept.len() > length) {
+                return Err(Refused::new(
+                    message,
+                    refused("that keeps more of its body than the length that it declares"),
+                ));
+            }
+            Ok(())
+        },
+        _ => Err(Refused::asked_by_a_page(
+            message,
+            refused("with a body whose length is not known"),
+        )),
+    }
 }
 
 /// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the
@@ -1355,7 +1417,13 @@ fn check_using(
         // The files and blobs of an origin, and the tokens that give access to them (F2). The
         // revoking and refreshing of tokens is for the gates that the process is given for them
         // (`files::interpose`); the network ignores both on this channel.
-        CoreResourceMsg::ToFileManager(message) => files::check(record, message),
+        CoreResourceMsg::ToFileManager(message) => {
+            files::check(record, message)?;
+            if using == Use::UseUp {
+                files::use_up(record, message);
+            }
+            Ok(())
+        },
         CoreResourceMsg::RevokeTokenForFile(..) | CoreResourceMsg::RefreshTokenForFile(..) => {
             files::check_token_message(record, message)
         },
@@ -1941,17 +2009,49 @@ where
 /// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
 /// Every request is written over, so that a process cannot have its messages counted against
 /// another. The one exception is a navigation with a body that the constellation put into the
-/// process: the body was written by whoever submitted the form, and it is that process that is
-/// told of.
+/// process: the first process kept that body and writes it over the request's, so that the
+/// network reads the stream of whoever submitted the form, and it is that process that is told
+/// of. A request that asks for its answer to be kept for the Cache API names the asking process:
+/// no navigation of the engine does, and the handles that its answer carries are in the group of
+/// the router of the process that is named here (issue #1450). The gate takes that mark off every
+/// request before this (`keep_nothing_for_the_cache_api`): the two conditions on it are for the
+/// day the gate of section 6.0a of `docs/design/process-broker.md` lets the mark through.
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
-        let writer = match builder.pipeline_id {
-            Some(pipeline) if builder.mode == RequestMode::Navigate => record.body_writer(pipeline),
+        let carried = match builder.pipeline_id {
+            Some(pipeline)
+                if builder.mode == RequestMode::Navigate && !builder.retain_response_for_cache =>
+            {
+                record.navigation_body(pipeline)
+            },
             _ => None,
         };
-        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
+        // The page of a navigation can be released before this gate reads the request, and what
+        // was kept or noted for it goes with it. The stream that came with the request is then
+        // not asked: its chunks would be read as the asking process's. The request fails at the
+        // network.
+        if carried.is_none() &&
+            builder.mode == RequestMode::Navigate &&
+            !builder.retain_response_for_cache &&
+            let Some(body) = &builder.body
+        {
+            body.close_stream();
+        }
+        // A form that is sent again has no stream from elsewhere: the asking process writes
+        // the body.
+        builder.unreadable_report = match carried.flatten() {
+            Some(carried) => {
+                let report = carried.unreadable_report();
+                // A redirect that dropped the body has none to write over.
+                if let Some(body) = &mut builder.body {
+                    *body = carried;
+                }
+                report
+            },
+            None => record.unreadable_report(),
+        };
     }
 }
 

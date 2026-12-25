@@ -3,6 +3,7 @@
 pub(crate) use crate::codegen::DomTypes::DomTypes;
 pub(crate) use crate::codegen::GenericBindings::TestCallbacksBinding::TestCallback;
 pub(crate) use crate::codegen::GenericBindings::TestUnionRulesBinding::TestUnionOptions;
+pub(crate) use crate::conversions::windowproxy_from_handlevalue;
 pub(crate) use crate::import::base::*;
 pub(crate) use crate::record::Record;
 pub(crate) use js::typedarray;

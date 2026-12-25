@@ -26,7 +26,7 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
 [[profile.default.overrides]]
-filter = 'test(test_media_process)'
+filter = 'test(test_media_process) | test(test_media_in_a_content_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
 # Runs itself twice, each time with Servo and several content processes (#1114).

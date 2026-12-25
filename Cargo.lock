@@ -8282,6 +8282,7 @@ dependencies = [
  "servo-pixels",
  "servo-profile",
  "servo-profile-traits",
+ "servo-storage",
  "servo-storage-traits",
  "servo-url",
  "servo-webxr-api",
@@ -8412,7 +8413,7 @@ dependencies = [
 
 [[package]]
 name = "preck-shell"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -9748,6 +9749,7 @@ dependencies = [
  "preck-broker",
  "preck-media",
  "preck-process",
+ "rusqlite",
  "rustc-hash 2.1.4",
  "rustls",
  "serde",
@@ -9861,6 +9863,7 @@ dependencies = [
  "rayon",
  "regex",
  "serde",
+ "serde_bytes",
  "serde_json",
  "servo-config",
  "servo-malloc-size-of",
@@ -9934,8 +9937,10 @@ dependencies = [
  "euclid",
  "glow 0.17.0",
  "kurbo 0.13.1",
+ "libc",
  "log",
  "malloc_size_of_derive",
+ "mozangle",
  "serde",
  "servo-base",
  "servo-fonts-traits",
@@ -9946,6 +9951,7 @@ dependencies = [
  "strum",
  "stylo",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10947,8 +10953,10 @@ dependencies = [
  "image",
  "log",
  "malloc_size_of_derive",
+ "postcard",
  "rand 0.10.4",
  "serde",
+ "serde_bytes",
  "servo-base",
  "servo-malloc-size-of",
  "webrender_api",
@@ -11028,7 +11036,6 @@ dependencies = [
  "markup5ever",
  "mime",
  "mime_guess",
- "mozangle",
  "nom-rfc8288",
  "num-traits",
  "num_cpus",
@@ -11423,7 +11430,6 @@ dependencies = [
  "half",
  "itertools 0.16.0",
  "log",
- "mozangle",
  "num-traits",
  "parking_lot",
  "rustc-hash 2.1.4",
