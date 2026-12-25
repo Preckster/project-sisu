@@ -561,8 +561,13 @@ pub enum EmbedderMsg {
     GetScreenMetrics(WebViewId, GenericSender<ScreenMetrics>),
     /// Entered or exited fullscreen.
     NotifyFullscreenStateChanged(WebViewId, bool),
-    /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where a page that
-    /// has become the page of the `WebView` again only repeats its status.
+    /// The page of the `WebView` is another document than before. Said once for each, also where
+    /// the load status stays as it was. The [`PipelineId`] is that of the new top-level document.
+    NotifyNewDocument(WebViewId, PipelineId),
+    /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where the status
+    /// must not end a reload that has been asked for meanwhile: a page that has become the page
+    /// of the `WebView` again only repeats its status, and the page shown for a crash is not
+    /// what the reload asks for.
     NotifyLoadStatusChanged(WebViewId, LoadStatus, bool),
     /// Open dialog to select bluetooth device.
     GetSelectedBluetoothDevice(
@@ -784,6 +789,8 @@ pub struct WebResourceRequest {
     /// The tab that the request is for, also when that tab has been closed meanwhile. `None`
     /// for a request that belongs to no tab.
     pub webview_id: Option<WebViewId>,
+    /// The document that the request is of: the page's, or a frame's.
+    pub pipeline_id: Option<PipelineId>,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
