@@ -632,7 +632,7 @@ fn history_state_of_the_process(
     ))
 }
 
-fn history_state_that_is_free(
+pub(crate) fn history_state_that_is_free(
     record: &ProcessRecord,
     message: &'static str,
     id: &HistoryStateId,

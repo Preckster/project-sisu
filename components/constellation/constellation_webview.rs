@@ -24,6 +24,7 @@ use crate::browsingcontext::{
     BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
 };
 use crate::constellation::BrowsingContextGroup;
+use crate::kept_history_states::KeptHistoryStates;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
 use crate::session_history::{
@@ -94,6 +95,9 @@ pub(crate) struct ConstellationWebView {
     /// Documents that added an entry while the history was waiting before them. The history
     /// holds them at the state they had before; they are told when it comes to them again.
     pub not_put_back: FxHashSet<PipelineId>,
+
+    /// What a page that history loads again is sent of the history states.
+    pub kept_history_states: KeptHistoryStates,
 
     /// The currently running session history traversal. This will be completed once all
     /// `Pipeline`s in a traversal become active or their load fails for some other reason.
@@ -188,6 +192,7 @@ impl ConstellationWebView {
             traversals_wait_for_frame: None,
             frames_left_ahead: Default::default(),
             not_put_back: Default::default(),
+            kept_history_states: Default::default(),
             pending_viewport_details: Default::default(),
             theme: Theme::Light,
             hidden: false,

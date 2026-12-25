@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use embedder_traits::ViewportDetails;
 use log::debug;
+use rustc_hash::FxHashSet;
 use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::LoadData;
 use servo_url::ServoUrl;
@@ -94,29 +95,105 @@ impl JointSessionHistory {
         }
     }
 
+    /// The discarded pages that the entries load again, and the history states that they name.
+    pub(crate) fn names(&self) -> (FxHashSet<PipelineId>, FxHashSet<HistoryStateId>) {
+        let mut discarded = FxHashSet::default();
+        let mut states = FxHashSet::default();
+        let mut note = |reloader: &NeedsToReload| {
+            if let NeedsToReload::Yes(pipeline_id, _) = reloader {
+                discarded.insert(*pipeline_id);
+            }
+        };
+        for diff in self.past.iter().chain(&self.future) {
+            match diff {
+                SessionHistoryDiff::BrowsingContext {
+                    old_reloader,
+                    new_reloader,
+                    ..
+                } => {
+                    note(old_reloader);
+                    note(new_reloader);
+                },
+                SessionHistoryDiff::Pipeline {
+                    pipeline_reloader,
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } |
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader,
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } => {
+                    note(pipeline_reloader);
+                    states.extend(*old_history_state_id);
+                    states.extend(*new_history_state_id);
+                },
+            }
+        }
+        (discarded, states)
+    }
+
+    /// The history states of the entries of the page `pipeline_id`, discarded or not.
+    pub(crate) fn states_of(&self, pipeline_id: PipelineId) -> FxHashSet<HistoryStateId> {
+        self.past
+            .iter()
+            .chain(&self.future)
+            .filter_map(|diff| match diff {
+                SessionHistoryDiff::Pipeline {
+                    pipeline_reloader,
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } |
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader,
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } if match pipeline_reloader {
+                    NeedsToReload::No(id) | NeedsToReload::Yes(id, _) => *id == pipeline_id,
+                } =>
+                {
+                    Some([*old_history_state_id, *new_history_state_id])
+                },
+                _ => None,
+            })
+            .flatten()
+            .flatten()
+            .collect()
+    }
+
     /// Another document takes the place of `replaced`, a page of `context_id`, on the current
     /// entry alone. The entries before and after it that `replaced` made stay its own: they
     /// load it again from `load_data`. The two sides get a page of their own each, `ids`,
-    /// which lie one behind and one ahead of the new document.
+    /// which lie one behind and one ahead of the new document. Returns the history state of
+    /// each neighbour that has one, with the page that is to get it.
     pub(crate) fn leave_other_entries(
         &mut self,
         context_id: BrowsingContextId,
         replaced: &NeedsToReload,
         load_data: &LoadData,
         ids: (PipelineId, PipelineId),
-    ) {
+    ) -> Vec<(PipelineId, HistoryStateId)> {
+        let mut neighbour_states = Vec::new();
         // Both lists end next to the current entry, so the last difference of the document in
         // each is the one between that entry and its neighbour.
         for (diffs, id, is_past) in [
             (&mut self.past, ids.0, true),
             (&mut self.future, ids.1, false),
         ] {
-            let Some((index, url)) = diffs.iter().enumerate().rev().find_map(|(index, diff)| {
-                let (old_url, new_url) = diff.urls_of(replaced)?;
-                Some((index, if is_past { old_url } else { new_url }.clone()))
-            }) else {
+            let Some((index, (url, state))) =
+                diffs.iter().enumerate().rev().find_map(|(index, diff)| {
+                    let [old, new] = diff.ends_in(replaced)?;
+                    let (url, state) = if is_past { old } else { new };
+                    Some((index, (url.clone(), state)))
+                })
+            else {
                 continue;
             };
+            neighbour_states.extend(state.map(|state| (id, state)));
             let mut load_data = load_data.clone();
             load_data.url = url;
             let left = NeedsToReload::Yes(id, load_data);
@@ -135,6 +212,7 @@ impl JointSessionHistory {
                 new_reloader,
             };
         }
+        neighbour_states
     }
 
     /// Change what the discarded pages of `browsing_context_id` are loaded again from.
@@ -547,25 +625,6 @@ impl SessionHistoryDiff {
         }
     }
 
-    /// The old and the new address, if this is a change within the document `reloader`.
-    fn urls_of(&self, reloader: &NeedsToReload) -> Option<(&ServoUrl, &ServoUrl)> {
-        match self {
-            SessionHistoryDiff::Pipeline {
-                pipeline_reloader,
-                old_url,
-                new_url,
-                ..
-            } |
-            SessionHistoryDiff::Hash {
-                pipeline_reloader,
-                old_url,
-                new_url,
-                ..
-            } if pipeline_reloader == reloader => Some((old_url, new_url)),
-            _ => None,
-        }
-    }
-
     /// Whether this is a change within the document of `pipeline_id`, which is alive.
     fn changes_document(&self, pipeline_id: PipelineId) -> bool {
         match self {
@@ -576,6 +635,34 @@ impl SessionHistoryDiff {
                 pipeline_reloader, ..
             } => pipeline_reloader.alive_pipeline_id() == Some(pipeline_id),
             SessionHistoryDiff::BrowsingContext { .. } => false,
+        }
+    }
+
+    /// The address and the history state of the old and of the new entry, if this is a change
+    /// within the document `reloader`.
+    fn ends_in(
+        &self,
+        reloader: &NeedsToReload,
+    ) -> Option<[(&ServoUrl, Option<HistoryStateId>); 2]> {
+        match self {
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_history_state_id,
+                old_url,
+                new_history_state_id,
+                new_url,
+            } if pipeline_reloader == reloader => Some([
+                (old_url, *old_history_state_id),
+                (new_url, *new_history_state_id),
+            ]),
+            _ => None,
         }
     }
 
