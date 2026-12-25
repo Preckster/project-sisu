@@ -4953,8 +4953,7 @@ where
                 .is_some_and(|pipeline| pipeline.browsing_context_id == top_level)
         {
             self.drop_queued_history_traversals(webview_id);
-            let (_, pipelines_to_close) =
-                self.end_pending_load(webview_id, top_level, false, None);
+            let (_, pipelines_to_close) = self.end_pending_load(webview_id, top_level, false, None);
             self.notify_history_changed(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
             self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
