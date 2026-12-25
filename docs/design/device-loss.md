@@ -24,7 +24,9 @@ The first process makes a new context and a new WebRender and gives it again eve
 
 **Not known yet:** which of the first two ANGLE on Windows and Mesa on Linux give without being asked. The first part finds this out. If neither is reliable, we take a copy of surfman that asks for reset notification (as `third_party/iced_wgpu` is our copy), and offer the change upstream later.
 
-A panic of WebRender's renderer while the device is lost is caught and treated as the loss. A panic with a device that is not lost ends drawing as it does today (`drawing.rs`).
+The question comes before the `debug_assert` on `glGetError` (`assert_no_gl_error`, `assert_gl_framebuffer_complete` in `painter.rs`): reading an error clears it, and in a debug build the assert panics on it. Both asserts take a lost context as the loss, not as a fault.
+
+**Panics.** `renderer.update()` and `renderer.render()` are not inside `DrawingWatch::guard` today, so a panic there ends the process. Part 1 puts them inside. After a caught panic the painter asks whether the device is lost: if so it is the loss, if not drawing has ended (`drawing.rs`). The calls that take the old WebRender down (`deinit` and the rest) may panic on a lost device too, and are caught. A `DrawingWatch` that has ended stays so: the new WebRender gets a new one, which the old one's threads cannot set.
 
 ## 2. A new context
 
@@ -34,9 +36,18 @@ The embedder holds the `RenderingContext`, so it renews itself inside: a new met
 - **Linux:** the card again. The processor cannot be had in the same run, because Mesa's choice stays with the display ([shell.md](../shell.md#software-on-linux)).
 - **Neither:** try again at the next frame, a limited number of times. Then say that the browser has to be started again, as when a thread of WebRender has ended.
 
+The new device has its own GL functions (`webrender_gl`), and the painter's entry in `PainterSurfmanDetailsMap` (connection and adapter) is replaced, or WebGL would open the old adapter again.
+
+**Losses that come back.** A page can bring about a loss with its WebGL, and do so again each time the renewal succeeds. So the first process counts losses, for all windows together, as they share a driver (starting values, to be adjusted in the trials):
+
+- **more than 3 in 2 minutes:** for the rest of the run no WebGL context is restored and no new one is made (`getContext` answers `null`). Pages go on being drawn;
+- **more than 6 in 2 minutes:** the loss is not WebGL's doing, or the above did not help. Windows goes on with WARP; Linux says that the browser has to be started again.
+
 ## 3. A new WebRender, and what it is given again
 
-The painter keeps a record of what its WebRender holds. The new instance gets the same id namespace, so every font and image key stays valid and no content process has to know.
+The painter keeps a record of what its WebRender holds. The new instance gets the same id namespace, so the keys that content processes hold go on naming the same things and no content process has to know.
+
+**New keys must not repeat old ones.** Font keys are counted by the painter (`KnownFonts`). Image keys are not: `paint.rs` takes them from `RenderApi::generate_image_key`, whose counter starts again in a new WebRender, so a page could get the key of another page's image. Part 2 makes the painter count image keys itself and keep the count over the renewal, with a test that a key made after it is none of those made before.
 
 | What | Kept | Cost in memory |
 | --- | --- | --- |
@@ -47,16 +58,24 @@ The painter keeps a record of what its WebRender holds. The new instance gets th
 | Display lists | the last one of each pipeline, until it is removed or the pipeline ends | **a second copy**; to be measured before and after |
 | Scroll offsets, zoom, animated properties | already held by `WebViewRenderer` | none |
 
-Order: fonts, instances, images, the embedded pages' display lists, the root display list, scroll offsets and properties, one frame. Then the count of frames that wait is set to zero and waiting screenshots are asked for again. Paint timings that were reported are not reported twice.
+Order: fonts, instances, images, the embedded pages' display lists, the root display list, scroll offsets and properties, one frame. Then waiting screenshots are asked for again. Frames of the old WebRender that had not been reported never will be, so the count of frames that wait starts at zero with the new one. A report of the old one may still be queued, and taking it off the new count would take 1 from 0: `NewWebRenderFrameReady` carries the number of the painter's WebRender (one higher at each renewal), and the painter ignores a report with another number. Paint timings that were reported are not reported twice.
 
 **Not chosen:** asking script and layout to send everything again. It needs a new request through every process, with each cache of keys emptied on the way, and a page that is busy in a script would stay blank.
 
 ## 4. WebGL, canvas, WebGPU, video
 
-- **WebGL.** `isContextLost()` answers `false` today. On a loss the WebGL thread drops its device, contexts and swap chains for that painter and tells each context's page. The context answers `true`, `getError` gives `CONTEXT_LOST_WEBGL` once, other calls do nothing, its objects are invalid, and `webglcontextlost` is fired. Only if the page called `preventDefault()` is a new GL context made (same attributes, same id, so the same image key), and `webglcontextrestored` fired. The message goes from the first process to the content process.
+- **WebGL.** `isContextLost()` answers `false` today. See below.
 - **Canvas 2D** is drawn by the processor. Its pictures are images in the record above.
 - **WebGPU** has a device of its own, with `GPUDevice.lost`. Not changed here; the test shows that such a page does not end the browser.
 - **Video drawn with GL** (`media_glvideo_enabled`, off by default) and **WebXR:** not covered.
+
+### WebGL lost and restored
+
+**Loss.** The WebGL thread drops the device, GL contexts and swap chains of that painter, and keeps the ids of the lost contexts. After the thread has done so, the constellation is told, and tells each script thread with a page of the window (a new `ScriptThreadMessage`, from the first process only). Each context of those pages then answers `isContextLost()` with `true`, gives `CONTEXT_LOST_WEBGL` from `getError` once, sends no more commands, has invalid objects and fires `webglcontextlost`.
+
+**Calls that wait.** Script may wait for an answer before it has heard of the loss. Today the thread drops a command for a context it does not have, reply sender included, and script unwraps the answer (54 `recv().unwrap()` in `script/dom/webgl`), so the script thread would panic. All waits for the WebGL thread there go through one function that takes "no answer" as the loss, and each call then returns what the specification gives for a lost context (`null`, `false`, 0). In the thread, what looks a context up with `expect` (resize, swap buffers, remove, WebXR) does nothing for a lost id; `RemoveContext` forgets it.
+
+**Restore.** Only if the page called `preventDefault()` on `webglcontextlost`, its script sends a new `WebGLMsg::RestoreContext(context id, reply)`. The check in the broker (`webgl.rs`) is that the process holds the context, as for `ResizeContext`. That it is lost is checked by the WebGL thread, the only one that knows: for any other context it does nothing and answers with an error. It also refuses past the limit of section 2. A restored context has the same attributes, size and id, so the same image key, and the process's record of contexts and pixels does not change. Then `webglcontextrestored` is fired.
 
 ## 5. Taking the device away in a test
 
