@@ -14,6 +14,8 @@ name = "servo_canvas_traits"
 path = "lib.rs"
 
 [features]
+# The translation of shaders with ANGLE, for the script and the WebGL thread.
+shader-translation = ["dep:mozangle"]
 webgl_backtrace = []
 
 [dependencies]
@@ -25,6 +27,7 @@ kurbo = { workspace = true, features = ["serde"] }
 log = { workspace = true }
 malloc_size_of = { workspace = true }
 malloc_size_of_derive = { workspace = true }
+mozangle = { workspace = true, optional = true }
 pixels = { workspace = true }
 profile_traits = { workspace = true }
 serde = { workspace = true }

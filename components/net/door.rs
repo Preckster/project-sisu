@@ -241,6 +241,9 @@ pub struct SystemProxy {
     pub unusable: bool,
     /// The exceptions hold `*`, which is ignored.
     pub star: bool,
+    /// The kind of address, `http:` or `https:`, for which alone a proxy can be used: nothing is
+    /// sent to the other.
+    pub only: Option<&'static str>,
 }
 
 /// `None` when the environment names no proxy. What is read is what the mode `system` reads.
@@ -267,6 +270,11 @@ pub fn system_proxy(variable: impl Fn(&str) -> Option<OsString>) -> Option<Syste
             Route::Direct => {},
         }
     }
+    let only = match (&config.plain, &config.secure) {
+        (Route::Proxy(_), Route::Refuse(_)) => Some("http:"),
+        (Route::Refuse(_), Route::Proxy(_)) => Some("https:"),
+        _ => None,
+    };
     let star = ["no_proxy", "NO_PROXY"].iter().any(|name| {
         variable(name)
             .and_then(|value| value.into_string().ok())
@@ -276,6 +284,7 @@ pub fn system_proxy(variable: impl Fn(&str) -> Option<OsString>) -> Option<Syste
         servers,
         unusable,
         star,
+        only,
     })
 }
 
@@ -793,6 +802,18 @@ pub(crate) type Socket = TokioIo<Counted<Guarded>>;
 
 type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
 
+/// A connection was closed, while it was being opened, so that another one had a place.
+#[derive(Debug)]
+struct ClosedToMakeRoom;
+
+impl fmt::Display for ClosedToMakeRoom {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the connection was closed to make room")
+    }
+}
+
+impl std::error::Error for ClosedToMakeRoom {}
+
 /// Opens the connection to a proxy itself, and notes when it cannot: the person is told that the
 /// proxy could not be reached, and not that a site could not.
 #[derive(Clone)]
@@ -820,8 +841,9 @@ impl Service<Destination> for ToProxy {
         let failed = self.failed.clone();
         Box::pin(async move {
             connecting.await.map_err(|error| match error {
-                // What the gate refuses keeps its own reason.
-                ConnectionError::HttpError(_) => {
+                // What the gate refuses keeps its own reason, and so does a connection that was
+                // closed to make room: that says nothing of the proxy.
+                ConnectionError::HttpError(inner) if !inner.is::<ClosedToMakeRoom>() => {
                     failed.store(true, Ordering::Relaxed);
                     ConnectionError::ProxyError(Box::new(Refusal::Unreachable))
                 },
@@ -883,9 +905,7 @@ impl Service<Destination> for DirectConnector {
             let stream = tokio::select! {
                 biased;
                 () = place.closed() => {
-                    return Err(ConnectionError::HttpError(Box::new(std::io::Error::other(
-                        "the connection was closed to make room",
-                    ))));
+                    return Err(ConnectionError::HttpError(Box::new(ClosedToMakeRoom)));
                 },
                 stream = inner.call(new_dest) => {
                     stream.map_err(|error| ConnectionError::HttpError(Box::new(error)))?
@@ -1142,6 +1162,25 @@ mod tests {
             .await
             .unwrap();
         (stream, listener.accept().unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn test_a_connection_closed_to_make_room_is_not_a_proxy_that_cannot_be_reached() {
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", proxy.local_addr().unwrap());
+        let limits = ConnectionLimits::new(1, 1);
+        let mut to_proxy = ToProxy::new(DirectConnector::new(Gate::default(), limits.clone()));
+        let failed = to_proxy.failed.clone();
+        let mut connecting = to_proxy.call(address.parse().unwrap());
+        // It has its place and is connecting.
+        assert!(poll_fn(|cx| Poll::Ready(connecting.as_mut().poll(cx).is_pending())).await);
+        limits.close_all();
+
+        let Err(ConnectionError::HttpError(error)) = connecting.await else {
+            panic!("the connection was not closed as one to a site is");
+        };
+        assert_eq!(error.to_string(), "the connection was closed to make room");
+        assert!(!failed.load(Ordering::Relaxed));
     }
 
     #[tokio::test]

@@ -421,6 +421,7 @@ fn navigate_to_fragment(
     window.send_to_constellation(ScriptToConstellationMessage::NavigatedToFragment(
         url.clone(),
         history_handling,
+        doc.url(),
     ));
     // Step 12. Set navigable's active document's URL to url.
     let old_url = doc.url();
