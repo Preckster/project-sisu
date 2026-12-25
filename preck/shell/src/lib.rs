@@ -150,6 +150,7 @@ pub mod page_tree;
 pub mod panel;
 pub mod panics;
 pub mod permission;
+pub mod picture_slots;
 pub mod report_page;
 pub mod resting;
 pub mod scroll;
@@ -243,6 +244,8 @@ mod ring_tests;
 pub mod screen;
 #[cfg(feature = "window")]
 pub mod settings_view;
+#[cfg(all(windows, feature = "window"))]
+pub mod shared_picture;
 #[cfg(feature = "window")]
 pub mod sidebar_view;
 #[cfg(feature = "window")]

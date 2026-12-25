@@ -174,6 +174,9 @@ fn run() -> ExitCode {
     if on_the_card {
         preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
     }
+    if options.share_picture {
+        preck_shell::engine::share_the_picture();
+    }
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.
