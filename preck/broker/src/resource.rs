@@ -945,7 +945,54 @@ fn request_rules(
     a_navigation_names_no_kept_answer(message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
     tab_of_the_process(record, message, builder)?;
-    a_page_of_the_process_asks(record, message, builder)
+    a_page_of_the_process_asks(record, message, builder)?;
+    a_keepalive_request_can_be_counted(message, builder)
+}
+
+/// **Check 19, what can be added up** (issue #1541). The network counts a `keepalive` request by
+/// its kind (`destination`) and the length that its body declares, and the process writes both.
+/// So a `keepalive` request is passed on only with the kind that script sends (none: `fetch`,
+/// `sendBeacon` and `fetchLater`), with a body only if its length is known (a stream's is not,
+/// and the Fetch Standard refuses it), and with no more bytes kept than that length. What the
+/// body streams is held to the length by the network.
+fn a_keepalive_request_can_be_counted(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.keep_alive {
+        return Ok(());
+    }
+    let refused = |what: &str| {
+        format!(
+            "it made a `keepalive` request for {} {what}",
+            fetched_address(builder)
+        )
+    };
+    if builder.destination != Destination::None {
+        return Err(Refused::new(
+            message,
+            refused(&format!("of the kind {:?}", builder.destination)),
+        ));
+    }
+    let Some(body) = &builder.body else {
+        return Ok(());
+    };
+    match body.len() {
+        // A page can bring this about, with a `Request` that already has a stream for its body.
+        Some(length) if !body.source_is_null() => {
+            if body.kept().is_some_and(|kept| kept.len() > length) {
+                return Err(Refused::new(
+                    message,
+                    refused("that keeps more of its body than the length that it declares"),
+                ));
+            }
+            Ok(())
+        },
+        _ => Err(Refused::asked_by_a_page(
+            message,
+            refused("with a body whose length is not known"),
+        )),
+    }
 }
 
 /// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the

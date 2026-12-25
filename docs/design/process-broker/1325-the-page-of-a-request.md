@@ -13,7 +13,7 @@ A request names its page (`pipeline_id`). The network adds up the bytes of the `
 | What the request names | What happens |
 | --- | --- |
 | A page that the constellation put into the process and that is there, or went `RELEASED_GRACE` ago or less | It is passed on as it is. A late beacon counts for its page. |
-| A page that went longer ago | It is passed on. A `keepalive` request counts for one page that the first process keeps for the process (the stand-in). The network keeps a short list of pages that are gone, and gives no time limit to a request of one that has dropped off it. A shared worker goes on naming the page that made it. |
+| A page that went longer ago | It is passed on. A `keepalive` request counts for one page that the first process keeps for the process (the stand-in). The network keeps a list of pages that are gone, by time and at least the last 1,024, and gives no time limit to a request of one that has dropped off it. A shared worker goes on naming the page that made it. |
 | A number that the process made and that no page was given under | It is passed on. A `keepalive` request counts for the stand-in. |
 | Another number | Refused. |
 | No page | Refused if it is a `keepalive` request, else passed on. The engine's requests all name a page. |
@@ -24,4 +24,8 @@ A worker's manager has no namespace of its own, and a service worker's manager i
 
 No pipeline stands for a stand-in, so when a record is closed the first process tells the network that its stand-in is gone. The network then gives the requests that count for it the same time limit as those of any page that has gone, also the requests that the record no longer remembers.
 
-Tests: `preck/broker/tests/request_pages.rs`.
+## What can be added up (#1541)
+
+The network counts a `keepalive` request by its kind and by the length that its body declares, and the content process writes both. The first process therefore passes one on only if its kind is the one that script sends (none), its body (if it has one) is not a stream and has a length, and it keeps no more bytes than that length. The network holds what a `keepalive` body streams to the declared length, adds up each request also when several have the same number, and remembers a page that has gone for at least a minute, however many pages go after it.
+
+Tests: `preck/broker/tests/request_pages.rs`, `preck/broker/tests/request_keepalive.rs`, `components/net/tests/resource_thread.rs` and `http_loader.rs`.
