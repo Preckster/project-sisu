@@ -75,6 +75,8 @@ function again() {
 const SENT: usize = 1_000_000;
 /// How long the rest of `/late` takes, which also holds what tells where to seek to.
 const LATE: Duration = Duration::from_secs(3);
+/// How long `/live` waits before it sends its five seconds of sound again.
+const AGAIN: Duration = Duration::from_secs(4);
 
 fn media_file(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -111,9 +113,11 @@ fn serve() -> Url {
                         b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\n\
                           Cache-Control: no-store\r\nConnection: close\r\n\r\n",
                     );
-                    let _ = stream.write_all(&live);
-                    // Held open: a live stream has no end.
-                    thread::sleep(Duration::from_secs(120));
+                    // A live stream has no end and keeps sending. With `playbin` (GStreamer
+                    // before 1.24.9) one that stops after five seconds never loads.
+                    while stream.write_all(&live).is_ok() {
+                        thread::sleep(AGAIN);
+                    }
                     return;
                 }
                 let (kind, body, sent) = if path == "/late" {
