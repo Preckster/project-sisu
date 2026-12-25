@@ -430,8 +430,13 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 self.handler.visit_text(state, line_box_rect, text_fragment);
             },
             Fragment::AbsoluteOrFixedPositionedPlaceholder(..) | Fragment::Float(..) => {},
-            Fragment::Positioning(..) => {
-                unreachable!("Unexpected direct descendant PositioningContext of inline.")
+            // The wrapper of a block that `-webkit-line-clamp` hides, around the block and
+            // the placeholders of the positioned boxes that escape it.
+            Fragment::Positioning(positioning_fragment) => {
+                let state = state.push_positioning_fragment(positioning_fragment);
+                for child in &positioning_fragment.children {
+                    self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
+                }
             },
             Fragment::Image(..) | Fragment::IFrame(..) => {
                 unreachable!("Unexpected replaced content direct descendant of inline.")
