@@ -401,6 +401,29 @@ fn test_a_draw_writes_only_what_fits_into_the_buffers_of_transform_feedback() {
   gl.bindBufferBase(target, 0, written);
   begin();
   end();
+
+  // Another program while it is paused: it is not resumed, but it can be ended.
+  const q = program("void main() { gl_Position = vec4(0.0); }", white);
+  gl.useProgram(p);
+  const pause = () => expect("pause", gl.NO_ERROR, () => gl.pauseTransformFeedback());
+  const use = (what, program) => expect(what, gl.NO_ERROR, () => gl.useProgram(program));
+  begin();
+  pause();
+  use("another program while it is paused", q);
+  expect("resume with it", gl.INVALID_OPERATION, () => gl.resumeTransformFeedback());
+  use("the first program again", p);
+  if (gl.getParameter(gl.CURRENT_PROGRAM) != p) wrong.push("the first program is not back");
+  expect("resume with the first", gl.NO_ERROR, () => gl.resumeTransformFeedback());
+  draws("resumed with the first", true, instanced);
+  draws("resumed, it is full", false, arrays);
+  pause();
+  use("another program again", q);
+  end();
+  use("the first program after the end", p);
+  begin();
+  draws("begun again", true, instanced);
+  draws("begun again, it is full", false, arrays);
+  end();
 "#,
     );
 }

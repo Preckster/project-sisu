@@ -57,7 +57,7 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
-use crate::draws::{DrawState, SetRestartIndex, Vertices};
+use crate::draws::{DrawState, SetRestartIndex, Vertices, succeeds};
 use crate::shaders::is_webgl_source;
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
@@ -1594,16 +1594,19 @@ impl WebGLImpl {
                 state.draws.begin_transform_feedback(gl, mode)
             },
             WebGLCommand::EndTransformFeedback() => {
-                unsafe { gl.end_transform_feedback() };
-                state.draws.transform_feedback_changed(gl);
+                state
+                    .draws
+                    .change_transform_feedback(gl, || unsafe { gl.end_transform_feedback() });
             },
             WebGLCommand::PauseTransformFeedback() => {
-                unsafe { gl.pause_transform_feedback() };
-                state.draws.transform_feedback_changed(gl);
+                state
+                    .draws
+                    .change_transform_feedback(gl, || unsafe { gl.pause_transform_feedback() });
             },
             WebGLCommand::ResumeTransformFeedback() => {
-                unsafe { gl.resume_transform_feedback() };
-                state.draws.transform_feedback_changed(gl);
+                state
+                    .draws
+                    .change_transform_feedback(gl, || unsafe { gl.resume_transform_feedback() });
             },
             WebGLCommand::GetTransformFeedbackVarying(program, index, ref sender) => {
                 let ActiveTransformFeedback { size, tftype, name } =
@@ -2394,8 +2397,12 @@ impl WebGLImpl {
                 gl.tex_parameter_f32(target, param, value)
             },
             WebGLCommand::LinkProgram(program_id, ref sender) => {
-                let info = Self::link_program(gl, program_id);
-                state.draws.program_linked(gl, program_id, &info);
+                let native = program_id.glow();
+                let is_taken = unsafe { succeeds(gl, "LinkProgram", || gl.link_program(native)) };
+                let info = Self::program_link_info(gl, program_id);
+                if is_taken {
+                    state.draws.program_linked(gl, program_id, &info);
+                }
                 sender.send_or_warn(info)
             },
             WebGLCommand::UseProgram(program_id) => state.draws.use_program(gl, program_id),
@@ -3423,8 +3430,7 @@ impl WebGLImpl {
         true
     }
 
-    fn link_program(gl: &Gl, program: WebGLProgramId) -> ProgramLinkInfo {
-        unsafe { gl.link_program(program.glow()) };
+    fn program_link_info(gl: &Gl, program: WebGLProgramId) -> ProgramLinkInfo {
         let linked = unsafe { gl.get_program_link_status(program.glow()) };
         if !linked {
             return ProgramLinkInfo {
@@ -6058,6 +6064,19 @@ mod tests {
             }
         }
 
+        fn new_transform_feedback(context: &mut SoftwareContext) -> u32 {
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::CreateTransformFeedback(sender));
+            receiver.recv().expect("an object")
+        }
+
+        fn bind_transform_feedback(context: &mut SoftwareContext, id: u32) {
+            context.apply(WebGLCommand::BindTransformFeedback(
+                gl::TRANSFORM_FEEDBACK,
+                id,
+            ));
+        }
+
         fn begin(context: &mut SoftwareContext, mode: u32) {
             context.apply(WebGLCommand::BeginTransformFeedback(mode));
         }
@@ -6181,15 +6200,8 @@ mod tests {
             // Both now: GL does not set varyings while transform feedback is active.
             let other = use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
             let program = use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
-            let bind = |context: &mut SoftwareContext, id| {
-                context.apply(WebGLCommand::BindTransformFeedback(
-                    gl::TRANSFORM_FEEDBACK,
-                    id,
-                ));
-            };
-            let (sender, receiver) = channel().expect("a channel");
-            context.apply(WebGLCommand::CreateTransformFeedback(sender));
-            let object = receiver.recv().expect("an object");
+            let bind = bind_transform_feedback;
+            let object = new_transform_feedback(&mut context);
 
             feedback_buffer(&mut context, 0, 2 * 12);
             begin(&mut context, gl::POINTS);
@@ -6228,6 +6240,75 @@ mod tests {
             bind(&mut context, object);
             context.apply(WebGLCommand::DeleteTransformFeedback(object));
             assert!(context.state.draws.transform_feedback_is_default());
+        }
+
+        /// GL does not link a program that a paused transform feedback uses.
+        #[test]
+        fn check_34_a_link_that_gl_refuses_changes_nothing() {
+            // Two vertices fit by the mode that is linked, and more by the one that is asked for.
+            for (linked, asked, first, second) in [
+                (
+                    gl::SEPARATE_ATTRIBS,
+                    gl::INTERLEAVED_ATTRIBS,
+                    100 * 12,
+                    2 * 4,
+                ),
+                (
+                    gl::INTERLEAVED_ATTRIBS,
+                    gl::SEPARATE_ATTRIBS,
+                    2 * 12,
+                    100 * 4,
+                ),
+            ] {
+                let mut context = with_a_triangle(WebGLVersion::WebGL2);
+                let program = use_a_capturing_program(&mut context, linked);
+                feedback_buffer(&mut context, 0, 3 * 12);
+                feedback_buffer(&mut context, 1, 3 * 4);
+                begin(&mut context, gl::POINTS);
+                context.apply(WebGLCommand::PauseTransformFeedback());
+
+                let object = new_transform_feedback(&mut context);
+                bind_transform_feedback(&mut context, object);
+                feedback_buffer(&mut context, 0, first);
+                feedback_buffer(&mut context, 1, second);
+                unsafe {
+                    context
+                        .gl
+                        .transform_feedback_varyings(program.glow(), &["a", "b"], asked);
+                }
+                context.link(program);
+                context.apply(WebGLCommand::UseProgram(Some(program)));
+                begin(&mut context, gl::POINTS);
+                assert!(!draws(&mut context, points(3)), "{linked:#x}: as linked");
+                assert!(draws(&mut context, points(2)), "{linked:#x}: the control");
+                end(&mut context);
+
+                // The link of a new program counts, also if GL gives it the name of the old one.
+                context.apply(WebGLCommand::UseProgram(None));
+                context.apply(WebGLCommand::DeleteProgram(program));
+                use_a_capturing_program(&mut context, asked);
+                begin(&mut context, gl::POINTS);
+                assert!(draws(&mut context, points(3)), "{asked:#x}: a new program");
+                end(&mut context);
+            }
+        }
+
+        #[test]
+        fn check_34_transform_feedback_is_not_begun_if_gl_does_not_say_that_it_is_active() {
+            let mut context = with_a_triangle(WebGLVersion::WebGL2);
+            use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+            feedback_buffer(&mut context, 0, 3 * 12);
+            let is_active = |context: &SoftwareContext| unsafe {
+                context.gl.get_parameter_bool(gl::TRANSFORM_FEEDBACK_ACTIVE)
+            };
+            begin(&mut context, gl::POINTS);
+            assert!(is_active(&context), "the control");
+            end(&mut context);
+
+            context.state.draws.forget_active_feedback();
+            begin(&mut context, gl::POINTS);
+            assert!(!is_active(&context));
+            assert!(draws(&mut context, points(3)), "nothing is written");
         }
 
         #[test]

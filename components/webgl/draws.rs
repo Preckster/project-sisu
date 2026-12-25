@@ -424,6 +424,8 @@ pub(crate) struct DrawState {
     /// By GL's name; 0 is the default one.
     transform_feedbacks: FxHashMap<u32, TransformFeedback>,
     transform_feedback: u32,
+    /// Whether GL says if transform feedback is active. A desktop GL older than 4.0 may not.
+    knows_active_feedback: bool,
     /// `None` is GL's own vertex array 0.
     vertex_arrays: FxHashMap<Option<NativeVertexArray>, VertexArray>,
     default_vertex_array: Option<NativeVertexArray>,
@@ -445,7 +447,7 @@ pub(crate) struct DrawState {
 ///
 /// # Safety
 /// The context of `gl` must be current, and `call` sound.
-unsafe fn succeeds(gl: &Gl, name: &str, call: impl FnOnce()) -> bool {
+pub(crate) unsafe fn succeeds(gl: &Gl, name: &str, call: impl FnOnce()) -> bool {
     // An error that is still there would be taken for one of this call. GL can keep several, and
     // a context that is lost answers with one for ever.
     for _ in 0..8 {
@@ -478,6 +480,12 @@ impl DrawState {
         } else {
             Restart::Never
         };
+        let knows_active_feedback = is_webgl2 &&
+            unsafe {
+                succeeds(gl, "GetBooleanv(TRANSFORM_FEEDBACK_ACTIVE)", || {
+                    gl.get_parameter_bool(gl::TRANSFORM_FEEDBACK_ACTIVE);
+                })
+            };
         let max_element_index = if is_webgl2 {
             u32::try_from(limits.max_element_index).unwrap_or(u32::MAX)
         } else {
@@ -491,6 +499,7 @@ impl DrawState {
             uniform_offset_alignment: limits.uniform_buffer_offset_alignment.max(1),
             max_element_index,
             restart,
+            knows_active_feedback,
             ..Default::default()
         };
         state.add_vertex_array(None);
@@ -900,6 +909,8 @@ impl DrawState {
         self.programs.remove(&id);
     }
 
+    /// After a link that GL took, whether it succeeded or not. One that GL refuses, as for a program
+    /// that a paused transform feedback uses, leaves the program as it was.
     pub(crate) fn program_linked(&mut self, gl: &Gl, id: WebGLProgramId, info: &ProgramLinkInfo) {
         let program = info.linked.then(|| {
             Rc::new(Program {
@@ -976,7 +987,12 @@ impl DrawState {
         self.transform_feedback = Self::current_transform_feedback(gl);
     }
 
+    /// Where GL does not say whether it is active, it is not begun.
     pub(crate) fn begin_transform_feedback(&mut self, gl: &Gl, mode: u32) {
+        if !self.knows_active_feedback {
+            warn!("BeginTransformFeedback: this GL does not say whether it is active");
+            return;
+        }
         unsafe { gl.begin_transform_feedback(mode) };
         if !unsafe { gl.get_parameter_bool(gl::TRANSFORM_FEEDBACK_ACTIVE) } {
             return;
@@ -1002,8 +1018,14 @@ impl DrawState {
             });
     }
 
-    /// After `EndTransformFeedback`, `PauseTransformFeedback` or `ResumeTransformFeedback`.
-    pub(crate) fn transform_feedback_changed(&mut self, gl: &Gl) {
+    /// `EndTransformFeedback`, `PauseTransformFeedback` or `ResumeTransformFeedback`; `call` is
+    /// the one that is made.
+    pub(crate) fn change_transform_feedback(&mut self, gl: &Gl, call: impl FnOnce()) {
+        // It was never begun then, and such a GL may not have the last two.
+        if !self.knows_active_feedback {
+            return;
+        }
+        call();
         let Some(feedback) = self.transform_feedbacks.get_mut(&self.transform_feedback) else {
             return;
         };
@@ -1102,6 +1124,12 @@ impl DrawState {
             set_index,
             enabled: false,
         };
+    }
+
+    /// As on a desktop GL that does not know `TRANSFORM_FEEDBACK_ACTIVE`.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn forget_active_feedback(&mut self) {
+        self.knows_active_feedback = false;
     }
 
     #[cfg(all(test, target_os = "linux"))]

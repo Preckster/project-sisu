@@ -4761,7 +4761,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             self.base.webgl_error(InvalidOperation);
             return;
         }
-        current_tf.begin(&self.base, primitiveMode);
+        current_tf.begin(&self.base, primitiveMode, &program);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
@@ -4778,6 +4778,10 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
     fn ResumeTransformFeedback(&self) {
         let current_tf = self.transform_feedback();
         if !current_tf.is_active() || !current_tf.is_paused() {
+            self.base.webgl_error(InvalidOperation);
+            return;
+        }
+        if !current_tf.was_begun_with(self.base.current_program().as_deref()) {
             self.base.webgl_error(InvalidOperation);
             return;
         }

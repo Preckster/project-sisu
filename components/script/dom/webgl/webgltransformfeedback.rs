@@ -13,8 +13,9 @@ use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::{WebGLBufferId, WebGLCommand, webgl_channel};
 
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::webgl::webglobject::WebGLObject;
+use crate::dom::webgl::webglprogram::WebGLProgram;
 use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
 use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
 
@@ -66,6 +67,8 @@ pub(crate) struct WebGLTransformFeedback {
     has_been_bound: Cell<bool>,
     is_active: Cell<bool>,
     is_paused: Cell<bool>,
+    /// The program that it was begun with, while it is active.
+    program: MutNullableDom<WebGLProgram>,
     /// The buffers at the indexed bindings of this object.
     #[no_trace]
     buffers: DomRefCell<FxHashMap<u32, WebGLBufferId>>,
@@ -79,6 +82,7 @@ impl WebGLTransformFeedback {
             has_been_bound: Cell::new(false),
             is_active: Cell::new(false),
             is_paused: Cell::new(false),
+            program: Default::default(),
             buffers: Default::default(),
             droppable: DroppableWebGLTransformFeedback {
                 context: WeakRef::new(context),
@@ -142,22 +146,32 @@ impl WebGLTransformFeedback {
         })
     }
 
-    pub(crate) fn begin(&self, context: &WebGLRenderingContext, primitive_mode: u32) {
+    pub(crate) fn begin(
+        &self,
+        context: &WebGLRenderingContext,
+        primitive_mode: u32,
+        program: &WebGLProgram,
+    ) {
         if self.has_been_bound.get() && !self.is_active() {
             context.send_command(WebGLCommand::BeginTransformFeedback(primitive_mode));
             self.set_active(true);
+            self.program.set(Some(program));
         }
     }
 
     pub(crate) fn end(&self, context: &WebGLRenderingContext) {
         if self.has_been_bound.get() && self.is_active() {
-            if self.is_paused() {
-                context.send_command(WebGLCommand::ResumeTransformFeedback());
-            }
+            // Also while it is paused: GL would not resume it with another program.
             context.send_command(WebGLCommand::EndTransformFeedback());
             self.set_pause(false);
             self.set_active(false);
+            self.program.set(None);
         }
+    }
+
+    /// Whether it was begun with `program`. It is resumed with no other.
+    pub(crate) fn was_begun_with(&self, program: Option<&WebGLProgram>) -> bool {
+        self.program.get().as_deref() == program
     }
 
     pub(crate) fn resume(&self, context: &WebGLRenderingContext) {
