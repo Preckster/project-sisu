@@ -161,9 +161,9 @@ impl App {
             report_text: text_editor::Content::new(),
             load: Load::default(),
             load_began_at: 0,
-            load_phase: 0.0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
+            surfaces: Default::default(),
             blocker_failed,
             panel_closed_by_page: false,
             focus: Focus::default(),
@@ -195,6 +195,7 @@ impl App {
             notifications: Notifications::new(),
             new_document: false,
             question_from: Focus::Page,
+            question_shown: None,
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
