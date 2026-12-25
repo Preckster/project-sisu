@@ -50,6 +50,7 @@ use url::{Host, Url};
 use crate::connections::{Asker, ConnectionLimits, Counted, site_of};
 use crate::connector::ConnectionError;
 use crate::hosts::replace_host;
+use crate::proxy_login::{LoginKey, Logins};
 
 /// Why nothing may leave for a scheme (XP3). The texts name no address: it may hold a password.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,6 +128,44 @@ pub struct ProxyAddress {
     /// since the URI only says where to connect to.
     pub uri: Destination,
     pub protocol: Protocol,
+    /// The configured user name, empty where there is none, when a password may be asked for.
+    /// `None` when one is written in the environment: it is used, and not asked for (XP9).
+    pub ask: Option<String>,
+}
+
+impl ProxyAddress {
+    fn login_key(&self) -> Option<LoginKey> {
+        Some(LoginKey {
+            server: self.uri.authority()?.to_string(),
+            socks: matches!(self.protocol, Protocol::Socks5 { .. }),
+            user: self.ask.clone()?,
+        })
+    }
+
+    /// What to speak to the proxy now: what is configured, or what the person has answered.
+    fn protocol_now(&self, logins: &Logins) -> Protocol {
+        let Some(answer) = self.login_key().and_then(|key| logins.answer(&key)) else {
+            return self.protocol.clone();
+        };
+        let credentials = Credentials {
+            user: answer.user,
+            password: answer.password,
+        };
+        match self.protocol {
+            Protocol::Http { .. } => Protocol::Http {
+                authorization: Some(basic_authorization(credentials)),
+            },
+            // RFC 1929 gives the length of each one byte: a longer one cannot be sent.
+            Protocol::Socks5 { .. }
+                if credentials.user.len() > 255 || credentials.password.len() > 255 =>
+            {
+                self.protocol.clone()
+            },
+            Protocol::Socks5 { .. } => Protocol::Socks5 {
+                credentials: Some(credentials),
+            },
+        }
+    }
 }
 
 /// What a proxy speaks, with what it takes to log in to it.
@@ -241,6 +280,9 @@ pub struct SystemProxy {
     pub unusable: bool,
     /// The exceptions hold `*`, which is ignored.
     pub star: bool,
+    /// The kind of address, `http:` or `https:`, for which alone a proxy can be used: nothing is
+    /// sent to the other.
+    pub only: Option<&'static str>,
 }
 
 /// `None` when the environment names no proxy. What is read is what the mode `system` reads.
@@ -267,6 +309,11 @@ pub fn system_proxy(variable: impl Fn(&str) -> Option<OsString>) -> Option<Syste
             Route::Direct => {},
         }
     }
+    let only = match (&config.plain, &config.secure) {
+        (Route::Proxy(_), Route::Refuse(_)) => Some("http:"),
+        (Route::Refuse(_), Route::Proxy(_)) => Some("https:"),
+        _ => None,
+    };
     let star = ["no_proxy", "NO_PROXY"].iter().any(|name| {
         variable(name)
             .and_then(|value| value.into_string().ok())
@@ -276,6 +323,7 @@ pub fn system_proxy(variable: impl Fn(&str) -> Option<OsString>) -> Option<Syste
         servers,
         unusable,
         star,
+        only,
     })
 }
 
@@ -342,7 +390,24 @@ fn parse_address(value: &str) -> Result<ProxyAddress, Refusal> {
         }
     };
 
-    Ok(ProxyAddress { uri, protocol })
+    // A password that is written is used and not asked for.
+    let ask = url.password().is_none().then(|| {
+        percent_decode_str(url.username())
+            .decode_utf8_lossy()
+            .into_owned()
+    });
+
+    Ok(ProxyAddress { uri, protocol, ask })
+}
+
+/// The address of the preference holds a user name at most: the proxy is sent nothing before the
+/// person has given the password.
+fn without_login(mut address: ProxyAddress) -> ProxyAddress {
+    match &mut address.protocol {
+        Protocol::Http { authorization } => *authorization = None,
+        Protocol::Socks5 { credentials } => *credentials = None,
+    }
+    address
 }
 
 fn basic_authorization(credentials: Credentials) -> HeaderValue {
@@ -363,6 +428,8 @@ pub struct ProxyConfig {
     exceptions: Vec<Exception>,
     /// How long a proxy may take to open a tunnel, the connection to it included.
     handshake_limit: Duration,
+    /// The passwords that were asked for (XP9). No part of what makes two configurations equal.
+    logins: Logins,
 }
 
 impl ProxyConfig {
@@ -377,6 +444,7 @@ impl ProxyConfig {
             secure: route,
             exceptions: Vec::new(),
             handshake_limit: Duration::from_secs(pref!(network_connection_timeout)),
+            logins: Logins::default(),
         }
     }
 
@@ -403,7 +471,8 @@ impl ProxyConfig {
                 prefs.network_proxy_bypass.clone(),
             )
         };
-        let config = Self::new(&mode, &url, &bypass, |name| std::env::var_os(name));
+        let mut config = Self::new(&mode, &url, &bypass, |name| std::env::var_os(name));
+        config.logins = Logins::of_the_process();
         for (schemes, route) in [
             ("http: and ws:", &config.plain),
             ("https: and wss:", &config.secure),
@@ -428,7 +497,7 @@ impl ProxyConfig {
             "manual" => {
                 let route = match parse_address(url) {
                     Ok(_) if has_password(url) => Route::Refuse(Refusal::PasswordInPreference),
-                    Ok(address) => Route::Proxy(address),
+                    Ok(address) => Route::Proxy(without_login(address)),
                     Err(reason) => Route::Refuse(reason),
                 };
                 Self {
@@ -507,22 +576,50 @@ impl ProxyConfig {
             return None;
         }
         match self.route(false, url.host()?) {
-            Route::Proxy(ProxyAddress {
-                uri,
-                protocol: Protocol::Http { authorization },
-            }) => Some(ForwardingProxy {
-                uri,
-                authorization: authorization.as_ref(),
-            }),
+            Route::Proxy(address) => match address.protocol_now(&self.logins) {
+                Protocol::Http { authorization } => Some(ForwardingProxy {
+                    uri: &address.uri,
+                    authorization,
+                }),
+                Protocol::Socks5 { .. } => None,
+            },
             _ => None,
         }
     }
+
+    /// What it takes to ask for the password of the proxy that a request for this host goes to.
+    /// `None` where it goes to none, or to one whose password is written.
+    pub(crate) fn login(&self, secure: bool, host: &str) -> Option<ProxyLogin> {
+        let Route::Proxy(address) = self.route(secure, host) else {
+            return None;
+        };
+        let key = address.login_key()?;
+        // The address that the person is shown: the proxy and the user name, never a password.
+        let mut url = Url::parse(&format!("http://{}/", key.server)).ok()?;
+        if !key.user.is_empty() {
+            url.set_username(&key.user).ok()?;
+        }
+        Some(ProxyLogin {
+            generation: self.logins.generation(&key),
+            logins: self.logins.clone(),
+            key,
+            url,
+        })
+    }
+}
+
+/// The login of one request to one proxy, as it was when the request was sent.
+pub(crate) struct ProxyLogin {
+    pub(crate) logins: Logins,
+    pub(crate) key: LoginKey,
+    pub(crate) generation: u64,
+    pub(crate) url: Url,
 }
 
 /// What it takes to have an HTTP proxy forward a request.
 pub(crate) struct ForwardingProxy<'a> {
     uri: &'a Destination,
-    pub(crate) authorization: Option<&'a HeaderValue>,
+    pub(crate) authorization: Option<HeaderValue>,
 }
 
 fn has_password(value: &str) -> bool {
@@ -793,6 +890,18 @@ pub(crate) type Socket = TokioIo<Counted<Guarded>>;
 
 type Connecting<T> = Pin<Box<dyn Future<Output = Result<T, ConnectionError>> + Send>>;
 
+/// A connection was closed, while it was being opened, so that another one had a place.
+#[derive(Debug)]
+struct ClosedToMakeRoom;
+
+impl fmt::Display for ClosedToMakeRoom {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the connection was closed to make room")
+    }
+}
+
+impl std::error::Error for ClosedToMakeRoom {}
+
 /// Opens the connection to a proxy itself, and notes when it cannot: the person is told that the
 /// proxy could not be reached, and not that a site could not.
 #[derive(Clone)]
@@ -820,8 +929,9 @@ impl Service<Destination> for ToProxy {
         let failed = self.failed.clone();
         Box::pin(async move {
             connecting.await.map_err(|error| match error {
-                // What the gate refuses keeps its own reason.
-                ConnectionError::HttpError(_) => {
+                // What the gate refuses keeps its own reason, and so does a connection that was
+                // closed to make room: that says nothing of the proxy.
+                ConnectionError::HttpError(inner) if !inner.is::<ClosedToMakeRoom>() => {
                     failed.store(true, Ordering::Relaxed);
                     ConnectionError::ProxyError(Box::new(Refusal::Unreachable))
                 },
@@ -883,9 +993,7 @@ impl Service<Destination> for DirectConnector {
             let stream = tokio::select! {
                 biased;
                 () = place.closed() => {
-                    return Err(ConnectionError::HttpError(Box::new(std::io::Error::other(
-                        "the connection was closed to make room",
-                    ))));
+                    return Err(ConnectionError::HttpError(Box::new(ClosedToMakeRoom)));
                 },
                 stream = inner.call(new_dest) => {
                     stream.map_err(|error| ConnectionError::HttpError(Box::new(error)))?
@@ -1001,12 +1109,21 @@ impl Door {
         let admitted = Arc::new(Notify::new());
         direct.admitted = Some(admitted.clone());
         let secure = dest.scheme_str() == Some("https");
-        match self.config.route(secure, dest.host().unwrap_or_default()) {
+        let route = match self.config.route(secure, dest.host().unwrap_or_default()) {
+            Route::Proxy(address) => Route::Proxy(ProxyAddress {
+                uri: address.uri.clone(),
+                protocol: address.protocol_now(&self.config.logins),
+                ask: address.ask.clone(),
+            }),
+            route => route.clone(),
+        };
+        match &route {
             Route::Direct => direct.call(dest),
             // Either kind of proxy is given the name and looks it up (XP5).
             Route::Proxy(ProxyAddress {
                 uri,
                 protocol: Protocol::Http { authorization },
+                ..
             }) => {
                 let to_proxy = ToProxy::new(direct);
                 let failed = to_proxy.failed.clone();
@@ -1033,10 +1150,12 @@ impl Door {
             Route::Proxy(ProxyAddress {
                 uri,
                 protocol: Protocol::Socks5 { credentials },
+                ..
             }) => {
                 let to_proxy = ToProxy::new(direct);
                 let failed = to_proxy.failed.clone();
                 let mut socks = SocksV5::new(uri.clone(), to_proxy);
+                let anonymous = credentials.is_none();
                 if let Some(credentials) = credentials {
                     socks = socks.with_auth(credentials.user.clone(), credentials.password.clone());
                 }
@@ -1047,7 +1166,13 @@ impl Door {
                         // hyper-util does not export the type of its error, only the words.
                         ConnectionError::ProxyError(if failed.load(Ordering::Relaxed) {
                             Box::new(Refusal::Unreachable)
-                        } else if error.to_string() == "SOCKS error: credentials not accepted" {
+                        } else if error.to_string() == "SOCKS error: credentials not accepted" ||
+                            // What a proxy that wants a password says to one that offers none.
+                            anonymous &&
+                                error.to_string() ==
+                                    "SOCKS error: server does not support user/pass \
+                                     authentication"
+                        {
                             Box::new(Refusal::PasswordRejected)
                         } else {
                             Box::new(error)
@@ -1142,6 +1267,25 @@ mod tests {
             .await
             .unwrap();
         (stream, listener.accept().unwrap().0)
+    }
+
+    #[tokio::test]
+    async fn test_a_connection_closed_to_make_room_is_not_a_proxy_that_cannot_be_reached() {
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", proxy.local_addr().unwrap());
+        let limits = ConnectionLimits::new(1, 1);
+        let mut to_proxy = ToProxy::new(DirectConnector::new(Gate::default(), limits.clone()));
+        let failed = to_proxy.failed.clone();
+        let mut connecting = to_proxy.call(address.parse().unwrap());
+        // It has its place and is connecting.
+        assert!(poll_fn(|cx| Poll::Ready(connecting.as_mut().poll(cx).is_pending())).await);
+        limits.close_all();
+
+        let Err(ConnectionError::HttpError(error)) = connecting.await else {
+            panic!("the connection was not closed as one to a site is");
+        };
+        assert_eq!(error.to_string(), "the connection was closed to make room");
+        assert!(!failed.load(Ordering::Relaxed));
     }
 
     #[tokio::test]

@@ -81,6 +81,7 @@ use crate::dom::webgl::webglframebuffer::{
     CompleteForRendering, WebGLFramebuffer, WebGLFramebufferAttachmentRoot,
 };
 use crate::dom::webgl::webglobject::WebGLObject;
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 use crate::dom::webgl::webglprogram::WebGLProgram;
 use crate::dom::webgl::webglrenderbuffer::WebGLRenderbuffer;
 use crate::dom::webgl::webglshader::WebGLShader;
@@ -238,10 +239,14 @@ pub(crate) enum Operation {
 struct DroppableWebGLRenderingContext {
     #[no_trace]
     webgl_sender: WebGLMsgSender,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared by the objects of the context"]
+    object_sender: Rc<WebGLObjectSender>,
 }
 
 impl Drop for DroppableWebGLRenderingContext {
     fn drop(&mut self) {
+        self.object_sender.context_goes();
         let _ = self.webgl_sender.send_remove();
     }
 }
@@ -260,8 +265,8 @@ pub(crate) struct WebGLRenderingContext {
     #[ignore_malloc_size_of = "Defined in servo_canvas_traits"]
     #[no_trace]
     last_error: Cell<Option<WebGLError>>,
-    /// Whether an indexed draw was sent since the WebGL thread was asked for its errors.
-    indexed_draw_sent: Cell<bool>,
+    /// Whether a draw that the WebGL thread may refuse was sent since it was asked for its errors.
+    refusable_draw_sent: Cell<bool>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -320,7 +325,7 @@ impl WebGLRenderingContext {
         let default_framebuffer_has_stencil = attrs.stencil;
         webgl_chan
             .send(WebGLMsg::CreateContext(
-                webview_id.into(),
+                webview_id,
                 webgl_version,
                 size,
                 attrs,
@@ -331,6 +336,8 @@ impl WebGLRenderingContext {
         result.map(|ctx_data| {
             let max_combined_texture_image_units = ctx_data.limits.max_combined_texture_image_units;
             let max_vertex_attribs = ctx_data.limits.max_vertex_attribs as usize;
+            let object_sender = WebGLObjectSender::new(ctx_data.sender.clone());
+            global.track_webgl_object_sender(&object_sender);
             Self {
                 reflector_: Reflector::new(),
                 webgl_version,
@@ -338,7 +345,7 @@ impl WebGLRenderingContext {
                 limits: ctx_data.limits,
                 canvas,
                 last_error: Cell::new(None),
-                indexed_draw_sent: Cell::new(false),
+                refusable_draw_sent: Cell::new(false),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -371,6 +378,7 @@ impl WebGLRenderingContext {
                 api_type: ctx_data.api_type,
                 droppable: DroppableWebGLRenderingContext {
                     webgl_sender: ctx_data.sender,
+                    object_sender,
                 },
             }
         })
@@ -591,6 +599,15 @@ impl WebGLRenderingContext {
         &self.droppable.webgl_sender
     }
 
+    /// What a new object of this context sends its commands with.
+    ///
+    /// Sends what waits first: the global of a frame that was removed has no more checkpoints, and
+    /// a long task has none before it ends.
+    pub(crate) fn object_sender(&self) -> Rc<WebGLObjectSender> {
+        self.droppable.object_sender.send_waiting();
+        self.droppable.object_sender.clone()
+    }
+
     #[inline]
     pub(crate) fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
         let result = self
@@ -605,10 +622,6 @@ impl WebGLRenderingContext {
     #[inline]
     pub(crate) fn send_command(&self, command: WebGLCommand) {
         self.send_with_fallibility(command, Operation::Infallible);
-    }
-
-    pub(crate) fn send_command_ignored(&self, command: WebGLCommand) {
-        self.send_with_fallibility(command, Operation::Fallible);
     }
 
     #[track_caller]
@@ -1564,7 +1577,7 @@ impl WebGLRenderingContext {
                 primcount,
             }
         });
-        self.indexed_draw_sent.set(true);
+        self.expect_draw_refusal();
         self.mark_as_dirty();
         Ok(())
     }
@@ -1578,9 +1591,14 @@ impl WebGLRenderingContext {
             .ok_or(InvalidOperation)
     }
 
-    /// Whether the WebGL thread refused an indexed draw since this was last asked.
+    /// A draw is sent that the WebGL thread may refuse, so `getError` has to ask it.
+    pub(crate) fn expect_draw_refusal(&self) {
+        self.refusable_draw_sent.set(true);
+    }
+
+    /// Whether the WebGL thread refused a draw since this was last asked.
     fn take_draw_error(&self) -> Option<WebGLError> {
-        if !self.indexed_draw_sent.replace(false) {
+        if !self.refusable_draw_sent.replace(false) {
             return None;
         }
         let (sender, receiver) = webgl_channel()?;

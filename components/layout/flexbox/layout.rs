@@ -60,6 +60,8 @@ struct FlexContext<'a> {
 
 /// A flex item with some intermediate results
 struct FlexItem<'a> {
+    flex_grow: f32,
+    flex_shrink: f32,
     box_: &'a FlexItemBox,
 
     /// The preferred, min and max inner cross sizes.
@@ -346,6 +348,18 @@ impl FlexContainerConfig {
         }
     }
 
+    /// The flex grow and flex shrink factors of a child. The items of a `-webkit-box` take
+    /// both from `-webkit-box-flex`, as in other browsers.
+    fn flex_factors(&self, child_style: &ComputedValues) -> (f32, f32) {
+        if self.is_webkit_box {
+            let box_flex = child_style.get_box()._moz_box_flex.0;
+            (box_flex, box_flex)
+        } else {
+            let position = child_style.get_position();
+            (position.flex_grow.0, position.flex_shrink.0)
+        }
+    }
+
     fn resolve_align_self_for_child(&self, child_style: &ComputedValues) -> AlignFlags {
         self.resolve_reversable_flex_alignment(
             child_style
@@ -491,8 +505,9 @@ impl FlexContainer {
             let kid = &*kid.borrow();
             match kid {
                 FlexLevelBox::FlexItem(item) => {
-                    sum_of_flex_grow_factors += item.style().get_position().flex_grow.0;
-                    sum_of_flex_shrink_factors += item.style().get_position().flex_shrink.0;
+                    let (flex_grow, flex_shrink) = self.config.flex_factors(item.style());
+                    sum_of_flex_grow_factors += flex_grow;
+                    sum_of_flex_shrink_factors += flex_shrink;
 
                     let info = item.main_content_size_info(
                         layout_context,
@@ -1310,9 +1325,9 @@ impl InitialFlexLineLayout<'_> {
                 // > - if using the flex shrink factor: any item that has a flex base size
                 // >   smaller than its hypothetical main size
                 let flex_factor = if grow {
-                    item.box_.style().get_position().flex_grow.0
+                    item.flex_grow
                 } else {
-                    item.box_.style().get_position().flex_shrink.0
+                    item.flex_shrink
                 };
 
                 let is_inflexible = flex_factor == 0. ||
@@ -2457,7 +2472,17 @@ impl FlexItemBox {
                 content_main_sizes.preferred,
                 padding_border.main,
             )
-            .resolve_for_preferred(Size::MaxContent, stretch_size.main, &main_content_sizes);
+            .resolve_for_preferred(
+                // In a row `-webkit-box`, a size that comes from the content is clamped to the
+                // box, as in other browsers: such items do not shrink, but their text wraps.
+                if config.is_webkit_box && flex_axis == FlexAxis::Row {
+                    Size::FitContent
+                } else {
+                    Size::MaxContent
+                },
+                stretch_size.main,
+                &main_content_sizes,
+            );
         let flex_base_size_is_definite = flex_base_size_is_definite.take();
 
         let content_max_main_size = content_main_sizes
@@ -2466,7 +2491,9 @@ impl FlexItemBox {
 
         let get_automatic_minimum_size = || {
             // This is an implementation of <https://drafts.csswg.org/css-flexbox/#min-size-auto>.
-            if style.establishes_scroll_container(self.base_fragment_info().flags) {
+            if config.is_webkit_box ||
+                style.establishes_scroll_container(self.base_fragment_info().flags)
+            {
                 return Au::zero();
             }
 
@@ -2516,7 +2543,11 @@ impl FlexItemBox {
             is_table,
         );
 
+        let (flex_grow, flex_shrink) = config.flex_factors(style);
+
         FlexItem {
+            flex_grow,
+            flex_shrink,
             box_: self,
             content_cross_sizes: content_cross_sizes.clone(),
             padding,
@@ -2551,7 +2582,10 @@ impl FlexItemBox {
         // TODO: when laying out a column container with an indefinite main size,
         // we compute the base sizes of the items twice. We should consider caching.
         let FlexItem {
+            flex_grow,
+            flex_shrink,
             flex_base_size,
+            flex_base_size_is_definite,
             content_min_main_size,
             content_max_main_size,
             pbm_auto_is_zero,
@@ -2605,6 +2639,7 @@ impl FlexItemBox {
         let outer_max_main_size = content_max_main_size.map(|v| v + pbm_auto_is_zero.main);
         let max_flex_factors = self.desired_flex_factors_for_preferred_width(
             content_contribution_sizes.max_content,
+            (flex_grow, flex_shrink),
             flex_base_size,
             outer_flex_base_size,
         );
@@ -2613,6 +2648,7 @@ impl FlexItemBox {
         // see `FlexContainer::main_content_sizes`.
         let min_flex_factors = self.desired_flex_factors_for_preferred_width(
             content_contribution_sizes.min_content,
+            (flex_grow, flex_shrink),
             flex_base_size,
             outer_flex_base_size,
         );
@@ -2626,11 +2662,12 @@ impl FlexItemBox {
         //
         // A single-line container uses the sum of these sizes.
         let mut min_content_main_size = content_contribution_sizes.min_content;
-        let style_position = &self.style().get_position();
-        if style_position.flex_grow.is_zero() {
+        if flex_grow == 0.0 {
             min_content_main_size.min_assign(outer_flex_base_size);
         }
-        if style_position.flex_shrink.is_zero() {
+        // A content size of a `-webkit-box` item is clamped to the box (see `to_flex_item`),
+        // so it is no floor for the min-content size of the box.
+        if flex_shrink == 0.0 && (!config.is_webkit_box || flex_base_size_is_definite) {
             min_content_main_size.max_assign(outer_flex_base_size);
         }
         min_content_main_size =
@@ -2650,6 +2687,7 @@ impl FlexItemBox {
     fn desired_flex_factors_for_preferred_width(
         &self,
         preferred_width: Au,
+        (flex_grow_factor, flex_shrink_factor): (f32, f32),
         flex_base_size: Au,
         outer_flex_base_size: Au,
     ) -> DesiredFlexFractionAndGrowOrShrinkFactor {
@@ -2658,8 +2696,6 @@ impl FlexItemBox {
             // > If that result is positive, divide it by the item’s flex
             // > grow factor if the flex grow > factor is ≥ 1, or multiply
             // > it by the flex grow factor if the flex grow factor is < 1;
-            let flex_grow_factor = self.style().get_position().flex_grow.0;
-
             (
                 flex_grow_factor,
                 if flex_grow_factor >= 1.0 {
@@ -2672,7 +2708,6 @@ impl FlexItemBox {
             // > if the result is negative, divide it by the item’s scaled
             // > flex shrink factor (if dividing > by zero, treat the result
             // > as negative infinity).
-            let flex_shrink_factor = self.style().get_position().flex_shrink.0;
             let scaled_flex_shrink_factor = flex_shrink_factor * flex_base_size.to_f32_px();
 
             (

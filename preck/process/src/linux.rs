@@ -30,42 +30,32 @@
 //! which answers `EFAULT` for a bad address and does not fault, and it builds its line in a buffer
 //! on the stack: it allocates nothing and takes no lock, as a signal handler must.
 //!
-//! **One exception, a short list of files that tell a program about the machine** (issue #94,
-//! `docs/design/process-other-files.md`): how many cores there are, how long the process has run,
-//! what the control group allows. The C library, the JavaScript engine and the Rust standard
-//! library read them (`/proc/stat`, `/sys/devices/system/cpu/online` and a few more, in
-//! [`MACHINE_INFORMATION`]), in code that Servo does not own, so that no change of Servo's can
-//! remove the read. The handler opens these, read-only, **itself**: before the filter is applied
-//! the lockdown holds a descriptor of `/` (`O_PATH`), the filter lets `openat` through when its
-//! directory is that descriptor, and the handler calls `openat(root, "proc/stat", ...)` for a path
-//! on the list. A path that is not on the list is refused as before, and so is any open that
-//! writes, when it reaches the handler. **That is not all of what the descriptor lets through:**
-//! the filter passes every `openat` to read whose directory is the descriptor, whatever its
-//! path, without the handler seeing it.
-//!
-//! **So a kernel rule over paths holds the process too** (issue #621): before the descriptor is
-//! opened, a mount namespace, or Landlock where that is refused, leaves the process the short list
-//! of [`readable_paths`], as the media process's lockdown does with its own list: of the files
-//! that it could name, it can open only those, and only to read. `/proc` of the first process and
-//! of every other process is not on the list. Where neither rule works the child is not started.
-//! The calls that change a file's mode, owner, size, times or attributes are refused, because
-//! Landlock does not hold them. From Linux 6.12, Landlock also holds signals and abstract
-//! sockets, as a second guard beside the filter (issue #939). What stays open (the two outputs,
-//! among others) is listed in `docs/design/process-lockdown-linux.md`, section 2.5.
+//! **Opening a file to read is let through** (issue #938), as in the media process's lockdown:
+//! the guard is a kernel rule over paths (issue #621). Before the filter is applied, a mount
+//! namespace, or Landlock where that is refused, leaves the process the short list of
+//! [`readable_paths`]: files that tell a program about the machine, in code that Servo does not
+//! own (issue #94, `docs/design/process-other-files.md`), and the process's own threads. Of the
+//! files that it can name, it can open only those, and only to read. `/proc` of the first process
+//! and of every other process is not on the list, and no descriptor of a directory is left in the
+//! child. Where neither rule works the child is not started. A file that is not listed is not
+//! there (or, under Landlock, is refused) and the handler does not see it: the mode that writes
+//! the calls down does ([`crate::lockdown_log`]). An open that writes is still refused by the
+//! filter, and so are the calls that change a file's mode, owner, size, times or attributes,
+//! because Landlock does not hold them. From Linux 6.12,
+//! Landlock also holds signals and abstract sockets, as a second guard beside the filter
+//! (issue #939). What stays open (the two outputs, among others) is listed in `docs/design/process-lockdown-linux.md`, section 2.5.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 #[cfg(all(debug_assertions, target_env = "gnu"))]
 use std::fs::File;
 use std::io;
 #[cfg(all(debug_assertions, target_env = "gnu"))]
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 #[cfg(all(debug_assertions, target_env = "gnu"))]
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use libc::{c_int, c_long, c_void};
 use seccompiler::{
@@ -108,29 +98,25 @@ const PATH_CAPACITY: usize = 512;
 /// The kind of the child that is locked down, for the handler to name it. Set before the filter.
 static CHILD_KIND: AtomicU8 = AtomicU8::new(0);
 
-/// A descriptor of `/` (opened with `O_PATH`) that the handler opens the files of
-/// [`MACHINE_INFORMATION`] through, or -1 before the lockdown is entered. The filter lets an
-/// `openat` through whose directory is this descriptor.
-static ROOT_DIRECTORY: AtomicI32 = AtomicI32::new(-1);
-
-/// The files that a program reads to learn about the machine and that the handler opens for it,
-/// read-only (see the module documentation). Each was seen in the log of a run of the smoke test:
-/// the number of cores and the cores that are on (`/sys/devices/system/cpu/...`, `/proc/stat`) by
-/// SpiderMonkey, glibc's `malloc` and Servo's thread booster; the process's own start time
-/// (`/proc/self/stat` and the same for each thread) by SpiderMonkey's `mozglue`; and the limit of
-/// the control group (`/proc/self/cgroup`, `/proc/self/mountinfo` and a file `cpu.max`, below)
-/// by Rust's `available_parallelism`; from Servo's own thread booster, the capacity of each core
+/// The files that a program reads to learn about the machine, which the rule over paths leaves
+/// it to read (see the module documentation). Each was seen in the log of a run of the smoke
+/// test: the number of cores and the cores that are on (`/sys/devices/system/cpu/...`,
+/// `/proc/stat`) by SpiderMonkey, glibc's `malloc` and Servo's thread booster; the process's own
+/// start time (`/proc/self/stat`) by SpiderMonkey's `mozglue`; from
+/// Servo's own thread booster, the capacity of each core
 /// (`/sys/devices/system/cpu/cpuN/cpu_capacity`, below); from the allocator, the kernel's setting
 /// for overcommitting memory; and from `jiff`, which a page's `Last-Modified` goes through, the
 /// time zone of the machine (`/etc/localtime` and the directories of [`TIME_ZONE_DATABASES`]).
+/// The limit of the control group and the table of mounts are not among them: the first process
+/// tells a content process how many threads to use (issue #938). No directory of `/proc` is on
+/// the rule: `/proc/self/task` holds each thread's table of mounts, control group and
+/// environment.
 /// The paths are written out in `docs/design/process-other-files.md`.
 pub const MACHINE_INFORMATION: &[&str] = &[
     "/etc/localtime",
     "/proc/sys/vm/overcommit_memory",
     "/proc/stat",
     "/proc/self/stat",
-    "/proc/self/cgroup",
-    "/proc/self/mountinfo",
     "/sys/devices/system/cpu/online",
     "/sys/devices/system/cpu/possible",
 ];
@@ -148,12 +134,11 @@ pub const TIME_ZONE_DATABASES: &[&str] = &[
 ];
 
 /// Whether `path` is one of [`MACHINE_INFORMATION`], or in a directory of [`TIME_ZONE_DATABASES`];
-/// or the `stat` file of one of this process's
-/// threads (`/proc/self/task/<number>/stat`); or the file of a control group that says how much
-/// processor time it may use (`/sys/fs/cgroup/.../cpu.max`, and the older `cpu.cfs_quota_us` and
-/// `cpu.cfs_period_us`), or the `cgroup.controllers` of a group; or the capacity of one core (`/sys/devices/system/cpu/cpu<number>/
-/// cpu_capacity`). A path with `..` or `//` in it is none of them.
-fn is_machine_information(path: &[u8]) -> bool {
+/// or the capacity of one core
+/// (`/sys/devices/system/cpu/cpu<number>/cpu_capacity`). A path with `..` or `//` in it is none of
+/// them. The mode that writes the calls down names every other file that a child opens.
+#[cfg(any(test, all(debug_assertions, target_env = "gnu")))]
+pub(crate) fn is_machine_information(path: &[u8]) -> bool {
     if path.windows(3).any(|part| part == b"/..") || path.windows(2).any(|part| part == b"//") {
         return false;
     }
@@ -169,25 +154,23 @@ fn is_machine_information(path: &[u8]) -> bool {
     }) {
         return true;
     }
-    if let Some(rest) = path.strip_prefix(b"/proc/self/task/") &&
-        let Some(thread) = rest.strip_suffix(b"/stat")
-    {
-        return !thread.is_empty() && thread.iter().all(u8::is_ascii_digit);
-    }
     if let Some(rest) = path.strip_prefix(b"/sys/devices/system/cpu/cpu") &&
         let Some(core) = rest.strip_suffix(b"/cpu_capacity")
     {
         return !core.is_empty() && core.iter().all(u8::is_ascii_digit);
     }
-    path.starts_with(b"/sys/fs/cgroup/") &&
-        [
-            &b"/cpu.max"[..],
-            b"/cpu.cfs_quota_us",
-            b"/cpu.cfs_period_us",
-            b"/cgroup.controllers",
-        ]
-        .iter()
-        .any(|name| path.ends_with(name))
+    false
+}
+
+/// Whether `path` is the `stat` file of one of this process's threads
+/// (`/proc/self/task/<number>/stat`). `mozglue` asks for it once, to work out the process's
+/// start time. It is refused, `mozglue` then takes the time at which the program was started, and
+/// the mode that writes the calls down says nothing about it.
+#[cfg(any(test, all(debug_assertions, target_env = "gnu")))]
+pub(crate) fn is_a_refused_thread_stat(path: &[u8]) -> bool {
+    path.strip_prefix(b"/proc/self/task/")
+        .and_then(|rest| rest.strip_suffix(b"/stat"))
+        .is_some_and(|thread| !thread.is_empty() && thread.iter().all(u8::is_ascii_digit))
 }
 
 /// How many lines about refusals have been asked for: the refusals, less those that were asked
@@ -410,25 +393,25 @@ impl Lockdown for LinuxLockdown {
             "not banned (this engine makes machine code)"
         };
 
-        // Before the root directory is held, so that what is opened through it is under the
-        // same rule.
-        let (held, scopes) =
-            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
+        let (held, scopes) = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule)?;
         media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
         limit_threads(held, MOST_THREADS)?;
 
-        let root = open_root_directory()?;
-        ROOT_DIRECTORY.store(root, Ordering::Relaxed);
-
-        #[cfg(all(debug_assertions, target_env = "gnu"))]
-        let log = lockdown_log::Channel::from_environment()?;
-        #[cfg(all(debug_assertions, target_env = "gnu"))]
-        let logging = log.is_some();
-        #[cfg(not(all(debug_assertions, target_env = "gnu")))]
-        let logging = false;
         let makes_machine_code = !self.forbid_new_machine_code;
-        // While the calls are written down, the list is not enforced: the call goes on.
-        for program in build_filters(root, (!logging).then_some(makes_machine_code))? {
+        #[cfg(all(debug_assertions, target_env = "gnu"))]
+        let mut log = lockdown_log::Channel::from_environment()?;
+        #[cfg(all(debug_assertions, target_env = "gnu"))]
+        let enforced = log.as_ref().is_none_or(lockdown_log::Channel::enforces);
+        #[cfg(not(all(debug_assertions, target_env = "gnu")))]
+        let enforced = true;
+        // The mode that writes down only the files has its filter put on before the list, which
+        // lets no further filter be installed.
+        #[cfg(all(debug_assertions, target_env = "gnu"))]
+        if enforced && let Some(channel) = log.take() {
+            channel.start(allow_list::content_rules(makes_machine_code)?)?;
+        }
+        // In the other modes the list is not enforced: the call goes on.
+        for program in build_filters(enforced.then_some(makes_machine_code))? {
             apply_filter_all_threads(&program).map_err(|error| {
                 io::Error::other(format!("the system call filter was refused: {error}"))
             })?;
@@ -436,7 +419,7 @@ impl Lockdown for LinuxLockdown {
         // Last, so that the lockdown's own filters are on before the first call is asked about.
         #[cfg(all(debug_assertions, target_env = "gnu"))]
         if let Some(channel) = log {
-            channel.start(allow_list::content_rules(root, makes_machine_code)?)?;
+            channel.start(allow_list::content_rules(makes_machine_code)?)?;
         }
         // One `write`, so that a line of another process cannot come in between its pieces:
         // `preck-headless smoke --sandbox` reads the process number from the start of this line
@@ -462,90 +445,37 @@ impl Lockdown for LinuxLockdown {
 /// the tests only, to show what those rules hold by themselves.
 #[doc(hidden)]
 pub fn hold_content_paths_only(rule: PathRule) -> io::Result<()> {
-    media_lockdown::hold_paths(ChildKind::Content, &readable_paths(), rule, true).map(|_| ())
+    media_lockdown::hold_paths(ChildKind::Content, &readable_paths(), rule).map(|_| ())
 }
 
-/// What the kernel rule over paths leaves a content or worker process (issue #621): what the
-/// handler opens for it ([`is_machine_information`]), and nothing of another process. The files
-/// that have a control group or the number of a core in their name are worked out here, before
-/// the rule is set, so that the list holds no directory of `/sys`. `/proc/self/task` is the one
-/// directory besides the time zone databases, because the numbers of the threads come later.
+/// What the kernel rule over paths leaves a content or worker process to read (issue #621), and
+/// nothing of another process. The files that have the number of a core in their name are worked
+/// out here, before the rule is set, so that the list holds no directory of `/sys`. The time zone
+/// databases are the only directories on it.
 fn readable_paths() -> Vec<PathBuf> {
-    let groups = std::fs::read("/proc/self/cgroup").unwrap_or_default();
     let cores: Vec<String> = std::fs::read_dir("/sys/devices/system/cpu")
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .collect();
-    paths_for(&groups, &cores)
+    paths_for(&cores)
 }
 
-/// [`readable_paths`] for a process whose `/proc/self/cgroup` holds `groups`, on a machine whose
-/// `/sys/devices/system/cpu` holds `cores` (and other names, which are left out).
-///
-/// Of the control groups these are the files that Rust's `available_parallelism` looks at: the
-/// processor limit of the process's own group and of every group above it, and, with the second
-/// version of control groups, the own group's `cgroup.controllers`, by which it tells that
-/// version. A file that is not there is left out when the rule is set.
-fn paths_for(groups: &[u8], cores: &[String]) -> Vec<PathBuf> {
+/// [`readable_paths`] on a machine whose `/sys/devices/system/cpu` holds `cores` (and other names,
+/// which are left out). A file that is not there is left out when the rule is set.
+fn paths_for(cores: &[String]) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = MACHINE_INFORMATION
         .iter()
         .chain(TIME_ZONE_DATABASES)
-        .chain(&["/proc/self/task"])
         .map(PathBuf::from)
         .collect();
-    let fixed = paths.len();
     for core in cores {
         let number = core.strip_prefix("cpu").unwrap_or("");
         if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
             paths.push(format!("/sys/devices/system/cpu/{core}/cpu_capacity").into());
         }
     }
-    // A line is `hierarchy:controllers:/path`; the second version names no controllers.
-    for line in groups.split(|&byte| byte == b'\n') {
-        let mut fields = line.splitn(3, |&byte| byte == b':');
-        let (Some(controllers), Some([b'/', group @ ..])) = (fields.nth(1), fields.next()) else {
-            continue;
-        };
-        let (mounts, names): (&[&str], &[&str]) = if controllers.is_empty() {
-            (&["/sys/fs/cgroup"], &["cpu.max"])
-        } else if controllers
-            .split(|&byte| byte == b',')
-            .any(|name| name == b"cpu")
-        {
-            (
-                &["/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"],
-                &["cpu.cfs_quota_us", "cpu.cfs_period_us"],
-            )
-        } else {
-            continue;
-        };
-        let group = Path::new(OsStr::from_bytes(group));
-        // A group outside this process's own view of the hierarchy.
-        if group.components().any(|part| part == Component::ParentDir) {
-            continue;
-        }
-        for mount in mounts {
-            let own = Path::new(mount).join(group);
-            if controllers.is_empty() {
-                paths.push(own.join("cgroup.controllers"));
-            }
-            for directory in own.ancestors().take_while(|above| above.starts_with(mount)) {
-                paths.extend(names.iter().map(|name| directory.join(name)));
-            }
-        }
-    }
-    // A group can be named like a file (`cpu.max`), and a directory on the list would let every
-    // file under it be read.
-    let worked_out = paths.split_off(fixed);
-    paths.extend(without_directories(worked_out));
     paths
-}
-
-/// `paths` without those that are directories. One that is not there stays; it is left out when
-/// the rule is set.
-fn without_directories(paths: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
-    paths.into_iter().filter(|path| !path.is_dir())
 }
 
 /// The system calls that change a file's mode, owner, size, times or attributes. Landlock holds
@@ -609,11 +539,10 @@ pub(crate) fn name_in_the_handler(kind: ChildKind) {
     CHILD_KIND.store(kind_code(kind), Ordering::Relaxed);
 }
 
-/// The system calls that the lockdown refuses, with the argument that names what was asked for.
+/// The system calls that the lockdown refuses whatever their arguments. Of `open` and `openat` it
+/// refuses those that write ([`refuses_writing_opens`]).
 fn refused_calls() -> Vec<c_long> {
     let mut calls = vec![
-        libc::SYS_openat,
-        libc::SYS_openat2,
         libc::SYS_open_by_handle_at,
         libc::SYS_open_tree,
         SYS_OPEN_TREE_ATTR,
@@ -624,9 +553,19 @@ fn refused_calls() -> Vec<c_long> {
     ];
     // The older calls that x86-64 still has and aarch64 never had.
     #[cfg(target_arch = "x86_64")]
-    calls.extend([libc::SYS_open, libc::SYS_creat]);
+    calls.push(libc::SYS_creat);
     calls.extend(METADATA_CALLS.iter().map(|&(call, ..)| call));
     calls
+}
+
+/// Rules that match an open whose flags, argument `argument`, write, create or truncate: one for
+/// each bit of [`allow_list::WRITING_FLAGS`], because a condition cannot ask for "not zero".
+fn writes(argument: u8) -> io::Result<Vec<SeccompRule>> {
+    (0..u64::BITS)
+        .map(|bit| 1u64 << bit)
+        .filter(|bit| allow_list::WRITING_FLAGS & bit != 0)
+        .map(|bit| allow_list::rule(vec![allow_list::masked(argument, bit, bit)?]))
+        .collect()
 }
 
 /// The filters, which are applied one after the other. Where two give different answers to one
@@ -634,8 +573,8 @@ fn refused_calls() -> Vec<c_long> {
 ///
 /// With `enforced` (whether the engine makes machine code) only what is on the list of
 /// [`allow_list::content_rules`] is let through. Without it, which is the mode that writes the
-/// calls down, only the calls of [`refused_calls`] are refused.
-fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgram>> {
+/// calls down, only the calls of [`refused_calls`] and the opens that write are refused.
+fn build_filters(enforced: Option<bool>) -> io::Result<Vec<BpfProgram>> {
     let mut programs = Vec::new();
     if enforced.is_some() {
         programs.push(allow_list::threads_only()?);
@@ -646,19 +585,9 @@ fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgr
             // An empty list of rules matches every call to it.
             .map(|call| (call, Vec::new()))
             .collect();
-        // Except `openat` in the directory that the handler opens the machine's information
-        // through.
-        let not_the_root = SeccompRule::new(vec![
-            SeccompCondition::new(
-                0,
-                SeccompCmpArgLen::Dword,
-                SeccompCmpOp::Ne,
-                root as u32 as u64,
-            )
-            .map_err(invalid)?,
-        ])
-        .map_err(invalid)?;
-        rules.insert(libc::SYS_openat, vec![not_the_root]);
+        rules.insert(libc::SYS_openat, writes(2)?);
+        #[cfg(target_arch = "x86_64")]
+        rules.insert(libc::SYS_open, writes(1)?);
         let refusing = SeccompFilter::new(
             rules,
             SeccompAction::Allow,
@@ -675,7 +604,6 @@ fn build_filters(root: c_int, enforced: Option<bool>) -> io::Result<Vec<BpfProgr
     // that does it nor the `prctl` before it is on the list.
     if let Some(makes_machine_code) = enforced {
         programs.push(allow_list::filter(allow_list::content_rules(
-            root,
             makes_machine_code,
         )?)?);
     }
@@ -707,7 +635,7 @@ fn trap_x32_calls() -> BpfProgram {
     ]
 }
 
-/// The two filters that every lockdown here has beside its own.
+/// The filters that every lockdown here has beside its own.
 pub(crate) fn keep_the_handler_and_hide_clone3() -> io::Result<Vec<BpfProgram>> {
     let arch = ARCHITECTURE;
 
@@ -751,8 +679,18 @@ pub(crate) fn keep_the_handler_and_hide_clone3() -> io::Result<Vec<BpfProgram>> 
     )
     .map_err(invalid)?;
 
+    // `openat2` takes its flags in memory, which a filter cannot read. It is answered with "not
+    // implemented", so that the C library falls back to `openat`.
+    let without_openat2 = SeccompFilter::new(
+        BTreeMap::from([(libc::SYS_openat2, Vec::new())]),
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::ENOSYS as u32),
+        arch,
+    )
+    .map_err(invalid)?;
+
     let mut programs = Vec::new();
-    for filter in [keeping, without_clone3] {
+    for filter in [keeping, without_clone3, without_openat2] {
         let program: BpfProgram = filter.try_into().map_err(invalid)?;
         programs.push(program);
     }
@@ -762,30 +700,6 @@ pub(crate) fn keep_the_handler_and_hide_clone3() -> io::Result<Vec<BpfProgram>> 
 /// An error of the filter's making, as an `io::Error`.
 pub(crate) fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("the system call filter could not be made: {error}"))
-}
-
-/// A descriptor of `/` for the handler to open [`MACHINE_INFORMATION`] through. It is moved up to
-/// 512 or above, so that no descriptor that the process makes by itself is the same number, and
-/// it is closed on `exec`.
-fn open_root_directory() -> io::Result<c_int> {
-    // SAFETY: `open` is given a valid NUL-terminated path and flags; `fcntl` and `close` are given
-    // the descriptor that `open` just made.
-    unsafe {
-        let low = libc::open(
-            c"/".as_ptr(),
-            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        );
-        if low < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let high = libc::fcntl(low, libc::F_DUPFD_CLOEXEC, 512);
-        if high < 0 {
-            // A limit on descriptors below 512: the low one will do.
-            return Ok(low);
-        }
-        libc::close(low);
-        Ok(high)
-    }
 }
 
 pub(crate) fn ban_new_machine_code() -> io::Result<()> {
@@ -824,14 +738,10 @@ extern "C" fn on_refused(_signal: c_int, _info: *mut libc::siginfo_t, context: *
     unsafe {
         let saved_errno = *libc::__errno_location();
         let call = Registers::read(context);
-        if let Some(result) = open_machine_information(&call) {
-            Registers::set_result(context, result);
-        } else {
-            if write_line(&call) && WRITE_STACKS.load(Ordering::Relaxed) {
-                write_stack();
-            }
-            Registers::set_result(context, -i64::from(libc::EPERM));
+        if write_line(&call) && WRITE_STACKS.load(Ordering::Relaxed) {
+            write_stack();
         }
+        Registers::set_result(context, -i64::from(libc::EPERM));
         *libc::__errno_location() = saved_errno;
     }
 }
@@ -841,7 +751,6 @@ struct Registers {
     number: c_long,
     first: u64,
     second: u64,
-    third: u64,
 }
 
 impl Registers {
@@ -854,7 +763,6 @@ impl Registers {
             number: registers[libc::REG_RAX as usize] as c_long,
             first: registers[libc::REG_RDI as usize] as u64,
             second: registers[libc::REG_RSI as usize] as u64,
-            third: registers[libc::REG_RDX as usize] as u64,
         }
     }
 
@@ -866,11 +774,10 @@ impl Registers {
             number: registers[8] as c_long,
             first: registers[0],
             second: registers[1],
-            third: registers[2],
         }
     }
 
-    /// Make the refused call return `result` (a descriptor, or `-EPERM`, or another `-errno`)
+    /// Make the refused call return `result` (`-EPERM`)
     /// when the handler returns.
     #[cfg(target_arch = "x86_64")]
     unsafe fn set_result(context: *mut c_void, result: i64) {
@@ -890,72 +797,14 @@ impl Registers {
     }
 }
 
-/// If the refused call is an `open` of one of the files of [`MACHINE_INFORMATION`] for reading,
-/// make it, through the directory that the filter lets through, and give its result (the
-/// descriptor, or `-errno`). `None` for any other call, which is refused. It runs in the handler,
-/// so it uses nothing that is not safe there: no allocation and no lock.
-fn open_machine_information(call: &Registers) -> Option<i64> {
-    let root = ROOT_DIRECTORY.load(Ordering::Relaxed);
-    if root < 0 {
-        return None;
-    }
-    let (path_address, flags) = if call.number == libc::SYS_openat {
-        (call.second, call.third)
-    } else {
-        #[cfg(target_arch = "x86_64")]
-        if call.number == libc::SYS_open {
-            // `open(path, flags, mode)`: the flags are the second argument.
-            return open_through_root(root, call.first, call.second);
-        }
-        return None;
-    };
-    open_through_root(root, path_address, flags)
-}
-
-/// See [`open_machine_information`].
-fn open_through_root(root: c_int, path_address: u64, flags: u64) -> Option<i64> {
-    let flags = flags as c_int;
-    // Only to read: not to write, create, truncate or fail if it exists.
-    if flags & libc::O_ACCMODE != libc::O_RDONLY ||
-        flags & (libc::O_CREAT | libc::O_TRUNC | libc::O_EXCL) != 0
-    {
-        return None;
-    }
-    let mut path = [0u8; PATH_CAPACITY];
-    let read = read_own_memory(path_address, &mut path)?;
-    let end = path[..read].iter().position(|&byte| byte == 0)?;
-    if !is_machine_information(&path[..end]) {
-        return None;
-    }
-    // The path is absolute (it is on the list), so it is made relative to the root directory by
-    // leaving off its first byte; the buffer's NUL ends it.
-    // SAFETY: `path` holds a NUL-terminated string at and after index 1 (`end` is at least the
-    // length of the shortest listed path); `root` is a descriptor of this process.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_openat,
-            root as c_long,
-            path.as_ptr().add(1),
-            flags as c_long,
-            0 as c_long,
-        )
-    };
-    Some(if result < 0 {
-        // SAFETY: `__errno_location` is always valid; the handler saves and restores it.
-        -i64::from(unsafe { *libc::__errno_location() })
-    } else {
-        result
-    })
-}
-
 /// A line that is built in a buffer of fixed size, with no allocation.
-struct Line {
+pub(crate) struct Line {
     bytes: [u8; LINE_CAPACITY],
     length: usize,
 }
 
 impl Line {
-    fn new() -> Line {
+    pub(crate) fn new() -> Line {
         Line {
             bytes: [0; LINE_CAPACITY],
             length: 0,
@@ -963,7 +812,7 @@ impl Line {
     }
 
     /// Add text. What does not fit is dropped; the last byte is kept for the newline.
-    fn text(&mut self, text: &[u8]) {
+    pub(crate) fn text(&mut self, text: &[u8]) {
         for &byte in text {
             if self.length < LINE_CAPACITY - 1 {
                 self.bytes[self.length] = byte;
@@ -989,7 +838,7 @@ impl Line {
     /// Add text that came from the child, so that it cannot add a line or an escape sequence to
     /// the log: anything that is not printable ASCII is written as `\xNN`, and `"` and `\` get a
     /// backslash before them.
-    fn escaped(&mut self, text: &[u8]) {
+    pub(crate) fn escaped(&mut self, text: &[u8]) {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for &byte in text {
             match byte {
@@ -1005,7 +854,7 @@ impl Line {
         }
     }
 
-    fn finish(&mut self) -> &[u8] {
+    pub(crate) fn finish(&mut self) -> &[u8] {
         self.bytes[self.length] = b'\n';
         &self.bytes[..=self.length]
     }
@@ -1104,7 +953,6 @@ fn describe(line: &mut Line, call: &Registers) {
     }
     let (name, path) = match number {
         n if n == libc::SYS_openat => ("openat", Some(call.second)),
-        n if n == libc::SYS_openat2 => ("openat2", Some(call.second)),
         n if n == libc::SYS_execve => ("execve", Some(call.first)),
         n if n == libc::SYS_execveat => ("execveat", Some(call.second)),
         n if n == libc::SYS_open_tree => ("open_tree", Some(call.second)),
@@ -1212,8 +1060,8 @@ mod tests {
 
     use super::{
         Held, MACHINE_INFORMATION, TIME_ZONE_DATABASES, counts_threads_per_namespace, first_time,
-        is_machine_information, paths_for, readable_paths, threads_are_counted_alone,
-        without_directories,
+        is_a_refused_thread_stat, is_machine_information, paths_for, readable_paths,
+        threads_are_counted_alone,
     };
 
     #[test]
@@ -1239,76 +1087,52 @@ mod tests {
         assert!(!threads_are_counted_alone(Held::Landlock, "6.8.0"));
     }
 
-    /// Issue #621: the list holds no directory but the process's own threads and the time zone
-    /// databases, so that the descriptor of `/` reads no more than the handler opens.
+    /// Issue #621: the list holds no directory but the time zone databases, and nothing of a
+    /// thread (issue #938).
     #[test]
     fn everything_on_the_rule_over_paths_is_machine_information() {
         let listed = readable_paths();
-        assert!(listed.contains(&PathBuf::from("/proc/self/task")));
         for path in listed {
-            if path != Path::new("/proc/self/task") {
-                assert!(
-                    is_machine_information(path.as_os_str().as_encoded_bytes()),
-                    "{}",
-                    path.display()
-                );
-            }
+            assert!(!path.starts_with("/proc/self/task"), "{}", path.display());
+            assert!(
+                is_machine_information(path.as_os_str().as_encoded_bytes()),
+                "{}",
+                path.display()
+            );
         }
     }
 
     #[test]
-    fn the_files_of_the_control_groups_and_cores_are_listed_one_by_one() {
-        let cores = ["cpu0", "cpu12", "cpu", "cpufreq", "cpuidle", "online"].map(String::from);
-        let fixed = paths_for(b"", &[]);
-        let added = |groups: &[u8], cores: &[String]| {
-            let mut added: Vec<String> = paths_for(groups, cores)
-                .into_iter()
-                .filter(|path| !fixed.contains(path))
-                .map(|path| path.display().to_string())
-                .collect();
-            added.sort();
-            added
-        };
+    fn only_the_stat_file_of_a_thread_is_refused_without_a_line() {
+        assert!(is_a_refused_thread_stat(b"/proc/self/task/12345/stat"));
+        for path in [
+            "/proc/self/task//stat",
+            "/proc/self/task/12a/stat",
+            "/proc/self/task/1/status",
+            "/proc/self/task/1/mountinfo",
+            "/proc/self/task/1/../../environ/stat",
+            "/proc/1/task/1/stat",
+        ] {
+            assert!(!is_a_refused_thread_stat(path.as_bytes()), "{path}");
+        }
+    }
 
+    #[test]
+    fn the_files_of_the_cores_are_listed_one_by_one() {
+        let cores = ["cpu0", "cpu12", "cpu", "cpufreq", "cpuidle", "online"].map(String::from);
+        let fixed = paths_for(&[]);
+        let added: Vec<PathBuf> = paths_for(&cores)
+            .into_iter()
+            .filter(|path| !fixed.contains(path))
+            .collect();
         assert_eq!(
-            added(b"", &cores),
+            added,
             [
                 "/sys/devices/system/cpu/cpu0/cpu_capacity",
                 "/sys/devices/system/cpu/cpu12/cpu_capacity",
             ]
+            .map(PathBuf::from)
         );
-        assert_eq!(
-            added(b"0::/a.slice/b:c.scope\n", &[]),
-            [
-                "/sys/fs/cgroup/a.slice/b:c.scope/cgroup.controllers",
-                "/sys/fs/cgroup/a.slice/b:c.scope/cpu.max",
-                "/sys/fs/cgroup/a.slice/cpu.max",
-                "/sys/fs/cgroup/cpu.max",
-            ]
-        );
-        assert_eq!(
-            added(b"0::/\n", &[]),
-            [
-                "/sys/fs/cgroup/cgroup.controllers",
-                "/sys/fs/cgroup/cpu.max",
-            ]
-        );
-        // The first version, where the controller `cpu` has a hierarchy; `cpuset` is not it.
-        assert_eq!(
-            added(b"5:cpuset:/no\n4:cpu,cpuacct:/a\n", &[]),
-            [
-                "/sys/fs/cgroup/cpu,cpuacct/a/cpu.cfs_period_us",
-                "/sys/fs/cgroup/cpu,cpuacct/a/cpu.cfs_quota_us",
-                "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us",
-                "/sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us",
-                "/sys/fs/cgroup/cpu/a/cpu.cfs_period_us",
-                "/sys/fs/cgroup/cpu/a/cpu.cfs_quota_us",
-                "/sys/fs/cgroup/cpu/cpu.cfs_period_us",
-                "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
-            ]
-        );
-        // Outside the hierarchy that this process sees, and lines that are not lines.
-        assert!(added(b"0::/../other\nnonsense\n0::relative\n", &[]).is_empty());
     }
 
     #[test]
@@ -1366,32 +1190,16 @@ mod tests {
         assert_eq!(new, 1);
     }
 
+    /// What the mode that writes the calls down takes for listed, the rule over paths lets
+    /// through. A core's capacity is not on every machine, so the test with a real child cannot
+    /// say this of it.
     #[test]
-    fn a_directory_with_the_name_of_a_listed_file_is_left_out() {
-        let directory = tempfile::tempdir().unwrap();
-        let [group, file, missing] = ["cpu.max", "cgroup.controllers", "cpu_capacity"]
-            .map(|name| directory.path().join(name));
-        std::fs::create_dir(&group).unwrap();
-        std::fs::write(&file, "").unwrap();
-        let kept: Vec<PathBuf> =
-            without_directories(vec![group, file.clone(), missing.clone()]).collect();
-        assert_eq!(kept, [file, missing]);
-    }
-
-    /// Issue #621: what the handler opens, the rule over paths lets through. A core's capacity
-    /// is not on every machine, so the test with a real child cannot say this of it.
-    #[test]
-    fn the_rule_over_paths_holds_what_the_handler_opens() {
-        let listed = paths_for(b"0::/user.slice\n", &["cpu3".to_owned()]);
+    fn the_rule_over_paths_holds_what_counts_as_listed() {
+        let listed = paths_for(&["cpu3".to_owned()]);
         for path in MACHINE_INFORMATION
             .iter()
             .chain(TIME_ZONE_DATABASES)
-            .chain(&[
-                "/proc/self/task/12/stat",
-                "/sys/devices/system/cpu/cpu3/cpu_capacity",
-                "/sys/fs/cgroup/user.slice/cpu.max",
-                "/sys/fs/cgroup/user.slice/cgroup.controllers",
-            ])
+            .chain(&["/sys/devices/system/cpu/cpu3/cpu_capacity"])
         {
             assert!(is_machine_information(path.as_bytes()), "{path}");
             assert!(
@@ -1408,15 +1216,8 @@ mod tests {
         for path in [
             "/proc/stat",
             "/proc/self/stat",
-            "/proc/self/cgroup",
-            "/proc/self/mountinfo",
             "/sys/devices/system/cpu/online",
             "/sys/devices/system/cpu/possible",
-            "/proc/self/task/12345/stat",
-            "/sys/fs/cgroup/user.slice/user-1000.slice/cpu.max",
-            "/sys/fs/cgroup/cpu.max",
-            "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
-            "/sys/fs/cgroup/cpu,cpuacct/user.slice/cpu.cfs_period_us",
             "/sys/devices/system/cpu/cpu0/cpu_capacity",
             "/sys/devices/system/cpu/cpu127/cpu_capacity",
             "/etc/localtime",
@@ -1444,16 +1245,20 @@ mod tests {
             "/proc/1/stat",
             "/proc/self/task//stat",
             "/proc/self/task/12a/stat",
+            "/proc/self/task/1/stat",
             "/proc/self/task/1/status",
+            "/proc/self/task/1/mountinfo",
             "/proc/self/task/../../../etc/passwd/../stat",
             "/proc/stat/",
             "/proc/self/../stat",
             "/proc//stat",
             "/etc/passwd",
             "proc/stat",
-            "/sys/fs/cgroup/cpu.max/..",
-            "/sys/fs/cgroup/../../../etc/shadow/cpu.max",
-            "/sys/fs/cgroup/cpu.stat",
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
+            "/sys/fs/cgroup/cpu.max",
+            "/sys/fs/cgroup/cgroup.controllers",
+            "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
             "/sys/devices/system/cpu/cpu0/online",
             "/sys/devices/system/cpu/cpu/cpu_capacity",
             "/sys/devices/system/cpu/cpux/cpu_capacity",

@@ -14,10 +14,12 @@ use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use ipc_channel::router::ROUTER;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
-use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, GenericCallback, GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::{
     ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerManagerMsg,
@@ -26,7 +28,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_late, gate_late_with_claims};
+use crate::gate::{gate, gate_answering_notify, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{
     Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
@@ -57,8 +59,9 @@ pub fn admit(
     waker: Box<dyn EventLoopWaker>,
 ) -> Admitted {
     let record = ProcessRecord::new(label);
-    // A test or WebDriver session lets a page's file input select the files at the paths that it
-    // names (check 25); WebDriver turns this preference on in the first process.
+    // With this preference, which WebDriver turns on, a page's script may ask for files by their
+    // paths. It is given none that WebDriver did not name, and the asking is not held against the
+    // process (check 25).
     record.allow_file_selection_for_testing(servo_config::pref!(
         dom_testing_html_input_element_select_files_enabled
     ));
@@ -133,12 +136,14 @@ pub fn admit_storage_threads(
     record.set_client_storage_gate(client_storage.clone());
     StorageThreads::new(
         client_storage,
-        gate_late(
+        gate_answering_notify(
             record,
             storage::INDEXED_DB,
             storage_threads.sender(),
             storage::indexed_db_rule,
+            storage::answer_indexed_db_turned_away,
             |record, message| storage::check_indexed_db(record, message).is_ok(),
+            || {},
         ),
         gate_late(
             record,
@@ -283,6 +288,7 @@ pub fn admit_font_service(
     let gate = FontGate {
         process: NEXT.fetch_add(1, Ordering::Relaxed),
         service: target.0.clone(),
+        _keys: paint::KeyHolder::new(record),
     };
     SystemFontServiceProxySender(gate_late(
         record,
@@ -305,6 +311,7 @@ pub fn admit_font_service(
 struct FontGate {
     process: u64,
     service: GenericSender<SystemFontServiceMessage>,
+    _keys: paint::KeyHolder,
 }
 
 impl Drop for FontGate {
@@ -316,12 +323,26 @@ impl Drop for FontGate {
     }
 }
 
-/// The process's own channel for its requests for a pipeline namespace (check 31).
+/// A request for a pipeline namespace that has passed a process's gate, with whose it is.
+pub type NamespaceAsked = (
+    Arc<ProcessRecord>,
+    Result<PipelineNamespaceRequest, SendError>,
+);
+
+/// The process's own channel for its requests for a pipeline namespace (check 31). What passes
+/// arrives in `asked` with the process's record, on which the answerer notes the namespace
+/// (check 64).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
-    target: GenericSender<PipelineNamespaceRequest>,
+    asked: Sender<NamespaceAsked>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    profilers::namespace_gate(record, target)
+    profilers::namespace_gate(
+        record,
+        profilers::NamedAsker {
+            record: Arc::clone(record),
+            asked,
+        },
+    )
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process
@@ -382,4 +403,51 @@ pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> 
             false
         },
     }
+}
+
+/// A callback of the first process that the content process of `record` alone sends its messages
+/// to, run by the router in that process's group (#1450): what the router keeps of an unfinished
+/// message of the process counts against it, and against nobody else. For a channel that needs no
+/// gate of its own. A channel that all processes shared would be in a group that they all share.
+pub fn admit_callback<T, F>(
+    record: &Arc<ProcessRecord>,
+    mut callback: F,
+) -> Result<GenericCallback<T>, SendError>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    F: FnMut(Result<T, SendError>) + Send + 'static,
+{
+    let writer = record.unreadable_report();
+    GenericCallback::new_in_group(writer.group(), move |message| {
+        let _end = writer.end_at_panic();
+        callback(message)
+    })
+}
+
+/// The process's own sender in place of `target`, a sender of the first process that has no rules
+/// of its own here: what the process writes is passed on as it is, by a route in the process's
+/// group (see [`admit_callback`]). Only when the engine runs in several processes.
+pub fn admit_relay<T>(record: &Arc<ProcessRecord>, target: GenericSender<T>) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel::<T>().expect("a channel for the content process");
+    let receiver = receiver.into_ipc().expect("several processes");
+    let writer = record.unreadable_report();
+    ROUTER.add_typed_route_in_group(
+        receiver,
+        writer.group(),
+        Box::new(move |message| {
+            let _end = writer.end_at_panic();
+            match message {
+                // An error of the send means that the first process is shutting down.
+                Ok(message) => {
+                    let _ = target.send(message);
+                },
+                Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+            }
+        }),
+    );
+    sender
 }

@@ -44,6 +44,10 @@ const SHARED_WORKER_FRAME_PAGE: &str = include_str!("../tests/broker/shared-work
 const SHARED_WORKER_FRAME_INNER: &str =
     include_str!("../tests/broker/shared-worker-frame-inner.html");
 const SHARED_WORKER_QUIET_SCRIPT: &str = include_str!("../tests/broker/shared-worker-quiet.js");
+/// The page and the script of the check that the font channel of a service worker's manager is a
+/// gate of the first process (issue #1307).
+const SERVICE_WORKER_PAGE: &str = include_str!("../tests/broker/service-worker.html");
+const SERVICE_WORKER_SCRIPT: &str = include_str!("../tests/broker/service-worker.js");
 /// The page of the check that a page's WebXR registry is a gate of the first process (issue #400,
 /// check 38).
 const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
@@ -58,6 +62,10 @@ const CROSS_SITE_VIDEO: &[u8] = include_bytes!("../../../tests/wpt/tests/media/w
 pub const CROSS_SITE_VIDEO_PATH: &str = "/cross-site/clip.webm";
 /// The same video, which the HTTP cache may keep.
 pub const CROSS_SITE_CACHED_VIDEO_PATH: &str = "/cross-site/kept.webm";
+/// The page of the check that a clip plays (issue #460), and the clip: green, one of the web
+/// platform tests' files.
+const VIDEO_PLAYS_PAGE: &str = include_str!("../tests/broker/video-plays.html");
+const VIDEO_PLAYS_CLIP: &[u8] = include_bytes!("../../../tests/wpt/tests/media/2x2-green.webm");
 /// The page of the check of what a page says to the constellation (issue #396), and the frame in it.
 const WINDOWS_PAGE: &str = include_str!("../tests/broker/windows.html");
 const WINDOWS_CHILD: &str = include_str!("../tests/broker/windows-child.html");
@@ -597,12 +605,40 @@ fn serve(
             &[("Cache-Control", "no-store")],
             WEBXR_PAGE.as_bytes(),
         ),
+        "/service-worker.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SERVICE_WORKER_PAGE.as_bytes(),
+        ),
+        "/service-worker.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SERVICE_WORKER_SCRIPT.as_bytes(),
+        ),
         "/shared-worker-quiet.js" => respond(
             &mut stream,
             200,
             "text/javascript; charset=utf-8",
             &[("Cache-Control", "no-store")],
             SHARED_WORKER_QUIET_SCRIPT.as_bytes(),
+        ),
+        "/video-plays.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            VIDEO_PLAYS_PAGE.as_bytes(),
+        ),
+        "/video-plays.webm" => respond(
+            &mut stream,
+            200,
+            "video/webm",
+            &[("Cache-Control", "no-store")],
+            VIDEO_PLAYS_CLIP,
         ),
         "/cross-site-video.html" => respond(
             &mut stream,

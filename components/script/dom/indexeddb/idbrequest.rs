@@ -11,11 +11,13 @@ use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
 use js::jsapi::Heap;
 use js::jsval::{DoubleValue, JSVal, NullValue, ObjectValue, UndefinedValue};
-use js::rust::HandleValue;
+use js::rust::{HandleValue, MutableHandleValue};
 use profile_traits::generic_callback::GenericCallback;
+use script_bindings::js::JS_ClearPendingException;
 use script_bindings::reflector::{DomObject, reflect_dom_object};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericSend, SendError};
+use servo_constellation_traits::StructuredSerializedData;
 use storage_traits::indexeddb::{
     AsyncOperation, AsyncReadOnlyOperation, BackendError, BackendResult, IndexedDBKeyType,
     IndexedDBRecord, IndexedDBThreadMsg, IndexedDBTxnMode, PutItemResult, SyncOperation,
@@ -40,8 +42,39 @@ use crate::dom::indexeddb::idbcursor::{IterationParam, iterate_cursor};
 use crate::dom::indexeddb::idbcursorwithvalue::IDBCursorWithValue;
 use crate::dom::indexeddb::idbobjectstore::IDBObjectStore;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
-use crate::dom::indexeddb::key::key_type_to_jsval;
+use crate::dom::indexeddb::key::{key_type_to_jsval, map_backend_error_to_dom_error};
 use crate::realms::enter_auto_realm;
+
+fn unreadable_record() -> Error {
+    Error::NotReadable(Some("The stored record cannot be read".into()))
+}
+
+/// Sets `value` to what a stored record holds. A record that cannot be read gives a
+/// "NotReadableError" `DOMException`.
+/// <https://w3c.github.io/IndexedDB/#object-store-retrieval-operation>
+pub(crate) fn read_record_value(
+    cx: &mut JSContext,
+    global: &GlobalScope,
+    stored: &[u8],
+    value: MutableHandleValue,
+) -> Fallible<()> {
+    let data = StructuredSerializedData::from_stored_bytes(stored).ok_or_else(unreadable_record)?;
+    // A value is stored without a transfer list, so a record that carries transferred objects is
+    // not one that was stored here.
+    if data.ports.is_some() ||
+        data.transform_streams.is_some() ||
+        data.transferred_image_bitmaps.is_some() ||
+        data.offscreen_canvases.is_some()
+    {
+        return Err(unreadable_record());
+    }
+    if structuredclone::read(cx, global, data, value).is_err() {
+        // The request gets the error, not the script that happens to run next.
+        JS_ClearPendingException(cx);
+        return Err(unreadable_record());
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 struct RequestListener {
@@ -177,11 +210,8 @@ impl RequestListener {
                     array.to_jsval(cx, answer.handle_mut());
                 },
                 IdbResult::Value(serialized_data) => {
-                    let result = postcard::from_bytes(&serialized_data)
-                        .map_err(|_| Error::Data(None))
-                        .and_then(|data| {
-                            structuredclone::read(cx, &global, data, answer.handle_mut())
-                        });
+                    let result =
+                        read_record_value(cx, &global, &serialized_data, answer.handle_mut());
                     if let Err(e) = result {
                         warn!("Error reading structuredclone data");
                         Self::handle_async_request_error(&global, cx, request, e, self.request_id);
@@ -191,11 +221,12 @@ impl RequestListener {
                 IdbResult::Values(serialized_values) => {
                     rooted!(&in(cx) let mut values = vec![JSVal::default(); serialized_values.len()]);
                     for (i, serialized_data) in serialized_values.into_iter().enumerate() {
-                        let result = postcard::from_bytes(&serialized_data)
-                            .map_err(|_| Error::Data(None))
-                            .and_then(|data| {
-                                structuredclone::read(cx, &global, data, values.handle_mut_at(i))
-                            });
+                        let result = read_record_value(
+                            cx,
+                            &global,
+                            &serialized_data,
+                            values.handle_mut_at(i),
+                        );
                         if let Err(e) = result {
                             warn!("Error reading structuredclone data");
                             Self::handle_async_request_error(
@@ -305,15 +336,18 @@ impl RequestListener {
 
             Self::send_request_handled(cx, &transaction, self.request_id);
         } else {
-            // FIXME:(arihant2math) dispatch correct error
+            // FIXME:(arihant2math) dispatch correct error for what an engine reports
+            let error = match result {
+                // Too many requests at once, or the transaction was aborted before the
+                // request was run.
+                Err(error @ BackendError::QuotaExceeded) => map_backend_error_to_dom_error(error),
+                Err(BackendError::Abort) => {
+                    Error::Abort(Some("The transaction was aborted".into()))
+                },
+                _ => Error::Data(None),
+            };
             // Substep 2
-            Self::handle_async_request_error(
-                &global,
-                cx,
-                request,
-                Error::Data(None),
-                self.request_id,
-            );
+            Self::handle_async_request_error(&global, cx, request, error, self.request_id);
         }
     }
 
@@ -495,7 +529,7 @@ impl IDBRequest {
         });
 
         // Step 4: Add request to the end of transaction’s request list.
-        transaction.add_request(&request);
+        transaction.add_request();
 
         // Step 5: Run the operation, and queue a returning task in parallel
         // the result will be put into `receiver`

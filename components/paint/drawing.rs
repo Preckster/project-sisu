@@ -10,7 +10,8 @@
 //! says so. Both end unexpectedly only by a panic, which drops what the thread owns: the render
 //! backend its notifier, the scene builder its hooks. Each of the two looks, when it is dropped,
 //! whether its thread is panicking, and wakes the embedder's event loop. A call of painting that
-//! runs into a closed channel before that says it too ([`DrawingWatch::guard`]).
+//! runs into a closed channel before that says it too ([`DrawingWatch::guard`]). A lost graphics
+//! device ends the drawing in the same way (#1416).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -21,6 +22,8 @@ use embedder_traits::EventLoopWaker;
 /// Shared by a painter and the threads of its WebRender instance.
 pub(crate) struct DrawingWatch {
     ended: Arc<AtomicBool>,
+    /// A thread of WebRender has ended by a panic.
+    lost_a_thread: Arc<AtomicBool>,
     waker: Box<dyn EventLoopWaker>,
 }
 
@@ -28,6 +31,7 @@ impl Clone for DrawingWatch {
     fn clone(&self) -> Self {
         DrawingWatch {
             ended: self.ended.clone(),
+            lost_a_thread: self.lost_a_thread.clone(),
             waker: self.waker.clone_box(),
         }
     }
@@ -37,6 +41,7 @@ impl DrawingWatch {
     pub(crate) fn new(waker: Box<dyn EventLoopWaker>) -> Self {
         DrawingWatch {
             ended: Arc::default(),
+            lost_a_thread: Arc::default(),
             waker,
         }
     }
@@ -45,12 +50,18 @@ impl DrawingWatch {
         self.ended.load(Ordering::SeqCst)
     }
 
+    /// Whether a thread of WebRender is known to be gone. A call that waits for its answer
+    /// would not return.
+    pub(crate) fn has_lost_a_thread(&self) -> bool {
+        self.lost_a_thread.load(Ordering::SeqCst)
+    }
+
     /// Wakes the embedder's event loop.
     pub(crate) fn wake(&self) {
         self.waker.wake();
     }
 
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         if !self.ended.swap(true, Ordering::SeqCst) {
             self.waker.wake();
         }
@@ -59,6 +70,7 @@ impl DrawingWatch {
     /// For the `Drop` of what a thread of WebRender owns.
     pub(crate) fn end_if_panicking(&self) {
         if std::thread::panicking() {
+            self.lost_a_thread.store(true, Ordering::SeqCst);
             self.end();
         }
     }
@@ -69,10 +81,13 @@ impl DrawingWatch {
         if self.has_ended() {
             return None;
         }
-        catch_unwind(AssertUnwindSafe(call))
-            .map_err(|_| self.end())
-            .ok()
+        catch_drawing_panic(call).map_err(|()| self.end()).ok()
     }
+}
+
+/// Makes a call into WebRender that may panic, also after drawing has ended.
+pub(crate) fn catch_drawing_panic<T>(call: impl FnOnce() -> T) -> Result<T, ()> {
+    catch_unwind(AssertUnwindSafe(call)).map_err(|_| ())
 }
 
 #[cfg(test)]

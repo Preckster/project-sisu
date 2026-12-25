@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 use embedder_traits::{
     CustomHandlersAutomationMode, JSValue, JavaScriptEvaluationError,
     JavaScriptEvaluationResultSerializationError, WebDriverFrameId, WebDriverJSResult,
+    files_of_send_keys,
 };
 use euclid::default::{Point2D, Rect, Size2D};
 use js::context::JSContext;
@@ -486,6 +487,11 @@ fn jsval_to_webdriver_inner(
     }
 }
 
+/// The most arrays and objects inside one another in the result of a script. The result goes to
+/// the first process in a message, and a message is read only up to a depth (#1482): each array or
+/// object is two levels of it.
+const MOST_CLONED_INSIDE_ONE_ANOTHER: usize = 100;
+
 /// <https://w3c.github.io/webdriver/#dfn-clone-an-object>
 fn clone_an_object(
     cx: &mut CurrentRealm,
@@ -499,6 +505,11 @@ fn clone_an_object(
         .iter()
         .any(|seen_value| seen_value.get().asBits_ == val.get().asBits_)
     {
+        return Err(JavaScriptEvaluationError::SerializationError(
+            JavaScriptEvaluationResultSerializationError::OtherJavaScriptError,
+        ));
+    }
+    if seen.len() >= MOST_CLONED_INSIDE_ONE_ANOTHER {
         return Err(JavaScriptEvaluationError::SerializationError(
             JavaScriptEvaluationResultSerializationError::OtherJavaScriptError,
         ));
@@ -1196,16 +1207,7 @@ fn handle_send_keys_file(
     // on the newline (\n) character.
     //
     // Be sure to also remove empty strings, as "" always splits to a single string.
-    let files: Vec<DOMString> = text
-        .split("\n")
-        .filter_map(|string| {
-            if string.is_empty() {
-                None
-            } else {
-                Some(string.into())
-            }
-        })
-        .collect();
+    let files: Vec<DOMString> = files_of_send_keys(text).map(Into::into).collect();
 
     // Step 2. If files is of 0 length, return ErrorStatus::InvalidArgument.
     if files.is_empty() {

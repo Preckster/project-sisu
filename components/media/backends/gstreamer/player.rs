@@ -48,10 +48,79 @@ const MAX_BUFFER_SIZE: i32 = 500 * 1024 * 1024;
 
 /// How long the thread that drops a player waits for GstPlay to end.
 const DISPOSE_PATIENCE: time::Duration = time::Duration::from_secs(1);
+/// How often a player that is left behind is told to flush, once in each [`DISPOSE_PATIENCE`].
+const RELEASE_ATTEMPTS: u32 = 10;
 
 /// How often a `seek_data` that waits for the script thread looks whether its
 /// player is being dropped.
 const SEEK_POLL: time::Duration = time::Duration::from_millis(10);
+
+/// How long the position of a playing stream may stand at its end before the end is
+/// taken for lost. See `end_is_lost`.
+const LOST_END_PATIENCE: time::Duration = time::Duration::from_secs(1);
+
+/// How far before the duration a stream that has lost its end can stand.
+const LOST_END_MARGIN: gstreamer::ClockTime = gstreamer::ClockTime::from_mseconds(100);
+
+fn is_near_the_end(position: gstreamer::ClockTime, duration: gstreamer::ClockTime) -> bool {
+    position.saturating_add(LOST_END_MARGIN) >= duration
+}
+
+/// GStreamer now and then does not pass the end of a small file on to its sinks. The
+/// pipeline then stays playing with its position at the end, and no end of the stream is
+/// reported (GStreamer 1.24, issue #1455).
+///
+/// Tells from two looks at the position, `LOST_END_PATIENCE` apart, whether that happened.
+/// `input_ended` says that the pipeline has been given the end of the stream.
+fn end_is_lost(
+    input_ended: bool,
+    playing: bool,
+    before: gstreamer::ClockTime,
+    now: Option<gstreamer::ClockTime>,
+    duration: gstreamer::ClockTime,
+) -> bool {
+    input_ended && playing && now == Some(before) && is_near_the_end(before, duration)
+}
+
+/// Looks at `pipeline` again after `LOST_END_PATIENCE`, and calls `report_end` if it has
+/// lost the end of its stream.
+fn watch_for_lost_end(
+    pipeline: &gstreamer::Element,
+    input_ended: Arc<AtomicBool>,
+    position: gstreamer::ClockTime,
+    report_end: impl FnOnce() + Send + 'static,
+) {
+    let Some(duration) = pipeline.query_duration::<gstreamer::ClockTime>() else {
+        return;
+    };
+    if !input_ended.load(Ordering::SeqCst) || !is_near_the_end(position, duration) {
+        return;
+    }
+    // A player that is dropped meanwhile must not be kept.
+    let pipeline = pipeline.downgrade();
+    let spawned = thread::Builder::new()
+        .name("PlayerLostEnd".to_owned())
+        .spawn(move || {
+            thread::sleep(LOST_END_PATIENCE);
+            let Some(pipeline) = pipeline.upgrade() else {
+                return;
+            };
+            let (_, state, pending) = pipeline.state(gstreamer::ClockTime::ZERO);
+            if end_is_lost(
+                input_ended.load(Ordering::SeqCst),
+                state == gstreamer::State::Playing && pending == gstreamer::State::VoidPending,
+                position,
+                pipeline.query_position::<gstreamer::ClockTime>(),
+                duration,
+            ) {
+                log::warn!("GStreamer lost the end of a media stream");
+                report_end();
+            }
+        });
+    if spawned.is_err() {
+        log::warn!("No thread to watch for the end of a media stream");
+    }
+}
 
 fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Result<Metadata, ()> {
     let dur = media_info.duration();
@@ -168,6 +237,9 @@ struct PlayerInner {
     /// Set when the player is being dropped. No `seek_data` waits from then on.
     #[conditional_malloc_size_of]
     closing: Arc<AtomicBool>,
+    /// Set while the pipeline has been given the end of its stream. See `end_is_lost`.
+    #[conditional_malloc_size_of]
+    input_ended: Arc<AtomicBool>,
     audio_track: TrackChoice,
     video_track: TrackChoice,
 }
@@ -246,6 +318,7 @@ impl PlayerInner {
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
+        self.input_ended.store(false, Ordering::SeqCst);
         self.player.stop();
         self.audio_track.player_stopped();
         self.video_track.player_stopped();
@@ -281,7 +354,7 @@ impl PlayerInner {
                 if let PlayerSource::Seekable(source) = source {
                     source
                         .push_end_of_stream()
-                        .map(|_| ())
+                        .map(|_| self.input_ended.store(true, Ordering::SeqCst))
                         .map_err(|_| PlayerError::EOSFailed)
                 } else {
                     Ok(())
@@ -328,12 +401,19 @@ impl PlayerInner {
             if self.enough_data.load(Ordering::Relaxed) {
                 return Err(PlayerError::EnoughData);
             }
+            self.input_ended.store(false, Ordering::SeqCst);
             return source
                 .push_buffer(data)
                 .map(|_| ())
                 .map_err(|_| PlayerError::BufferPushFailed);
         }
         Err(PlayerError::BufferPushFailed)
+    }
+
+    /// Only `push_data` makes this false, in the caller's thread, so the answer holds for the
+    /// caller's next push.
+    pub fn has_room(&self) -> bool {
+        !self.enough_data.load(Ordering::Relaxed)
     }
 
     pub fn set_src(&mut self, source: PlayerSource) {
@@ -646,12 +726,18 @@ impl GStreamerPlayer {
         }
 
         if let Some(ref audio_renderer) = self.audio_renderer {
-            let audio_sink =
-                gstreamer::ElementFactory::make("appsink")
-                    .build()
-                    .map_err(|error| {
-                        PlayerError::Backend(format!("appsink creation failed: {error:?}"))
-                    })?;
+            // The renderer reads 32-bit floats. Without caps the pipeline hands over what the
+            // decoder makes, which with `playbin` need not be that, and the page hears silence.
+            let caps = gstreamer::Caps::builder("audio/x-raw")
+                .field("format", gstreamer_audio::AUDIO_FORMAT_F32.to_str())
+                .field("layout", "interleaved")
+                .build();
+            let audio_sink = gstreamer::ElementFactory::make("appsink")
+                .property("caps", &caps)
+                .build()
+                .map_err(|error| {
+                    PlayerError::Backend(format!("appsink creation failed: {error:?}"))
+                })?;
 
             pipeline.set_property("audio-sink", &audio_sink);
 
@@ -748,6 +834,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             closing: Arc::new(AtomicBool::new(false)),
+            input_ended: Arc::new(AtomicBool::new(false)),
             audio_track: TrackChoice::first(true),
             // Disabled above if there is nothing to show video with.
             video_track: TrackChoice::first(self.video_renderer.is_some()),
@@ -756,8 +843,12 @@ impl GStreamerPlayer {
         let inner = self.inner.borrow();
         let inner = inner.as_ref().unwrap();
         let observer = self.observer.clone();
+        let input_ended = inner.lock().unwrap().input_ended.clone();
         // Handle `end-of-stream` signal.
         signal_adapter.connect_end_of_stream(move |_| {
+            // The end was not lost. The pipeline stays playing with its position at the end,
+            // which `watch_for_lost_end` would otherwise report a second time.
+            input_ended.store(false, Ordering::SeqCst);
             let _ = notify!(observer, PlayerEvent::EndOfStream);
         });
 
@@ -789,10 +880,22 @@ impl GStreamerPlayer {
         });
 
         let observer = self.observer.clone();
-        // Handle `position-update` signal.
+        let pipeline = inner.lock().unwrap().player.pipeline().downgrade();
+        let input_ended = inner.lock().unwrap().input_ended.clone();
+        // Handle `position-update` signal. It only comes when the position has changed.
         signal_adapter.connect_position_updated(move |_, position| {
-            if let Some(seconds) = position.map(|p| p.seconds_f64()) {
-                let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
+            let Some(position) = position else {
+                return;
+            };
+            let _ = notify!(
+                observer,
+                PlayerEvent::PositionChanged(position.seconds_f64())
+            );
+            let observer = observer.clone();
+            if let Some(pipeline) = pipeline.upgrade() {
+                watch_for_lost_end(&pipeline, input_ended.clone(), position, move || {
+                    let _ = notify!(observer, PlayerEvent::EndOfStream);
+                });
             }
         });
 
@@ -997,6 +1100,7 @@ impl GStreamerPlayer {
                         let enough_data_ = inner.enough_data.clone();
                         let enough_data__ = inner.enough_data.clone();
                         let closing = inner.closing.clone();
+                        let input_ended = inner.input_ended.clone();
                         let seek_channel = Arc::new(Mutex::new(SeekChannel::new(closing.clone())));
                         inner.seek_lock = Some(seek_channel.lock().unwrap().sender());
                         servosrc.set_callbacks(
@@ -1026,6 +1130,7 @@ impl GStreamerPlayer {
                                         return false;
                                     };
                                     let (ret, ack_channel) = if servosrc_.set_seek_offset(offset) {
+                                        input_ended.store(false, Ordering::SeqCst);
                                         let _ = notify!(
                                             observer___,
                                             PlayerEvent::SeekData(
@@ -1148,6 +1253,15 @@ impl Player for GStreamerPlayer {
     inner_player_proxy!(set_playback_rate, playback_rate, f64);
     inner_player_proxy_getter!(playback_rate, f64, DEFAULT_PLAYBACK_RATE);
     inner_player_proxy!(push_data, data, Vec<u8>);
+
+    fn has_room(&self) -> bool {
+        // A player that cannot be set up takes the bytes: `push_data` says what is wrong.
+        self.setup().is_err() ||
+            self.inner
+                .borrow()
+                .as_ref()
+                .is_none_or(|inner| inner.lock().unwrap().has_room())
+    }
     inner_player_proxy!(seek, time, f64);
     inner_player_proxy!(set_volume, volume, f64);
     inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
@@ -1231,38 +1345,81 @@ impl Drop for GStreamerPlayer {
             if let Some(seek_lock) = seek_lock {
                 let _ = seek_lock.lock_channel.send((false, ack_sender));
             }
-            let (disposed_sender, disposed_receiver) = mpsc::channel();
-            thread::Builder::new()
-                .name("PlayerDispose".to_owned())
-                .spawn(move || {
-                    // This code below can be reverted once we ensure we are using the
-                    // code at
-                    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
-                    // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
-                    unsafe {
-                        player.run_dispose();
-                    }
-                    // Let's ensure the safety we claim above.
-                    let unique = Arc::try_unwrap(inner).is_ok();
-                    let play_refs = player.ref_count();
-                    if !unique || play_refs > 1 {
-                        gstreamer::error!(
-                            gstreamer::DebugCategory::get("servoplayer").unwrap(),
-                            "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
-                        );
-                        debug_assert!(
-                            false,
-                            "GStreamerPlayer drop: inner is not unique or player has other references"
-                        );
-                    }
-                    let _ = disposed_sender.send(());
-                })
-                .expect("Couldn't spawn the thread that disposes a player");
-            if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) ==
-                Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            let pipeline = player.pipeline();
+            let dispose = move || {
+                // This code below can be reverted once we ensure we are using the
+                // code at
+                // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
+                // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
+                unsafe {
+                    player.run_dispose();
+                }
+                // Let's ensure the safety we claim above.
+                let unique = Arc::try_unwrap(inner).is_ok();
+                let play_refs = player.ref_count();
+                if !unique || play_refs > 1 {
+                    gstreamer::error!(
+                        gstreamer::DebugCategory::get("servoplayer").unwrap(),
+                        "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
+                    );
+                    debug_assert!(
+                        false,
+                        "GStreamerPlayer drop: inner is not unique or player has other references"
+                    );
+                }
+            };
+            if !dispose_with_patience(dispose, move || flush_sink_pads(&pipeline)) {
                 log::warn!("A media player did not stop in time and is left behind");
             }
+        }
+    }
+}
+
+/// Runs `dispose` on a thread of its own and waits [`DISPOSE_PATIENCE`] for it. `false` when it
+/// is not done by then: the thread goes on, and another one calls `release` until it is done, for
+/// [`RELEASE_ATTEMPTS`] times.
+fn dispose_with_patience(
+    dispose: impl FnOnce() + Send + 'static,
+    release: impl Fn() + Send + 'static,
+) -> bool {
+    let (disposed_sender, disposed_receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("PlayerDispose".to_owned())
+        .spawn(move || {
+            dispose();
+            let _ = disposed_sender.send(());
+        })
+        .expect("Couldn't spawn the thread that disposes a player");
+    if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) != Err(mpsc::RecvTimeoutError::Timeout) {
+        return true;
+    }
+    thread::Builder::new()
+        .name("PlayerRelease".to_owned())
+        .spawn(move || {
+            for _ in 0..RELEASE_ATTEMPTS {
+                release();
+                if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) !=
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    log::warn!("A media player that was left behind has stopped");
+                    return;
+                }
+            }
+        })
+        .expect("Couldn't spawn the thread that releases a player");
+    false
+}
+
+/// Sets every sink pad in `pipeline` to flushing. A streaming thread that waits for data in a
+/// queue then ends its turn and lets go of the lock that a change of state waits for.
+fn flush_sink_pads(pipeline: &gstreamer::Element) {
+    let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() else {
+        return;
+    };
+    // An iterator of a bin that changed answers with the same error forever: stop there.
+    for element in bin.iterate_recurse().into_iter().map_while(Result::ok) {
+        for pad in element.sink_pads() {
+            pad.send_event(gstreamer::event::FlushStart::new());
         }
     }
 }
@@ -1296,6 +1453,24 @@ mod tests {
     }
 
     #[test]
+    fn a_playing_stream_that_stands_at_its_end_has_lost_it() {
+        let milliseconds = gstreamer::ClockTime::from_mseconds;
+        let duration = milliseconds(5008);
+        let stuck = milliseconds(5006);
+        assert!(end_is_lost(true, true, stuck, Some(stuck), duration));
+        // More data may come.
+        assert!(!end_is_lost(false, true, stuck, Some(stuck), duration));
+        // Paused, or waiting for something.
+        assert!(!end_is_lost(true, false, stuck, Some(stuck), duration));
+        // Still playing.
+        assert!(!end_is_lost(true, true, stuck, Some(duration), duration));
+        assert!(!end_is_lost(true, true, stuck, None, duration));
+        // Stands still far from the end.
+        let early = milliseconds(4000);
+        assert!(!end_is_lost(true, true, early, Some(early), duration));
+    }
+
+    #[test]
     fn a_seek_of_an_open_player_gets_its_answer() {
         let channel = SeekChannel::new(Arc::new(AtomicBool::new(false)));
         let (ack_sender, _ack_receiver) =
@@ -1306,5 +1481,72 @@ mod tests {
             .send((true, ack_sender))
             .unwrap();
         assert!(matches!(channel._await(), Some((true, _))));
+    }
+
+    #[test]
+    fn a_disposal_that_hangs_is_left_behind() {
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let (done_sender, done_receiver) = mpsc::channel();
+        // On a thread of its own, so that a wait without a limit fails the test.
+        thread::spawn(move || {
+            let disposed = dispose_with_patience(
+                move || {
+                    let _ = release_receiver.recv();
+                },
+                || {},
+            );
+            let _ = done_sender.send(disposed);
+        });
+        assert_eq!(
+            done_receiver.recv_timeout(DISPOSE_PATIENCE + time::Duration::from_secs(30)),
+            Ok(false)
+        );
+        drop(release_sender);
+    }
+
+    #[test]
+    fn a_disposal_that_ends_is_waited_for() {
+        let disposed = Arc::new(AtomicBool::new(false));
+        let seen = disposed.clone();
+        assert!(dispose_with_patience(
+            move || {
+                thread::sleep(DISPOSE_PATIENCE / 4);
+                seen.store(true, Ordering::SeqCst);
+            },
+            || {},
+        ));
+        assert!(disposed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_disposal_that_hangs_is_released() {
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let (done_sender, done_receiver) = mpsc::channel();
+        // Dropping every sender would end the wait too, so one is kept.
+        let _kept = release_sender.clone();
+        assert!(!dispose_with_patience(
+            move || {
+                let _ = release_receiver.recv();
+                let _ = done_sender.send(());
+            },
+            move || {
+                let _ = release_sender.clone().send(());
+            },
+        ));
+        assert_eq!(done_receiver.recv_timeout(DISPOSE_PATIENCE * 30), Ok(()));
+    }
+
+    #[test]
+    fn flushing_stops_a_task_that_waits_in_a_queue() {
+        gstreamer::init().unwrap();
+        let pipeline = gstreamer::Pipeline::new();
+        let queue = gstreamer::ElementFactory::make("queue").build().unwrap();
+        pipeline.add(&queue).unwrap();
+        pipeline.set_state(gstreamer::State::Paused).unwrap();
+        let source_pad = queue.static_pad("src").unwrap();
+        assert_eq!(source_pad.task_state(), gstreamer::TaskState::Started);
+        flush_sink_pads(pipeline.upcast_ref());
+        assert_eq!(source_pad.task_state(), gstreamer::TaskState::Paused);
+        pipeline.set_state(gstreamer::State::Null).unwrap();
     }
 }

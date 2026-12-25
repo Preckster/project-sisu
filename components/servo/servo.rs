@@ -76,8 +76,8 @@ use servo_constellation_traits::ScriptToConstellationSender;
 use servo_geometry::{
     DeviceIndependentIntRect, convert_rect_to_css_pixel, convert_size_to_css_pixel,
 };
-use servo_media::ServoMedia;
 use servo_media::player::context::GlContext;
+use servo_media::{ClientContextId, ServoMedia};
 use servo_wakelock::DefaultWakeLockDelegate;
 use storage::{DataDirectory, new_private_storage_threads, new_storage_threads};
 use storage_traits::StorageThreads;
@@ -814,9 +814,9 @@ impl ServoInner {
                         .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
-            EmbedderMsg::SetFavicon(webview_id, image) => {
+            EmbedderMsg::SetFavicon(webview_id, favicon) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_favicon(image);
+                    webview.set_favicon(favicon);
                 }
             },
             EmbedderMsg::ClearCursors(webview_id, cursor_ids) => {
@@ -1782,11 +1782,12 @@ impl FirstProcessStarter {
 
 #[cfg(feature = "multiprocess")]
 impl Starter for FirstProcessStarter {
-    fn start(&self) -> Option<Channels> {
+    fn start(&self, page: ClientContextId) -> Option<Channels> {
         let (reply, answer) = generic_channel::channel()?;
         // The first process writes which event loop this is and which media process.
         self.send(MediaProcessRequest::Start {
             event_loop: None,
+            page: page.parts(),
             number: 0,
             reply,
         })?;
@@ -1794,9 +1795,10 @@ impl Starter for FirstProcessStarter {
         Some((to_media, from_media.into_ipc()?))
     }
 
-    fn lost(&self) {
+    fn lost(&self, page: ClientContextId) {
         let _ = self.send(MediaProcessRequest::Lost {
             event_loop: None,
+            page: page.parts(),
             number: 0,
         });
     }

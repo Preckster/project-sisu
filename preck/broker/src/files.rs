@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{EmbedderControlId, EmbedderControlResponse, FilePickerRequest};
-use net_traits::blob_url_store::{BlobURLStoreError, TransferableUrlWithBlobClaim};
+use net_traits::blob_url_store::{
+    BlobURLStoreError, BlobUrlTransferGuard, TransferableUrlWithBlobClaim,
+};
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
 };
@@ -133,9 +135,10 @@ pub fn check_token_message(
 /// **The paths.** The request has a flag, `accept_current_paths_for_testing`, that makes the
 /// embedder answer at once with the files at the paths that the request names, without a picker:
 /// WebDriver's "send keys" to a file input, and the test bindings, use it. A process that sets it
-/// is given any file that it names, so it is passed on only when the first process runs a test or
-/// WebDriver session (`ProcessRecord::may_select_files_for_testing`): the first process says so
-/// when it admits the process, from the preference that WebDriver turns on.
+/// is given only the paths that a WebDriver session named for that page, by the first process's
+/// own record (`ProcessRecord::name_files`, written by the constellation as it passes the command
+/// to the page), and only once. A request without the flag names no paths: an honest engine sends
+/// none, and the embedder's picker would offer them as already selected.
 fn picker_of_a_page_of_the_process(
     record: &ProcessRecord,
     control: &EmbedderControlId,
@@ -150,7 +153,7 @@ fn picker_of_a_page_of_the_process(
                 control.pipeline_id, control.webview_id
             ),
         )
-        .asked_by_a_page_if(record.has_gone(control.pipeline_id)));
+        .asked_by_a_page_if(record.has_gone_from(control.pipeline_id, control.webview_id)));
     }
     // Check 44: the picker comes up in the window, which may show another site by now.
     if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
@@ -164,17 +167,38 @@ fn picker_of_a_page_of_the_process(
         ));
     }
     blob_of_a_held_origin(record, "SelectFiles", &request.origin)?;
-    if request.accept_current_paths_for_testing && !record.may_select_files_for_testing() {
+    if !request.accept_current_paths_for_testing && !request.current_paths.is_empty() {
         return Err(Refused::new(
             "SelectFiles",
             format!(
-                "it asked for the files at {:?} to be selected without a picker, and this is not \
-                 a test or WebDriver session",
+                "it asked for a file picker with the files at {:?} already selected",
                 request.current_paths
             ),
         ));
     }
+    if !request.current_paths.is_empty() &&
+        !record.names_files(control.pipeline_id, &request.current_paths)
+    {
+        return Err(Refused::new(
+            "SelectFiles",
+            format!(
+                "it asked for the files at {:?} to be selected without a picker, and no WebDriver \
+                 session named them for {:?}",
+                request.current_paths, control.pipeline_id
+            ),
+        )
+        .asked_by_a_page_if(record.may_select_files_for_testing()));
+    }
     Ok(())
+}
+
+/// `message`, which [`check`] let by, is passed on: the paths that it names are used up.
+pub(crate) fn use_up(record: &ProcessRecord, message: &FileManagerThreadMsg) {
+    if let FileManagerThreadMsg::SelectFiles(control, request, _) = message &&
+        !request.current_paths.is_empty()
+    {
+        record.use_up_named_files(control.pipeline_id);
+    }
 }
 
 /// Whether the process that `record` stands for may send `message` to the file manager.
@@ -194,6 +218,9 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         },
         FileManagerThreadMsg::DecRef(_, origin, _) => {
             blob_of_a_held_origin(record, "DecRef", origin)
+        },
+        FileManagerThreadMsg::SetBlobURLPolicy(_, _, origin) => {
+            blob_of_a_held_origin(record, "SetBlobURLPolicy", origin)
         },
         FileManagerThreadMsg::ActivateBlobURL(_, _, origin) => {
             blob_of_a_held_origin(record, "ActivateBlobURL", origin)
@@ -230,6 +257,7 @@ pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -
         FileManagerThreadMsg::PromoteMemory(..) |
         FileManagerThreadMsg::AddSlicedURLEntry(..) |
         FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::ActivateBlobURL(..) |
         FileManagerThreadMsg::RevokeBlobURL(..) |
         FileManagerThreadMsg::GetTokenForFile(..) |
@@ -259,6 +287,7 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
         // Dropped: the reply channel closes, and the one that waits for the token sees that.
         FileManagerThreadMsg::GetTokenForFile(..) |
         FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::RevokeTokenForFile(..) => {},
     }
 }
@@ -339,6 +368,22 @@ pub fn hand_over_claim(
         true
     })
     .unwrap_or(true)
+}
+
+/// **Check 24, a claim whose manager did not start** (issue #1143). What [`hand_over_claim`] made
+/// the manager's is taken from it again, and the claim revokes and refreshes on the network's own
+/// channels from here on: when the request with its address is dropped, the token is revoked.
+/// The manager's gates would not pass that on, because its record is closed next. Call this
+/// before the record is closed, which lets the gates go.
+pub fn take_back_claim(manager: &ProcessRecord, claim: &BlobUrlTransferGuard) {
+    claim.with_claim(|claim| {
+        if let Some(gates) = manager
+            .token_gates()
+            .filter(|_| manager.take_token(claim.file_id, claim.token))
+        {
+            claim.set_channels(gates.network_revoke, gates.network_refresh);
+        }
+    });
 }
 
 fn late_token(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {

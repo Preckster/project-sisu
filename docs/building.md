@@ -105,7 +105,7 @@ Give `mach` a smaller number of jobs, for example `./mach build -j 4`. The figur
 
 - **The licence pages.** A program shows the licences of the packages it is built from. How those pages are made, and what to do when `Cargo.lock` changes, is under [How the licence pages are made](#how-the-licence-pages-are-made) below.
 - **The style checks** that every pull request must pass, and the builds and tests that the automated checks run, with their times, are in [checks.md](checks.md).
-- **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
+- **Optimised builds** (`./mach build --release`) and **the Web Platform Tests** (`./mach test-wpt`) are described in the Servo Book.[1] The automated checks have built a release build once on each system (14 min 49 s on Linux and 23 min 44 s on Windows, on 4-core runners), and have not run the Web Platform Tests; see [checks.md](checks/what-runs.md#what-runs-on-every-pull-request-and-what-does-not). The unit tests (`./mach test-unit`) run in every pull request, with times in the same page.
 
 ## What a build costs
 
@@ -249,11 +249,13 @@ The window, `preck-shell`, runs its pages in its own process unless it is starte
 target/debug/preck-shell --multiprocess
 ```
 
-With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. With `--sandbox` as well, the content processes run under the system's lockdown, on Windows and Linux, as servoshell's do; without it they are **not locked down**. Either way nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks.md#the-window-with-pages-in-content-processes)).
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are locked down only with `--sandbox`, which implies `--multiprocess` ([what it holds](shell.md#the-lockdown-of-content-processes---sandbox-issue-1171)); nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks/window-processes.md#the-window-with-pages-in-content-processes)).
 
 ## Building with GStreamer
 
 **A published build has no GStreamer.** The download and the release zip are built with `--media-stack dummy`, as decided on issue #191 ([licences-native.md](licences-native.md#4-gstreamer-the-decision) says why). The engine then has its dummy media back end: `<audio>` and `<video>` elements play nothing, and `canPlayType` answers `""` for every type. Build with GStreamer only to test media on your own machine, and do not hand such a build to anyone: GStreamer is under the LGPL, and a copy that carries it asks for what that page lists.
+
+`./mach package` refuses to make a package for Windows or macOS with a GStreamer older than 1.24.9, in which a race in `playbin3` now and then ends the process ([issue #1487](https://github.com/preck-dev/project-sisu/issues/1487)). It asks the GStreamer library itself for its version. The versions that `mach` downloads today (1.22.8 for Windows, 1.22.3 for macOS) are older, so for now it makes no such package with GStreamer in it, and none for macOS at all, whose package always takes the installed GStreamer along. A release that is to have media needs newer downloads first.
 
 | Program | Without GStreamer | With GStreamer, for local media testing |
 | --- | --- | --- |

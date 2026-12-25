@@ -6,17 +6,23 @@
 
 //! Check 19, the media process of a content process (issue #460).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ipc_channel::ipc;
-use preck_broker::media::{CHANNEL, MOST_MEDIA_STARTS};
+use preck_broker::media::{CHANNEL, MOST_MEDIA_PROCESSES, MOST_MEDIA_STARTS};
 use preck_broker::{ProcessRecord, admit_media_process};
-use preck_media::{MediaChannels, MediaProcessRequest, ToMedia};
+use preck_media::{MediaChannels, MediaProcessRequest, Page, ToMedia};
 use servo_base::generic_channel::{GenericReceiver, GenericSender, channel};
 use servo_base::id::ScriptEventLoopId;
 
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The page with this number.
+fn page(number: u32) -> Page {
+    (number, NonZeroU32::MIN)
+}
 
 struct Process {
     record: Arc<ProcessRecord>,
@@ -42,10 +48,15 @@ fn process() -> Process {
 impl Process {
     /// Asks for a media process, naming a number and no event loop of its own.
     fn ask(&self) -> GenericReceiver<MediaChannels> {
+        self.ask_for(page(1))
+    }
+
+    fn ask_for(&self, page: Page) -> GenericReceiver<MediaChannels> {
         let (reply, answer) = channel().unwrap();
         self.gate
             .send(MediaProcessRequest::Start {
                 event_loop: None,
+                page,
                 number: 999,
                 reply,
             })
@@ -54,9 +65,14 @@ impl Process {
     }
 
     fn report(&self) {
+        self.report_for(page(1));
+    }
+
+    fn report_for(&self, page: Page) {
         self.gate
             .send(MediaProcessRequest::Lost {
                 event_loop: None,
+                page,
                 number: 999,
             })
             .unwrap();
@@ -69,6 +85,7 @@ impl Process {
                 event_loop,
                 number,
                 reply,
+                ..
             } => {
                 assert_eq!(event_loop, Some(self.event_loop));
                 (number, reply)
@@ -79,7 +96,9 @@ impl Process {
 
     fn lost(&self) -> u64 {
         match self.constellation.try_recv_timeout(PATIENCE).ok().unwrap() {
-            MediaProcessRequest::Lost { event_loop, number } => {
+            MediaProcessRequest::Lost {
+                event_loop, number, ..
+            } => {
                 assert_eq!(event_loop, Some(self.event_loop));
                 number
             },
@@ -106,6 +125,27 @@ fn check_19_a_process_has_one_media_process_at_a_time() {
     let _third = process.ask();
     assert_eq!(process.started().0, 2);
     assert_eq!(process.record.refused(), 1);
+}
+
+#[test]
+fn check_19_each_page_has_its_own_and_there_is_a_most() {
+    let process = process();
+    for number in 1..=MOST_MEDIA_PROCESSES as u32 {
+        let _answer = process.ask_for(page(number));
+        assert_eq!(process.started().0, u64::from(number));
+    }
+    let one_more = process.ask_for(page(99));
+    assert!(one_more.try_recv_timeout(PATIENCE).ok().unwrap().is_none());
+    assert_eq!(process.record.refused(), 1);
+
+    // A report ends that page's and no other, and makes room.
+    process.report_for(page(2));
+    assert_eq!(process.lost(), 2);
+    let again = process.ask_for(page(1));
+    assert!(again.try_recv_timeout(PATIENCE).ok().unwrap().is_none());
+    assert_eq!(process.record.refused(), 2);
+    let _answer = process.ask_for(page(99));
+    assert_eq!(process.started().0, MOST_MEDIA_PROCESSES as u64 + 1);
 }
 
 #[test]
@@ -142,6 +182,30 @@ fn check_19_a_report_from_a_process_without_a_media_process_is_refused() {
     let _answer = process.ask();
     assert_eq!(process.started().0, 2);
     assert_eq!(process.record.refused(), 2);
+}
+
+#[test]
+fn check_19_nothing_is_started_for_a_process_that_has_ended() {
+    // The constellation asks this when it reads a start that the gate has passed.
+    let there = process();
+    let _answer = there.ask();
+    let number = there.started().0;
+    assert!(there.record.media_start_wanted(number));
+
+    there.record.process_ended();
+    assert!(!there.record.media_start_wanted(number));
+    // The number is over: a late report of it is no fault.
+    there.report();
+    let _answer = there.ask();
+    assert_eq!(there.started().0, 2);
+    assert_eq!(there.record.refused(), 0);
+
+    // Nor for one that the constellation has let go.
+    let let_go = process();
+    let _answer = let_go.ask();
+    let number = let_go.started().0;
+    let_go.record.close();
+    assert!(!let_go.record.media_start_wanted(number));
 }
 
 #[test]

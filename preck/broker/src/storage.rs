@@ -12,14 +12,19 @@
 use std::sync::Arc;
 use std::thread;
 
-use servo_base::generic_channel::{self, GenericSender};
+use profile_traits::generic_callback::GenericCallback;
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
-use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
 use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
 };
-use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::indexeddb::{
+    AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, AsyncSchemaOperation,
+    BackendError, ConnectionMsg, IndexedDBThreadMsg, SyncOperation, TxnCompleteMsg,
+};
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 
 use crate::Refused;
@@ -264,12 +269,145 @@ pub fn indexed_db_rule(
     message: IndexedDBThreadMsg,
 ) -> Option<IndexedDBThreadMsg> {
     match check_indexed_db(record, &message) {
+        // A request beyond what the gate may hold open is answered at once (#1628). The sender
+        // is the first process's own here, so this thread does not wait for the process.
+        Ok(())
+            if matches!(message, IndexedDBThreadMsg::Async(..)) &&
+                record.answers().channel(INDEXED_DB).nearly_full() =>
+        {
+            if let IndexedDBThreadMsg::Async(.., operation) = message {
+                operation.notify_error(BackendError::QuotaExceeded);
+            }
+            record.refuse_asked(
+                INDEXED_DB,
+                "Async",
+                "it has too many IndexedDB requests under way at once".to_owned(),
+            );
+            None
+        },
         Ok(()) => Some(message),
         // Dropped: the reply channel in the message closes, and what waits for it sees that.
         Err(refused) => {
             record.refuse(INDEXED_DB, refused.message, refused.reason);
             None
         },
+    }
+}
+
+/// What the process is owed for an IndexedDB message that was turned away (#1628): an error for
+/// whatever waits, as nothing else tells a page that no answer is coming. The senders are the
+/// ones that the process wrote, so the job is for the thread that writes its answers.
+///
+/// The job keeps the one sender that it writes into and what it writes there, and nothing else
+/// of the message: a value to store, names and the storage handle are dropped here.
+pub fn answer_indexed_db_turned_away(
+    message: IndexedDBThreadMsg,
+    _: &str,
+) -> Option<(AnswerJob, usize)> {
+    let error = BackendError::QuotaExceeded;
+    match message {
+        IndexedDBThreadMsg::Sync(operation) => answer_sync_turned_away(operation, error),
+        IndexedDBThreadMsg::Async(.., operation) => match operation {
+            AsyncOperation::ReadOnly(operation) => Some(match operation {
+                AsyncReadOnlyOperation::GetKey { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetItem { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetAllKeys { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetAllItems { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::Count { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::Iterate { callback, .. } => owed(callback, Err(error)),
+            }),
+            AsyncOperation::ReadWrite(operation) => Some(match operation {
+                AsyncReadWriteOperation::PutItem { callback, .. } => owed(callback, Err(error)),
+                AsyncReadWriteOperation::RemoveItem { callback, .. } => owed(callback, Err(error)),
+                AsyncReadWriteOperation::Clear(callback) => owed(callback, Err(error)),
+            }),
+            AsyncOperation::Schema(operation) => Some(owed_for_schema(operation, error)),
+        },
+        IndexedDBThreadMsg::AsyncSchemaOperation { operation, .. } => {
+            Some(owed_for_schema(operation, error))
+        },
+        IndexedDBThreadMsg::EndPrivateSession |
+        IndexedDBThreadMsg::EngineTxnBatchComplete { .. } |
+        IndexedDBThreadMsg::CollectMemoryReport(_) => None,
+    }
+}
+
+fn answer_sync_turned_away(
+    operation: SyncOperation,
+    error: BackendError,
+) -> Option<(AnswerJob, usize)> {
+    Some(match operation {
+        SyncOperation::GetDatabases(sender, _) => owed(sender, Err(error)),
+        SyncOperation::UpgradeVersion(sender, ..) | SyncOperation::Version(sender, ..) => {
+            owed(sender, Err(error))
+        },
+        SyncOperation::GetObjectStore(sender, ..) => owed(sender, Err(error)),
+        SyncOperation::Commit(sender, origin, db_name, txn) |
+        SyncOperation::Abort(sender, origin, db_name, txn) => owed(
+            sender,
+            TxnCompleteMsg {
+                origin,
+                db_name,
+                txn,
+                result: Err(error),
+            },
+        ),
+        SyncOperation::CreateTransaction { sender, .. } => owed(sender, Err(error)),
+        SyncOperation::OpenDatabase(sender, _, name, _, id, _) => {
+            owed(sender, ConnectionMsg::DatabaseError { name, id, error })
+        },
+        SyncOperation::DeleteDatabase(sender, ..) => owed(sender, Err(error)),
+        // Nothing waits for these.
+        SyncOperation::UpgradeTransactionFinished { .. } |
+        SyncOperation::RequestHandled { .. } |
+        SyncOperation::TxnMaybeCommit { .. } |
+        SyncOperation::TransactionFinished { .. } |
+        SyncOperation::CloseDatabase(..) |
+        SyncOperation::AbortPendingUpgrades { .. } |
+        SyncOperation::NotifyEndOfVersionChange { .. } |
+        SyncOperation::Exit(_) => return None,
+    })
+}
+
+fn owed_for_schema(operation: AsyncSchemaOperation, error: BackendError) -> (AnswerJob, usize) {
+    match operation {
+        // `notify_error` leaves the index operations out, so all are sent here.
+        AsyncSchemaOperation::CreateIndex { callback, .. } |
+        AsyncSchemaOperation::RenameIndex { callback, .. } |
+        AsyncSchemaOperation::DeleteIndex { callback, .. } |
+        AsyncSchemaOperation::CreateObjectStore { callback, .. } |
+        AsyncSchemaOperation::RenameObjectStore { callback, .. } |
+        AsyncSchemaOperation::DeleteObjectStore { callback } => owed(callback, error),
+    }
+}
+
+/// The job that writes `answer` into `sender`, and what it holds.
+fn owed<S, T>(sender: S, answer: T) -> (AnswerJob, usize)
+where
+    S: SendAnswer<T> + Send + 'static,
+    T: Serialize + Send + 'static,
+{
+    let bytes = generic_channel::answer_size(&answer);
+    (Box::new(move || sender.send_answer(answer)), bytes)
+}
+
+/// The two kinds of sender that an IndexedDB message carries.
+trait SendAnswer<T> {
+    fn send_answer(&self, answer: T);
+}
+
+impl<T: Serialize + Send + 'static> SendAnswer<T> for GenericSender<T> {
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
+    }
+}
+
+impl<T> SendAnswer<T> for GenericCallback<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
     }
 }
 
@@ -427,20 +565,18 @@ pub fn client_storage_rule(
 // ---------------------------------------------------------------------------------------------
 // The Cache API.
 
-/// **Check 2, the handle of a cache.** The answer to `OpenCache` is a handle to that cache, and
-/// what a process sends through it (`CacheOperation`) does not come past a gate: it is read on the
-/// router thread that all processes share. The handle reaches that one cache and no other, but no
-/// process gets one while the Cache API is off: the page's `caches` follows the same preference
-/// (`CacheStorage.webidl`), so a page that is not taken over never asks. Before the preference is
-/// switched on, the handle needs a gate of its own.
-fn cache_api_is_on(message: &'static str) -> Result<(), Refused> {
-    if servo_config::pref!(dom_serviceworker_enabled) {
-        return Ok(());
-    }
+/// **Check 2, the handle of a cache (F43).** The answer to `OpenCache` is a handle to that cache,
+/// and what a process sends through it (`CacheOperation`) does not come past a gate: it is read on
+/// the router thread that all processes share. So no process is given one, **whatever
+/// `dom_serviceworker_enabled` says**, until the handle has a gate of its own (section 6.0a of
+/// `docs/design/process-broker.md`). With the preference on, an honest page asks, so the refusal
+/// is not one of those that end a process.
+fn no_handle_to_a_cache(message: &'static str) -> Result<(), Refused> {
     Err(Refused::new(
         message,
-        "it asked for a handle to a cache, and the Cache API is off".to_owned(),
-    ))
+        "it asked for a handle to a cache, which no gate looks at yet".to_owned(),
+    )
+    .asked_by_a_page_if(servo_config::pref!(dom_serviceworker_enabled)))
 }
 
 pub fn check_cache_storage(
@@ -452,11 +588,7 @@ pub fn check_cache_storage(
             storage_of(record, "HasCache", origin)?;
             bottle_of(record, "HasCache", proxy.bottle_id)
         },
-        CacheStorageThreadMessage::OpenCache { proxy, origin, .. } => {
-            cache_api_is_on("OpenCache")?;
-            storage_of(record, "OpenCache", origin)?;
-            bottle_of(record, "OpenCache", proxy.bottle_id)
-        },
+        CacheStorageThreadMessage::OpenCache { .. } => no_handle_to_a_cache("OpenCache"),
         CacheStorageThreadMessage::DeleteCache { proxy, origin, .. } => {
             storage_of(record, "DeleteCache", origin)?;
             bottle_of(record, "DeleteCache", proxy.bottle_id)
@@ -476,7 +608,13 @@ pub fn cache_storage_rule(
     match check_cache_storage(record, &message) {
         Ok(()) => Some(message),
         Err(refused) => {
-            record.refuse(CACHE_STORAGE, refused.message, refused.reason);
+            record.turn_away(CACHE_STORAGE, &refused);
+            // The page's promise is rejected; without an answer it would wait for ever.
+            if let CacheStorageThreadMessage::OpenCache { callback, .. } = message {
+                let _ = callback.send(CacheStorageThreadResponse::OpenCacheResult(Err(
+                    refused.reason
+                )));
+            }
             None
         },
     }

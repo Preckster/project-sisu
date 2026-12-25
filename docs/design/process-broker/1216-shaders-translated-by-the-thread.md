@@ -10,11 +10,11 @@ A page writes its shaders in the languages of WebGL. ANGLE translates them for t
 
 Before, the script did this in the content process and sent the translation. The WebGL thread looked at the lines with a `#` only ([#1158](1158-shader-languages.md)), so it relied on the sender for the rest.
 
-**Now the script sends the page's own source, and the thread translates it.** The driver gets nothing that ANGLE did not write in the first process. A source that is not valid in the languages of WebGL is refused, whoever sends it.
+**Now the script sends the page's own source, and the thread translates it.** The driver gets nothing that ANGLE did not write in the first process. Since [#1579](1579-bounds-for-the-translation.md) a second thread beside it translates, so that no page waits for the shader of another. A source that is not valid in the languages of WebGL is refused, whoever sends it.
 
 ## How it works
 
-* **One translation, made in two places** (`components/shared/canvas/shader_translation.rs`). The script still translates each shader, because the page may ask at once whether it is valid and what its log says. It keeps those two answers and drops the translation. Both sides run the same code with the same options, so they agree.
+* **One translation, made in two places** (`components/shared/canvas/shader_translation.rs`). The script still translates each shader, because the page may ask at once whether it is valid and what its log says. It keeps those two answers and drops the translation. Both sides run the same code with the same options, so they agree. The script alone also refuses a shader whose translation takes too long ([#1579](1579-bounds-for-the-translation.md)).
 * **What the thread knows by itself** (`components/webgl/shaders.rs`): the version of WebGL, the limits and the shader language of the driver, and whether a shader is a vertex or a fragment shader. None of this comes with the command.
 * **What the sender says:** the source, and which of the three extensions of WebGL 1 that add words to the language are enabled. A false answer gives the shader words that WebGL has, and no way round ANGLE.
 * **A refused source** is not compiled. The script is not told: it sends a source only after it has found it valid.
@@ -87,7 +87,7 @@ Measured with an optimised build on a machine with 32 cores, with other work bes
 ## What is left
 
 * **ANGLE now reads a page's source in the first process.** It is a large program in C++, and a fault in it would be a fault there. Before, the compiler of the graphics driver read what a content process sent in the same place, with only the lines with a `#` checked. It is as large, differs on each computer, and was not made for hostile input. Now it reads only what ANGLE wrote.
-* **Some sources stay slow to translate**, below all of the limits, and a source can still end the thread, as with the driver's compiler before. The thread is every page's. That is a ticket of its own (#1579), to be done before the process split is the default. It decides between a changed ANGLE and a process of its own for WebGL, which would also be the remedy for the point above.
+* **Some sources stay slow to translate**, below all of the limits, and a source can still end the thread, as with the driver's compiler before. The thread is every page's. That is a ticket of its own (#1579), to be done before the process split is the default: [the proposal](1579-bounds-for-the-translation.md) is a changed ANGLE now, and a process of its own for WebGL later, which would also be the remedy for the point above.
 * **What a driver makes of ANGLE's text** is up to the driver.
 
 ## Tests

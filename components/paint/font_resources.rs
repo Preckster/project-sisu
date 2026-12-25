@@ -6,10 +6,12 @@
 
 //! How a font is handed to WebRender (#805), and which fonts it has been handed (#968).
 
+use std::hash::{BuildHasher, RandomState};
+
 use log::warn;
 use paint_api::{UNUSED_KEY_NUMBER, unused_font_instance_key, unused_font_key};
-use rustc_hash::FxHashSet;
-use servo_base::id::PainterId;
+use rustc_hash::{FxHashMap, FxHashSet};
+use servo_base::id::{PainterId, PipelineId};
 use webrender::{AddFont, ResourceUpdate, Transaction};
 use webrender_api::{
     FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
@@ -20,22 +22,146 @@ use webrender_api::{
 /// sends the transaction, that the font of a new instance is one that it knows.
 #[derive(Default)]
 pub(crate) struct KnownFonts {
-    added: FxHashSet<FontKey>,
+    /// Each with what added it, for a new WebRender after a lost device (#1416).
+    added: FxHashMap<FontKey, AddFont>,
+    /// The instances that WebRender has been given: only their deletions are passed on to it.
+    instances: FxHashMap<FontInstanceKey, Instance>,
+    /// The numbers of the keys that [`new_font_keys`] has given out for this window and that
+    /// have not been deleted: the only ones that a new font or instance is added under.
     /// WebRender forgets a deleted font later, in its own thread, and until then ignores an
-    /// addition under the same key. So a key is not used a second time.
-    deleted: FxHashSet<FontKey>,
-    /// The instances that WebRender has been given. It takes a deletion of a key that it does
-    /// not hold for one of its own keys of that number, which may be another page's.
-    instances: FxHashSet<FontInstanceKey>,
-    /// Not used a second time either, for the same reason as a font's key.
-    deleted_instances: FxHashSet<FontInstanceKey>,
-    /// The numbers of the keys that [`new_font_keys`] has given out for this window.
-    given: FxHashSet<u32>,
+    /// addition under the same key. So a number is let go of when its key is deleted, and is
+    /// never given again ([`KeyNumbers`]).
+    open: FxHashSet<u32>,
+    numbers: KeyNumbers,
+    /// The keys of content processes that have ended, while pages of theirs are still here.
+    ended: Vec<EndedProcess>,
+}
+
+/// What a content process that has ended leaves of one window.
+struct EndedProcess {
+    pipelines: Vec<PipelineId>,
+    fonts: Vec<FontKey>,
+    instances: Vec<FontInstanceKey>,
+}
+
+/// The numbers of a window's keys: a count, put through a permutation of all 32-bit numbers
+/// that is drawn for the window. So no number comes twice, and nothing has to be kept for
+/// that. WebRender's own numbers are one count, so a process could tell from the keys that it
+/// was given how many the other processes of its window had asked for (#1357).
+#[derive(Default)]
+struct KeyNumbers {
+    key: RandomState,
+    used: u64,
+}
+
+impl KeyNumbers {
+    /// The next number, or [`UNUSED_KEY_NUMBER`] once all have been given.
+    fn next(&mut self) -> u32 {
+        while let Ok(count) = u32::try_from(self.used) {
+            self.used += 1;
+            let number = self.permuted(count);
+            if number != UNUSED_KEY_NUMBER {
+                return number;
+            }
+        }
+        UNUSED_KEY_NUMBER
+    }
+
+    /// A Feistel network over the two halves of `count`, with SipHash for its rounds.
+    fn permuted(&self, count: u32) -> u32 {
+        let (mut left, mut right) = ((count >> 16) as u16, count as u16);
+        for round in 0..8u8 {
+            (left, right) = (right, left ^ self.key.hash_one((round, right)) as u16);
+        }
+        (u32::from(left) << 16) | u32::from(right)
+    }
+}
+
+/// What a font instance was added with.
+struct Instance {
+    font: FontKey,
+    size: f32,
+    options: FontInstanceOptions,
+    platform_options: FontInstancePlatformOptions,
+    variations: Vec<FontVariation>,
+}
+
+impl Instance {
+    fn add_to(&self, transaction: &mut Transaction, key: FontInstanceKey) {
+        transaction.add_font_instance(
+            key,
+            self.font,
+            self.size,
+            Some(self.options),
+            Some(self.platform_options),
+            self.variations.clone(),
+        );
+    }
 }
 
 impl KnownFonts {
-    /// The transaction that adds `font`, or `None` for a key that has been deleted and for the
-    /// key of no font ([`unused_font_key`]).
+    /// The transactions that give a new WebRender the fonts and instances that are held, the
+    /// fonts first.
+    pub(crate) fn replay(&self) -> Vec<Transaction> {
+        let mut transactions: Vec<_> = self
+            .added
+            .values()
+            .map(|font| transaction_adding_font(font.clone()))
+            .collect();
+        let mut instances = Transaction::new();
+        for (key, instance) in &self.instances {
+            // An instance may outlive its font, and WebRender `assert!`s that it is there.
+            if self.added.contains_key(&instance.font) {
+                instance.add_to(&mut instances, *key);
+            }
+        }
+        transactions.push(instances);
+        transactions
+    }
+
+    fn new_key_number(&mut self) -> u32 {
+        let number = self.numbers.next();
+        if number != UNUSED_KEY_NUMBER {
+            self.open.insert(number);
+        }
+        number
+    }
+
+    /// How many numbers of keys the record of the window holds.
+    pub(crate) fn numbers_held(&self) -> usize {
+        self.open.len()
+    }
+
+    /// A content process that had `pipelines` has ended, and these are the keys that it had
+    /// not deleted. [`KnownFonts::take_ended`] gives them back once its pages are gone.
+    pub(crate) fn process_ended(
+        &mut self,
+        pipelines: Vec<PipelineId>,
+        fonts: Vec<FontKey>,
+        instances: Vec<FontInstanceKey>,
+    ) {
+        self.ended.push(EndedProcess {
+            pipelines,
+            fonts,
+            instances,
+        });
+    }
+
+    /// The keys of the ended processes none of whose pages is still here, to be removed.
+    pub(crate) fn take_ended(
+        &mut self,
+        is_here: impl Fn(PipelineId) -> bool,
+    ) -> Vec<(Vec<FontKey>, Vec<FontInstanceKey>)> {
+        self.ended
+            .extract_if(.., |ended| {
+                !ended.pipelines.iter().any(|page| is_here(*page))
+            })
+            .map(|ended| (ended.fonts, ended.instances))
+            .collect()
+    }
+
+    /// The transaction that adds `font`, or `None` for a key that has been deleted or was not
+    /// given out, and for the key of no font ([`unused_font_key`]).
     pub(crate) fn add(&mut self, font: AddFont) -> Option<Transaction> {
         let key = match &font {
             AddFont::Raw(key, ..) => *key,
@@ -45,11 +171,11 @@ impl KnownFonts {
             warn!("Left out a font: {key:?} is the key of no font.");
             return None;
         }
-        if self.deleted.contains(&key) {
-            warn!("Left out a font: the key {key:?} was deleted before.");
+        if !self.added.contains_key(&key) && !self.open.contains(&key.1) {
+            warn!("Left out a font: the key {key:?} is deleted or was never given.");
             return None;
         }
-        self.added.insert(key);
+        self.added.insert(key, font.clone());
         Some(transaction_adding_font(font))
     }
 
@@ -63,15 +189,15 @@ impl KnownFonts {
         let mut transaction = Transaction::new();
         let mut holds_any = false;
         for instance in instance_keys {
-            if self.instances.remove(&instance) {
-                self.deleted_instances.insert(instance);
+            self.open.remove(&instance.1);
+            if self.instances.remove(&instance).is_some() {
                 transaction.delete_font_instance(instance);
                 holds_any = true;
             }
         }
         for key in keys {
-            if self.added.remove(&key) {
-                self.deleted.insert(key);
+            self.open.remove(&key.1);
+            if self.added.remove(&key).is_some() {
                 transaction.delete_font(key);
                 holds_any = true;
             }
@@ -80,7 +206,7 @@ impl KnownFonts {
     }
 
     /// The transaction that adds an instance of `font`, or `None` if WebRender has no such font,
-    /// or the instance's key has been deleted or is the key of no instance
+    /// or the instance's key has been deleted, was not given out or is the key of no instance
     /// ([`unused_font_instance_key`]).
     pub(crate) fn add_instance(
         &mut self,
@@ -91,7 +217,7 @@ impl KnownFonts {
         platform_options: FontInstancePlatformOptions,
         variations: Vec<FontVariation>,
     ) -> Option<Transaction> {
-        if !self.added.contains(&font) {
+        if !self.added.contains_key(&font) {
             warn!("Left out an instance of a font: there is no font {font:?}.");
             return None;
         }
@@ -99,35 +225,30 @@ impl KnownFonts {
             warn!("Left out a font instance: {instance:?} is the key of no instance.");
             return None;
         }
-        if self.deleted_instances.contains(&instance) {
-            warn!("Left out a font instance: the key {instance:?} was deleted before.");
+        if !self.instances.contains_key(&instance) && !self.open.contains(&instance.1) {
+            warn!("Left out a font instance: the key {instance:?} is deleted or was never given.");
             return None;
         }
-        self.instances.insert(instance);
-        let mut transaction = Transaction::new();
-        transaction.add_font_instance(
-            instance,
+        let added = Instance {
             font,
             size,
-            Some(options),
-            Some(platform_options),
+            options,
+            platform_options,
             variations,
-        );
+        };
+        let mut transaction = Transaction::new();
+        added.add_to(&mut transaction, instance);
+        self.instances.insert(instance, added);
         Some(transaction)
     }
 }
 
-/// A number for a key that no font or instance of the window has had. It is drawn at random:
-/// WebRender's own numbers are one count, so a process could tell from the keys that it was
-/// given how many the other processes of its window had asked for (#1357).
-fn new_key_number(given: &mut FxHashSet<u32>) -> u32 {
-    loop {
-        let number = rand::random::<u32>();
-        if number != UNUSED_KEY_NUMBER && given.insert(number) {
-            return number;
-        }
-    }
-}
+/// The namespace of the keys that WebRender makes itself, for the fonts and instances that it
+/// shares between equal ones. No page's keys are in it: a page's namespace is its painter's
+/// number, which starts at 1. With one namespace for both, an instance that the painter did not
+/// know was looked up as the shared one of the same number, and text was drawn in another font
+/// (#1143).
+pub(crate) const SHARED_FONT_NAMESPACE: IdNamespace = IdNamespace(0);
 
 /// New keys for fonts and font instances of the window of `painter_id`, whose namespace and
 /// fonts are `window`, or, if the window is gone (`window` is `None`), keys that nothing is
@@ -140,15 +261,13 @@ pub(crate) fn new_font_keys(
 ) -> (Vec<FontKey>, Vec<FontInstanceKey>) {
     let font_keys = (0..number_of_font_keys)
         .map(|_| match window.as_mut() {
-            Some((namespace, fonts)) => FontKey::new(*namespace, new_key_number(&mut fonts.given)),
+            Some((namespace, fonts)) => FontKey::new(*namespace, fonts.new_key_number()),
             None => unused_font_key(painter_id),
         })
         .collect();
     let font_instance_keys = (0..number_of_font_instance_keys)
         .map(|_| match window.as_mut() {
-            Some((namespace, fonts)) => {
-                FontInstanceKey::new(*namespace, new_key_number(&mut fonts.given))
-            },
+            Some((namespace, fonts)) => FontInstanceKey::new(*namespace, fonts.new_key_number()),
             None => unused_font_instance_key(painter_id),
         })
         .collect();
@@ -179,6 +298,7 @@ mod tests {
 
     use dpi::PhysicalSize;
     use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
+    use servo_base::id::{Index, PipelineNamespaceId};
     use webrender::{RenderApi, SceneBuilderHooks};
     use webrender_api::units::{
         DeviceIntRect, DeviceIntSize, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D,
@@ -193,6 +313,13 @@ mod tests {
     use super::*;
 
     const FONT: &[u8] = include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf");
+
+    /// A record that has given out `numbers`, for keys that a test makes by hand.
+    fn given(numbers: &[u32]) -> KnownFonts {
+        let mut fonts = KnownFonts::default();
+        fonts.open.extend(numbers);
+        fonts
+    }
 
     struct FrameReady(Sender<()>);
 
@@ -345,7 +472,7 @@ mod tests {
         let instance = FontInstanceKey::new(api.get_namespace_id(), 2);
         let raw = || AddFont::Raw(font, Arc::new(FONT.to_vec()), 0);
 
-        let mut fonts = KnownFonts::default();
+        let mut fonts = given(&[1, 2, 3, 7]);
         let add_instance = |fonts: &mut KnownFonts, api: &mut RenderApi| {
             let transaction = fonts.add_instance(
                 instance,
@@ -408,21 +535,21 @@ mod tests {
     }
 
     #[test]
-    fn a_deletion_of_what_was_never_added_deletes_nothing() {
+    fn an_instance_that_the_page_never_added_draws_nothing() {
         let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
             .expect("no software rendering context");
         context
             .make_current()
             .expect("cannot make the context current");
         let (frame_sender, frames) = channel();
-        // As the painter makes it: one namespace for the client's keys and the shared ones.
+        // As the painter makes it.
         let namespace = IdNamespace(1);
         let (mut renderer, sender) = webrender::create_webrender_instance(
             context.gleam_gl_api(),
             Box::new(FrameReady(frame_sender)),
             webrender::WebRenderOptions {
                 namespace_alloc_by_client: true,
-                shared_font_namespace: Some(namespace),
+                shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
                 ..Default::default()
             },
             None,
@@ -430,11 +557,79 @@ mod tests {
         .expect("Unable to initialize WebRender.");
         let mut api = sender.create_api_by_client(namespace);
         let document = api.add_document(DeviceIntSize::new(64, 64));
-        // WebRender numbers its shared keys from 1, so the page's keys are not 1.
         let font = FontKey::new(namespace, 7);
         let instance = FontInstanceKey::new(namespace, 7);
 
-        let mut fonts = KnownFonts::default();
+        let mut fonts = given(&[7]);
+        let added = fonts.add(AddFont::Raw(font, Arc::new(FONT.to_vec()), 0));
+        api.send_transaction(document, added.expect("a new font"));
+        let added = fonts.add_instance(
+            instance,
+            font,
+            32.0,
+            Default::default(),
+            Default::default(),
+            Vec::new(),
+        );
+        api.send_transaction(document, added.expect("an instance of it"));
+
+        // Sends the text, draws the frame and counts the black pixels of it.
+        let mut draw = |instance: FontInstanceKey| {
+            send_text(&mut api, document, instance);
+            frames
+                .recv_timeout(Duration::from_secs(30))
+                .expect("no frame was reported ready");
+            renderer.update();
+            renderer
+                .render(DeviceIntSize::new(64, 64), 0)
+                .expect("the frame was not drawn");
+            let image = context
+                .read_to_image(DeviceIntRect::from_size(DeviceIntSize::new(64, 64)))
+                .expect("no picture");
+            image
+                .pixels()
+                .filter(|pixel| pixel.0 == [0, 0, 0, 255])
+                .count()
+        };
+        // The glyph is a square of the font's size, on a light ground.
+        let square = 500..2000;
+        assert!(square.contains(&draw(instance)), "the page's own instance");
+        // WebRender numbers its shared keys from 1: this is the number of the one that it made
+        // for the instance above, in the page's namespace.
+        assert_eq!(draw(FontInstanceKey::new(namespace, 1)), 0);
+
+        api.shut_down(true);
+        renderer.deinit();
+    }
+
+    #[test]
+    fn a_deletion_of_what_was_never_added_deletes_nothing() {
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(64, 64))
+            .expect("no software rendering context");
+        context
+            .make_current()
+            .expect("cannot make the context current");
+        let (frame_sender, frames) = channel();
+        // As the painter makes it.
+        let namespace = IdNamespace(1);
+        let (mut renderer, sender) = webrender::create_webrender_instance(
+            context.gleam_gl_api(),
+            Box::new(FrameReady(frame_sender)),
+            webrender::WebRenderOptions {
+                namespace_alloc_by_client: true,
+                shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("Unable to initialize WebRender.");
+        let mut api = sender.create_api_by_client(namespace);
+        let document = api.add_document(DeviceIntSize::new(64, 64));
+        // Keys of the page that nothing was added under, but for these.
+        let font = FontKey::new(namespace, 7);
+        let instance = FontInstanceKey::new(namespace, 7);
+
+        let mut fonts = given(&[1, 2, 3, 7]);
         let added = fonts.add(AddFont::Raw(font, Arc::new(FONT.to_vec()), 0));
         api.send_transaction(document, added.expect("a new font"));
         let added = fonts.add_instance(
@@ -511,7 +706,7 @@ mod tests {
         let font = FontKey::new(api.get_namespace_id(), 1);
         let instance = FontInstanceKey::new(api.get_namespace_id(), 2);
 
-        let mut fonts = KnownFonts::default();
+        let mut fonts = given(&[1, 2, 3, 7]);
         let added = fonts.add(AddFont::Raw(font, Arc::new(FONT.to_vec()), 0));
         api.send_transaction(document, added.expect("a new font"));
         let added = fonts.add_instance(
@@ -630,6 +825,8 @@ mod tests {
         let mut add = |api: &mut RenderApi, data: Vec<u8>| {
             let font = api.generate_font_key();
             let instance = api.generate_font_instance_key();
+            // WebRender's numbers, as if the record had given them out.
+            fonts.open.extend([font.1, instance.1]);
             let added = fonts.add(AddFont::Raw(font, Arc::new(data), 0));
             api.send_transaction(document, added.expect("a new font"));
             let added = fonts.add_instance(
@@ -703,7 +900,7 @@ mod tests {
         let namespace = IdNamespace(1);
         let painter = PainterId::from(namespace);
         let data = || Arc::new(FONT.to_vec());
-        let mut fonts = KnownFonts::default();
+        let mut fonts = given(&[1, 2, 3, 7]);
         let none = unused_font_key(painter);
         assert!(fonts.add(AddFont::Raw(none, data(), 0)).is_none());
         let font = FontKey::new(namespace, 1);
@@ -763,7 +960,7 @@ mod tests {
             Box::new(FrameReady(frame_sender)),
             webrender::WebRenderOptions {
                 namespace_alloc_by_client: true,
-                shared_font_namespace: Some(namespace),
+                shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
                 ..Default::default()
             },
             None,
@@ -784,5 +981,50 @@ mod tests {
 
         api.shut_down(true);
         renderer.deinit();
+    }
+
+    /// A deleted key leaves the record, and what comes late under it is still refused (#1501).
+    #[test]
+    fn a_deleted_key_leaves_the_record_and_is_still_refused() {
+        let namespace = IdNamespace(7);
+        let painter = PainterId::from(namespace);
+        let mut known = KnownFonts::default();
+        let data = || Arc::new(FONT.to_vec());
+        for round in 0..100 {
+            let (fonts, instances) = new_font_keys(Some((namespace, &mut known)), painter, 2, 1);
+            assert!(known.add(AddFont::Raw(fonts[0], data(), 0)).is_some());
+            assert_eq!(known.numbers_held(), 3, "round {round}");
+            // Also the keys that nothing was added under.
+            known.remove(fonts.clone(), instances.clone());
+            assert_eq!(known.numbers_held(), 0, "round {round}");
+            for font in fonts {
+                assert!(known.add(AddFont::Raw(font, data(), 0)).is_none());
+            }
+        }
+    }
+
+    /// The keys of a process that has ended wait for its last page (#1501).
+    #[test]
+    fn the_keys_of_an_ended_process_wait_for_its_pages() {
+        let page = |index| servo_base::id::PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(index).expect("an index"),
+        };
+        let font = FontKey::new(IdNamespace(7), 1);
+        let mut known = KnownFonts::default();
+        known.process_ended(vec![page(1), page(2)], vec![font], Vec::new());
+        assert!(known.take_ended(|here| here == page(2)).is_empty());
+        assert_eq!(known.take_ended(|_| false), [(vec![font], Vec::new())]);
+        assert!(known.take_ended(|_| false).is_empty());
+    }
+
+    /// The numbers of a window are all different (#1501): the permutation loses none.
+    #[test]
+    fn no_number_of_a_window_comes_twice() {
+        let mut numbers = KeyNumbers::default();
+        let drawn: FxHashSet<u32> = (0..100_000).map(|_| numbers.next()).collect();
+        assert_eq!(drawn.len(), 100_000);
+        numbers.used = u64::from(u32::MAX) + 1;
+        assert_eq!(numbers.next(), UNUSED_KEY_NUMBER);
     }
 }

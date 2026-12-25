@@ -1165,10 +1165,20 @@ fn check_18_painting_is_told_how_deep_a_list_goes() {
     let nested = |stacking_contexts| Nesting {
         stacking_contexts,
         spatial_nodes: 2,
+        clips: 0,
+    };
+    // The frame is a clip.
+    let around = Nesting {
+        clips: 1,
+        ..nested(2)
     };
     let expected = DisplayListDepth {
         deepest: nested(3),
-        embedded: vec![(frame.into(), nested(2))],
+        embedded: vec![(frame.into(), around)],
+        // The stacking contexts and the page.
+        walks: 4,
+        // The frame's clip.
+        work: 1,
     };
     assert_eq!(display_list_depth, expected);
 }

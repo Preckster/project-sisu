@@ -4,15 +4,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The window: Iced's application, with the engine inside it.
+//! The window: the state of one of Iced's windows, with its part of the engine inside it.
+//! `app/windows.rs` holds the windows and hands each its messages.
 //!
 //! The picture of the page comes from [`Engine::take_frame`] as RGBA pixels, becomes an Iced
 //! image, and is drawn by [`PageView`]. Everything in this file runs on the main thread, where
 //! the engine was made.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -65,6 +68,7 @@ use crate::keys::{self, Decision, Owner, PageKeys};
 use crate::loading::{self, Load};
 use crate::notice::{self, LinePressed, PageNotice, Pressed as NoticePressed};
 use crate::notification::Notifications;
+use crate::page::Secret;
 use crate::page_tree::{PageFacts, Reader};
 use crate::page_view::{InputField, PageEvent, PageView};
 use crate::paint::Paint;
@@ -123,6 +127,8 @@ mod notices;
 mod page_area;
 mod page_input;
 mod permissions;
+mod places;
+mod program;
 mod pump;
 #[cfg(test)]
 mod question_tests;
@@ -140,9 +146,11 @@ mod tab_menu;
 mod tabs;
 mod tree;
 mod view;
+mod windows;
 mod zoom;
 
 use self::chrome::{Chrome, ChromeMessage};
+use self::program::Program;
 use self::tabs::follow_pointer;
 use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
@@ -160,14 +168,6 @@ struct Bench {
     /// When the redraw that is being timed was asked for.
     started: Option<Instant>,
     rounds: u32,
-}
-
-/// Asks Iced for a screenshot of the window. To make one, Iced draws the whole window again, with
-/// the latest picture of the page in it, and reads the result back.
-fn screenshot_task() -> Task<Message> {
-    window::oldest()
-        .and_then(window::screenshot)
-        .map(Message::Screenshot)
 }
 
 /// The id of the address field, so that a command can put the focus in it.
@@ -501,6 +501,10 @@ enum Message {
     OpenSite(usize),
     /// A button of a page of ours (a failed load, a warning) was pressed, by its number.
     NoticePressed(usize),
+    /// The field for the proxy's password was written in.
+    ProxyPassword(Secret),
+    /// Whether that field has the keyboard, after a press of the mouse.
+    ProxyPasswordFocused(bool),
     /// A choice of "What goes wrong?" on the report page was made with the pointer.
     ReportChoose(Problem),
     /// A tick of the report page was set or cleared with the pointer.
@@ -537,6 +541,8 @@ enum Message {
     Width(f32, f32),
     /// Whether the window is minimised (issue #990).
     Minimised(bool),
+    /// The window has the keyboard.
+    WindowFocused,
     /// The window has lost the keyboard: it may have been minimised.
     WindowUnfocused,
     Screenshot(Screenshot),
@@ -677,7 +683,10 @@ struct Parked {
     question_from: Focus,
 }
 
+/// One window. What it shares with other windows of the same profile is reached through
+/// `program`, and the fields that hold the same are handles to it.
 struct App {
+    program: Program,
     options: Options,
     engine: Option<Engine>,
     /// Why there is no engine, if there is none.
@@ -761,7 +770,9 @@ struct App {
     settings: Option<SettingsPage>,
     settings_items: Vec<SettingsItem>,
     /// The profile's settings, the file beside the program, and what they ask of the window.
-    loaded: Loaded,
+    loaded: Rc<RefCell<Loaded>>,
+    /// What `loaded.changes` was when the settings page last looked.
+    settings_seen: u64,
     context: SettingsContext,
     /// The setting `appearance.text_size`, as a factor: the browser's own windows are drawn this
     /// much larger.
@@ -844,9 +855,9 @@ struct App {
     /// The zoom of pages (`app/zoom.rs`).
     zoom: zoom::ZoomState,
     /// What was blocked in the last 7 days, for the new tab page (`blocked_days.rs`).
-    blocked_days: BlockedDays,
+    blocked_days: Rc<RefCell<BlockedDays>>,
     /// The files that were taken, and the list of them (`download_manager.rs`).
-    downloads: Downloads,
+    downloads: Rc<RefCell<Downloads>>,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
     /// The row of downloads whose menu is open.
@@ -860,9 +871,21 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Which window this is, for what it shares with the others (`Program::open_window`).
+    number: u64,
     /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
     /// panel over the page until the next key.
     kept_said: Option<String>,
+    /// Whether the window has the keyboard. A tab of a window without it is behind, for what a
+    /// page asks (rules WN4 and PG4).
+    focused: bool,
+    /// Set once the window is open and has been shown: the page test waits for it. A window on
+    /// a start page has no `page_size`, which only the view of a web page reports.
+    shown: bool,
+    /// Set by the command "New window" until the window has been opened (`app/windows.rs`).
+    wants_window: bool,
+    /// The settings that this window last did what they say with (`app/settings_page.rs`).
+    applied: crate::settings::profile::Profile,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -914,29 +937,9 @@ fn watch_for_second_starts(folder: PathBuf) {
 /// Whether the window draws its own title bar on this system.
 const OWN_TITLE_BAR: bool = cfg!(any(windows, target_os = "linux"));
 
-/// Opens the window and runs until it is closed. Returns when the window is gone.
+/// Opens the window and runs until the last window is closed.
 pub fn run(options: Options) -> iced::Result {
-    let (width, height) = options.size;
-    let system_title_bar = options.system_title_bar || !OWN_TITLE_BAR;
-    iced::application(move || App::boot(options.clone()), App::update, App::view)
-        .title(App::title)
-        .subscription(App::subscription)
-        .theme(|app: &App| app.paint.theme())
-        .font(fonts::REGULAR_BYTES)
-        .font(fonts::BOLD_BYTES)
-        .default_font(fonts::REGULAR)
-        .scale_factor(|app: &App| app.text_scale)
-        .window(window::Settings {
-            size: Size::new(width as f32, height as f32),
-            min_size: Some(Size::from(crate::toolbar::MIN_WINDOW)),
-            // AccessKit's adapter must be attached before the window is first shown, so on a
-            // system that has one the window is opened hidden and shown once it is attached.
-            visible: !bridge::HIDE_UNTIL_INSTALLED,
-            // The window draws its own title bar unless the system's is asked for.
-            decorations: system_title_bar,
-            ..window::Settings::default()
-        })
-        .run()
+    windows::run(options)
 }
 
 impl App {
@@ -969,7 +972,20 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         follow_pointer(&mut self.tabs_pointer, &message);
+        let followed = self.follow_profile();
         let task = self.handle(message);
+        Task::batch([followed, self.settle(task)])
+    }
+
+    /// What another window did: the settings, bookmarks, history and zoom that the windows share
+    /// are seen in this one too (rule WN2).
+    fn follow_other_window(&mut self) -> Task<Message> {
+        let followed = self.follow_profile();
+        Task::batch([followed, self.settle(Task::none())])
+    }
+
+    /// What follows every message, whatever it was.
+    fn settle(&mut self, task: Task<Message>) -> Task<Message> {
         self.tell_frame();
         // The engine is told when the page gains or loses the keyboard, so that a field of the
         // page shows its caret only while the person can type into it.
@@ -1041,7 +1057,7 @@ impl App {
         let least = Size::new(width / scale, height / scale);
         let wider = (self.window_width < least.width - 0.5)
             .then(|| Size::new(least.width, self.window_height));
-        window::oldest().and_then(move |id| {
+        self.window_task(move |id| {
             let grown = wider.map_or_else(Task::none, |size| window::resize(id, size));
             Task::batch([window::set_min_size(id, Some(least)), grown])
         })
@@ -1288,6 +1304,12 @@ impl App {
                         operation::is_focused(report_view::describe_id())
                             .map(Message::DescribeFocused),
                     ])
+                } else if self.password_stop().is_some() {
+                    Task::batch([
+                        address,
+                        operation::is_focused(notice_view::password_id())
+                            .map(Message::ProxyPasswordFocused),
+                    ])
                 } else {
                     address
                 }
@@ -1380,6 +1402,23 @@ impl App {
                 let moved = self.set_focus(Focus::Stop(index));
                 Task::batch([moved, self.report_press(index)])
             },
+            Message::ProxyPassword(typed) => {
+                self.notice.type_password(typed);
+                if let Some(index) = self.password_stop() {
+                    self.focus = Focus::Stop(index);
+                }
+                Task::none()
+            },
+            Message::ProxyPasswordFocused(focused) => {
+                if let Some(index) = self.password_stop() {
+                    if focused {
+                        self.focus = Focus::Stop(index);
+                    } else if self.focus == Focus::Stop(index) {
+                        self.focus = Focus::Page;
+                    }
+                }
+                Task::none()
+            },
             Message::DescribeFocused(focused) => {
                 let describe = self.report_stop_index(ReportStop::Describe);
                 if focused {
@@ -1417,11 +1456,19 @@ impl App {
                 self.set_minimised(true)
             },
             Message::Minimised(minimised) => self.set_minimised(minimised),
+            Message::WindowFocused => {
+                self.focused = true;
+                // A question of this window appears again: its half second starts now (PQ10).
+                self.permissions.set_front(self.shows_a_site());
+                self.set_minimised(false)
+            },
             // Linux says nothing of the size: the window is asked when it loses the keyboard.
             // X11 reports the loss again when a window is mapped, so one that comes back
             // without the keyboard is asked too, and both answers count. Wayland does not
             // tell a window, and the answer there is nothing.
             Message::WindowUnfocused => {
+                self.focused = false;
+                self.permissions.set_front(false);
                 self.end_autoscroll();
                 self.window_task(|id| {
                     window::is_minimized(id).then(|minimised| match minimised {
@@ -1474,8 +1521,8 @@ impl App {
                         clock.set_screen(screen);
                     }
                     // AccessKit's adapter first: it must be attached before the window is shown.
-                    let attached = bridge::install(window);
-                    if own_title_bar && let Err(error) = frame::install(window) {
+                    let attached = bridge::install(id, window);
+                    if own_title_bar && let Err(error) = frame::install(id, window) {
                         eprintln!("preck-shell: the title bar: {error}");
                     }
                     attached
@@ -1498,6 +1545,7 @@ impl App {
                 }
                 // The window was opened hidden for the adapter's sake. Show it now.
                 limit::step("showing the window");
+                self.shown = true;
                 let show = match self.access.window {
                     Some(id) if bridge::HIDE_UNTIL_INSTALLED => {
                         window::set_mode(id, window::Mode::Windowed)
@@ -1565,6 +1613,7 @@ impl App {
     /// turns it on.
     fn deletes_site_data_on_close(&self) -> bool {
         self.loaded
+            .borrow()
             .profile
             .in_force(&self.context, "site_data.clear_on_close") ==
             "on"
@@ -1574,14 +1623,19 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         // The window can be closed while a proxy server is being typed: it is written, and
-        // nothing else is done with it, because nothing loads any more.
+        // nothing else is done with it here.
+        let _ = self.follow_profile();
         if let Some(page) = self.settings.as_mut() &&
             page.draft.is_some()
         {
             page.take_draft();
-            self.loaded.keep(&page.profile);
+            self.loaded.borrow_mut().keep(&page.profile);
         }
-        self.downloads.stop_all();
+        // The downloads are the program's: they go on while another window is open.
+        self.downloads.borrow_mut().window_gone(self.number);
+        if self.program.close_window() {
+            self.downloads.borrow_mut().stop_all();
+        }
         // The value at the close counts, so that a change during the run works.
         if let Some(engine) = &self.engine {
             engine.forget_websites_at_close(self.deletes_site_data_on_close());

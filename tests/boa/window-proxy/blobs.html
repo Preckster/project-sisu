@@ -9,7 +9,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 <script>
 // Issue #1392: a slice has no bytes of its own, so the blob that it was cut from must be kept
 // after script has let go of it, and let go when the slice is gone.
-// The query is the path of a file that begins with the ten digits.
+// The query is the path of a file that begins with the ten digits. With the fragment "session" the
+// page does not choose that file itself: a WebDriver session names it for each input.
 // Needs the preferences dom_testutils_enabled, dom_servo_helpers_enabled and
 // dom_testing_html_input_element_select_files_enabled.
 
@@ -75,10 +76,17 @@ function report(name, seen, expected) {
 async function chosenFile() {
     const input = document.createElement("input");
     input.type = "file";
-    input.selectFiles([decodeURIComponent(location.search.slice(1))]);
+    const session = location.hash === "#session";
+    if (session) {
+        // A session finds only what is in the document.
+        document.documentElement.append(input);
+    } else {
+        input.selectFiles([decodeURIComponent(location.search.slice(1))]);
+    }
     while (!input.files.length) {
         await new Promise(resolve => setTimeout(resolve, 10));
     }
+    input.remove();
     return input.files[0];
 }
 

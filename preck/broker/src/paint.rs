@@ -16,7 +16,7 @@
 //! `check` has no wildcard arm: a new kind of message in `PaintMessage` does not compile here
 //! until someone has said which of these it is.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::Range;
@@ -68,6 +68,69 @@ pub(crate) struct Fonts {
     /// than `given_fonts`: only a key that the process was given gets this far.
     lost: HashSet<FontKey>,
     pub(crate) drawable: HashSet<FontInstanceKey>,
+    /// How many [`KeyHolder`]s there are.
+    holders: usize,
+    /// Where painting hears of the process's keys when the last holder goes.
+    painting: Option<Painting>,
+}
+
+type Painting = (
+    Sender<Result<PaintMessage, SendError>>,
+    Box<dyn EventLoopWaker>,
+);
+
+/// Held by each gate that keys reach the process or painting through: `Gate:fonts`, which notes
+/// the keys that the process is given, and `Gate:paint`, which passes on what it adds under
+/// them. Both go when the process's channels have closed. When the last has gone, so that no
+/// key can be noted and nothing can be added any more, painting is told which keys the process
+/// had not deleted, and which pages it had: it lets go of them once those are gone (#1501).
+pub(crate) struct KeyHolder(Arc<ProcessRecord>);
+
+impl KeyHolder {
+    pub(crate) fn new(record: &Arc<ProcessRecord>) -> KeyHolder {
+        record.fonts().holders += 1;
+        KeyHolder(Arc::clone(record))
+    }
+}
+
+impl Drop for KeyHolder {
+    fn drop(&mut self) {
+        let (keys, instances, painting) = {
+            let mut fonts = self.0.fonts();
+            fonts.holders -= 1;
+            if fonts.holders > 0 {
+                return;
+            }
+            (
+                std::mem::take(&mut fonts.given_fonts),
+                std::mem::take(&mut fonts.given_instances),
+                fonts.painting.take(),
+            )
+        };
+        let Some((painting, waker)) = painting else {
+            return;
+        };
+        let mut windows: HashMap<IdNamespace, (Vec<FontKey>, Vec<FontInstanceKey>)> =
+            HashMap::new();
+        for key in keys {
+            windows.entry(key.0).or_default().0.push(key);
+        }
+        for instance in instances {
+            windows.entry(instance.0).or_default().1.push(instance);
+        }
+        let pipelines = self.0.pipelines_it_had();
+        for (window, (keys, instances)) in windows {
+            let message = PaintMessage::FontsOfEndedProcess(
+                PainterId::from(window),
+                pipelines.clone(),
+                keys,
+                instances,
+            );
+            // Painting that has gone holds nothing.
+            let _ = painting.send(Ok(message));
+            waker.wake();
+        }
+    }
 }
 
 /// That a key is one of the window that the message is for.
@@ -150,7 +213,7 @@ fn pipeline(
             "it named {pipeline:?} of {webview:?}, a page that the first process did not put in it"
         ),
     )
-    .asked_by_a_page_if(record.has_gone(pipeline)))
+    .asked_by_a_page_if(record.has_gone_from(pipeline, webview)))
 }
 
 /// That the scroll node which a message names is one of the page that it names. Painting moves
@@ -188,7 +251,7 @@ fn numbered_pipeline(
             "it named the pipeline {namespace}:{index} of {webview:?}, a page that the first process did not put in it"
         ),
     )
-    .asked_by_a_page_if(record.has_gone_numbered(namespace, index)))
+    .asked_by_a_page_if(record.has_gone_numbered_from(namespace, index, webview)))
 }
 
 fn painter(
@@ -295,7 +358,8 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         PaintMessage::AddFont(..) |
         PaintMessage::AddSystemFont(..) |
         PaintMessage::AddFontInstance(..) |
-        PaintMessage::RemoveFonts(..) => None,
+        PaintMessage::RemoveFonts(..) |
+        PaintMessage::FontsOfEndedProcess(..) => None,
         // The first process's own, which `check` refuses.
         PaintMessage::ChangeRunningAnimationsState(..) |
         PaintMessage::SetFrameTreeForWebView(..) |
@@ -344,6 +408,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         // The font service's, which is in the first process: it asks for keys in batches and
         // gives them to the processes through its own gate (check 32).
         PaintMessage::GenerateFontKeys(..) => first_process_only("GenerateFontKeys"),
+        PaintMessage::FontsOfEndedProcess(..) => first_process_only("FontsOfEndedProcess"),
 
         // A pipeline of a web view.
         PaintMessage::PipelineExited(view, named, _) => {
@@ -373,7 +438,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             pipeline_id,
             ..
         } => pipeline(record, "UpdateEpoch", *webview_id, *pipeline_id),
-        PaintMessage::GenerateImageKeysForPipeline(view, named) => {
+        PaintMessage::GenerateImageKeysForPipeline(view, named, _) => {
             pipeline(record, "GenerateImageKeysForPipeline", *view, *named)
         },
         PaintMessage::DelayNewFrameForCanvas(view, named, _, keys) => {
@@ -535,51 +600,58 @@ pub(crate) fn gate(
     let (hold, held) = unbounded::<HeldDescriptors>();
     // Counted up by the router thread, down by the process's own.
     let waiting = Arc::new(AtomicUsize::new(0));
-    let group = record.router_group();
+    let writer = record.unreadable_report();
     let api = {
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
-        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    // As a gate does (`gate.rs`): the process that sent it is at fault.
-                    record.refuse(CHANNEL, "(unreadable)", error.to_string());
-                    return None;
-                },
-            };
-            if carries_channels(&message) &&
-                waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
-            {
-                // Dropping the message closes its channels.
-                record.refuse_asked(
+        let watch = move || writer.end_at_panic();
+        CrossProcessPaintApi::new_checked(
+            queue,
+            waker.clone_box(),
+            writer.group(),
+            watch,
+            move |message| {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => {
+                        // As a gate does (`gate.rs`): the process that sent it is at fault.
+                        record.refuse(CHANNEL, "(unreadable)", error.to_string());
+                        return None;
+                    },
+                };
+                if carries_channels(&message) &&
+                    waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
+                {
+                    // Dropping the message closes its channels.
+                    record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
                         "{MOST_WAITING_WITH_CHANNELS} of its messages that carry a channel wait already"
                     ),
                 );
-                return None;
-            }
-            let message = rule(&record, message)?;
-            if matches!(message, PaintMessage::SendDisplayList { .. }) {
-                match record
-                    .answers()
-                    .hold_descriptors(DESCRIPTORS_OF_A_DISPLAY_LIST)
-                {
-                    // The thread has gone only if painting has.
-                    Ok(descriptors) => drop(hold.send(descriptors)),
-                    Err(reason) => {
-                        record.refuse_asked(CHANNEL, variant_name(&message), reason);
-                        return None;
-                    },
+                    return None;
                 }
-            }
-            if carries_channels(&message) {
-                waiting.fetch_add(1, Ordering::Relaxed);
-            }
-            Some(message)
-        })
+                let message = rule(&record, message)?;
+                if matches!(message, PaintMessage::SendDisplayList { .. }) {
+                    match record
+                        .answers()
+                        .hold_descriptors(DESCRIPTORS_OF_A_DISPLAY_LIST)
+                    {
+                        // The thread has gone only if painting has.
+                        Ok(descriptors) => drop(hold.send(descriptors)),
+                        Err(reason) => {
+                            record.refuse_asked(CHANNEL, variant_name(&message), reason);
+                            return None;
+                        },
+                    }
+                }
+                if carries_channels(&message) {
+                    waiting.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(message)
+            },
+        )
     };
     let api = match api {
         Ok(api) => api,
@@ -588,11 +660,17 @@ pub(crate) fn gate(
             return CrossProcessPaintApi::dead();
         },
     };
+    let holder = KeyHolder::new(record);
+    record.fonts().painting = Some((painting.clone(), waker.clone_box()));
     let spawned = thread::Builder::new()
         .name(format!("Gate:{CHANNEL}"))
         .spawn({
             let record = Arc::clone(record);
-            move || serve(&record, queued, &held, &waiting, &painting, &*waker)
+            move || {
+                serve(&record, queued, &held, &waiting, &painting, &*waker);
+                // After the last message of the process has been passed on.
+                drop(holder);
+            }
         });
     if let Err(error) = spawned {
         record.fail_start(format!(
@@ -737,9 +815,12 @@ fn with_its_data(
 
 /// The refusal of a display list for `what` is wrong with a `part` of it. A page's script can nest
 /// as deeply as it likes, so a list that is too deep is not one that ends the process (check 50).
+/// Nor is one whose scene is too large, although layout keeps to that bound.
 fn not_whole(part: &str, what: &'static str) -> Refused {
-    Refused::new("SendDisplayList", format!("{part} {what}"))
-        .asked_by_a_page_if(what == display_list::TOO_DEEP)
+    Refused::new("SendDisplayList", format!("{part} {what}")).asked_by_a_page_if(matches!(
+        what,
+        display_list::TOO_DEEP | display_list::TOO_LARGE
+    ))
 }
 
 /// What [`read_list`] found in a display list.

@@ -22,7 +22,11 @@ impl App {
     /// What the system says, with the person's own light or dark in the place of the system's.
     fn chosen_system(&self) -> look::System {
         look::System {
-            dark: settings_window::dark(&self.loaded.profile, &self.context, self.system.dark),
+            dark: settings_window::dark(
+                &self.loaded.borrow().profile,
+                &self.context,
+                self.system.dark,
+            ),
             ..self.system
         }
     }
@@ -34,13 +38,12 @@ impl App {
 
     /// Draws in the colours that `--colours`, `--palette`, Settings and the system now call for.
     pub(super) fn restyle(&mut self) {
-        let scheme = self
-            .options
-            .palette
-            .unwrap_or_else(|| settings_window::palette(&self.loaded.profile, &self.context));
+        let scheme = self.options.palette.unwrap_or_else(|| {
+            settings_window::palette(&self.loaded.borrow().profile, &self.context)
+        });
         self.paint = Paint::new(look::Colours::new(scheme, self.variant(), &self.system))
             .with_motion(!settings_window::reduces_motion(
-                &self.loaded.profile,
+                &self.loaded.borrow().profile,
                 &self.context,
                 self.less_motion,
             ));
@@ -320,16 +323,24 @@ impl App {
                     stop,
                     self.pixel_scale(),
                     Message::NoticePressed,
+                    self.notice.password(),
+                    |typed| Message::ProxyPassword(Secret(typed)),
                 ),
-                None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
-                    .input(self.page_input_field())
-                    .autoscroll(self.autoscroll_sign())
-                    .into(),
+                None => {
+                    let page =
+                        PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
+                            .input(self.page_input_field())
+                            .autoscroll(self.autoscroll_sign());
+                    #[cfg(windows)]
+                    let page = page.shared(self.engine.as_ref().and_then(Engine::shared_picture));
+                    page.into()
+                },
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
                 paint,
                 &self.pinned,
                 self.blocked_days
+                    .borrow()
                     .line(self.site.blocks_anything(), blocked_days::today()),
                 self.pixel_scale(),
                 stop,

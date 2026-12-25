@@ -29,8 +29,11 @@
 //! `ScriptToConstellationMessage` does not compile here until someone has said which of these it
 //! is. The table is section 5.7 of the design note.
 
+use embedder_traits::JavaScriptEvaluationId;
 use http::header;
-use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
+use servo_base::id::{
+    BrowsingContextId, PipelineId, ScriptEventLoopId, TEST_WEBVIEW_ID, WebViewId,
+};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
     ServiceWorkerAlgorithm,
@@ -38,7 +41,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
-use crate::{Refused, canvas};
+use crate::{Refused, canvas, resource};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "script-to-constellation";
@@ -52,6 +55,18 @@ pub fn variant_name(message: &ScriptToConstellationMessage) -> &'static str {
     message.into()
 }
 
+/// **Check 62.** The preference is the first process's own, whatever a content process says of
+/// it: no honest page asks for a service worker while it is off (`Navigator.webidl`).
+fn service_workers_are_on(message: &'static str) -> Result<(), Refused> {
+    if servo_config::pref!(dom_serviceworker_enabled) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        "service workers are switched off".to_owned(),
+    ))
+}
+
 fn own_pipeline(
     record: &ProcessRecord,
     message: &'static str,
@@ -63,6 +78,26 @@ fn own_pipeline(
     Err(Refused::new(
         message,
         format!("it named {pipeline:?} as its own, and the first process did not put it in it"),
+    ))
+}
+
+/// The event loop that a message names is the one that the process runs. A thread that has no
+/// number (a helper thread) names none.
+fn own_event_loop(
+    record: &ProcessRecord,
+    message: &'static str,
+    named: Option<ScriptEventLoopId>,
+) -> Result<(), Refused> {
+    let Some(named) = named else {
+        return Ok(());
+    };
+    let own = record.event_loop();
+    if own == Some(named) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named the event loop {named:?}, and it runs {own:?}"),
     ))
 }
 
@@ -438,11 +473,50 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     Ok(())
 }
 
+/// **Check 64.** A message port router, a broadcast channel router and a new message port are
+/// named by the namespace of the thread that made them and a counter, which a process can write
+/// for any other process's. What a message gives as the sender's own router, or as a port that the
+/// sender has just made, is of a namespace that the constellation gave to the sender.
+fn its_own_port_numbers(
+    record: &ProcessRecord,
+    content: &ScriptToConstellationMessage,
+) -> Result<(), Refused> {
+    use ScriptToConstellationMessage as M;
+    let (router, port) = match content {
+        M::NewMessagePortRouter(router, _) |
+        M::RemoveMessagePortRouter(router) |
+        M::CompleteMessagePortTransfer(router, _) |
+        M::MessagePortTransferResult(router, ..) => (router.namespace_id, None),
+        M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
+        M::NewBroadcastChannelRouter(router, ..) |
+        M::RemoveBroadcastChannelRouter(router, _) |
+        M::NewBroadcastChannelNameInRouter(router, ..) |
+        M::RemoveBroadcastChannelNameInRouter(router, ..) |
+        M::ScheduleBroadcast(router, _) => (router.namespace_id, None),
+        _ => return Ok(()),
+    };
+    if !record.may_name_as_its_own(router) {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("it named a router of {router:?}, a namespace that it was not given"),
+        ));
+    }
+    if let Some(port) = port &&
+        !record.may_name_as_its_own(port)
+    {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("it made a port of {port:?}, a namespace that it was not given"),
+        ));
+    }
+    Ok(())
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
 /// * 13: the pipeline and the web view that the message is sent for are the process's;
-/// * 14: a pipeline or web view that the message gives as the sender's own, is;
+/// * 14: a pipeline, web view or event loop that the message gives as the sender's own, is;
 /// * 15: an address or an origin that it names is of a site that the process holds, and the
 ///   address of a history entry is of an origin that the page was at;
 /// * 16: the final address of a page (`SetFinalUrl`) is one that the page was put at, or that the
@@ -470,7 +544,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
         )
-        .asked_by_a_page_if(record.has_gone(pipeline)));
+        .asked_by_a_page_if(record.has_gone_from(pipeline, webview)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -491,11 +565,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         ));
     }
 
+    its_own_port_numbers(record, content)?;
+
     match content {
         // Nothing but the sender is in it, or what is in it is the constellation's to check
         // against what it holds (a port, a worker, a router, an evaluation).
         M::ConnectSharedWorker(_) | // check 10, by the constellation (`may_start_worker_of`)
-        M::ServiceWorkerAlgorithm(_) |
         M::CompleteMessagePortTransfer(..) |
         M::MessagePortTransferResult(..) |
         M::NewMessagePort(..) |
@@ -519,7 +594,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::PostRedirectedToGet |
         M::ResendForm |
         M::TopLevelHeadParsed |
-        M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
@@ -555,6 +629,14 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::IFrameSizes(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext => Ok(()),
+
+        // A log line or the report of a panic: the constellation takes a panic's event loop for
+        // the one that has crashed.
+        M::LogEntry(named, ..) => own_event_loop(record, "LogEntry", *named),
+
+        // Check 62: no service worker is registered or started while they are switched off.
+        // Every one of these algorithms would start the manager of the origin's workers.
+        M::ServiceWorkerAlgorithm(_) => service_workers_are_on("ServiceWorkerAlgorithm"),
 
         // The sender's own pipeline.
         M::ServiceWorkerStateUpdateDone(_, named) => {
@@ -631,8 +713,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 ),
             ))
         },
-        M::PushHistoryState(_, url, _) => history_address(record, "PushHistoryState", pipeline, url),
-        M::ReplaceHistoryState(_, url) => {
+        M::PushHistoryState(state, url, _) => {
+            resource::history_state_that_is_free(record, "PushHistoryState", state)?;
+            history_address(record, "PushHistoryState", pipeline, url)
+        },
+        M::ReplaceHistoryState(state, url) => {
+            resource::history_state_that_is_free(record, "ReplaceHistoryState", state)?;
             history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {
@@ -824,6 +910,12 @@ pub trait Pages {
     /// Whether `pipeline` is a page that is being closed: its browsing context is gone, and with
     /// it what is above the page, but its process has not said yet that the page has exited.
     fn is_being_closed(&self, pipeline: PipelineId) -> bool;
+    /// Whether the page `source` was asked to run the script `evaluation` and has not answered.
+    fn was_asked_to_evaluate(
+        &self,
+        source: PipelineId,
+        evaluation: JavaScriptEvaluationId,
+    ) -> Option<bool>;
 }
 
 /// The constellation's half of the checks (check 17): the pages that the message names are ones
@@ -841,6 +933,16 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
             format!(
                 "it named other pages for {source:?} (in {webview:?}), a page that the first process has not put anywhere, or has closed"
             ),
+        ));
+    }
+    // Only the page that was asked to run a script answers it, and once. What a page that the
+    // constellation does not know answers is judged in `rule_named`.
+    if let ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation, _) = content &&
+        pages.was_asked_to_evaluate(*source, *evaluation) == Some(false)
+    {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("{source:?} was not asked for {evaluation:?}"),
         ));
     }
     for named in names {
@@ -918,6 +1020,17 @@ pub fn rule_named(
             .find(Result::is_ok)
             .unwrap_or(verdict);
         message.1 = sender;
+    }
+    // The only unknown page whose answer to a script is not refused is one that the record has
+    // released: the page has gone. Any other number is one that the constellation never asked.
+    if !known &&
+        let ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation, _) = &message.2 &&
+        (record.holds_live_pipeline(sender) || !record.was_given_pipeline(sender))
+    {
+        verdict = Err(Refused::new(
+            variant_name(&message.2),
+            format!("{sender:?} was not asked for {evaluation:?}"),
+        ));
     }
     let asks_above = matches!(named(&message.2).as_slice(), [Named::OwnOrAncestor(_)]);
     // An iframe that the constellation has not heard of is not itself being closed, so it is told
@@ -1090,7 +1203,7 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     if worker_may_send(&message.2) {
         // A shared worker goes on to speak for the page that made it after that page has gone.
         // It is refused, and that is not the manager's fault (check 50).
-        let breaks_a_rule = !record.has_gone(message.1);
+        let breaks_a_rule = !record.has_gone_from(message.1, message.0);
         return rule_as(record, message, breaks_a_rule);
     }
     record.refuse(
@@ -1164,11 +1277,8 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
-            // The worker goes on to speak for the page after it has closed (check 50). With
-            // service workers off, no honest engine registers one.
-            if servo_config::pref!(dom_serviceworker_enabled) &&
-                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
-                    &message.2
+            // The worker goes on to speak for the page after it has closed (check 50).
+            if let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) = &message.2
             {
                 record.note_service_worker_registration(message.1, message.0);
             }
@@ -1188,13 +1298,16 @@ fn rule_as(
                     // Noted here, in the order of the process's messages: the frame's script may
                     // change its history before the constellation has heard of the frame. An
                     // answer to the constellation's question has no load of its own.
+                    // The page around the frame has its flags from the constellation: the
+                    // frame has no fewer, whatever the process states.
                     if load.info.frame_request.is_none() {
                         record.note_blank_page(
                             load.info.new_pipeline_id,
                             load.info.parent_pipeline_id,
                             &load.load_data,
                             load.load_data.creation_sandboxing_flag_set |
-                                load.info.target_snapshot_params.sandboxing_flags,
+                                load.info.target_snapshot_params.sandboxing_flags |
+                                record.sandboxing_of(load.info.parent_pipeline_id),
                         );
                     }
                 },

@@ -11,8 +11,7 @@ use js::context::JSContext;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_weak_referenceable_dom_object;
-use script_bindings::weakref::WeakRef;
-use servo_canvas_traits::shader_translation::ShaderTarget;
+use servo_canvas_traits::shader_translation::{LONGEST_TRANSLATION, ShaderTarget};
 use servo_canvas_traits::webgl::{
     GLLimits, GlType, ShaderExtensions, WebGLCommand, WebGLError, WebGLResult, WebGLSLVersion,
     WebGLShaderId, WebGLVersion, webgl_channel,
@@ -24,8 +23,8 @@ use {
     crate::dom::webgl::extensions::extshadertexturelod::EXTShaderTextureLod,
     crate::dom::webgl::extensions::oesstandardderivatives::OESStandardDerivatives,
     crate::dom::webgl::webglobject::WebGLObject,
+    crate::dom::webgl::webglobjectsender::WebGLObjectSender,
     crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext},
-    crate::dom::webglrenderingcontext::capture_webgl_backtrace,
 };
 
 use crate::dom::bindings::inheritance::Castable;
@@ -42,26 +41,20 @@ pub(crate) enum ShaderCompilationStatus {
 
 #[derive(JSTraceable, MallocSizeOf)]
 struct DroppableWebGLShader {
-    context: WeakRef<WebGLRenderingContext>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared by the objects of the context"]
+    sender: Rc<WebGLObjectSender>,
     #[no_trace]
     id: WebGLShaderId,
     marked_for_deletion: Cell<bool>,
 }
 
 impl DroppableWebGLShader {
-    fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
-        if let Some(root) = self.context.root() {
-            let result = root.sender().send(command, capture_webgl_backtrace());
-            if matches!(fallibility, Operation::Infallible) {
-                result.expect("Operation failed");
-            }
-        }
-    }
-
     fn mark_for_deletion(&self, operation_fallibility: Operation) {
         if !self.marked_for_deletion.get() {
             self.marked_for_deletion.set(true);
-            self.send_with_fallibility(WebGLCommand::DeleteShader(self.id), operation_fallibility);
+            self.sender
+                .send(WebGLCommand::DeleteShader(self.id), operation_fallibility);
         }
     }
 }
@@ -93,7 +86,7 @@ impl WebGLShader {
             attached_counter: Cell::new(0),
             compilation_status: Cell::new(ShaderCompilationStatus::NotCompiled),
             droppable: DroppableWebGLShader {
-                context: WeakRef::new(context),
+                sender: context.object_sender(),
                 id,
                 marked_for_deletion: Cell::new(false),
             },
@@ -164,12 +157,15 @@ impl WebGLShader {
             glsl_version,
             limits,
         };
-        let translation = target.translate(self.gl_type, &source, extensions);
-        if translation.source.is_some() {
-            // The translation here is only for what the page is told. The WebGL thread takes none
-            // from a content process: it makes its own, in the same way.
-            self.upcast()
-                .send_command(WebGLCommand::CompileShader(self.id(), source, extensions));
+        let compilation = target.compile(
+            self.id(),
+            self.gl_type,
+            source,
+            extensions,
+            LONGEST_TRANSLATION,
+        );
+        if let Some(command) = compilation.command {
+            self.upcast().send_command(command);
             self.compilation_status
                 .set(ShaderCompilationStatus::Succeeded);
         } else {
@@ -177,11 +173,11 @@ impl WebGLShader {
             debug!(
                 "Shader {} compilation failed: {}",
                 self.id(),
-                translation.info_log
+                compilation.info_log
             );
         }
 
-        *self.info_log.borrow_mut() = translation.info_log.into();
+        *self.info_log.borrow_mut() = compilation.info_log.into();
 
         Ok(())
     }

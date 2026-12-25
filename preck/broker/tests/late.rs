@@ -80,6 +80,9 @@ fn page(index: u32) -> PipelineId {
 fn process() -> (Arc<ProcessRecord>, WebViewId) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // The limit on descriptors that the engine runs under: tests of this program make many
+        // channels at once, and they run in parallel (issue #1611).
+        descriptor_limit::raise();
         opts::initialize_options(Opts {
             multiprocess: true,
             ..Default::default()
@@ -374,10 +377,10 @@ fn a_late_webgl_question_is_dropped_and_not_counted() {
     let gate = admit_webgl(&record, &WebGLPipeline(WebGLChan(gl))).0.0;
     record.close();
 
-    let ask = |painter: PainterId| {
+    let ask = |webview: WebViewId| {
         let (reply, answer) = channel().expect("a channel");
         gate.send(WebGLMsg::CreateContext(
-            painter,
+            webview,
             WebGLVersion::WebGL1,
             Size2D::new(1, 1),
             GLContextAttributes {
@@ -393,11 +396,11 @@ fn a_late_webgl_question_is_dropped_and_not_counted() {
         .expect("the gate takes it");
         answer
     };
-    let honest = ask(PainterId::from(webview));
+    let honest = ask(webview);
     assert!(dropped(&honest));
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
-    // A context for the window of a painter of which the process holds no page.
-    let _refused = ask(PainterId::from(IdNamespace(8)));
+    // A context for a window of which the process holds no page.
+    let _refused = ask(WebViewId::new(PainterId::from(IdNamespace(8))));
     only_the_last_was_counted(&record, &port);
 }
 
@@ -592,7 +595,10 @@ fn send_redirect(gate: &GenericSender<CoreResourceMsg>, webview: WebViewId) -> R
         builder,
         ResponseInit {
             url: own(),
-            headers: Default::default(),
+            headers: http::HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(other().as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(other())),
@@ -662,6 +668,14 @@ fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
     let _held = port
         .try_recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("passed on"));
+    // The gate cancels a request once more if the record is closed by the time it has sent it
+    // on. A message behind the fetch shows that the gate is past that look (issue #1611).
+    gate.send(CoreResourceMsg::Cancel(Vec::new()))
+        .expect("the gate takes it");
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(CoreResourceMsg::Cancel(ids)) if ids.is_empty()
+    ));
     record.close();
     gate.send(CoreResourceMsg::Cancel(vec![id]))
         .expect("the gate takes it");
@@ -712,7 +726,7 @@ fn a_prefetch_read_before_the_close_is_not_passed_on() {
 #[test]
 fn a_late_namespace_request_is_not_counted() {
     let (record, _) = process();
-    let (constellation, port) = channel::<PipelineNamespaceRequest>().expect("a channel");
+    let (constellation, port) = crossbeam_channel::unbounded();
     let gate = admit_namespace_requests(&record, constellation);
     // The gate waits in `recv` by now.
     thread::sleep(Duration::from_millis(300));
@@ -722,7 +736,7 @@ fn a_late_namespace_request_is_not_counted() {
         .expect("the gate takes it");
     assert!(dropped(&answer));
     // The gate drops the request before it would count it: wait before the count is looked at.
-    assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(port.recv_timeout(Duration::from_millis(300)).is_err());
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
 
@@ -809,6 +823,9 @@ fn check_50_a_page_with_too_many_reporters_does_not_end_its_process() {
 
 #[path = "support/never_ends.rs"]
 mod never_ends;
+
+#[path = "support/descriptor_limit.rs"]
+mod descriptor_limit;
 
 fn wait_for_refusals(record: &ProcessRecord, count: usize) {
     let began = Instant::now();
@@ -914,7 +931,7 @@ fn a_late_read_of_pixels_is_dropped_and_not_counted() {
 
     let read = |named: CanvasId| {
         let (reply, answer) = channel::<SharedSnapshot>().expect("a channel");
-        gate.send((named, CanvasCommand::GetImageData(None, reply)))
+        gate.send((named, vec![CanvasCommand::GetImageData(None, reply)]))
             .expect("the gate takes it");
         answer
     };

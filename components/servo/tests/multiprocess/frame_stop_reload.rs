@@ -53,6 +53,10 @@ tests![
     test_a_204_after_the_page_has_loaded_gives_its_load_event_in_several_processes,
     test_a_204_while_history_loads_the_frame_again_in_one_process,
     test_a_204_while_history_loads_the_frame_again_in_several_processes,
+    test_a_page_shown_under_a_newer_question_gives_its_load_event_in_one_process,
+    test_a_page_shown_under_a_newer_question_gives_its_load_event_in_several_processes,
+    test_a_page_shown_under_a_newer_question_is_waited_for_in_one_process,
+    test_a_page_shown_under_a_newer_question_is_waited_for_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -117,6 +121,10 @@ addEventListener('load', () => setTimeout(() => location.href = '/nothing', 100)
 /// Answers a message of the page around it.
 const SIBLING: &str = "<script>onmessage = () => parent.postMessage('pong', '*')</script>";
 
+/// Not a script: the frame's first page is `STILL_LOADING`, and the page that it goes to has
+/// an image that takes a while.
+const WHILE_LOADING_TO_SLOW: &str = "while-loading-to-slow";
+
 /// The paths that were asked of the server.
 type Asked = Arc<Mutex<Vec<String>>>;
 
@@ -147,6 +155,21 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                 "/frame" if before == 0 && then == IN_ITS_LOAD => RELOADS_IN_ITS_LOAD.to_owned(),
                 "/frame" if before == 0 && then == WHILE_LOADING => STILL_LOADING.to_owned(),
                 "/frame" if before == 0 && then == WHILE_ASKING => LOADS_WHILE_ASKING.to_owned(),
+                "/frame" if before == 0 && then == WHILE_LOADING_TO_SLOW => {
+                    STILL_LOADING.replace("'/a'", "'/a-slow'")
+                },
+                "/a-asks" => {
+                    thread::sleep(Duration::from_millis(1500));
+                    ASKS_ONCE_LOADED.to_owned()
+                },
+                "/a-slow" => {
+                    thread::sleep(Duration::from_millis(1500));
+                    "<!DOCTYPE html><img src='/slow-image'>".to_owned()
+                },
+                "/slow-image" => {
+                    thread::sleep(Duration::from_secs(5));
+                    String::new()
+                },
                 "/a" => {
                     thread::sleep(Duration::from_millis(1500));
                     "<!DOCTYPE html><title>a</title>".to_owned()
@@ -592,6 +615,68 @@ fn test_an_unheard_page_ends_the_hold_of_the_page_before_in_one_process() {
 
 fn test_an_unheard_page_ends_the_hold_of_the_page_before_in_several_processes() {
     test_an_unheard_page_ends_the_hold_of_the_page_before(true);
+}
+
+/// Issue #1564: the frame asks for a second page and then a third while the page around it is
+/// busy. The second is shown and loads, and asks for one that is answered with 204. The
+/// `<iframe>` gets the second's `load`, once.
+fn test_a_page_shown_under_a_newer_question_gives_its_load_event(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let then = "{ location.href = '/a-asks'; \
+                setTimeout(() => location.href = '/b', 500); }";
+    // Busy from before the third page is asked for until after the second has asked.
+    let on_go = "setTimeout(() => busy(2500), 300);";
+    let (_server, page, asked) = server(on_go, then, 0, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(8)), || {
+        times(&asked, "/nothing") == 0
+    });
+    assert!(!late, "{:?}", asked.lock().unwrap());
+    first_page_seen();
+    // The 204 has come.
+    spin_for_at_most(&servo_test, Duration::from_secs(3), || true);
+    assert_eq!(log(&servo_test, &webview), "first window first");
+    assert_eq!(times(&asked, "/b"), 0);
+}
+
+/// Issue #1564: as above, but the page around the frame still loads, and the second page is
+/// still loading when the third turns out not to be made. That page's `load` waits for the
+/// second.
+fn test_a_page_shown_under_a_newer_question_is_waited_for(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let on_go = "setTimeout(() => busy(2500), 300);";
+    let (_server, page, asked) = server(on_go, WHILE_LOADING_TO_SLOW, 0, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(8)), || {
+        times(&asked, "/a-slow") == 0
+    });
+    assert!(!late, "{:?}", asked.lock().unwrap());
+    first_page_seen();
+    // The page around the frame is no longer busy, and the second page's image has not come.
+    spin_for_at_most(&servo_test, Duration::from_secs(4), || true);
+    assert_eq!(log_while_loading(&servo_test, &webview), "");
+
+    assert!(comes_true(&servo_test, &webview, "log.includes('window')"));
+    assert_eq!(log(&servo_test, &webview), "first window");
+    assert_eq!(times(&asked, "/b"), 0);
+}
+
+fn test_a_page_shown_under_a_newer_question_gives_its_load_event_in_one_process() {
+    test_a_page_shown_under_a_newer_question_gives_its_load_event(false);
+}
+
+fn test_a_page_shown_under_a_newer_question_gives_its_load_event_in_several_processes() {
+    test_a_page_shown_under_a_newer_question_gives_its_load_event(true);
+}
+
+fn test_a_page_shown_under_a_newer_question_is_waited_for_in_one_process() {
+    test_a_page_shown_under_a_newer_question_is_waited_for(false);
+}
+
+fn test_a_page_shown_under_a_newer_question_is_waited_for_in_several_processes() {
+    test_a_page_shown_under_a_newer_question_is_waited_for(true);
 }
 
 fn test_the_old_page_that_ends_late_leaves_the_new_src_in_one_process() {

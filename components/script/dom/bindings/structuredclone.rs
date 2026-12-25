@@ -112,6 +112,7 @@ use crate::realms::enter_auto_realm;
 #[repr(u32)]
 pub(super) enum StructuredCloneTags {
     /// To support additional types, add new tags with values incremented from the last one before Max.
+    #[expect(dead_code, reason = "a bound of the range, which no code reads")]
     Min = 0xFFFF8000,
     DomBlob = 0xFFFF8001,
     DomFile = 0xFFFF8002,
@@ -135,6 +136,7 @@ pub(super) enum StructuredCloneTags {
     ImageData = 0xFFFF8014,
     #[cfg(feature = "subtlecrypto")]
     CryptoKey = 0xFFFF8015,
+    #[expect(dead_code, reason = "a bound of the range, which no code reads")]
     Max = 0xFFFFFFFF,
 }
 
@@ -212,27 +214,27 @@ unsafe fn read_object<T: Serializable<crate::DomTypeHolder>>(
 ) -> *mut JSObject {
     let mut name_space: u32 = 0;
     let mut index: u32 = 0;
-    unsafe {
-        assert!(JS_ReadUint32Pair(
-            r,
-            &mut name_space as *mut u32,
-            &mut index as *mut u32
-        ));
+    // It fails on data that ends too early.
+    if !unsafe { JS_ReadUint32Pair(r, &mut name_space as *mut u32, &mut index as *mut u32) } {
+        return ptr::null_mut();
     }
     let storage_key = StorageKey { index, name_space };
 
     // 1. Re-build the key for the storage location
     // of the serialized object.
-    let id: NamespaceIndex<T::Index> = storage_key.into();
+    let Some(id) = storage_key.index::<T::Index>() else {
+        return ptr::null_mut();
+    };
 
     // 2. Get the transferred object from its storage, using the key.
     let objects = T::serialized_storage(StructuredData::Reader(sc_reader));
-    let objects_map = objects
+    let Some((objects_map, serialized)) = objects
         .as_mut()
-        .expect("The SC holder does not have any relevant objects");
-    let serialized = objects_map
-        .remove(&id)
-        .expect("No object to be deserialized found.");
+        .and_then(|map| map.remove(&id).map(|serialized| (map, serialized)))
+    else {
+        warn!("Structured data names an object that it does not hold.");
+        return ptr::null_mut();
+    };
     if objects_map.is_empty() {
         *objects = None;
     }
@@ -288,15 +290,6 @@ unsafe extern "C" fn read_callback(
     _data: u32,
     closure: *mut raw::c_void,
 ) -> *mut JSObject {
-    assert!(
-        tag < StructuredCloneTags::Max as u32,
-        "tag should be lower than StructuredCloneTags::Max"
-    );
-    assert!(
-        tag > StructuredCloneTags::Min as u32,
-        "tag should be higher than StructuredCloneTags::Min"
-    );
-
     // SAFETY: it is safe to construct a JSContext from engine hook.
     let mut cx = unsafe { JSContext::from_ptr(NonNull::new(cx).unwrap()) };
     let cx = &mut cx;
@@ -439,22 +432,18 @@ fn receive_object<T: Transferable>(
         index: Index::new(u32::from_ne_bytes(
             index.try_into().expect("index to be a slice of four."),
         ))
-        .expect("Index to be non-zero"),
+        .map_err(|_| ())?,
     };
 
     // 2. Get the transferred object from its storage, using the key.
     let storage = T::serialized_storage(StructuredData::Reader(sc_reader));
-    let serialized = if let Some(objects) = storage.as_mut() {
-        let object = objects.remove(&id).expect("Transferred port to be stored");
-        if objects.is_empty() {
-            *storage = None;
-        }
-        object
-    } else {
-        panic!(
-            "An interface was transfer-received, yet the SC holder does not have any serialized objects"
-        );
+    let Some(objects) = storage.as_mut() else {
+        return Err(());
     };
+    let serialized = objects.remove(&id).ok_or(())?;
+    if objects.is_empty() {
+        *storage = None;
+    }
 
     let Ok(received) = T::transfer_receive(cx, owner, id, serialized) else {
         return Err(());
@@ -851,7 +840,11 @@ pub(crate) fn read(
             message_ports.push(message_port);
         }
         // Any transfer-received port-impls should have been taken out.
-        assert!(sc_reader.port_impls.is_none());
+        if sc_reader.port_impls.is_some() {
+            return Err(Error::DataClone(Some(
+                "Not every transferred port was received".into(),
+            )));
+        }
         Ok(message_ports)
     }
 }

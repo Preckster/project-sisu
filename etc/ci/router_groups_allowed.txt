@@ -1,0 +1,49 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Routes of an IPC router that are made without a group, and why no content process writes into them.
+# Read by etc/ci/check_router_groups.py (issue #1450): file | word | number of places | reason.
+# "Several processes" below: content processes are given other channels then. With one process there
+# is no boundary, and no router for most of these.
+
+components/background_hang_monitor/background_hang_monitor.rs | route_preserving_errors | 1 | the monitor's control channel, which only the constellation writes into
+components/constellation/constellation.rs | GenericCallback::new | 1 | the developer tools' channel of the script threads of this process; a content process gets one of its own (process_to_devtools_callback)
+components/constellation/constellation.rs | route_preserving_errors | 7 | the constellation's own channels: written by this process's threads and by each process's gates and relays; a content process is given none of these senders
+components/constellation/sharedworker.rs | GenericCallback::new | 1 | the lifeline of a worker manager that is a thread of this process
+components/net/resource_thread.rs | ReceiverSet::new | 1 | the network's channels, written by this process and by each process's gates (also those for blob tokens)
+components/profile/mem.rs | GenericCallback::new | 1 | the system memory reporter, which the memory profiler of the same process asks
+components/servo/geoclue.rs | GenericCallback::new | 1 | a test's answers, written by the test's own process
+components/servo/geolocation_delegate.rs | GenericCallback::new | 2 | the embedder's answers about a position, written by this process
+components/servo/network_manager.rs | GenericCallback::new | 1 | the answer to a fetch of the embedder, written by the network
+components/servo/servo.rs | GenericCallback::new | 2 | painting's own channel and the system memory reporter: a content process or a worker manager gets a way to painting of its own (admit_paint, or new_checked in its group)
+components/shared/base/generic_channel/answers.rs | add_typed_route | 1 | the router of one process's answers, which no other process uses
+components/shared/base/generic_channel/callback.rs | GenericCallback::new | 3 | tests of one process
+components/shared/base/generic_channel/callback.rs | Group::default | 1 | what `new` means: each use of `new` is judged where it is
+components/shared/base/generic_channel/generic_channelset.rs | ReceiverSet::new | 2 | the wrapper itself: each use of it is judged where it is
+components/shared/base/generic_channel/mod.rs | create_ipc_receiver_set | 4 | tests of one process
+components/shared/base/generic_channel/lazy_callback.rs | GenericCallback::new | 1 | a callback within one process
+components/shared/base/generic_channel/lazy_callback.rs | Group::default | 1 | what `set_callback` means: each use of it is judged where it is
+components/shared/base/generic_channel/lazy_callback.rs | set_callback | 1 | a test of one process
+components/shared/base/generic_channel/mod.rs | add_typed_route | 1 | the body of `route_preserving_errors`: each use of it is judged where it is
+components/shared/embedder/lib.rs | GenericCallback::new | 1 | `ScriptToEmbedderChan::new`, for script threads of this process; a content process gets `new_checked`
+components/shared/net/lib.rs | GenericCallback::new | 1 | the answers to the fetches of one process, written by the network
+components/shared/net/request.rs | add_typed_route | 1 | the body of a request that a process makes from a string, asked for by the network
+components/shared/net/request.rs | Group::default | 1 | a request that no content process made: each process's gate writes its own number over the requests of the process
+components/shared/paint/lib.rs | GenericCallback::new | 1 | a dummy for tests
+components/shared/profile/generic_callback.rs | GenericCallback::new | 1 | the wrapper itself: each use of it is judged where it is
+components/shared/profile/mem.rs | GenericCallback::new | 1 | a memory reporter, which the memory profiler asks
+components/shared/storage/connection.rs | GenericCallback::new | 1 | the client's end of a storage connection, in the process of the client
+components/shared/webxr/registry.rs | GenericCallback::new | 1 | the waker of the first process's registry; a content process gets a registry of its own (check 38)
+components/storage/cache_storage.rs | route_preserving_errors | 1 | the cache thread's channel, written by this process and by each process's gates
+components/storage/client_storage/mod.rs | route_preserving_errors | 1 | the client storage thread's channel, written by this process and by each process's gates
+components/storage/connection.rs | GenericCallback::new | 1 | the backend's end of a storage connection: a content process is refused one (NewConnection is the first process's only)
+components/storage/indexeddb/engines/sqlite.rs | GenericCallback::new | 1 | a test of one process
+components/storage/indexeddb/mod.rs | GenericCallback::new | 2 | a test of one process
+components/webdriver_server/lib.rs | route_preserving_errors | 1 | the load status of WebDriver, which the constellation writes
+preck/broker/src/embedder.rs | GenericCallback::new | 1 | the window's answer to a question, written by this process
+preck/broker/src/resource.rs | GenericCallback::new | 4 | the network's answers to a fetch, a prefetch, a keepalive fetch of a process that has ended and a WebSocket of a process, written by the network
+preck/broker/src/webxr.rs | GenericCallback::new | 2 | the registry's answers to the first process
+preck/media/src/server.rs | GenericCallback::new | 1 | the events of the media process's own players, in the media process

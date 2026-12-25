@@ -76,6 +76,7 @@ webxr-api = { workspace = true }
 [dev-dependencies]
 app_units = { workspace = true }
 cookie = { workspace = true }
+devtools_traits = { workspace = true }
 # With webrender, for the tests that draw what the gate lets through.
 dpi = { workspace = true }
 hyper_serde = { workspace = true }
@@ -83,8 +84,10 @@ hyper_serde = { workspace = true }
 libc = { workspace = true }
 media = { workspace = true }
 pixels = { workspace = true }
+postcard = { workspace = true }
 profile = { workspace = true }
 servo-default-resources = { workspace = true }
+storage = { workspace = true }
 stylo = { workspace = true }
 stylo_atoms = { workspace = true }
 webrender = { workspace = true }

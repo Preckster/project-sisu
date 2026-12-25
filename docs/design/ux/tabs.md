@@ -9,7 +9,8 @@
 - **Status:** specification, with the first build ([#344](https://github.com/Preckster/project-sisu/issues/344))
 - **Date:** 13 December 2026
 - **Builds on:** [the UX direction](../ux-direction.md), section 3.2 (what the browsers do), section 5.2 (the layout) and section 5.3 (the tab model); [the title bar](title-bar.md) (#80, #546: the row is the title bar); [the commands table](commands.md) (#73: where the keys are); [the permission questions](permission-prompts.md) (#322: rules PQ9, PQ10, PI3); [the site button](site-button.md) (#278); [the pages for a broken site](broken-site.md) (#291); [the settings](settings.md) (#285: "when the browser starts")
-- **Not here:** tab groups ([their own specification](tab-groups.md)), search of the open tabs, pinned tabs, vertical tabs, moving a tab to another window, a private window. The UX direction rules the first and the last out for now or says they come later; none is built.
+- **Elsewhere:** tab groups, which are built, have [their own specification](tab-groups.md).
+- **Not here:** search of the open tabs, pinned tabs, vertical tabs, moving a tab to another window, a private window. None is built.
 
 ## In brief
 
