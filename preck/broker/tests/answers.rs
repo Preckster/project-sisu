@@ -457,6 +457,54 @@ fn check_f31_the_body_stream_of_a_request_does_not_stop_the_network_that_asks_fo
     );
 }
 
+/// The body of a `keepalive` request comes with the request (issue #1061), so the request of a
+/// process that has ended since it sent it is passed on, with its stream closed. Without the kept
+/// bytes, or without `keepalive`, there is nobody to read the body from, and it is dropped.
+#[test]
+fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
+    ipc();
+    let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    for (keep_alive, kept, passed) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let record = ProcessRecord::quiet_with_answer_bounds("body-ended", few_unsent());
+        record.hold_url(&own);
+        record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
+        record.close();
+        let (stream, _unread) = ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+        let body = RequestBody::new(stream, BodySource::Object, Some(1));
+        if kept {
+            body.keep(b"x");
+        }
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(own.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own.origin())
+        .body(Some(body));
+        builder.keep_alive = keep_alive;
+        let ruled = resource::rule(
+            &record,
+            CoreResourceMsg::Fetch(
+                builder,
+                FetchChannels::ResponseMsg(GenericCallback::new(|_| {}).expect("a callback")),
+            ),
+        );
+        assert_eq!(
+            ruled.is_some(),
+            passed,
+            "keepalive {keep_alive}, kept {kept}"
+        );
+        if let Some(CoreResourceMsg::Fetch(builder, _)) = ruled {
+            let body = builder.body.expect("the body is still there");
+            assert!(body.clone_stream().lock().is_none(), "the stream is closed");
+        }
+    }
+}
+
 /// A POST whose body is streamed and that is redirected with 307 or 308 (`RequestBody::
 /// extract_source`): the network sends `Extract(receiver)` into the stream that the page wrote, and
 /// asks for the chunks of the body again through the receiver's other end. The stream is the one

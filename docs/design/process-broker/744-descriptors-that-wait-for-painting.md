@@ -6,7 +6,7 @@
 
 # What waits for painting is in the process's share (#744)
 
-Check 56 of [the first process checks what a content process asks for](../process-broker.md), and
+Check 59 of [the first process checks what a content process asks for](../process-broker.md), and
 the end of F45. It builds on [the budget of check 55](532-descriptor-budget.md).
 
 **One rule for every descriptor of a message for painting while it waits.** It is taken from the

@@ -140,6 +140,7 @@ pub mod pace;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod panics;
 pub mod permission;
 pub mod report_page;
 pub mod resting;
@@ -162,6 +163,7 @@ pub mod suggest_view;
 pub mod surfaces;
 pub mod switch;
 pub mod tab;
+pub mod tab_drag;
 pub mod tab_menu;
 #[cfg(feature = "window")]
 pub mod tab_menu_view;

@@ -1009,6 +1009,9 @@ impl Painter {
 
         webview_renderer.set_frame_tree(frame_tree);
         self.send_root_pipeline_display_list();
+        // A screenshot may wait for a page that has just been left.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
     }
 
     pub(crate) fn set_throttled(
@@ -1046,12 +1049,19 @@ impl Painter {
                 .is_some_and(|webview_renderer| {
                     webview_renderer.pipeline_exited(pipeline_id, pipeline_exit_source)
                 });
+        // A screenshot may wait for a page that is closing.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
 
         // Once every part of Servo has finished with this `Pipeline`, drop its
         // retained scene state (built display list, spatial/clip data) from
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            // The constellation names it in no further reply to a screenshot request.
+            if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+                webview_renderer.left_pipelines.remove(&pipeline_id);
+            }
             self.embedded_pages.remove(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());

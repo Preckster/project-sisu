@@ -183,7 +183,7 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::SelectFiles(control, request, _) => {
             picker_of_a_page_of_the_process(record, control, request)
         },
-        FileManagerThreadMsg::ReadFile(_, _, origin) => {
+        FileManagerThreadMsg::ReadFile(_, _, _, origin) => {
             blob_of_a_held_origin(record, "ReadFile", origin)
         },
         FileManagerThreadMsg::PromoteMemory(_, _, _, origin) => {
