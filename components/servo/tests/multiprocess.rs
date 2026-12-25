@@ -43,6 +43,7 @@ mod multiprocess {
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
+    pub(crate) mod frame_src_without_page;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_replace_state;
     pub(crate) mod left_frame_of_another_site;
