@@ -64,13 +64,13 @@ The files in this section are the ones in the Windows download of a published bu
 | Zstandard | 1.6.0 | `zstd-sys` 2.2.0 | BSD 3-clause (taken from the BSD or GPL 2.0 dual licence) | `zstd/LICENSE` |
 | SQLite | 3.55.0 | `libsqlite3-sys` 0.41.0 (feature `bundled`) | Public domain | The source files say so; the page repeats the sentence |
 | OpenType Sanitiser (OTS) | 9.2.0 | `fontsan` 0.8.0 | BSD 3-clause (OTS authors; Servo Project Developers) | Takes WOFF2 decoding from the Rust crate `wuff`, and unpacks WOFF with zlib-rs |
-| GLSL Optimizer | the copy in `glslopt` 0.1.14 | `glslopt` | MIT (Brian Paul, Unity Technologies) | `glsl-optimizer/license.txt` |
 
 What is **not** in the table, and why:
 
+- **GLSL Optimizer** (`glslopt` 0.1.14, C and C++, MIT licence) runs on the build machine only: it is a build dependency of WebRender, which optimises its own shaders with it (`webrender/build.rs`), and `cargo tree --edges normal` does not have it. This table listed it until issue #1244. Its notice is still on the licence page, where it does no harm.
 - **Windows' own libraries** (`kernel32.dll` and the rest that `windows-sys` and the programs import) belong to Windows and are not copied.
 - **The OpenXR loader** (`openxr-sys`) is not in the download, and `servoshell.exe` starts without it (the release build starts it once from the unzipped copy), so it is loaded only if a program asks for WebXR.
-- **jemalloc and fontconfig**: not on Windows. Servo's fonts on Windows come from the Rust shaper and rasteriser. FreeType and libpng, which a Linux build compiled in until issue #108, are in no build now (section 2.2).
+- **jemalloc and fontconfig**: not on Windows. On Windows text is shaped in Rust, and Windows' own DirectWrite reads and draws the fonts. FreeType and libpng, which a Linux build compiled in until issue #108, are in no build now (section 2.2).
 - **Zydis, NSPR and the other notice files in SpiderMonkey's source tree** (the Zydis disassembler, NSPR, the fuzzing and test tools, Python): their code has no object file in the build of a Linux debug build, or is a build tool or a test.
 
 <a id="zlib"></a>
@@ -190,7 +190,7 @@ And what it weighs: the GStreamer DLLs are 86 of the 91 DLLs, and in the 118 MB 
 - **Which parts of SpiderMonkey are compiled** was read from the object files of a Linux debug build and the `moz.build` lists; the Windows build uses the same lists with platform files added. The Windows executable itself has not been taken apart.
 - **ANGLE's own `third_party`** (`vulkan-deps`, `zlib`): not checked for what goes into the two DLLs. The text that ships is ANGLE's own `LICENSE`.
 - **Builds with the `boa` feature**, and every feature that is off by default (WebXR through the OpenXR loader, the Android and OpenHarmony parts), have not been looked at.
-- **The licence page's static section** puts in the texts of this page's 1.2 as they stand in the crate sources. When a crate is updated, the section is read again: `releasing.md` step 4 asks for it, and a check that compares `Cargo.lock` with this page is not written.
+- **The licence page's static section** puts in the texts of this page's 1.2 as they stand in the crate sources. When a crate is updated, the section is read again: `releasing.md` step 4 asks for it. The `Dependencies` check fails when a crate that compiles C, C++ or assembly into a program is not named on this page ([checks.md](checks.md#dependencies), "No new C or C++ unseen"); it does not compare versions.
 
 ## How to check this page again
 
@@ -202,7 +202,7 @@ unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)' # must pr
 unzip -Z1 "$zip" | grep '^licences/' | sort   # every text must be in docs/third-party-licences/windows-build
 ```
 
-And for the code that is linked in, in a checkout (needs a Rust toolchain):
+And for the code that is linked in, in a checkout (needs a Rust toolchain), `python3 etc/ci/check_native_code.py`, which the `Dependencies` check runs. By hand, with the crates of the build machine among them:
 
 ```sh
 cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc \

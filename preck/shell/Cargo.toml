@@ -43,6 +43,7 @@ window = [
     "dep:rfd",
     "dep:rustls",
     "dep:servo",
+    "dep:x11rb",
     "preck-blocker/engine",
 ]
 
@@ -153,6 +154,9 @@ windows = { workspace = true, features = [
     # (`Foundation`), the launcher that opens Windows' settings at the page of the location
     # (`System`) and the call that says a thread may use Windows' runtime (`Win32_System_WinRT`).
     "Devices_Geolocation",
+    # The wait for the next picture of the window's screen (`src/screen.rs`, issue #1224).
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Foundation",
     "System",
     "Win32_Foundation",
@@ -169,6 +173,11 @@ windows = { workspace = true, features = [
     "Win32_UI_Accessibility",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The rate of the screen that the window is on, on X11 (`src/screen.rs`, issue #1224). The window
+# library already holds it, with the same feature, so the lock file gains no new package.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", optional = true, features = ["randr"] }
 
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
@@ -297,6 +306,12 @@ required-features = ["window"]
 # its size, no tab is shown meanwhile, and it is shown again when the window comes back.
 [[test]]
 name = "minimised_page"
+required-features = ["window"]
+
+# The page test of the picture clock in the engine (issue #1224): what waits of the pointer goes to
+# the page before a button or another tab, and a hidden window is given no picture.
+[[test]]
+name = "pace_page"
 required-features = ["window"]
 
 # The page test of the question for the location (issue #375): a page asks for the position after a
