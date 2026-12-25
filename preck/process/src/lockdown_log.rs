@@ -661,8 +661,23 @@ fn install(program: &BpfProgram) -> io::Result<OwnedFd> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for};
+    use super::{LogCalls, MAXIMUM_LINES, arguments_that_matter, line_for, line_for_file};
     use crate::allow_list;
+
+    #[test]
+    fn the_refused_stat_file_of_a_thread_is_not_written_and_its_mount_table_is() {
+        let mut written = Default::default();
+        let mut line = |path: &[u8]| {
+            line_for_file(
+                &mut written,
+                "content process 7:",
+                libc::SYS_openat,
+                Some(path),
+            )
+        };
+        assert_eq!(line(b"/proc/self/task/12/stat"), None);
+        assert!(line(b"/proc/self/task/12/mountinfo").is_some());
+    }
 
     /// The lockdown answers `clone3` with an error code before this mode can see it, so no
     /// log shows it. It stays on the list: without its entry a list that traps would trap it,
