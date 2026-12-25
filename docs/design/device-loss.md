@@ -1,0 +1,109 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# When the engine's graphics device is lost
+
+A design note for issue #1416. **Nothing of it is built.** What happens today is in [shell.md](../shell.md#the-engine-on-the-card).
+
+With `--card-for-pages` the engine draws the pages on the graphics card. A driver update, sleep or a reset can take the card's device away, and WebRender stays on the device it was made with. The window has a device of its own and already replaces it.
+
+## In short
+
+The first process makes a new context and a new WebRender and gives it again everything that the old one held, from copies of its own. Content processes send nothing again, so the broker gets no new message from them. WebGL contexts are the exception: they are lost and restored as the WebGL specification says.
+
+## 1. Noticing the loss
+
+`RenderingContext` gets a question, "is the device lost?", asked before and after a frame is drawn and read back. There are three possible signs:
+
+- making the context current fails with "context lost" (EGL's `EGL_CONTEXT_LOST`);
+- `glGetError` answers `GL_CONTEXT_LOST`;
+- `glGetGraphicsResetStatus` names a reset. It needs a context that was asked to report resets, and surfman does not ask for that (its `create_context` for EGL sets the version and the profile only).
+
+**Not known yet:** which of the first two ANGLE on Windows and Mesa on Linux give without being asked. The first part finds this out. If neither is reliable, we take a copy of surfman that asks for reset notification (as `third_party/iced_wgpu` is our copy), and offer the change upstream later.
+
+The question comes before the `debug_assert` on `glGetError` (`assert_no_gl_error`, `assert_gl_framebuffer_complete` in `painter.rs`): reading an error clears it, and in a debug build the assert panics on it. Both asserts take a lost context as the loss, not as a fault.
+
+**Panics.** `renderer.update()` and `renderer.render()` are not inside `DrawingWatch::guard` today, so a panic there ends the process. Part 1 puts them inside. After a caught panic the painter asks whether the device is lost: if so it is the loss, if not drawing has ended (`drawing.rs`). The calls that take the old WebRender down (`deinit` and the rest) may panic on a lost device too, and are caught. A `DrawingWatch` that has ended stays so: the new WebRender gets a new one, which the old one's threads cannot set.
+
+## 2. A new context
+
+The embedder holds the `RenderingContext`, so it renews itself inside: a new method drops the surfman device, context and surface and makes new ones, as at the start. Only the context that the window uses (`SoftwareRenderingContext`) is in scope.
+
+- **Windows:** the card again; if that fails, the processor (WARP).
+- **Linux:** the card again. The processor cannot be had in the same run, because Mesa's choice stays with the display ([shell.md](../shell.md#software-on-linux)).
+- **Neither:** try again at the next frame, a limited number of times. Then say that the browser has to be started again, as when a thread of WebRender has ended.
+
+The new device has its own GL functions (`webrender_gl`), and the painter's entry in `PainterSurfmanDetailsMap` (connection and adapter) is replaced, or WebGL would open the old adapter again.
+
+**Losses that come back.** A page can bring about a loss with its WebGL, and do so again each time the renewal succeeds. So the first process counts losses, for all windows together, as they share a driver (starting values, to be adjusted in the trials):
+
+- **more than 3 in 2 minutes:** for the rest of the run no WebGL context is restored and no new one is made (`getContext` answers `null`). Pages go on being drawn;
+- **more than 6 in 2 minutes:** the loss is not WebGL's doing, or the above did not help. Windows goes on with WARP; Linux says that the browser has to be started again.
+
+## 3. A new WebRender, and what it is given again
+
+The painter keeps a record of what its WebRender holds. The new instance gets the same id namespace, so the keys that content processes hold go on naming the same things and no content process has to know.
+
+**New keys must not repeat old ones.** Font keys are counted by the painter (`KnownFonts`). Image keys are not: `paint.rs` takes them from `RenderApi::generate_image_key`, whose counter starts again in a new WebRender, so a page could get the key of another page's image. Part 2 makes the painter count image keys itself and keep the count over the renewal, with a test that a key made after it is none of those made before.
+
+| What | Kept | Cost in memory |
+| --- | --- | --- |
+| Fonts | the `AddFont` of each, until it is removed | none expected: the bytes are shared (`Arc`) with WebRender |
+| Font instances | their parameters | small |
+| Images | descriptor and data as last updated; for an animated one, the frame that shows | none expected, shared as above |
+| External images (WebGL, WebGPU, video) | descriptor and id | small |
+| Display lists | the last one of each pipeline, until it is removed or the pipeline ends | **a second copy**; to be measured before and after |
+| Scroll offsets, zoom, animated properties | already held by `WebViewRenderer` | none |
+
+Order: fonts, instances, images, the embedded pages' display lists, the root display list, scroll offsets and properties, one frame. Then waiting screenshots are asked for again. Frames of the old WebRender that had not been reported never will be, so the count of frames that wait starts at zero with the new one. A report of the old one may still be queued, and taking it off the new count would take 1 from 0: `NewWebRenderFrameReady` carries the number of the painter's WebRender (one higher at each renewal), and the painter ignores a report with another number. Paint timings that were reported are not reported twice.
+
+**Not chosen:** asking script and layout to send everything again. It needs a new request through every process, with each cache of keys emptied on the way, and a page that is busy in a script would stay blank.
+
+## 4. WebGL, canvas, WebGPU, video
+
+- **WebGL.** `isContextLost()` answers `false` today. See below.
+- **Canvas 2D** is drawn by the processor. Its pictures are images in the record above.
+- **WebGPU** has a device of its own, with `GPUDevice.lost`. Not changed here; the test shows that such a page does not end the browser.
+- **Video drawn with GL** (`media_glvideo_enabled`, off by default) and **WebXR:** not covered.
+
+### WebGL lost and restored
+
+**Loss.** The WebGL thread drops the device, GL contexts and swap chains of that painter, and keeps the ids of the lost contexts. After the thread has done so, the constellation is told, and tells each script thread with a page of the window (a new `ScriptThreadMessage`, from the first process only). Each context of those pages then answers `isContextLost()` with `true`, gives `CONTEXT_LOST_WEBGL` from `getError` once, sends no more commands, has invalid objects and fires `webglcontextlost`.
+
+**Calls that wait.** Script may wait for an answer before it has heard of the loss. Today the thread drops a command for a context it does not have, reply sender included, and script unwraps the answer (54 `recv().unwrap()` in `script/dom/webgl`), so the script thread would panic. All waits for the WebGL thread there go through one function that takes "no answer" as the loss, and each call then returns what the specification gives for a lost context (`null`, `false`, 0). In the thread, what looks a context up with `expect` (resize, swap buffers, remove, WebXR) does nothing for a lost id; `RemoveContext` forgets it.
+
+**Restore.** Only if the page called `preventDefault()` on `webglcontextlost`, its script sends a new `WebGLMsg::RestoreContext(context id, reply)`. The check in the broker (`webgl.rs`) is that the process holds the context, as for `ResizeContext`. That it is lost is checked by the WebGL thread, the only one that knows: for any other context it does nothing and answers with an error. It also refuses past the limit of section 2. A restored context has the same attributes, size and id, so the same image key, and the process's record of contexts and pixels does not change. Then `webglcontextrestored` is fired.
+
+## 5. Taking the device away in a test
+
+The test page has pictures, text in a web font, a scrolled box, an embedded page and a WebGL canvas. Its picture before the loss and after it must be the same.
+
+- **On both systems:** the software context gets a call for testing that throws its context away and reports it lost. This tries all of sections 2 to 4, but it is not a driver's loss.
+- **Windows:** ANGLE may offer `GL_CHROMIUM_lose_context`, which would give a real lost context. To be tried in the first part.
+- **Linux:** we know of no way to make Mesa's software renderer lose a device.
+- **The window:** `--check --lose-card` takes the pages' device away as well.
+- **On real computers:** a forced driver reset, a driver update and sleep, on both systems.
+
+## 6. Parts
+
+Each is a pull request of its own. Sizes are rough, in changed lines with tests.
+
+| Part | Content | Size |
+| --- | --- | --- |
+| 1 | Noticing the loss, the renewed context, the call for testing; what ANGLE and Mesa report | 300 |
+| 2 | The record, the new WebRender, the test without WebGL | 700 |
+| 3 | WebGL lost and restored, the test with WebGL | 800 |
+| 4 | The window: retries, the message, `--lose-card`, shell.md | 200 |
+| 5 | The card as the default for pages | 50, and the trials |
+
+Part 3 needs parts 1 and 2. Part 5 needs all of them and what section 7 says.
+
+## 7. The card as the default for pages
+
+**The first four parts do not make the card the default.** With the card, [its driver runs in the first process](../shell.md#the-engine-on-the-card), which holds the profile: that is a new way in for a website, and recovering from a lost device does not change it. The default waits until both of these hold:
+
+- the card has been tried on real computers, on both systems;
+- **either** the drawing of pages is in a process of its own, **or** the project's senior developer has written down what risk is left and why it is acceptable.

@@ -5391,7 +5391,10 @@ where
         let mut load_data = load_info.load_data;
         if let Some(request) = frame_request {
             let Entry::Occupied(asked) = self.asked_frame_loads.entry(browsing_context_id) else {
-                return debug!("{browsing_context_id}: No load is asked for");
+                // Stopped, or replaced by a load of the parent's own. The `<iframe>` may have
+                // got the question only after that load, and still wait for this answer.
+                debug!("{browsing_context_id}: No load is asked for");
+                return self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
             };
             if asked.get().request != request {
                 // The frame has asked for something else since: that answer is on its way.
@@ -5401,7 +5404,7 @@ where
             // As when it was asked: a page that the frame has left meanwhile loads nothing.
             let source = self.get_activity(asked.source_id);
             if route_frame_load(false, source, false) == FrameLoad::Drop {
-                self.settle_frame(browsing_context_id);
+                self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
                 return;
             }
             load_data = asked.load_data;
@@ -5409,24 +5412,28 @@ where
             // The flags are those of the `<iframe>` in the parent's page, as for any
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
-        } else if load_data.js_eval_result.is_some() {
-            // What a frame asked for itself, above, was looked at when it asked. A parent
-            // runs a script in the frame's window itself, so the two share an event loop.
-            let shown = self
-                .browsing_contexts
-                .get(&browsing_context_id)
-                .map(|context| context.pipeline_id);
-            let event_loop = |page: PipelineId| {
-                self.pipelines
-                    .get(&page)
-                    .map(|pipeline| pipeline.event_loop.id())
-            };
-            if !shown.is_some_and(|shown| {
-                event_loop(shown) == event_loop(parent_pipeline_id) &&
-                    self.may_load_in_place_of(shown, &load_data)
-            }) {
-                self.settle_frame(browsing_context_id);
-                return;
+        } else {
+            // What the parent loads into its frame now is newer than what the frame asked for.
+            self.asked_frame_loads.remove(&browsing_context_id);
+            if load_data.js_eval_result.is_some() {
+                // What a frame asked for itself, above, was looked at when it asked. A parent
+                // runs a script in the frame's window itself, so the two share an event loop.
+                let shown = self
+                    .browsing_contexts
+                    .get(&browsing_context_id)
+                    .map(|context| context.pipeline_id);
+                let event_loop = |page: PipelineId| {
+                    self.pipelines
+                        .get(&page)
+                        .map(|pipeline| pipeline.event_loop.id())
+                };
+                if !shown.is_some_and(|shown| {
+                    event_loop(shown) == event_loop(parent_pipeline_id) &&
+                        self.may_load_in_place_of(shown, &load_data)
+                }) {
+                    self.settle_frame(browsing_context_id, UpdatePipelineIdReason::Reload);
+                    return;
+                }
             }
         }
 
@@ -5523,9 +5530,15 @@ where
         self.close_ended_pipelines(webview_id, ended_pipelines);
     }
 
-    /// A load that the parent's event loop made a number for is not made. Its `<iframe>` waits
-    /// for that number, so it is told which page the frame has.
-    fn settle_frame(&mut self, browsing_context_id: BrowsingContextId) {
+    /// A load that the parent's event loop was asked a number for is not made. Its `<iframe>`
+    /// waits for that number, so it is told which page the frame has. The `reason` is `NotLoaded`
+    /// for a load that the frame asked for, which only settles the question, and `Reload` for a
+    /// refused load of the parent's own, which also ends the hold on `load`.
+    fn settle_frame(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        reason: UpdatePipelineIdReason,
+    ) {
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return;
         };
@@ -5537,7 +5550,7 @@ where
             browsing_context_id,
             browsing_context.webview_id,
             browsing_context.pipeline_id,
-            UpdatePipelineIdReason::Reload,
+            reason,
         );
         self.send_message_to_pipeline(parent_pipeline_id, msg, "Frame load dropped after closure");
     }
@@ -6319,11 +6332,13 @@ where
         };
         let mut superseded_pending_changes =
             webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
-        let Some((new_browsing_context_info, viewport_details)) =
-            superseded_pending_changes.iter_mut().find_map(|change| {
+        let Some((new_browsing_context_info, viewport_details)) = superseded_pending_changes
+            .iter_mut()
+            .find_map(|change| {
                 let info = change.new_browsing_context_info.take()?;
                 Some((info, change.viewport_details))
             })
+            .or_else(|| webview.first_page_given_up.take())
         else {
             return warn!("{}: LoadUrl for unknown browsing context", webview_id);
         };
@@ -6551,6 +6566,18 @@ where
                     load_data.url.scheme() == "javascript",
                 );
                 if what == FrameLoad::Drop {
+                    return None;
+                }
+                // A reload loads the page that is shown again. If another is on its way into the
+                // frame, the reload would take its place.
+                if load_data.reload_navigation &&
+                    self.webviews.get(&webview_id).is_some_and(|webview| {
+                        webview
+                            .pending_changes
+                            .iter()
+                            .any(|change| change.browsing_context_id == browsing_context_id)
+                    })
+                {
                     return None;
                 }
                 // A frame of another event loop asks for itself. The parent's event loop only
@@ -6799,13 +6826,21 @@ where
 
     #[servo_tracing::instrument(skip_all)]
     fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
-        let Some(change) = self
+        let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
             .and_then(|webview| webview.remove_pending_change_for_pipeline(new_pipeline_id))
         else {
             return;
         };
+
+        // The first page of a tab: keep what the tab was to be made with (issue #1508).
+        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
+            let Some(info) = change.new_browsing_context_info.take() &&
+            let Some(webview) = self.webviews.get_mut(&webview_id)
+        {
+            webview.first_page_given_up = Some((info, change.viewport_details));
+        }
 
         // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
         // Told before the pipeline is closed, which is how the frame is found (issue #1388).
@@ -6816,8 +6851,22 @@ where
 
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == top_level && !self.webview_is_navigating(webview_id) {
-            self.end_load_of_tab(webview_id);
+        let frame = change.browsing_context_id;
+        if frame == top_level {
+            if !self.webview_is_navigating(webview_id) {
+                self.end_load_of_tab(webview_id);
+            }
+        } else if !self.asked_frame_loads.contains_key(&frame) &&
+            !self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == frame)
+            })
+        {
+            // Answered with 204 or 205: the `<iframe>` may wait for this page. Not while
+            // another load of the frame is asked for or on its way.
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -8080,6 +8129,33 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
+
+        // Nor is what a frame asked for and its parent has not answered yet.
+        let asked: Vec<BrowsingContextId> = self
+            .asked_frame_loads
+            .keys()
+            .filter(|id| {
+                self.browsing_contexts
+                    .get(id)
+                    .is_some_and(|context| context.webview_id == webview_id)
+            })
+            .copied()
+            .collect();
+        for frame in asked {
+            self.asked_frame_loads.remove(&frame);
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
+        }
+
+        // A parent that has answered waits for its page until it is told otherwise.
+        let loading: Vec<BrowsingContextId> = self
+            .webviews
+            .get(&webview_id)
+            .into_iter()
+            .flat_map(|webview| &webview.pending_changes)
+            .map(|change| change.browsing_context_id)
+            .filter(|id| *id != top_level)
+            .collect();
+
         // A traversal that waits for the one that is ended here would go on after it.
         self.drop_queued_history_traversals(webview_id);
 
@@ -8089,6 +8165,9 @@ where
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
+        }
+        for frame in loading {
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
         }
 
         if self.send_message_to_pipeline(
@@ -10026,6 +10105,11 @@ where
 
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
+
+        // Apart from the load status, which can be the same for the new document as for the one
+        // before: the embedder hears of each document of the tab here, and once.
+        self.embedder_proxy
+            .send(EmbedderMsg::NotifyNewDocument(webview_id, new_pipeline_id));
 
         // The first process hears of the change before the script thread does: the page that
         // is the web view's now may set its title and icon and send the updates of

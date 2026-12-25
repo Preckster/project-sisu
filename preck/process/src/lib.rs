@@ -130,6 +130,12 @@ pub use crate::lifetime::close_descriptors_one_by_one;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::linux::LinuxLockdown;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[doc(hidden)]
+pub use crate::linux::hold_content_paths_only;
 pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
 #[cfg(all(
     debug_assertions,

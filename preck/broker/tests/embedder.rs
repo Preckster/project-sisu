@@ -398,6 +398,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
         ),
         (
+            "NotifyNewDocument",
+            EmbedderMsg::NotifyNewDocument(webview, page),
+        ),
+        (
             "NotifyLoadStatusChanged",
             EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started, false),
         ),
@@ -585,6 +589,7 @@ const FIRST_PROCESS_ONLY: &[&str] = &[
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
     "NotifyLoadStatusChanged",
+    "NotifyNewDocument",
 ];
 
 /// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and
@@ -601,7 +606,7 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (34 of the 36
+/// The list is of every kind of message that the engine builds without the gamepad (35 of the 37
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -609,8 +614,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 34);
-    assert_eq!(unique.len(), 34, "{names:?}");
+    assert_eq!(names.len(), 35);
+    assert_eq!(unique.len(), 35, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -628,8 +633,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
 
 /// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
 /// listed, the two that were checked, the two that the list left out (the cursors), the two of the
-/// middle button and the news of a refused read (issue #1061), 36 in all, and 34 of them built
-/// here (the other two, the gamepad's, only with its feature).
+/// middle button, the news of a refused read (issue #1061) and the one for a new document, 37 in
+/// all, and 35 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
@@ -654,9 +659,9 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        36,
-        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read: \
-         {row_names:?}"
+        37,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read, 1 for a \
+         new document: {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {

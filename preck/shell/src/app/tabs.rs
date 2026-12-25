@@ -632,7 +632,7 @@ impl App {
             let id = tab.id;
             let parked = self.parked.entry(id).or_default();
             for seen in seen {
-                if matches!(seen, Seen::NewDocument) {
+                if matches!(seen, Seen::NewDocument(_)) {
                     parked.notice.document_started(tab.content != Content::Web);
                     parked.new_document = true;
                 }
