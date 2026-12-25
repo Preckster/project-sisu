@@ -27,7 +27,7 @@ tests![
 ];
 
 /// Whether the system still has a process `pid`. One that ended and has not been collected counts.
-fn is_running(pid: u32) -> bool {
+pub(crate) fn is_running(pid: u32) -> bool {
     #[cfg(unix)]
     {
         Command::new("kill")

@@ -9,9 +9,10 @@ use embedder_traits::ScreenshotCaptureError;
 use euclid::{Point2D, Size2D};
 use image::RgbaImage;
 use log::error;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::Epoch;
 use servo_base::id::{PipelineId, WebViewId};
+use servo_constellation_traits::EmbedderToConstellationMessage;
 use webrender_api::units::{DeviceIntRect, DeviceRect};
 
 use crate::paint::{PendingCallbacks, RepaintReason};
@@ -22,6 +23,37 @@ pub(crate) struct ScreenshotRequest {
     rect: Option<DeviceRect>,
     callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     phase: ScreenshotRequestPhase,
+}
+
+/// What the display lists that have arrived mean for a request that waits for them.
+#[derive(Debug, PartialEq)]
+enum DisplayLists {
+    /// All of them are here.
+    Arrived,
+    /// Some are still on their way.
+    Awaited,
+    /// One is missing from a pipeline that has left the frame tree. It may never come: such a
+    /// page no longer draws, and the first process drops what a content process still sends for
+    /// it. The pages of the `WebView` have to be asked again (issue #1395).
+    Outdated,
+}
+
+fn display_lists(
+    expected_epochs: &FxHashMap<PipelineId, Epoch>,
+    left_pipelines: &FxHashSet<PipelineId>,
+    epoch_of: impl Fn(PipelineId) -> Option<Epoch>,
+) -> DisplayLists {
+    let mut result = DisplayLists::Arrived;
+    for (pipeline_id, expected_epoch) in expected_epochs {
+        if epoch_of(*pipeline_id).is_some_and(|epoch| epoch >= *expected_epoch) {
+            continue;
+        }
+        if left_pipelines.contains(pipeline_id) {
+            return DisplayLists::Outdated;
+        }
+        result = DisplayLists::Awaited;
+    }
+    result
 }
 
 /// Screenshots requests happen in three phases:
@@ -44,7 +76,8 @@ pub(crate) enum ScreenshotRequestPhase {
     ConstellationRequest,
     /// The renderer has received the ScreenshotReadinessReponse from the Constellation
     /// and is now waiting for all display lists to be received from the Pipelines and
-    /// sent to WebRender.
+    /// sent to WebRender. If one of them is missing from a Pipeline that has left the frame
+    /// tree, the request goes back to [`Self::ConstellationRequest`].
     WaitingOnPipelineDisplayLists(Rc<FxHashMap<PipelineId, Epoch>>),
     /// Once the renderer has received all of the Pipeline display lists necessary to take
     /// the screenshot and uploaded them to WebRender, it waits for an appropriate frame to
@@ -145,6 +178,7 @@ impl ScreenshotTaker {
 
     pub(crate) fn prepare_screenshot_requests_for_render(&self, renderer: &Painter) {
         let mut any_became_ready = false;
+        let mut to_ask_again = Vec::new();
 
         for screenshot_request in self.requests.borrow_mut().iter_mut() {
             let ScreenshotRequestPhase::WaitingOnPipelineDisplayLists(pipelines) =
@@ -157,16 +191,28 @@ impl ScreenshotTaker {
                 continue;
             };
 
-            if pipelines.iter().all(|(pipeline_id, expected_epoch)| {
+            match display_lists(pipelines, &webview.left_pipelines, |pipeline_id| {
                 webview
                     .pipelines
-                    .get(pipeline_id)
+                    .get(&pipeline_id)
                     .and_then(|pipeline| pipeline.display_list_epoch)
-                    .is_some_and(|epoch| epoch >= *expected_epoch)
             }) {
-                screenshot_request.phase = ScreenshotRequestPhase::WaitingOnFrame;
-                any_became_ready = true;
+                DisplayLists::Arrived => {
+                    screenshot_request.phase = ScreenshotRequestPhase::WaitingOnFrame;
+                    any_became_ready = true;
+                },
+                DisplayLists::Awaited => {},
+                DisplayLists::Outdated => {
+                    screenshot_request.phase = ScreenshotRequestPhase::ConstellationRequest;
+                    to_ask_again.push(screenshot_request.webview_id);
+                },
             }
+        }
+
+        for webview_id in to_ask_again {
+            renderer.send_to_constellation(
+                EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id),
+            );
         }
 
         // If there are now screenshots waiting on a frame, and there are no pending frames,
@@ -253,5 +299,80 @@ impl ScreenshotTaker {
                 None
             })
             .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustc_hash::{FxHashMap, FxHashSet};
+    use servo_base::Epoch;
+    use servo_base::id::{PipelineId, PipelineNamespaceId, TEST_PIPELINE_ID, TEST_PIPELINE_INDEX};
+
+    use super::{DisplayLists, display_lists};
+    use crate::webview_renderer::note_frame_tree_change;
+
+    fn pipelines() -> [PipelineId; 2] {
+        let frame = PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: TEST_PIPELINE_INDEX,
+        };
+        [TEST_PIPELINE_ID, frame]
+    }
+
+    #[test]
+    fn a_screenshot_waits_for_the_display_list_of_a_page_that_is_shown() {
+        let [page, frame] = pipelines();
+        let expected = FxHashMap::from_iter([(page, Epoch(2)), (frame, Epoch(5))]);
+        let left = FxHashSet::default();
+        let with_frame_at = |frame_epoch: Option<Epoch>| {
+            let epoch_of = |id| {
+                if id == page {
+                    Some(Epoch(2))
+                } else {
+                    frame_epoch
+                }
+            };
+            display_lists(&expected, &left, epoch_of)
+        };
+        assert_eq!(with_frame_at(None), DisplayLists::Awaited);
+        assert_eq!(with_frame_at(Some(Epoch(4))), DisplayLists::Awaited);
+        assert_eq!(with_frame_at(Some(Epoch(5))), DisplayLists::Arrived);
+        assert_eq!(with_frame_at(Some(Epoch(6))), DisplayLists::Arrived);
+    }
+
+    #[test]
+    fn a_screenshot_does_not_wait_for_a_page_that_was_left() {
+        let [page, frame] = pipelines();
+        let expected = FxHashMap::from_iter([(page, Epoch(2)), (frame, Epoch(5))]);
+        let left = FxHashSet::from_iter([frame]);
+        assert_eq!(
+            display_lists(&expected, &left, |_| Some(Epoch(4))),
+            DisplayLists::Outdated
+        );
+        // Also while another page is still awaited.
+        assert_eq!(
+            display_lists(&expected, &left, |_| None),
+            DisplayLists::Outdated
+        );
+        // What has arrived from the page that was left is as good as before.
+        assert_eq!(
+            display_lists(&expected, &left, |_| Some(Epoch(5))),
+            DisplayLists::Arrived
+        );
+    }
+
+    #[test]
+    fn a_page_is_left_from_when_the_frame_tree_drops_it_until_it_is_back() {
+        let [page, frame] = pipelines();
+        let both = FxHashSet::from_iter([page, frame]);
+        let page_only = FxHashSet::from_iter([page]);
+        let mut left = FxHashSet::default();
+
+        note_frame_tree_change(&mut left, &both, &page_only);
+        assert_eq!(left, FxHashSet::from_iter([frame]));
+        note_frame_tree_change(&mut left, &page_only, &page_only);
+        assert_eq!(left, FxHashSet::from_iter([frame]));
+        note_frame_tree_change(&mut left, &page_only, &both);
+        assert!(left.is_empty());
     }
 }
