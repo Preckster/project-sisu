@@ -21,8 +21,8 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{
-    CreateNewWebViewRequest, JSValue, Preferences, RenderingContext, WebView, WebViewBuilder,
-    WebViewDelegate,
+    CreateNewWebViewRequest, InputEvent, JSValue, Key, KeyState, KeyboardEvent, NamedKey,
+    Preferences, RenderingContext, WebView, WebViewBuilder, WebViewDelegate,
 };
 use servo_config::opts;
 use url::Url;
@@ -47,6 +47,8 @@ tests![
     test_typed_address_frames_across_sites_in_several_processes,
     test_typed_address_discarded_pages_in_one_process,
     test_typed_address_discarded_pages_in_several_processes,
+    test_typed_address_discarded_notice_in_one_process,
+    test_typed_address_discarded_notice_in_several_processes,
 ];
 
 fn test_typed_address_cuts_ties_in_one_process() {
@@ -111,6 +113,14 @@ fn test_typed_address_discarded_pages_in_one_process() {
 
 fn test_typed_address_discarded_pages_in_several_processes() {
     in_several_processes(Part::DiscardedBeforeTheCut);
+}
+
+fn test_typed_address_discarded_notice_in_one_process() {
+    in_one_process(Part::NoticeBeforeTheCut);
+}
+
+fn test_typed_address_discarded_notice_in_several_processes() {
+    in_several_processes(Part::NoticeBeforeTheCut);
 }
 
 fn in_one_process(part: Part) {
@@ -319,6 +329,27 @@ impl Browser {
         popup
     }
 
+    /// A tab that `opener` opens and sends a form to, and the address of the answer it shows.
+    fn sends_a_form(&self, opener: &WebView) -> (WebView, Url) {
+        let form = self.opens(opener, "window.form = open('', 'form')");
+        let answer = self.one("/answer");
+        self.run(
+            opener,
+            &format!(
+                "const f = document.createElement('form'); f.action = '{answer}'; \
+                 f.method = 'post'; f.target = 'form'; document.body.append(f); f.submit()"
+            ),
+        );
+        self.shows(&form, &answer);
+        (form, answer)
+    }
+
+    /// Wait until the tab shows the notice that stands where the answer to a form was.
+    fn shows_notice(&self, webview: &WebView, url: &Url) {
+        self.shows(webview, url);
+        self.until(webview, "document.title", "Send the form again?");
+    }
+
     /// The person asks for `url` in the tab.
     fn types(&self, webview: &WebView, url: &Url) {
         webview.load(url.clone());
@@ -399,11 +430,14 @@ enum Part {
     FramesAcrossSites,
     /// Pages that were discarded before the cut.
     DiscardedBeforeTheCut,
+    /// The notice about a form, discarded before the cut.
+    NoticeBeforeTheCut,
 }
 
 /// Run `part`. `content_processes` counts the content processes started so far.
 fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
-    let history = matches!(part, Part::DiscardedBeforeTheCut).then_some(1);
+    let history =
+        matches!(part, Part::DiscardedBeforeTheCut | Part::NoticeBeforeTheCut).then_some(1);
     let browser = Browser::new(multiprocess, history);
     match part {
         Part::KeepsAndCuts => keeps_and_cuts(&browser),
@@ -418,6 +452,7 @@ fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
         Part::DiscardedBeforeTheCut => {
             discarded_before_the_cut(&browser, multiprocess, content_processes)
         },
+        Part::NoticeBeforeTheCut => notice_before_the_cut(&browser),
     }
 }
 
@@ -486,23 +521,52 @@ fn discarded_before_the_cut(
     // The name finds nothing, so that a new tab is opened.
     browser.opens(&popup, "open('', 'o')");
 
-    // What a form sent is not sent again.
-    let form = browser.opens(&opener, "window.form = open('', 'form')");
-    let answer = browser.one("/answer");
-    browser.run(
-        &opener,
-        &format!(
-            "const f = document.createElement('form'); f.action = '{answer}'; \
-             f.method = 'post'; f.target = 'form'; document.body.append(f); f.submit()"
-        ),
-    );
-    browser.shows(&form, &answer);
+    // What a form sent is not sent again: the person is told, also after the cut (issue #926).
+    let (form, answer) = browser.sends_a_form(&opener);
     two_more(&form);
     browser.types(&form, &browser.other("/typed"));
     form.go_back(3);
-    browser.shows(&form, &answer);
+    browser.shows_notice(&form, &answer);
     assert_eq!(browser.requests("POST /answer"), 1);
-    assert_eq!(browser.requests("GET /answer"), 1);
+    assert_eq!(browser.requests("GET /answer"), 0);
+}
+
+/// The cut leaves a notice about a form what its button needs.
+fn notice_before_the_cut(browser: &Browser) {
+    let opener = browser.tab(browser.one("/opener"));
+    let (form, answer) = browser.sends_a_form(&opener);
+    let two_more = || {
+        for path in ["/next", "/last"] {
+            browser.types(&form, &browser.one(path));
+        }
+    };
+
+    // The notice is made while the tab has its ties, and then discarded in its turn.
+    two_more();
+    form.go_back(2);
+    browser.shows_notice(&form, &answer);
+    two_more();
+    browser.types(&form, &browser.other("/typed"));
+    form.go_back(3);
+    browser.shows_notice(&form, &answer);
+    assert_eq!(browser.requests("POST /answer"), 1);
+
+    // A press counts only after the notice has been shown for a second.
+    browser.run(&form, "document.querySelector('button').focus()");
+    browser.wait(Duration::from_millis(1500));
+    for state in [KeyState::Down, KeyState::Up] {
+        form.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+            state,
+            Key::Named(NamedKey::Enter),
+        )));
+    }
+    browser.servo_test.spin_for(
+        || "the form to be sent again".to_owned(),
+        || browser.requests("POST /answer") + browser.requests("GET /answer") < 2,
+    );
+    browser.wait(Duration::from_secs(1));
+    assert_eq!(browser.requests("POST /answer"), 2);
+    assert_eq!(browser.requests("GET /answer"), 0);
 }
 
 fn keeps_and_cuts(browser: &Browser) {
@@ -720,9 +784,9 @@ fn saved_openers_and_history(browser: &Browser) {
     browser.shows(&form, &answer);
     browser.types(&form, &browser.other("/typed"));
     form.go_back(1);
-    browser.shows(&form, &answer);
+    browser.shows_notice(&form, &answer);
     assert_eq!(browser.requests("POST /answer"), 1);
-    assert_eq!(browser.requests("GET /answer"), 1);
+    assert_eq!(browser.requests("GET /answer"), 0);
 
     // A tab with no ties keeps its pages for going back, as before.
     let alone = browser.tab(browser.one("/alone"));
