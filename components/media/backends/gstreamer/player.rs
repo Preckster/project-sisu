@@ -305,9 +305,11 @@ impl PlayerInner {
             return Err(PlayerError::SeekOutOfRange);
         }
 
-        let time = time * 1_000_000_000.;
-        self.player
-            .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+        let Some(target) = seek_target(time) else {
+            gstreamer::warning!(self.cat, obj = &self.player, "Trying to seek out of range");
+            return Err(PlayerError::SeekOutOfRange);
+        };
+        self.player.seek(target);
         Ok(())
     }
 
@@ -1333,9 +1335,27 @@ fn seekable_range(duration: Option<time::Duration>) -> Range<f64> {
     }
 }
 
+/// Where GStreamer is told to go for a time in seconds, `None` for one that it cannot be told.
+/// While the length is unknown, no end cuts what a page asks for, such as `Number.MAX_VALUE`:
+/// `ClockTime` panics at `u64::MAX`, and GStreamer's seek takes a signed number.
+fn seek_target(time: f64) -> Option<gstreamer::ClockTime> {
+    let nanoseconds = time * 1_000_000_000.;
+    (nanoseconds < i64::MAX as f64).then(|| gstreamer::ClockTime::from_nseconds(nanoseconds as u64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_too_large_for_the_clock_is_not_sought() {
+        assert_eq!(seek_target(f64::MAX), None);
+        assert_eq!(seek_target(1e101), None);
+        assert_eq!(
+            seek_target(1.5),
+            Some(gstreamer::ClockTime::from_mseconds(1500))
+        );
+    }
 
     #[test]
     fn a_resource_of_unknown_length_can_be_sought() {
