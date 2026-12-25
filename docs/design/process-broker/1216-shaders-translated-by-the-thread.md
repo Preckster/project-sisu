@@ -46,10 +46,13 @@ A shader can define macros, and macros can be made of other macros. ANGLE limits
 
 For some long sources the time that ANGLE takes grows with the square of their length. So a source is refused above one of these:
 
-| | The limit | The largest known one |
-| --- | --- | --- |
-| Tokens, with those that macros make, without white space and comments | 100,000 | 18,202 (three.js) |
-| Bytes, with everything | 1,000,000 | 86,710 (three.js) |
+| | The limit | The largest known one | The largest of a real page |
+| --- | --- | --- | --- |
+| Tokens, with those that macros make, without white space and comments | 100,000 | 25,032 (a conformance test) | 18,202 (three.js) |
+| Bytes, with everything | 1,000,000 | 209,121 (the same test) | 86,710 (three.js) |
+
+* **The largest one** is built by `temp-expressions-should-not-crash.html`. The next one, of `long-expressions-should-not-crash.html`, has 20,027 tokens and 180,107 bytes. Both pages are in `conformance/glsl/bugs/`, and both were counted outside the browser.
+* **Not all shaders of the conformance tests have been measured for their length yet.** The runs at the end of this page were made before these two limits.
 
 The look at the macros counts the tokens on its way. For tokens that macros make, its number is again never lower than what ANGLE makes.
 

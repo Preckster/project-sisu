@@ -44,8 +44,8 @@ const MOST_FOR_A_SOURCE: u64 = 400_000;
 /// none.
 const MOST_TOKENS: u64 = 100_000;
 
-/// The most bytes of a source, with white space and comments. The largest known one of a page has
-/// less than a tenth.
+/// The most bytes of a source, with white space and comments. The largest known one, of a
+/// conformance test, has about a fifth.
 const MOST_BYTES: usize = 1_000_000;
 
 /// So deep can macros be made of other macros.
