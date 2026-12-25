@@ -145,6 +145,19 @@ fn check_47_what_needs_no_preflight_goes_on() {
     assert_eq!(refused(same_origin), None);
 }
 
+/// The safelisted headers may hold 1,024 bytes together, however they are spread over names.
+#[test]
+fn check_47_the_safelisted_headers_are_limited_together() {
+    let long = "a".repeat(128);
+    let mut headers = [("accept", long.as_str()); 4].to_vec();
+    headers.extend([("content-language", long.as_str()); 4]);
+    let one_more = [headers.as_slice(), &[("accept-language", "a")]].concat();
+    for mode in [RequestMode::CorsMode, RequestMode::NoCors] {
+        assert_eq!(refused(request(mode.clone(), "GET", &headers)), None);
+        assert_refused(request(mode, "GET", &one_more), "header accept");
+    }
+}
+
 #[test]
 fn check_47_an_event_source_connects_again() {
     let again = |mode, method| request(mode, method, &[("last-event-id", "7")]);
@@ -171,4 +184,12 @@ fn check_47_a_report_to_report_uri_goes_on() {
     let other_header =
         request(RequestMode::NoCors, "POST", &[("x-own", csp)]).destination(Destination::Report);
     assert_refused(other_header, "x-own");
+    // Every value of the header has to be the report's type, not only one of them.
+    let two_types = request(
+        RequestMode::NoCors,
+        "POST",
+        &[("content-type", csp), ("content-type", "application/json")],
+    )
+    .destination(Destination::Report);
+    assert_refused(two_types, "content-type");
 }
