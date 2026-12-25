@@ -25,7 +25,7 @@ use js::typedarray::{ArrayBuffer, ArrayBufferU8, ArrayBufferView};
 #[cfg(feature = "boa")]
 use script_bindings::js::{JS_DefineProperty, PropertyFlags};
 use script_bindings::js::{JS_GetPropertyById, JS_NewObject};
-use storage_traits::indexeddb::{BackendError, IndexedDBKeyRange, IndexedDBKeyType};
+use storage_traits::indexeddb::{BackendError, IndexedDBKeyRange, IndexedDBKeyType, MAX_KEY_DEPTH};
 
 use crate::dom::bindings::buffer_source::create_buffer_source;
 use crate::dom::bindings::codegen::Bindings::BlobBinding::BlobMethods;
@@ -246,10 +246,6 @@ impl ConversionResult {
     }
 }
 
-/// The most arrays inside one another that make a key. A key goes to the first process in a
-/// message, and a message is read only up to a depth (#1482): each array is two levels of it.
-const MOST_ARRAYS_IN_A_KEY: usize = 100;
-
 // https://www.w3.org/TR/IndexedDB-3/#convert-value-to-key
 #[expect(unsafe_code)]
 pub fn convert_value_to_key(
@@ -358,7 +354,8 @@ pub fn convert_value_to_key(
                 return Err(Error::JSFailed);
             }
             if is_array {
-                if seen.len() >= MOST_ARRAYS_IN_A_KEY {
+                // `seen` holds the arrays around this one.
+                if seen.len() >= MAX_KEY_DEPTH {
                     return Ok(ConversionResult::Invalid);
                 }
                 // 3.1. Let len be ? ToLength( ? Get(input, "length")).
