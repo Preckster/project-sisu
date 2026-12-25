@@ -601,18 +601,29 @@ impl BlockFormattingContext {
                     .is_some_and(LineClamp::has_too_many_lines)
             })
         {
-            let float_clearance = sequential_layout_state
+            let lines_block_size = flow_layout.content_block_size +
+                flow_layout.collapsible_margins_in_children.end.solve();
+            // A float on a hidden line counts where it is when nothing is hidden.
+            let inline_floats_end = sequential_layout_state
                 .as_ref()
-                .and_then(|state| state.calculate_clearance(Clear::Both, &CollapsedMargin::zero()));
-            unclamped_block_size = Some(
-                flow_layout.content_block_size +
-                    flow_layout.collapsible_margins_in_children.end.solve() +
-                    float_clearance.unwrap_or_default(),
-            );
+                .and_then(|state| state.line_clamp.as_ref())
+                .map(LineClamp::inline_floats_end)
+                .unwrap_or_default();
             positioning_context.truncate(&previous_positioning_context_len);
             let mut state = SequentialLayoutState::new(containing_block.inline_size());
             state.line_clamp = Some(LineClamp::clamping(max_lines));
             flow_layout = layout_contents(positioning_context, Some(&mut state));
+            // A float box after the clamp point starts there, and not after the hidden lines.
+            let floats_block_size = flow_layout.content_block_size +
+                flow_layout.collapsible_margins_in_children.end.solve() +
+                state
+                    .calculate_clearance(Clear::Both, &CollapsedMargin::zero())
+                    .unwrap_or_default();
+            unclamped_block_size = Some(
+                lines_block_size
+                    .max(floats_block_size)
+                    .max(inline_floats_end),
+            );
             sequential_layout_state = Some(state);
         }
         debug_assert!(
@@ -1328,6 +1339,11 @@ fn layout_block_level_child(
         if let Some(state) = sequential_layout_state {
             state.bfc_relative_block_position = block_position;
             state.current_margin = margin;
+            // A float box is still placed among the floats, so that several of them stack
+            // as they would if they showed. It counts in the scrollable height.
+            if matches!(fragment.fragment, Fragment::Float(_)) {
+                placement_state.place_fragment_and_update_baseline(&mut fragment, Some(state));
+            }
         }
         // The absolutely positioned boxes in it (or the box itself, if it is one) whose
         // containing block is further out are still shown, as in Firefox. Their
