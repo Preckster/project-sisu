@@ -12,8 +12,10 @@ use std::sync::Arc;
 use ipc_channel::ipc;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    BodyChunkRequest, BodySource, Destination, Referrer, RequestBody, RequestBuilder, RequestMode,
+    BodyChunkRequest, BodySource, Destination, RedirectMode, Referrer, RequestBody, RequestBuilder,
+    RequestMode,
 };
+use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_broker::{ProcessRecord, resource};
 use servo_base::generic_channel::GenericCallback;
@@ -69,6 +71,53 @@ impl Process {
             CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
         )
         .is_some()
+    }
+}
+
+#[test]
+fn check_19_a_navigation_is_not_a_keep_alive_request() {
+    let process = Process::new();
+    let url = ServoUrl::parse(OWN).expect("an address");
+    let next = ServoUrl::parse("http://www.own.example/next.html").expect("an address");
+    process.record.name_page(process.page, &url);
+    process.record.hold_answer(process.page, &url, Some(&next));
+    let navigation = |keep_alive: bool| {
+        let mut builder = RequestBuilder::new(
+            Some(process.tab),
+            UrlWithBlobClaim::for_url(url.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(url.origin())
+        .mode(RequestMode::Navigate)
+        .redirect_mode(RedirectMode::Manual)
+        .pipeline_id(Some(process.page));
+        builder.keep_alive = keep_alive;
+        builder
+    };
+    let fetch =
+        |keep_alive| CoreResourceMsg::Fetch(navigation(keep_alive), FetchChannels::Prefetch);
+    let redirect = |keep_alive| {
+        let callback = GenericCallback::<FetchResponseMsg>::new(|_| {}).expect("a callback");
+        let answer = ResponseInit {
+            url: url.clone(),
+            headers: Default::default(),
+            status_code: 307,
+            referrer: None,
+            location_url: Some(Ok(next.clone())),
+        };
+        CoreResourceMsg::FetchRedirect(navigation(keep_alive), answer, callback)
+    };
+    for message in [fetch(false), redirect(false)] {
+        assert_eq!(resource::check(&process.record, &message), Ok(()));
+    }
+    for message in [fetch(true), redirect(true)] {
+        let refused = resource::check(&process.record, &message).expect_err("a navigation");
+        assert!(
+            refused.reason.contains("loads a page"),
+            "{}",
+            refused.reason
+        );
+        assert!(refused.counts, "it ends the process");
     }
 }
 

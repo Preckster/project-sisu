@@ -954,7 +954,8 @@ fn request_rules(
 /// So a `keepalive` request is passed on only with the kind that script sends (none: `fetch`,
 /// `sendBeacon` and `fetchLater`), with a body only if its length is known (a stream's is not,
 /// and the Fetch Standard refuses it), and with no more bytes kept than that length. What the
-/// body streams is held to the length by the network.
+/// body streams is held to the length by the network. A navigation is never a `keepalive`
+/// request, also not when the process follows its redirect (`FetchRedirect`).
 fn a_keepalive_request_can_be_counted(
     message: &'static str,
     builder: &RequestBuilder,
@@ -968,6 +969,10 @@ fn a_keepalive_request_can_be_counted(
             fetched_address(builder)
         )
     };
+    // A navigation is loaded for its page; it does not outlive it.
+    if builder.mode == RequestMode::Navigate {
+        return Err(Refused::new(message, refused("that loads a page")));
+    }
     if builder.destination != Destination::None {
         return Err(Refused::new(
             message,
