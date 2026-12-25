@@ -154,7 +154,39 @@ mod media_platform {
         Ok(servo_constellation::MediaProcessSetup {
             types: preck_media::TypeTable { containers, codecs },
             registry,
+            #[cfg(target_os = "linux")]
+            sound_device: sound_device(servo_config::pref!(media_process_audio_sink)),
         })
+    }
+
+    /// The device that the sound of a media process is played on, in this, the first process.
+    #[cfg(all(feature = "multiprocess", target_os = "linux"))]
+    fn sound_device(
+        sink: String,
+    ) -> std::sync::Arc<dyn Fn() -> Result<Box<dyn preck_media::sound::Device>, String> + Send + Sync>
+    {
+        std::sync::Arc::new(move || {
+            let sink = if sink.is_empty() {
+                "autoaudiosink"
+            } else {
+                &sink
+            };
+            let device = servo_media_gstreamer::OutputDevice::open(sink)?;
+            Ok(Box::new(device) as Box<dyn preck_media::sound::Device>)
+        })
+    }
+
+    /// In a media process: its players' sound goes into the pipe that the lockdown kept.
+    #[cfg(all(
+        feature = "multiprocess",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub fn take_sound_pipe() -> Result<(), String> {
+        let pipe = preck_process::media_sound_pipe().ok_or("there is no pipe for the sound")?;
+        let mixer = preck_media::sound::Mixer::start(pipe).map_err(|error| error.to_string())?;
+        servo_media_gstreamer::set_sound_output(mixer);
+        Ok(())
     }
 
     /// Where the library keeps its registry: where the user's environment says, or in the
@@ -744,6 +776,20 @@ impl ServoInner {
                     webview.set_cursor(cursor);
                 }
             },
+            EmbedderMsg::UnusedMiddlePress(webview_id, press) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_unused_middle_press(webview, press);
+                }
+            },
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_middle_clicked_link(webview, url, document_url);
+                }
+            },
             EmbedderMsg::SetFavicon(webview_id, image) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_favicon(image);
@@ -754,9 +800,9 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status) => {
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_load_status(load_status);
+                    webview.page_says_load_status(load_status, shown_again);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {
@@ -1746,6 +1792,15 @@ impl Lockdown for LoadThenLock {
 #[cfg(feature = "multiprocess")]
 fn run_media_process(content: MediaProcessContent) {
     let _ = env_logger::try_init();
+    #[cfg(all(
+        feature = "media-gstreamer",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Err(error) = media_platform::take_sound_pipe() {
+        // The players then fail at their first use, and say why.
+        log::error!("No sound in this media process: {error}");
+    }
     match media_platform::media_process_backend() {
         Some(backend) => preck_media::serve(
             &*backend,

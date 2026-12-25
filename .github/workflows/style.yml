@@ -63,7 +63,9 @@ jobs:
       # Reads text files only: the `cargo test` commands of the build workflows against
       # the table of tests in docs/checks.md.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
-        run: python3 etc/ci/check_checks_doc.py
+        run: |
+          python3 etc/ci/check_checks_doc.py
+          python3 etc/ci/check_checks_doc.py --self-test
 
       # Reads preck/shell/palette.toml, the one file the window's colours and sizes are built
       # from: no text under 4.5 to 1, no outline or ring under 3 to 1, in every palette and in
@@ -123,6 +125,10 @@ jobs:
       # the exit code, the time limit and the processes left behind. It needs the runner's Python only.
       - name: Tests of the runner of a job started by hand (etc/ci/job_run.py)
         run: python3 etc/ci/job_run.py --self-test
+
+      # Which branches of jobs started by hand are deleted (issue #1286), against a GitHub in memory.
+      - name: Tests of the clean-up of the branches of jobs (etc/ci/job_branches.py)
+        run: python3 etc/ci/job_branches.py --self-test
 
       # The release workflow compares a release's tag with the version of the program (issue #963).
       - name: Tests of the check of a release's tag (etc/ci/check_release_version.py)

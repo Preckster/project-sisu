@@ -20,8 +20,8 @@ use net::async_runtime::{spawn_blocking_task, spawn_task};
 use net::fetch::methods::{self, FetchContext};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    CacheMode, Destination, RedirectMode, Referrer, Request, RequestBuilder, RequestMode,
-    TraversableForUserPrompts,
+    BackpressureMode, CacheMode, Destination, RedirectMode, Referrer, Request, RequestBuilder,
+    RequestMode, TraversableForUserPrompts,
 };
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{FetchTaskTarget, NetworkError};
@@ -144,26 +144,44 @@ fn request(url: &ServoUrl) -> RequestBuilder {
 /// The response, and the body as it was handed over in chunks.
 type Ended = (Response, Vec<u8>);
 
-struct Target(Sender<Ended>, Vec<u8>);
+/// The last field, if set, hears when the first chunk is handed over.
+struct Target(Sender<Ended>, Vec<u8>, Option<Sender<()>>);
 
 impl FetchTaskTarget for Target {
     fn process_request_body(&mut self, _: &Request) {}
     fn process_response(&mut self, _: &Request, _: &Response) {}
     fn process_response_chunk(&mut self, _: &Request, chunk: bytes::Bytes) {
         self.1.extend_from_slice(&chunk);
+        if let Some(arrived) = self.2.take() {
+            let _ = arrived.send(());
+        }
     }
     fn process_response_eof(&mut self, _: &Request, response: &Response) {
         let _ = self.0.send((response.clone(), std::mem::take(&mut self.1)));
     }
     fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
     fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
+    /// Only asked for a request with [`BackpressureMode::Controlled`].
+    fn accept_backpressure(&mut self) -> bool {
+        true
+    }
 }
 
 fn start(request: Request, context: &FetchContext) -> Receiver<Ended> {
+    start_reporting(request, context, None)
+}
+
+/// Like [`start`], and `arrived` hears when the first chunk is handed over.
+fn start_reporting(
+    request: Request,
+    context: &FetchContext,
+    arrived: Option<Sender<()>>,
+) -> Receiver<Ended> {
     let (sender, receiver) = channel();
     let context = context.clone();
     spawn_task(async move {
-        methods::fetch(request, &mut Target(sender, Vec::new()), &context).await;
+        let mut target = Target(sender, Vec::new(), arrived);
+        methods::fetch(request, &mut target, &context).await;
     });
     receiver
 }
@@ -203,7 +221,12 @@ fn wait_for_waiting(context: &FetchContext, url: &ServoUrl, count: usize) {
 /// Start `first` and wait until its answer is in the cache.
 fn start_stored(server: &Server, first: Request, context: &FetchContext) -> Receiver<Ended> {
     let first = start(first, context);
-    // The answer is in the cache once its head has arrived.
+    wait_until_stored(server, context);
+    first
+}
+
+/// The answer to the first request is in the cache once its head has arrived.
+fn wait_until_stored(server: &Server, context: &FetchContext) {
     let deadline = Instant::now() + WAIT;
     while server.asked.load(Ordering::SeqCst) == 0 {
         assert!(Instant::now() < deadline);
@@ -219,7 +242,6 @@ fn start_stored(server: &Server, first: Request, context: &FetchContext) -> Rece
         assert!(Instant::now() < deadline, "the answer was not stored");
         std::thread::sleep(Duration::from_millis(10));
     }
-    first
 }
 
 /// Start `first`, then a second request for the same address that waits for its body.
@@ -486,15 +508,15 @@ fn test_a_load_that_fails_to_decompress_fails_who_waits_for_it() {
     assert_eq!(end(&later), Ok(b"again".to_vec()));
 }
 
-/// The server closes the connection before the length it gave. The first request gets what has
-/// arrived. That is not the answer: who waits for it, and who comes later, asks the server.
+/// The server closes the connection before the length it gave. The first request fails. What
+/// arrived is not the answer: who waits for it, and who comes later, asks the server.
 #[test]
 fn test_a_load_whose_connection_is_cut_is_not_kept() {
     let server = server(Answer { rest: b"", ..PLAIN });
     let context = new_fetch_context(None, None, None);
     let (first, waiting) = first_and_waiting(&server, request(&server.url).build(), &context);
     server.release.send(()).unwrap();
-    assert_eq!(end(&first), Ok(b"some".to_vec()));
+    assert_eq!(end(&first), Err(NetworkError::BrokenOff));
     assert_eq!(end(&waiting), Ok(b"again".to_vec()));
 }
 
@@ -504,7 +526,7 @@ fn test_a_request_after_a_cut_connection_asks_the_server() {
     let context = new_fetch_context(None, None, None);
     let first = start_stored(&server, request(&server.url).build(), &context);
     server.release.send(()).unwrap();
-    assert_eq!(end(&first), Ok(b"some".to_vec()));
+    assert_eq!(end(&first), Err(NetworkError::BrokenOff));
 
     let later = start(request(&server.url).build(), &context);
     assert_eq!(end(&later), Ok(b"again".to_vec()));
@@ -627,6 +649,18 @@ fn test_an_answer_with_its_whole_length_is_kept_without_close_notify() {
     assert_eq!(server.asked.load(Ordering::SeqCst), 1);
 }
 
+/// So are chunks that reached their last one.
+#[test]
+fn test_an_answer_with_its_last_chunk_is_whole_without_close_notify() {
+    let (server, context) = unclosed_server(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n",
+        "4\r\nsome\r\n0\r\n\r\n",
+    );
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    assert_eq!(end(&first), Ok(b"some".to_vec()));
+}
+
 /// Chunks that end too early are a failure, not an answer of unknown end.
 #[test]
 fn test_chunks_that_break_off_over_tls_are_a_failure() {
@@ -648,4 +682,62 @@ fn test_a_length_that_is_not_reached_over_tls_is_a_failure() {
     server.release.send(()).unwrap();
     let (response, _) = first.recv_timeout(WAIT).expect("the load did not end");
     assert!(response.actual_response().aborted.load(Ordering::Acquire));
+}
+
+/// Cancel `first`, hold it right after it has thrown its body away, and ask for the same
+/// address in that moment.
+fn ask_while_the_cancelled_load_is_held(
+    server: &Server,
+    first: Request,
+    context: &FetchContext,
+    arrive: impl FnOnce(Receiver<()>),
+) {
+    let cancellable = cancellable(context);
+    let (reached, is_held) = channel();
+    let (go_on, may_go_on) = channel();
+    *cancellable.cancellation_listener.hold.lock().unwrap() = Some((reached, may_go_on));
+
+    let (arrived, has_arrived) = channel();
+    let first = start_reporting(first, &cancellable, Some(arrived));
+    wait_until_stored(server, &cancellable);
+    arrive(has_arrived);
+    cancellable.cancellation_listener.cancel();
+    is_held
+        .recv_timeout(WAIT)
+        .expect("the load did not throw its body away");
+
+    let between = start(request(&server.url).build(), context);
+    assert_eq!(end(&between), Ok(b"again".to_vec()));
+    assert_eq!(server.asked.load(Ordering::SeqCst), 2);
+
+    go_on.send(()).unwrap();
+    let _ = first
+        .recv_timeout(WAIT)
+        .expect("the first load did not end");
+}
+
+/// The load is cancelled while it waits for the server.
+#[test]
+fn test_a_request_during_a_cancel_does_not_get_an_empty_body() {
+    let server = server(PLAIN);
+    let context = new_fetch_context(None, None, None);
+    let first = request(&server.url).build();
+    ask_while_the_cancelled_load_is_held(&server, first, &context, |_| {});
+}
+
+/// The load is cancelled while it waits for its reader to ask for more.
+#[test]
+fn test_a_request_during_a_cancel_under_backpressure_does_not_get_an_empty_body() {
+    let server = server(PLAIN);
+    let (_limit, listener) = tokio::sync::watch::channel(1);
+    let context = new_fetch_context(None, None, Some(listener));
+    let first = request(&server.url)
+        .backpressure_mode(BackpressureMode::Controlled { initial_bytes: 1 })
+        .build();
+    // The first four bytes are over the limit: the load stops reading and waits.
+    ask_while_the_cancelled_load_is_held(&server, first, &context, |has_arrived| {
+        has_arrived
+            .recv_timeout(WAIT)
+            .expect("the first bytes did not arrive");
+    });
 }

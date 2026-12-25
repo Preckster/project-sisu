@@ -76,6 +76,15 @@ fn order(app: &App) -> Vec<TabId> {
 }
 
 #[test]
+fn tb5_a_middle_click_on_a_tab_closes_it() {
+    let mut app = window();
+    let ids = order(&app);
+    point_at(&mut app, Hit::Tab(1));
+    send(&mut app, Message::TabsMiddle);
+    assert_eq!(order(&app), [ids[0], ids[2]]);
+}
+
+#[test]
 fn gr8_a_press_on_a_label_folds_it_and_the_next_press_ends_what_was_said() {
     let (mut app, group) = grouped();
     point_at(&mut app, Hit::Label(group));
@@ -128,6 +137,13 @@ fn gr3_the_menu_key_opens_the_menu_and_an_entry_makes_a_group() {
     assert!(app.tab_menu_data().is_none());
     assert!(app.tabs.get(1).and_then(|tab| tab.group).is_some());
     assert_eq!(app.tabs_said.as_deref(), Some("Tab group Blue made."));
+    // The new group opens its menu; closing that one gives the keyboard back to the tab.
+    assert_eq!(
+        app.focus,
+        Focus::GroupMenu(Some(crate::group_menu::Stop::Name))
+    );
+    key(&mut app, false, false, Key::Enter);
+    assert!(app.group_menu_data().is_none());
     assert_eq!(app.focus, Focus::Tab(1));
 }
 

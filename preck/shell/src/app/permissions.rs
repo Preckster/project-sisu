@@ -239,6 +239,9 @@ impl App {
                 self.site.close_panel();
                 Some(self.open_settings(OpenAt::Place))
             },
+            // "Settings for all sites" (rule SD8): the panel closes and Settings opens at
+            // "Privacy and protection". Nothing is changed by it.
+            Control::Settings => Some(self.open_settings(OpenAt::OpenSettings)),
             // "Open Windows settings", under the line that says that Windows does not let this
             // program use the location (rule LS4 of `docs/design/location.md`). The panel stays
             // open.
