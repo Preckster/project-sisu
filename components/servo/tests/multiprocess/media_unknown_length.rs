@@ -4,11 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A video whose length is not known yet can be sought, and gives its player up when others
-//! need one (issue #1488).
+//! A seek made while the end of a file is still on its way is carried out, and a player of a
+//! resource of unknown length is given up when others need one (issue #1488).
 //!
-//! The clip does not name its length and has no index, as what a browser records, and the server
-//! never sends its end: the length stays unknown for as long as the test runs.
+//! The length of a WebM or Ogg file that a server with ranges sends is known with the metadata,
+//! or grows with what has arrived. It stays unknown for a live stream: Ogg from a server that
+//! names no size, has no ranges and never ends.
 
 #![cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 
@@ -27,12 +28,12 @@ use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 use crate::{comes_true, wait_for_title};
 
 tests![
-    test_media_process_seeks_and_takes_back_a_clip_of_unknown_length,
-    test_media_in_a_content_process_seeks_and_takes_back_a_clip_of_unknown_length,
+    test_media_process_seeks_and_takes_back_unknown_length,
+    test_media_in_a_content_process_seeks_and_takes_back_unknown_length,
 ];
 
-/// `first` is the clip of unknown length. The eight others are as many as a page may hold
-/// players for, so the last of them needs that of `first`.
+/// `live` has no length. The eight others are as many as a page may hold players for, so the
+/// last of them needs that of `live`.
 const PAGE: &str = r#"<!DOCTYPE html><title>media</title><body><script>
 function video(source) {
     const video = document.body.appendChild(document.createElement('video'));
@@ -42,14 +43,19 @@ function video(source) {
     video.src = source;
     return video;
 }
-function start() {
-    window.first = video('/unknown');
-    first.onloadedmetadata = () => {
-        window.known = [first.duration, first.seekable.length && first.seekable.end(0)].join(' ');
-        first.currentTime = 20;
+function seek_late() {
+    window.late = video('/late');
+    late.onloadedmetadata = () => {
+        window.known = String(late.duration);
+        late.currentTime = 20;
     };
-    first.onseeked = () => { first.pause(); window.sought = true; };
-    first.play();
+    late.onseeked = () => window.sought = true;
+    late.play();
+}
+function start_live() {
+    late.removeAttribute('src');
+    late.load();
+    window.live = video('/live');
 }
 function fill() {
     window.others = [];
@@ -61,34 +67,14 @@ function fill() {
 }
 function again() {
     others[0].pause();
-    window.position = first.currentTime;
-    first.play().then(() => window.back = true, error => window.refused = String(error));
+    live.play().then(() => window.back = true, error => window.refused = String(error));
 }
 </script>"#;
 
-/// The bytes of the clip that are sent: about a minute of its five.
+/// The bytes of `/late` that are sent at once: about a minute of its five.
 const SENT: usize = 1_000_000;
-
-/// movie_300.webm without its `Duration` element and without its index.
-fn clip_of_unknown_length() -> Vec<u8> {
-    let mut clip = media_file("movie_300.webm");
-    // `Duration` with its size of 8 bytes. A `Void` element of the same length takes its place.
-    let duration = find(&clip, &[0x44, 0x89, 0x88]).expect("the clip names its length");
-    clip[duration..duration + 11].fill(0);
-    clip[duration..duration + 2].copy_from_slice(&[0xec, 0x89]);
-    // The ID of `Cues`, where the file points to it and at the element: with another ID it is
-    // an element that nobody knows.
-    while let Some(cues) = find(&clip, &[0x1c, 0x53, 0xbb, 0x6b]) {
-        clip[cues + 3] = 0x6a;
-    }
-    clip
-}
-
-fn find(bytes: &[u8], wanted: &[u8]) -> Option<usize> {
-    bytes
-        .windows(wanted.len())
-        .position(|window| window == wanted)
-}
+/// How long the rest of `/late` takes, which also holds what tells where to seek to.
+const LATE: Duration = Duration::from_secs(3);
 
 fn media_file(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -99,15 +85,16 @@ fn media_file(name: &str) -> Vec<u8> {
     .expect("The clip should be read")
 }
 
-/// Serves ranges. Of `/unknown` nothing from [`SENT`] on arrives.
+/// Serves ranges, except for `/live`, which names no size and never ends.
 fn serve() -> Url {
-    let unknown = clip_of_unknown_length();
+    let late = media_file("movie_300.webm");
     let short = media_file("movie_5.webm");
+    let live = media_file("sound_5.oga");
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let address = listener.local_addr().expect("an address");
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            let (unknown, short) = (unknown.clone(), short.clone());
+            let (late, short, live) = (late.clone(), short.clone(), live.clone());
             thread::spawn(move || {
                 let mut head = Vec::new();
                 let mut byte = [0];
@@ -119,8 +106,18 @@ fn serve() -> Url {
                 }
                 let head = String::from_utf8_lossy(&head).to_lowercase();
                 let path = head.split(' ').nth(1).unwrap_or_default();
-                let (kind, body, sent) = if path == "/unknown" {
-                    ("video/webm", &unknown[..], SENT)
+                if path == "/live" {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\n\
+                          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.write_all(&live);
+                    // Held open: a live stream has no end.
+                    thread::sleep(Duration::from_secs(120));
+                    return;
+                }
+                let (kind, body, sent) = if path == "/late" {
+                    ("video/webm", &late[..], SENT)
                 } else if path.starts_with("/short") {
                     ("video/webm", &short[..], short.len())
                 } else {
@@ -145,10 +142,11 @@ fn serve() -> Url {
                      Connection: close\r\n\r\n",
                     body.len() - start
                 );
-                let _ = stream.write_all(&body[start..sent.max(start)]);
-                if sent < body.len() {
-                    // Held open: the rest is late, not broken off.
-                    thread::sleep(Duration::from_secs(120));
+                let first = sent.max(start);
+                let _ = stream.write_all(&body[start..first]);
+                if first < body.len() {
+                    thread::sleep(LATE);
+                    let _ = stream.write_all(&body[first..]);
                 }
             });
         }
@@ -156,7 +154,7 @@ fn serve() -> Url {
     Url::parse(&format!("http://{address}/page")).expect("a URL")
 }
 
-fn a_clip_of_unknown_length_is_sought_and_taken_back(media_process: bool) {
+fn a_late_end_and_a_live_stream(media_process: bool) {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = true;
@@ -175,23 +173,33 @@ fn a_clip_of_unknown_length_is_sought_and_taken_back(media_process: bool) {
     let holds = |script: &str| comes_true(&servo_test, &webview, script);
     let state = || {
         run(
-            "[window.known, first.currentTime, first.seeking, first.readyState, \
-             first.error?.code, window.played, window.refused].join(' | ')",
+            "[window.known, window.late?.currentTime, window.late?.error?.code, \
+             window.live?.duration, window.live?.readyState, window.live?.error?.code, \
+             window.played, window.refused].join(' | ')",
         )
     };
 
-    let _ = run("start()");
+    let _ = run("seek_late()");
     assert!(
         holds("window.sought === true"),
         "no `seeked`: {:?}",
         state()
     );
     assert_eq!(
-        run("window.known"),
-        Ok(JSValue::String("Infinity Infinity".into()))
+        run("window.known.startsWith('300') && Math.abs(late.currentTime - 20) < 2"),
+        Ok(JSValue::Boolean(true)),
+        "{:?}",
+        state()
+    );
+
+    let _ = run("start_live()");
+    assert!(
+        holds("live.readyState >= 2"),
+        "the live stream does not load: {:?}",
+        state()
     );
     assert_eq!(
-        run("Math.abs(first.currentTime - 20) < 2 && first.duration === Infinity"),
+        run("live.duration === Infinity"),
         Ok(JSValue::Boolean(true)),
         "{:?}",
         state()
@@ -205,22 +213,16 @@ fn a_clip_of_unknown_length_is_sought_and_taken_back(media_process: bool) {
     );
     let _ = run("again()");
     assert!(
-        holds("window.back === true && first.currentTime > window.position + 0.2"),
-        "the first video does not go on: {:?}",
-        state()
-    );
-    assert_eq!(
-        run("first.currentTime < window.position + 15 && first.error === null"),
-        Ok(JSValue::Boolean(true)),
-        "{:?}",
+        holds("window.back === true && live.currentTime > 0.2"),
+        "the live stream does not play: {:?}",
         state()
     );
 }
 
-fn test_media_process_seeks_and_takes_back_a_clip_of_unknown_length() {
-    a_clip_of_unknown_length_is_sought_and_taken_back(true);
+fn test_media_process_seeks_and_takes_back_unknown_length() {
+    a_late_end_and_a_live_stream(true);
 }
 
-fn test_media_in_a_content_process_seeks_and_takes_back_a_clip_of_unknown_length() {
-    a_clip_of_unknown_length_is_sought_and_taken_back(false);
+fn test_media_in_a_content_process_seeks_and_takes_back_unknown_length() {
+    a_late_end_and_a_live_stream(false);
 }

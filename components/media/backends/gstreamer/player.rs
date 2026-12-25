@@ -388,14 +388,7 @@ impl PlayerInner {
         if let Some(metadata) = self.last_metadata.as_ref() &&
             metadata.is_seekable
         {
-            // A length that is not known yet is Infinity to the page, which may seek all the
-            // same: with no range here, the element would drop that seek (issue #1488).
-            return vec![Range {
-                start: 0.0,
-                end: metadata
-                    .duration
-                    .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
-            }];
+            return vec![seekable_range(metadata.duration)];
         }
 
         // if the servosrc is not seekable, we should return the buffered range
@@ -1330,9 +1323,28 @@ fn flush_sink_pads(pipeline: &gstreamer::Element) {
     }
 }
 
+/// What can be sought in a seekable resource. A length that is not known yet is Infinity to the
+/// page, which may seek all the same: with no range, the element would drop that seek (issue
+/// #1488).
+fn seekable_range(duration: Option<time::Duration>) -> Range<f64> {
+    Range {
+        start: 0.0,
+        end: duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resource_of_unknown_length_can_be_sought() {
+        assert_eq!(seekable_range(None), 0.0..f64::INFINITY);
+        assert_eq!(
+            seekable_range(Some(time::Duration::from_millis(1500))),
+            0.0..1.5
+        );
+    }
 
     /// Runs `_await` twice on a thread of its own and returns what it got.
     fn await_twice(channel: SeekChannel) -> mpsc::Receiver<[bool; 2]> {
