@@ -103,7 +103,10 @@ mod windows {
             // lockdown, and says what Windows answered (issue #1426).
             Some("--open-the-clipboard") if arguments.len() == 1 => {
                 println!("trying");
-                println!("{}", outcome(open_the_clipboard().map(|()| close_the_clipboard())));
+                println!(
+                    "{}",
+                    outcome(open_the_clipboard().map(|()| close_the_clipboard()))
+                );
             },
             // A child that uses a handle that the test did or did not put on the list of those
             // that it inherits (issue #944).
