@@ -218,6 +218,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         state: &TraversalState,
         fragment: &Fragment,
     ) -> bool {
+        if fragment.is_hidden_by_line_clamp() {
+            return false;
+        }
         let mut saw_inline_level_or_replaced = false;
 
         match fragment {
@@ -344,6 +347,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         fragment: &Fragment,
         at_root_of_stacking_context: bool,
     ) {
+        if fragment.is_hidden_by_line_clamp() {
+            return;
+        }
         match fragment {
             Fragment::LayoutRoot(layout_root_fragment) => self.traverse_line_boxes_and_replaced(
                 state,
@@ -405,6 +411,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         fragment: &Fragment,
         line_box_rect: PhysicalRect<Au>,
     ) {
+        if fragment.is_hidden_by_line_clamp() {
+            return;
+        }
         match fragment {
             Fragment::LayoutRoot(layout_root_fragment) => self.traverse_fragment_in_a_line_box(
                 state,
@@ -421,8 +430,13 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 self.handler.visit_text(state, line_box_rect, text_fragment);
             },
             Fragment::AbsoluteOrFixedPositionedPlaceholder(..) | Fragment::Float(..) => {},
-            Fragment::Positioning(..) => {
-                unreachable!("Unexpected direct descendant PositioningContext of inline.")
+            // The wrapper of a block that `-webkit-line-clamp` hides, around the block and
+            // the placeholders of the positioned boxes that escape it.
+            Fragment::Positioning(positioning_fragment) => {
+                let state = state.push_positioning_fragment(positioning_fragment);
+                for child in &positioning_fragment.children {
+                    self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
+                }
             },
             Fragment::Image(..) | Fragment::IFrame(..) => {
                 unreachable!("Unexpected replaced content direct descendant of inline.")

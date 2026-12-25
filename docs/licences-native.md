@@ -37,7 +37,7 @@ The files in this section are the ones in the Windows download of a published bu
 
 | Library | Version | Files | Licence | Text | Source |
 | --- | --- | --- | --- | --- | --- |
-| ANGLE | the ANGLE sources of Firefox 153.3.0 ESR (commit `861fdeb0d32f`), built by the `mozangle` crate 0.7.1 | `libEGL.dll`, `libGLESv2.dll` | BSD 3-clause | `ANGLE-LICENSE.txt` | github.com/servo/mozangle and chromium.googlesource.com/angle/angle |
+| ANGLE | the ANGLE sources of Firefox 153.3.0 ESR (commit `861fdeb0d32f`), built by the `mozangle` crate 0.7.1 | `libEGL.dll`, `libGLESv2.dll` | BSD 3-clause | `ANGLE-LICENSE.txt` | github.com/Preckster/mozangle (our fork of github.com/servo/mozangle) and chromium.googlesource.com/angle/angle |
 | Microsoft Visual C++ runtime | the one of the Visual Studio 2022 on the build machine; not read from the DLLs | `msvcp140.dll`, `vcruntime140.dll` | Microsoft's terms for redistributable code | `Microsoft-VC-Redist.txt` (a pointer only: see [section 5](#5-what-is-not-settled)) | Microsoft |
 | Universal C runtime, forwarder | the one of the Windows SDK on the build machine | `api-ms-win-crt-runtime-l1-1-0.dll` | Microsoft's terms for redistributable code | `Microsoft-VC-Redist.txt` | Microsoft |
 

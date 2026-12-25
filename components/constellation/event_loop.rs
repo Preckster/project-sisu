@@ -33,7 +33,9 @@ use servo_base::id::{BrowsingContextId, PipelineId, ScriptEventLoopId, WebViewId
 use servo_config::opts::{self, Opts};
 #[cfg(feature = "multiprocess")]
 use servo_config::prefs::{self, Preferences};
-use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
+use servo_constellation_traits::{
+    LoadData, NavigationHistoryBehavior, ServiceWorkerManagerFactory,
+};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::Constellation;
@@ -205,7 +207,7 @@ impl EventLoop {
                     preck_broker::admit_memory_profiler(record, &constellation.mem_profiler_chan),
                     preck_broker::admit_namespace_requests(
                         record,
-                        constellation.namespace_ipc_sender.clone(),
+                        constellation.process_namespace_sender.clone(),
                     ),
                 ),
                 None => (
@@ -505,8 +507,9 @@ impl EventLoop {
     /// The constellation puts pipeline `pipeline` into this event loop, for the page at `url` in
     /// `webview_id`: its process may speak for it to the constellation
     /// and to painting from now on (docs/design/process-broker.md, F4), and `is_in_its_tab` says
-    /// whether the page belongs to what its web view shows (check 42). This must happen before
-    /// the pipeline is sent to the process.
+    /// whether the page belongs to what its web view shows (check 42). `sandboxing` is what the
+    /// page is made with, which a frame in it has too (check 15). This must happen before the
+    /// pipeline is sent to the process.
     pub(crate) fn hold_pipeline(
         &self,
         pipeline: PipelineId,
@@ -514,13 +517,28 @@ impl EventLoop {
         url: &ServoUrl,
         is_frame: bool,
         is_in_its_tab: bool,
+        sandboxing: SandboxingFlagSet,
     ) {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.hold_pipeline_as(pipeline, webview_id, url, is_frame, is_in_its_tab);
+            record.hold_page(
+                pipeline,
+                webview_id,
+                url,
+                is_frame,
+                is_in_its_tab,
+                sandboxing,
+            );
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
+        let _ = (
+            pipeline,
+            webview_id,
+            url,
+            is_frame,
+            is_in_its_tab,
+            sandboxing,
+        );
     }
 
     /// A WebDriver session sent keys to an element of `pipeline`: if that element is a file
@@ -792,24 +810,33 @@ impl EventLoop {
         let _ = (browsing_context, request);
     }
 
-    /// The constellation is about to send `load_data` to this event loop, for the iframe
-    /// `context` of the page of `parent`
-    /// (docs/design/process-broker/835-unreadable-messages.md). Returns `false` if the load must
-    /// not be sent.
-    #[must_use]
-    pub(crate) fn carry_body(
+    /// The constellation sends `load_data` to this event loop, for the iframe `context` of its
+    /// page `parent`. A body in it was written elsewhere and keeps its writer when this process
+    /// sends the load back (docs/design/process-broker/835-unreadable-messages.md), which is
+    /// noted before the process has the load. Returns `Ok(false)` if the load is not sent,
+    /// because the process's record can keep no further body.
+    pub(crate) fn navigate_iframe(
         &self,
         parent: PipelineId,
         context: BrowsingContextId,
-        load_data: &LoadData,
-    ) -> bool {
+        load_data: LoadData,
+        history_handling: NavigationHistoryBehavior,
+        frame_request: Option<u64>,
+    ) -> Result<bool, SendError> {
         #[cfg(feature = "multiprocess")]
-        if let Some(record) = &self.process_record {
-            return record.carry_body(parent, context, load_data);
+        if let Some(record) = &self.process_record &&
+            !record.carry_body(parent, context, &load_data)
+        {
+            return Ok(false);
         }
-        #[cfg(not(feature = "multiprocess"))]
-        let _ = (parent, context, load_data);
-        true
+        self.send(ScriptThreadMessage::NavigateIframe(
+            parent,
+            context,
+            load_data,
+            history_handling,
+            frame_request,
+        ))?;
+        Ok(true)
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
@@ -990,13 +1017,21 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use background_hang_monitor_api::BackgroundHangMonitorControlMsg;
+    use embedder_traits::ViewportDetails;
+    use net_traits::request::{BodySource, RequestBody};
     use preck_broker::ProcessRecord;
     use script_traits::ScriptThreadMessage;
     use servo_base::generic_channel::{GenericReceiver, channel, use_ipc};
     use servo_base::id::{
-        Index, PipelineId, PipelineNamespaceId, TEST_SCRIPT_EVENT_LOOP_ID, TEST_WEBVIEW_ID,
+        BrowsingContextId, Index, PipelineId, PipelineNamespace, PipelineNamespaceId,
+        TEST_SCRIPT_EVENT_LOOP_ID, TEST_WEBVIEW_ID,
     };
     use servo_config::opts::{self, Opts};
+    use servo_constellation_traits::{
+        IFrameLoadInfo, IFrameLoadInfoWithData, LoadData, NavigationHistoryBehavior,
+        ScriptToConstellationMessage,
+    };
+    use servo_url::ServoUrl;
 
     use super::{EventLoop, place_page};
 
@@ -1122,5 +1157,83 @@ pub(crate) mod tests {
             "the hang monitor's message went through its queue"
         );
         assert!(took < Duration::from_secs(10), "the sends took {took:?}");
+    }
+
+    /// The body of a form that targets an iframe goes to the page's process through the parent's:
+    /// when the parent sends the load back, a chunk of the body that cannot be read is still
+    /// counted against who wrote it, and not against the parent.
+    #[test]
+    fn the_body_of_a_load_that_is_sent_to_an_iframes_parent_keeps_its_writer() {
+        ipc();
+        PipelineNamespace::install(PipelineNamespaceId(9));
+        let parent = ProcessRecord::quiet("parent");
+        let writer = ProcessRecord::quiet("writer");
+        let url = ServoUrl::parse("http://127.0.0.1/page.html").expect("an address");
+        let webview = TEST_WEBVIEW_ID;
+        let page = PipelineId::new();
+        parent.set_own_namespace(PipelineNamespaceId(9));
+        parent.hold_url(&url);
+        parent.hold_pipeline(page, webview, &url);
+        let frame = BrowsingContextId::new();
+        let load = |report| {
+            let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
+            let mut body = RequestBody::new(stream, BodySource::Object, None);
+            body.set_unreadable_report(report);
+            // A content process cannot say that the first process started a load.
+            let mut load = LoadData::new_for_no_page(url.clone());
+            load.creator_pipeline_id = Some(page);
+            load.data = Some(body);
+            load
+        };
+
+        let (script_chan, _script_port) = channel::<ScriptThreadMessage>().expect("a port");
+        let (hang_monitor, _hang_monitor_port) =
+            channel::<BackgroundHangMonitorControlMsg>().expect("a port");
+        let event_loop = EventLoop::for_process(
+            script_chan,
+            TEST_SCRIPT_EVENT_LOOP_ID,
+            false,
+            hang_monitor,
+            Some(parent.clone()),
+        );
+        let sent = event_loop.navigate_iframe(
+            page,
+            frame,
+            load(writer.unreadable_report()),
+            NavigationHistoryBehavior::Push,
+            None,
+        );
+        assert!(sent.expect("the load is sent"));
+
+        let loaded = IFrameLoadInfoWithData {
+            info: IFrameLoadInfo {
+                parent_pipeline_id: page,
+                browsing_context_id: frame,
+                webview_id: webview,
+                new_pipeline_id: PipelineId::new(),
+                inherited_secure_context: None,
+                history_handling: NavigationHistoryBehavior::Push,
+                target_snapshot_params: Default::default(),
+                name: None,
+                frame_request: None,
+            },
+            // What the parent writes in the report is not used.
+            load_data: load(parent.unreadable_report()),
+            viewport_details: ViewportDetails::default(),
+        };
+        let message = ScriptToConstellationMessage::ScriptLoadedURLInIFrame(loaded);
+        let Some((_, _, ScriptToConstellationMessage::ScriptLoadedURLInIFrame(passed))) =
+            preck_broker::constellation::rule(&parent, (webview, page, message))
+        else {
+            panic!("the load was refused: {:?}", parent.refusals());
+        };
+        passed
+            .load_data
+            .data
+            .expect("a body")
+            .unreadable_report()
+            .tell("not a message");
+        assert_eq!(writer.refused(), 1);
+        assert_eq!(parent.refused(), 0);
     }
 }

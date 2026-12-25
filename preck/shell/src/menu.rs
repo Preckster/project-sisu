@@ -74,6 +74,7 @@ impl Entry {
     pub fn action(self) -> Option<Action> {
         Some(match self {
             Entry::NewTab => Action::Command(Command::NewTab),
+            Entry::NewWindow => Action::Command(Command::NewWindow),
             Entry::Bookmarks => Action::Command(Command::ShowBookmarks),
             Entry::History => Action::Command(Command::ShowHistory),
             Entry::Downloads => Action::Command(Command::OpenDownloads),
@@ -81,7 +82,7 @@ impl Entry {
             Entry::Find => Action::Command(Command::Find),
             Entry::Settings => Action::Command(Command::OpenSettings),
             Entry::About => Action::About,
-            Entry::NewWindow | Entry::NewPrivateWindow | Entry::Print => return None,
+            Entry::NewPrivateWindow | Entry::Print => return None,
         })
     }
 
@@ -89,7 +90,6 @@ impl Entry {
     pub fn label(self) -> &'static str {
         match (self.action(), self) {
             (Some(Action::Command(command)), _) => command.label(),
-            (_, Entry::NewWindow) => words::NEW_WINDOW,
             (_, Entry::NewPrivateWindow) => words::NEW_PRIVATE_WINDOW,
             (_, Entry::Print) => words::PRINT,
             (_, Entry::Zoom) => words::ZOOM,

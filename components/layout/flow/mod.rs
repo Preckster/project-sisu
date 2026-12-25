@@ -601,28 +601,23 @@ impl BlockFormattingContext {
                     .is_some_and(LineClamp::has_too_many_lines)
             })
         {
-            let lines_block_size = flow_layout.content_block_size +
-                flow_layout.collapsible_margins_in_children.end.solve();
-            // A float on a hidden line counts where it is when nothing is hidden.
-            let inline_floats_end = sequential_layout_state
-                .as_ref()
-                .and_then(|state| state.line_clamp.as_ref())
-                .map(LineClamp::inline_floats_end)
-                .unwrap_or_default();
             positioning_context.truncate(&previous_positioning_context_len);
             let mut state = SequentialLayoutState::new(containing_block.inline_size());
             state.line_clamp = Some(LineClamp::clamping(max_lines));
             flow_layout = layout_contents(positioning_context, Some(&mut state));
-            // A float box after the clamp point starts there, and not after the hidden lines.
-            let floats_block_size = flow_layout.content_block_size +
+            // The height that scripts see is that of everything, hidden or not.
+            let floats_end = flow_layout.content_block_size +
                 flow_layout.collapsible_margins_in_children.end.solve() +
                 state
                     .calculate_clearance(Clear::Both, &CollapsedMargin::zero())
                     .unwrap_or_default();
             unclamped_block_size = Some(
-                lines_block_size
-                    .max(floats_block_size)
-                    .max(inline_floats_end),
+                state
+                    .line_clamp
+                    .as_ref()
+                    .map(LineClamp::content_end)
+                    .unwrap_or_default()
+                    .max(floats_end),
             );
             sequential_layout_state = Some(state);
         }
@@ -1208,6 +1203,7 @@ fn layout_block_level_children(
         })
     });
 
+    placement_state.end_at_clamp_point(sequential_layout_state);
     let (content_block_size, collapsible_margins_in_children, baselines) = placement_state.finish();
     IndependentFormattingContextLayoutResult {
         fragments,
@@ -1311,17 +1307,14 @@ fn layout_block_level_child(
     ignore_block_margins_for_stretch: LogicalSides1D<bool>,
     has_inline_parent: bool,
 ) -> Option<FragmentAndLogicalRect> {
-    // A box that starts after the clamp point of `-webkit-line-clamp` is laid out, so that it
-    // is up to date when it shows again, but it takes no space and is left out of the tree.
-    let position_before_clamped_box = sequential_layout_state
-        .as_deref()
-        .filter(|state| {
-            state
-                .line_clamp
-                .as_ref()
-                .is_some_and(LineClamp::is_past_clamp_point)
-        })
-        .map(|state| (state.bfc_relative_block_position, state.current_margin));
+    let past_clamp_point = |state: Option<&SequentialLayoutState>| {
+        state
+            .and_then(|state| state.line_clamp.as_ref())
+            .is_some_and(LineClamp::is_past_clamp_point)
+    };
+    // A box that starts after the clamp point of `-webkit-line-clamp` is laid out and placed
+    // as any other, but it is hidden.
+    let starts_hidden = past_clamp_point(sequential_layout_state.as_deref());
     let positioning_context_length_before_layout = positioning_context.len();
     let mut fragment = child_box.layout(
         layout_context,
@@ -1335,58 +1328,77 @@ fn layout_block_level_child(
         has_inline_parent,
     );
 
-    if let Some((block_position, margin)) = position_before_clamped_box {
-        if let Some(state) = sequential_layout_state {
-            state.bfc_relative_block_position = block_position;
-            state.current_margin = margin;
-            // A float box is still placed among the floats, so that several of them stack
-            // as they would if they showed. It counts in the scrollable height.
-            if matches!(fragment.fragment, Fragment::Float(_)) {
-                placement_state.place_fragment_and_update_baseline(&mut fragment, Some(state));
-            }
-        }
-        // The absolutely positioned boxes in it (or the box itself, if it is one) whose
-        // containing block is further out are still shown, as in Firefox. Their
-        // placeholders take the place of the box in the tree.
-        let placeholders =
-            positioning_context.placeholders_since(&positioning_context_length_before_layout);
-        if placeholders.is_empty() {
-            return None;
-        }
-        let rect = LogicalRect {
-            start_corner: LogicalVec2 {
-                inline: Au::zero(),
-                block: placement_state.current_block_direction_position,
-            },
-            size: LogicalVec2::zero(),
-        };
-        positioning_context.adjust_static_position_of_hoisted_fragments(
-            &rect,
-            placement_state.containing_block.style.writing_mode,
-            positioning_context_length_before_layout,
-        );
-        let fragment = Fragment::Positioning(PositioningFragment::new_anonymous(
-            placement_state.containing_block.style.to_arc(),
-            LogicalVec2::zero(),
-            FragmentChildren(
-                placeholders
-                    .into_iter()
-                    .map(|fragment| FragmentAndLogicalRect::new(fragment, LogicalRect::zero()))
-                    .collect(),
-            ),
-            false, /* is_line_box */
-        ));
-        return Some(FragmentAndLogicalRect::new(fragment, rect));
-    }
-
-    placement_state.place_fragment_and_update_baseline(&mut fragment, sequential_layout_state);
+    placement_state
+        .place_fragment_and_update_baseline(&mut fragment, sequential_layout_state.as_deref_mut());
     positioning_context.adjust_static_position_of_hoisted_fragments(
         &fragment.logical_rect,
         placement_state.containing_block.style.writing_mode,
         positioning_context_length_before_layout,
     );
 
-    Some(fragment)
+    if !starts_hidden {
+        // The clamp point is inside of this box.
+        if past_clamp_point(sequential_layout_state.as_deref()) &&
+            let Some(state) = sequential_layout_state
+        {
+            placement_state.note_clamp_point(state);
+        }
+        return Some(fragment);
+    }
+
+    let Some(base) = fragment.fragment.base() else {
+        // The placeholder of an absolutely positioned box, which is shown.
+        return Some(fragment);
+    };
+    base.set_hidden_by_line_clamp(true);
+    drop(base);
+
+    // The absolutely positioned boxes in it whose containing block is further out are still
+    // shown, as in Firefox. Their placeholders go beside the hidden box.
+    let placeholders =
+        positioning_context.placeholders_since(&positioning_context_length_before_layout);
+    if placeholders.is_empty() {
+        return Some(fragment);
+    }
+    let rect = LogicalRect {
+        start_corner: LogicalVec2::zero(),
+        size: LogicalVec2 {
+            inline: placement_state.containing_block.size.inline_size,
+            block: Au::zero(),
+        },
+    };
+    let placeholders = placeholders_fragment(placement_state.containing_block, placeholders);
+    let wrapper = PositioningFragment::new_anonymous(
+        placement_state.containing_block.style.to_arc(),
+        rect.size,
+        FragmentChildren(vec![
+            fragment,
+            FragmentAndLogicalRect::new(placeholders, LogicalRect::zero()),
+        ]),
+        false, /* is_line_box */
+    );
+    Some(FragmentAndLogicalRect::new(
+        Fragment::Positioning(wrapper),
+        rect,
+    ))
+}
+
+/// A fragment that holds the placeholders of absolutely positioned boxes.
+pub(crate) fn placeholders_fragment(
+    containing_block: &ContainingBlock,
+    placeholders: Vec<Fragment>,
+) -> Fragment {
+    Fragment::Positioning(PositioningFragment::new_anonymous(
+        containing_block.style.to_arc(),
+        LogicalVec2::zero(),
+        FragmentChildren(
+            placeholders
+                .into_iter()
+                .map(|fragment| FragmentAndLogicalRect::new(fragment, LogicalRect::zero()))
+                .collect(),
+        ),
+        false, /* is_line_box */
+    ))
 }
 
 impl BlockLevelBox {
@@ -1468,6 +1480,10 @@ impl BlockLevelBox {
             },
         };
 
+        // A fragment from the cache may have been hidden the last time it was placed.
+        if let Some(base) = fragment.fragment.base() {
+            base.set_hidden_by_line_clamp(false);
+        }
         self.with_base(|base| base.set_fragment(fragment.fragment.clone()));
 
         fragment
@@ -2456,11 +2472,24 @@ fn solve_inline_margins_avoiding_floats(
     (inline_margins, effective_margin_inline_start)
 }
 
+/// Where a block with the clamp point of `-webkit-line-clamp` in it ends: its state, and
+/// that of its block formatting context, right after the content before that point.
+struct ClampPoint {
+    block_position: Au,
+    margin: CollapsedMargin,
+    baselines: Baselines,
+    last_margin_collapses_with_parent_end_margin: bool,
+    bfc_block_position: Au,
+    bfc_margin: CollapsedMargin,
+}
+
 /// State that we maintain when placing blocks.
 ///
 /// In parallel mode, this placement is done after all child blocks are laid out. In
 /// sequential mode, this is done right after each block is laid out.
 struct PlacementState<'container> {
+    /// Set when the clamp point was reached while placing the content of this container.
+    clamp_point: Option<ClampPoint>,
     next_in_flow_margin_collapses_with_parent_start_margin: bool,
     last_in_flow_margin_collapses_with_parent_end_margin: bool,
     start_margin: CollapsedMargin,
@@ -2488,6 +2517,7 @@ impl<'container> PlacementState<'container> {
         let is_inline_block_context =
             containing_block.style.get_box().get_display() == &Display::InlineBlock;
         PlacementState {
+            clamp_point: None,
             next_in_flow_margin_collapses_with_parent_start_margin:
                 collapsible_with_parent_start_margin.0,
             last_in_flow_margin_collapses_with_parent_end_margin: true,
@@ -2662,6 +2692,38 @@ impl<'container> PlacementState<'container> {
             Fragment::Positioning(_) => {},
             _ => unreachable!("Unexpected Fragment type encountered during flow layout"),
         }
+    }
+
+    /// The content that was just placed ends at the clamp point, or has it inside.
+    pub(crate) fn note_clamp_point(&mut self, state: &SequentialLayoutState) {
+        self.clamp_point.get_or_insert(ClampPoint {
+            block_position: self.current_block_direction_position,
+            margin: self.current_margin,
+            baselines: self.inflow_baselines,
+            last_margin_collapses_with_parent_end_margin: self
+                .last_in_flow_margin_collapses_with_parent_end_margin,
+            bfc_block_position: state.bfc_relative_block_position,
+            bfc_margin: state.current_margin,
+        });
+    }
+
+    /// If the clamp point was reached in this container, end it there. The content after it
+    /// keeps its place.
+    pub(crate) fn end_at_clamp_point(&mut self, state: Option<&mut SequentialLayoutState>) {
+        let (Some(point), Some(state)) = (self.clamp_point.take(), state) else {
+            return;
+        };
+        let content_end = state.bfc_relative_block_position + state.current_margin.solve();
+        if let Some(line_clamp) = state.line_clamp.as_mut() {
+            line_clamp.add_content_end(content_end);
+        }
+        state.bfc_relative_block_position = point.bfc_block_position;
+        state.current_margin = point.bfc_margin;
+        self.current_block_direction_position = point.block_position;
+        self.current_margin = point.margin;
+        self.inflow_baselines = point.baselines;
+        self.last_in_flow_margin_collapses_with_parent_end_margin =
+            point.last_margin_collapses_with_parent_end_margin;
     }
 
     fn finish(mut self) -> (Au, CollapsedBlockMargins, Baselines) {
