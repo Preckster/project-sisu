@@ -139,6 +139,8 @@ impl Window {
             !self.covered,
         );
         self.outcomes.extend(step.outcomes);
+        // What the window does with its pictures: they show the question, if one is open.
+        self.permissions.seen(self.permissions.showing());
         self.permissions.keep(&mut self.loaded);
     }
 

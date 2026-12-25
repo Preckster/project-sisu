@@ -21,6 +21,7 @@ use super::view::{address_box, icon_button, toolbar_box};
 use super::*;
 use crate::icons::{Icon, Picture};
 use crate::look::{Colours, Scheme, System, Variant};
+use crate::permission::world::GUARD_MS;
 use crate::permission::{Answer, Feature, Kind, Question};
 use crate::site::Connection;
 use crate::site_button::Blocking;
@@ -580,6 +581,78 @@ fn a_click_on_the_question_does_not_go_through_it() {
     // Beside the question the button is pressed.
     let said = click(&mut laid, Point::new(room.width - 4.0, room.height - 4.0));
     assert!(matches!(said.as_slice(), [Message::OutsideQuestion]));
+}
+
+/// What the window says when it makes a picture at `now`, and the picture it makes then.
+fn picture(laid: &mut Laid<'_>, now: Instant) -> Vec<u64> {
+    let mut said = Vec::new();
+    let mut shell = Shell::new(&mut said);
+    laid.element.as_widget_mut().update(
+        &mut laid.tree,
+        &Event::Window(iced::window::Event::RedrawRequested(now)),
+        Layout::new(&laid.node),
+        mouse::Cursor::Unavailable,
+        &laid.renderer,
+        &mut clipboard::Null,
+        &mut shell,
+        &Rectangle::with_size(laid.room),
+    );
+    laid.element.as_widget().draw(
+        &laid.tree,
+        &mut laid.renderer,
+        &iced::Theme::Light,
+        &iced::advanced::renderer::Style {
+            text_color: iced::Color::BLACK,
+        },
+        Layout::new(&laid.node),
+        mouse::Cursor::Unavailable,
+        &Rectangle::with_size(laid.room),
+    );
+    said.into_iter()
+        .filter_map(|message| match message {
+            Message::QuestionSeen(showing) => Some(showing),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rule PQ10 and issue #1557: the half second starts with the first picture that shows the
+/// question. A window that stalls before that picture does not shorten it.
+#[test]
+fn the_half_second_counts_from_the_picture_that_shows_the_question() {
+    let mut app = an_app();
+    app.permissions.show(Some("https://example.org/"));
+    app.permissions.hold_clock();
+    app.permissions.click_on_page();
+    let _ = app.permissions.request(Feature::Notifications);
+    let _ = app.update(Message::Input);
+    // The picture is held for a long time.
+    app.permissions.release_clock(4 * GUARD_MS);
+    app.permissions.hold_clock();
+    let _ = app.answer_question(Answer::Once);
+    assert!(app.permissions.question().is_some(), "nobody has seen it");
+
+    let mut laid = Laid::new(app.view(), Size::new(1000.0, 800.0));
+    let start = Instant::now();
+    // The question comes into view over some pictures: in the first nothing of it is drawn.
+    assert_eq!(picture(&mut laid, start), []);
+    assert_eq!(picture(&mut laid, start), [], "nothing of it was shown");
+    let later = start + Duration::from_secs(1);
+    assert_eq!(picture(&mut laid, later), [], "this picture is the first");
+    let showing = app.permissions.showing();
+    assert_eq!(picture(&mut laid, later), [showing]);
+    assert_eq!(picture(&mut laid, later), [], "it is said once");
+    drop(laid);
+    let _ = app.update(Message::QuestionSeen(showing));
+
+    app.permissions.release_clock(GUARD_MS / 2);
+    app.permissions.hold_clock();
+    let _ = app.answer_question(Answer::Once);
+    assert!(app.permissions.question().is_some(), "too soon after it");
+    // The half second started again from that press.
+    app.permissions.release_clock(GUARD_MS);
+    let _ = app.answer_question(Answer::Once);
+    assert!(app.permissions.question().is_none());
 }
 
 /// Up and Down scroll the question while the keyboard is in it, and only then.
