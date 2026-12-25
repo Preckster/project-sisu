@@ -145,6 +145,10 @@ impl DomHelpers<DomTypeHolder> for DomTypeHolder {
         unused()
     }
 
+    fn window_proxy_of_object(_object: *mut js::jsapi::JSObject) -> Option<DomRoot<WindowProxy>> {
+        unused()
+    }
+
     fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<DomTypeHolder>>>> {
         thread_local! {
             static STACK: RefCell<Vec<StackEntry<DomTypeHolder>>> = const { RefCell::new(Vec::new()) };
