@@ -6,7 +6,7 @@
 
 # Drafts
 
-**Why (issue #1120).** A draft needs to know whether it compiles and whether its tests pass, and not yet everything on both systems. On 24 December 2026 at 09:57, 38 of the 66 Linux and Windows builds that ran or waited were for drafts, and finished pull requests waited behind them.
+**Why (issue #1120).** A draft needs to know whether it compiles and whether its tests pass, and not yet everything on both systems. Builds for drafts keep finished pull requests waiting.
 
 **What a draft runs.** For a draft pull request into `dev`:
 
