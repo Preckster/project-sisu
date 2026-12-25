@@ -184,4 +184,12 @@ fn check_47_a_report_to_report_uri_goes_on() {
     let other_header =
         request(RequestMode::NoCors, "POST", &[("x-own", csp)]).destination(Destination::Report);
     assert_refused(other_header, "x-own");
+    // Every value of the header has to be the report's type, not only one of them.
+    let two_types = request(
+        RequestMode::NoCors,
+        "POST",
+        &[("content-type", csp), ("content-type", "application/json")],
+    )
+    .destination(Destination::Report);
+    assert_refused(two_types, "content-type");
 }
