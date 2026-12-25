@@ -19,6 +19,7 @@ use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+use net_traits::response::PendingRedirect;
 #[cfg(feature = "multiprocess")]
 use preck_broker::trail::Step;
 #[cfg(feature = "multiprocess")]
@@ -39,6 +40,8 @@ use crate::Constellation;
 use crate::media_processes::MediaProcessInfo;
 #[cfg(feature = "multiprocess")]
 use crate::process_manager::ProcessOwner;
+#[cfg(feature = "multiprocess")]
+use crate::redirect::Redirected;
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
 pub struct EventLoop {
@@ -90,7 +93,10 @@ impl EventLoop {
         is_private: bool,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
-            servo_base::generic_channel::channel().expect("Pipeline script chan");
+            servo_base::generic_channel::channel().ok_or_else(|| {
+                error!("No channel for the pipeline's script could be made");
+                SendError::Disconnected
+            })?;
 
         let embedder_chan = constellation.embedder_proxy.sender.clone();
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
@@ -137,6 +143,22 @@ impl EventLoop {
             // the constellation puts into it, and for the pipeline numbers of its own namespace.
             admitted.record.set_own_namespace(pipeline_namespace_id);
             admitted.record.set_event_loop(event_loop_id);
+            // A navigation that is redirected to another site is the constellation's to take
+            // over (#941).
+            let redirects = constellation.redirect_sender.clone();
+            admitted
+                .record
+                .on_redirect_to_another_site(move |pipeline, redirect| {
+                    let _ = redirects.send((pipeline, Redirected::Away(Box::new(redirect))));
+                });
+            // Both go down one channel, so the constellation has heard of the earlier redirects
+            // of a chain when it hears that the page leaves.
+            let redirects = constellation.redirect_sender.clone();
+            admitted
+                .record
+                .on_redirect_within_the_site(move |pipeline, status| {
+                    let _ = redirects.send((pipeline, Redirected::Within(status)));
+                });
             let script_to_constellation_sender = preck_broker::admit_script_to_constellation(
                 &admitted.record,
                 constellation.script_sender.clone(),
@@ -272,12 +294,20 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
+            let record = process_record.clone();
             Self::spawn_in_process(
                 constellation,
                 initial_script_state,
                 is_private,
                 process_record,
-            )?
+            )
+            // Whatever failed: the record holds its own gates, and only closing it ends them
+            // and gives their descriptors back (#744).
+            .inspect_err(|_| {
+                if let Some(record) = &record {
+                    record.close();
+                }
+            })?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -336,44 +366,54 @@ impl EventLoop {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
+        let no_channel = || {
+            error!("No channel for the content process could be made");
+            SendError::Disconnected
+        };
         let (background_hand_monitor_sender, backgrond_hand_monitor_receiver) =
-            servo_base::generic_channel::channel().expect("Sampler chan");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
         let (lifeline_sender, lifeline_receiver) =
-            servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
 
         // In a statement of its own: the lock of the preferences must not be held while the
         // process is started.
         let prefs = Box::new(prefs::get().for_content_process());
 
-        let process = crate::sandboxing::spawn_multiprocess(
-            crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
-                initial_script_state,
-                constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: match &process_record {
-                    Some(record) => preck_broker::admit_hang_monitor(
+        let content = crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
+            initial_script_state,
+            constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
+            bhm_to_constellation_sender: match &process_record {
+                Some(record) => preck_broker::admit_hang_monitor(
+                    record,
+                    constellation.background_hang_monitor_sender.clone(),
+                ),
+                None => constellation.background_hang_monitor_sender.clone(),
+            },
+            lifeline_sender,
+            opts: opts::get().for_content_process(),
+            prefs,
+            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+            // Only a process that a gate watches can be given a media process (check 19).
+            media: constellation
+                .media_process
+                .as_ref()
+                .zip(process_record.as_ref())
+                .map(|(setup, record)| MediaProcessInfo {
+                    requests: preck_broker::admit_media_process(
                         record,
-                        constellation.background_hang_monitor_sender.clone(),
+                        constellation.media_ipc_sender.clone(),
                     ),
-                    None => constellation.background_hang_monitor_sender.clone(),
-                },
-                lifeline_sender,
-                opts: opts::get().for_content_process(),
-                prefs,
-                broken_image_icon_data: constellation.broken_image_icon_data.clone(),
-                // Only a process that a gate watches can be given a media process (check 19).
-                media: constellation
-                    .media_process
-                    .as_ref()
-                    .zip(process_record.as_ref())
-                    .map(|(setup, record)| MediaProcessInfo {
-                        requests: preck_broker::admit_media_process(
-                            record,
-                            constellation.media_ipc_sender.clone(),
-                        ),
-                        types: setup.types.clone(),
-                    }),
-            }),
-        )?;
+                    types: setup.types.clone(),
+                }),
+        });
+        // The last of its gates is made: with one of them missing it is not started (#744).
+        if let Some(record) = &process_record &&
+            let Some(why) = record.start_failure()
+        {
+            error!("No content process is started: {why}");
+            return Err(SendError::Disconnected);
+        }
+        let process = crate::sandboxing::spawn_multiprocess(content)?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
@@ -687,6 +727,29 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, load_data);
+    }
+
+    /// The constellation puts the page of `pipeline` into this event loop to follow `redirect`,
+    /// which led another process's navigation to this site (#941): its process may follow it,
+    /// once. This must happen before the pipeline is sent to the process.
+    pub(crate) fn name_redirect(
+        &self,
+        pipeline: PipelineId,
+        load_data: &LoadData,
+        redirect: &PendingRedirect,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_redirect(pipeline, load_data, &redirect.response.url, &load_data.url);
+            // The request that follows has the headers that the load still has (check 52).
+            record.note_load(
+                pipeline,
+                &load_data.headers,
+                load_data.has_transient_activation,
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, load_data, redirect);
     }
 
     /// The constellation is about to ask this event loop for a new page for the iframe

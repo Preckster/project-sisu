@@ -106,7 +106,10 @@ fn a_redirect_is_followed_with_a_new_number_only() {
             .redirect_mode(RedirectMode::Manual);
         let answer = ResponseInit {
             url: from.clone(),
-            headers: Default::default(),
+            headers: http::HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(to.as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(to.clone())),

@@ -309,6 +309,53 @@ fn check_52_what_a_javascript_address_gave_is_a_file_page_of_a_process_with_one_
     }
 }
 
+/// Check 4, for a load (#1356): the first process starts a process with the right to local files
+/// for the page of a `file:` address, so only a process that holds a `file:` page may ask for
+/// one, by any message that carries a load, and whatever the load says of itself: that it comes
+/// from the history or is a reload does not count.
+#[test]
+fn check_4_a_load_of_a_file_address_is_asked_for_by_a_process_with_a_file_page_only() {
+    let world = world();
+    let mut plain = load(&[]);
+    plain.url = url("file:///home/person/secret.html");
+    let mut from_history = plain.clone();
+    from_history.history_navigation = true;
+    let mut reload = plain.clone();
+    reload.reload_navigation = true;
+    let written = [plain, from_history, reload];
+    for of_a_file in &written {
+        for (name, message) in loads(&world, of_a_file) {
+            // The helper makes a new iframe's address `about:blank`.
+            if name == "a new iframe" {
+                continue;
+            }
+            let refused = constellation::check(&world.record, &message).expect_err(name);
+            assert!(
+                refused.reason.contains("it holds no file: page"),
+                "{name}: {}",
+                refused.reason
+            );
+        }
+    }
+    // A new iframe at any address but `about:blank` is refused whoever makes it.
+    let mut frame = iframe(&world, load(&[]), true);
+    if let M::ScriptNewIFrame(new) = &mut frame.2 {
+        new.load_data.url = written[0].url.clone();
+    }
+    constellation::check(&world.record, &frame).expect_err("a new iframe");
+
+    world.record.hold_url(&url("file:///home/person/page.html"));
+    for of_a_file in &written {
+        for (name, message) in loads(&world, of_a_file) {
+            assert_eq!(
+                constellation::check(&world.record, &message),
+                Ok(()),
+                "{name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn check_52_and_46_only_the_newest_load_of_the_page_itself_counts() {
     let world = world();
@@ -386,7 +433,10 @@ fn redirect(builder: RequestBuilder) -> CoreResourceMsg {
         builder,
         ResponseInit {
             url: url(OWN),
-            headers: HeaderMap::new(),
+            headers: HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(url(NEXT).as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(url(NEXT))),

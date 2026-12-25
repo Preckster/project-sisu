@@ -20,7 +20,9 @@ use servo_constellation_traits::{
 };
 use servo_url::ServoUrl;
 
-use crate::browsingcontext::{BrowsingContext, FullyActiveBrowsingContextsIterator};
+use crate::browsingcontext::{
+    BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
+};
 use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
@@ -136,6 +138,11 @@ pub(crate) struct ConstellationWebView {
     /// context goes on naming it, although it is gone from the constellation's pipelines, until
     /// the crash page or another page takes its place.
     pub lost_page: Option<(PipelineId, LoadData)>,
+
+    /// What the tab was to be made with, when the load of its first page was given up (an answer
+    /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
+    /// The next address that the person asks for makes the page with it (issue #1508).
+    pub first_page_given_up: Option<(NewBrowsingContextInfo, ViewportDetails)>,
 }
 
 impl ConstellationWebView {
@@ -170,6 +177,7 @@ impl ConstellationWebView {
             has_system_focus: true,
             accessibility_active: false,
             lost_page: None,
+            first_page_given_up: None,
             screenshot_readiness_requests: Default::default(),
         }
     }
@@ -534,6 +542,17 @@ impl ConstellationWebView {
         self.pending_changes
             .iter()
             .find(|change| change.new_pipeline_id == pipeline_id)
+    }
+
+    /// The pending page `old` is started again as `new` (a redirect to another site, #941): a
+    /// traversal that waits for the one waits for the other.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn pending_pipeline_replaced(&mut self, old: PipelineId, new: PipelineId) {
+        if let Some(ongoing) = self.ongoing_history_traversal_request.as_mut() &&
+            ongoing.pipelines_awaiting_activation.remove(&old)
+        {
+            ongoing.pipelines_awaiting_activation.insert(new);
+        }
     }
 
     pub(crate) fn add_pending_change(&mut self, change: SessionHistoryChange) {

@@ -382,84 +382,32 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     engine.load(address("cancel.bin"));
     let second_starts =
         |manager: &Manager| row(manager, "cancel.bin").is_some_and(|row| row.received > 0);
-    // This request now and then brings no download, cause unknown (issue #1508, which stays
-    // open). So that it does not hold up other work, it is made once more, and said aloud.
-    let changes_before = engine.page().changes;
-    if !pump_for(
+    pump(
         &engine,
         &mut manager,
-        Duration::from_secs(30),
+        "the second download starts",
         second_starts,
-    ) && row(&manager, "cancel.bin").is_none()
-    {
-        // Not `eprintln!`: the test harness would keep that to itself when the test passes.
-        let _ = writeln!(
-            std::io::stderr(),
-            "::warning::issue #1508: the second download did not start and is asked for \
-             again; {}",
-            state_of(&engine, &manager, changes_before)
-        );
-        engine.load(address("cancel.bin"));
-    }
-    // Issue #1508: when the second try brings no row either, the steps that need this download
-    // are skipped and the others go on, so that the fault does not turn other work red. This,
-    // and the same way out at the third download, goes when the cause is mended.
-    let second_lost = !pump_for(
+    );
+    let id = row(&manager, "cancel.bin").expect("a row").id;
+    manager.press(&engine, id, Action::Cancel);
+    pump(
         &engine,
         &mut manager,
-        Duration::from_secs(90),
-        second_starts,
-    ) && row(&manager, "cancel.bin").is_none();
-    if second_lost {
-        let _ = writeln!(
-            std::io::stderr(),
-            "::warning::issue #1508: the second download did not start at the second try \
-             either; the steps that cancel it are skipped; {}",
-            state_of(&engine, &manager, changes_before)
-        );
-    } else {
-        pump(
-            &engine,
-            &mut manager,
-            "the second download starts",
-            second_starts,
-        );
-        let id = row(&manager, "cancel.bin").expect("a row").id;
-        manager.press(&engine, id, Action::Cancel);
-        pump(
-            &engine,
-            &mut manager,
-            "the cancelled download is gone from the folder",
-            |manager| {
-                row(manager, "cancel.bin").is_some_and(|row| row.state == State::Cancelled) &&
-                    !manager.is_busy()
-            },
-        );
-        assert!(leaves_nothing(folder.path(), "cancel.bin"));
-        assert_eq!(
-            row(&manager, "cancel.bin").map(|row| row.actions()),
-            Some(vec![Action::Retry, Action::Remove]),
-            "a cancelled one has nothing left to go on from"
-        );
-    }
+        "the cancelled download is gone from the folder",
+        |manager| {
+            row(manager, "cancel.bin").is_some_and(|row| row.state == State::Cancelled) &&
+                !manager.is_busy()
+        },
+    );
+    assert!(leaves_nothing(folder.path(), "cancel.bin"));
+    assert_eq!(
+        row(&manager, "cancel.bin").map(|row| row.actions()),
+        Some(vec![Action::Retry, Action::Remove]),
+        "a cancelled one has nothing left to go on from"
+    );
 
     // 3. A paused download goes on from the byte where it stopped and ends with the right bytes.
     engine.load(address("range.bin"));
-    // Issue #1508: after a lost second download the engine may bring no other one either; the
-    // test then ends here without a failure.
-    if second_lost &&
-        !pump_for(&engine, &mut manager, Duration::from_secs(90), |manager| {
-            row(manager, "range.bin").is_some()
-        })
-    {
-        let _ = writeln!(
-            std::io::stderr(),
-            "::warning::issue #1508: the third download did not start either; the test ends \
-             here; {}",
-            state_of(&engine, &manager, changes_before)
-        );
-        return;
-    }
     pump(
         &engine,
         &mut manager,

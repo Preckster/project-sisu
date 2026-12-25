@@ -111,7 +111,7 @@ fn check_19_a_keep_alive_request_names_a_page() {
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
 }
 
-/// The network keeps a short list of the pages that have gone, and gives no time limit to a
+/// The network keeps a list of the pages that have gone, and gives no time limit to a
 /// request of one that has dropped off it. A page that left long ago, which a shared worker may
 /// still name, therefore does not count for itself.
 #[test]

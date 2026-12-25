@@ -59,6 +59,7 @@ mod responders;
 mod servo;
 mod servo_delegate;
 mod site_data_manager;
+mod unbuilt_gates;
 mod user_content_manager;
 mod webview;
 mod webview_delegate;
@@ -93,7 +94,7 @@ pub use profile_traits;
 // See <https://github.com/servo/servo/issues/40950>.
 pub use resources;
 pub use servo_base::generic_channel::GenericSender;
-pub use servo_base::id::{CursorId, WebViewId};
+pub use servo_base::id::{CursorId, PipelineId, WebViewId};
 pub use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption, Opts, OutputOptions};
 pub use servo_config::prefs::{PrefValue, Preferences, UserAgentPlatform};
 pub use servo_config::{opts, pref, prefs};

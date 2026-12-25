@@ -30,10 +30,15 @@ mod load_checks;
 mod logging;
 #[cfg(feature = "multiprocess")]
 mod media_processes;
+#[cfg(feature = "multiprocess")]
+mod orphaned_ports;
 mod pipeline;
+mod port_backlog;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+#[cfg(feature = "multiprocess")]
+mod redirect;
 mod resubmission;
 mod sandbox_limits;
 #[cfg(feature = "multiprocess")]

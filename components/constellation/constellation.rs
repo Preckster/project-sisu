@@ -135,6 +135,7 @@ use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{Referrer, UpgradeInsecureNavigations};
+use net_traits::response::PendingRedirect;
 use net_traits::{self, AsyncRuntime, FetchThread, ReferrerPolicy, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
@@ -210,8 +211,13 @@ use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+#[cfg(feature = "multiprocess")]
+use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
+use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortBacklog, PortSender, what_goes_after};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
+#[cfg(feature = "multiprocess")]
+use crate::redirect::{Redirected, follow_redirect, redirected_load};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::serviceworker_updates::{PendingStateUpdates, ServiceWorkerManagerKey};
 use crate::session_history::{
@@ -247,6 +253,10 @@ struct AskedFrameLoad {
     source_id: PipelineId,
     load_data: LoadData,
     history_handling: NavigationHistoryBehavior,
+    /// The load is that of a redirect to another site (#941): the pending page that it takes the
+    /// place of, and the redirect.
+    #[cfg(feature = "multiprocess")]
+    redirected: Option<(PipelineId, PendingRedirect)>,
 }
 
 #[derive(Debug)]
@@ -257,7 +267,7 @@ enum TransferState {
     Managed(MessagePortRouterId),
     /// The port is currently in-transfer,
     /// and incoming tasks should be buffered until it becomes managed again.
-    TransferInProgress(VecDeque<PortMessageTask>),
+    TransferInProgress(PortBacklog),
     /// A global has requested the transfer to be completed,
     /// it's pending a confirmation of either failure or success to complete the transfer.
     CompletionInProgress(MessagePortRouterId),
@@ -266,10 +276,44 @@ enum TransferState {
     /// We start buffering incoming messages,
     /// while awaiting the return of the previous buffer from the global
     /// that failed to complete the transfer.
-    CompletionFailed(VecDeque<PortMessageTask>),
+    CompletionFailed(PortBacklog),
     /// While a completion failed, another global requested to complete the transfer.
     /// We are still buffering messages, and awaiting the return of the buffer from the global who failed.
-    CompletionRequested(MessagePortRouterId, VecDeque<PortMessageTask>),
+    CompletionRequested(MessagePortRouterId, PortBacklog),
+}
+
+/// Send the messages that did not go with the transfer of `port_id`, as ones that came after it,
+/// and only then end the port if the one that it was entangled with is gone.
+fn send_what_goes_after(
+    router: &GenericCallback<MessagePortMsg>,
+    port_id: MessagePortId,
+    tasks: VecDeque<PortMessageTask>,
+    disentangled: bool,
+) {
+    if tasks.is_empty() {
+        return;
+    }
+    for task in tasks {
+        if router.send(MessagePortMsg::NewTask(port_id, task)).is_err() {
+            return warn!("Constellation failed to send what waited for a port.");
+        }
+    }
+    if disentangled {
+        let _ = router.send(MessagePortMsg::CompleteDisentanglement(port_id));
+    }
+}
+
+#[cfg(feature = "multiprocess")]
+impl TransferState {
+    /// Whether messages are kept for the port.
+    fn is_waiting(&self) -> bool {
+        matches!(
+            self,
+            TransferState::TransferInProgress(_) |
+                TransferState::CompletionFailed(_) |
+                TransferState::CompletionRequested(..)
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -280,6 +324,14 @@ struct MessagePortInfo {
 
     /// The id of the entangled port, if any.
     entangled_with: Option<MessagePortId>,
+
+    /// The event loop that last sent the port off: a port that is never finished ends with it.
+    sent_off_by: Option<ScriptEventLoopId>,
+
+    /// While messages are kept for the port: the process that keeps it on its way, which they
+    /// are counted against. Held from the sending, since the event loop goes with its last
+    /// page and the port may stay on its way for longer.
+    keeper: Option<PortSender>,
 }
 
 #[cfg(feature = "webgpu")]
@@ -395,6 +447,13 @@ pub struct Constellation<STF, SWF> {
     /// via a per-process installer.
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
+
+    /// The navigations of content processes that were redirected to another site, from the
+    /// gates of their network channels (#941).
+    #[cfg(feature = "multiprocess")]
+    redirect_receiver: Receiver<(PipelineId, Redirected)>,
+    #[cfg(feature = "multiprocess")]
+    pub(crate) redirect_sender: Sender<(PipelineId, Redirected)>,
 
     /// What content processes say about their media processes, through their gates.
     #[cfg(feature = "multiprocess")]
@@ -570,6 +629,10 @@ pub struct Constellation<STF, SWF> {
 
     /// A map of router-id to ipc-sender, to route messages to ports.
     message_port_routers: FxHashMap<MessagePortRouterId, GenericCallback<MessagePortMsg>>,
+
+    /// The ports on their way that no living process answers for, and when they are given up.
+    #[cfg(feature = "multiprocess")]
+    orphaned_ports: OrphanedPorts,
 
     /// Bookkeeping for BroadcastChannel functionnality.
     broadcast_channels: BroadcastChannels,
@@ -831,6 +894,9 @@ where
                 #[cfg(feature = "multiprocess")]
                 let media_receiver = media_ipc_receiver.route_preserving_errors();
 
+                #[cfg(feature = "multiprocess")]
+                let (redirect_sender, redirect_receiver) = unbounded();
+
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let background_hang_monitor_receiver =
@@ -900,6 +966,10 @@ where
                     namespace_receiver,
                     namespace_ipc_sender,
                     #[cfg(feature = "multiprocess")]
+                    redirect_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    redirect_sender,
+                    #[cfg(feature = "multiprocess")]
                     media_receiver,
                     #[cfg(feature = "multiprocess")]
                     media_ipc_sender,
@@ -937,6 +1007,8 @@ where
                     system_font_service: state.system_font_service,
                     sw_managers: Default::default(),
                     message_ports: Default::default(),
+                    #[cfg(feature = "multiprocess")]
+                    orphaned_ports: Default::default(),
                     message_port_routers: Default::default(),
                     broadcast_channels: Default::default(),
                     pipeline_interests: Default::default(),
@@ -1246,6 +1318,9 @@ where
         // Set for a page that is made in another browsing context group than its tab's, in an
         // event loop of its own.
         other_group: Option<&Rc<RefCell<BrowsingContextGroup>>>,
+        // A redirect to another site that the page follows in place of fetching its address
+        // (issue #941).
+        redirect: Option<PendingRedirect>,
     ) {
         if self.shutting_down {
             return;
@@ -1327,7 +1402,10 @@ where
         event_loop.hold_url(&load_data.url);
         // It is also named for this pipeline: the one navigation that the page makes for itself is
         // the only one that the process is given an address for (check 8, a name is used up).
-        event_loop.name_page(new_pipeline_id, &load_data);
+        match &redirect {
+            Some(redirect) => event_loop.name_redirect(new_pipeline_id, &load_data, redirect),
+            None => event_loop.name_page(new_pipeline_id, &load_data),
+        }
         // If another process made this page's number (an iframe of another site), that process
         // may no longer speak for it.
         #[cfg(feature = "multiprocess")]
@@ -1350,6 +1428,7 @@ where
             webview_hidden,
             target_snapshot_params,
             frame_name: name,
+            redirect: redirect.map(Box::new),
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
         let mut pipeline = match Pipeline::spawn(
@@ -1492,6 +1571,8 @@ where
             PipelineNamespace(PipelineNamespaceRequest),
             #[cfg(feature = "multiprocess")]
             MediaProcess(MediaProcessRequest),
+            #[cfg(feature = "multiprocess")]
+            Redirect(PipelineId, Redirected),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
             BackgroundHangMonitor(HangAlert),
             Embedder(EmbedderToConstellationMessage),
@@ -1509,6 +1590,18 @@ where
         // produces undefined behaviour, resulting in the destructor
         // being called. If this happens, there's not much we can do
         // other than panic.
+        #[cfg(feature = "multiprocess")]
+        self.end_orphaned_ports();
+        #[cfg(feature = "multiprocess")]
+        let deadline = self
+            .orphaned_ports
+            .next_due()
+            .into_iter()
+            .chain(self.quit_deadline)
+            .min();
+        #[cfg(not(feature = "multiprocess"))]
+        let deadline = self.quit_deadline;
+
         let mut sel = Select::new();
         sel.recv(&self.sw_manager_receiver);
         sel.recv(&self.namespace_receiver);
@@ -1520,16 +1613,18 @@ where
 
         #[cfg(feature = "multiprocess")]
         sel.recv(&self.media_receiver);
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.redirect_receiver);
 
         // The lifelines of the processes come after the receivers above.
-        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 9 } else { 7 };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
         let request = {
             let oper = {
                 let _span = profile_traits::trace_span!("handle_request::select").entered();
-                match self.quit_deadline {
+                match deadline {
                     None => sel.select(),
                     Some(deadline) => match sel.select_deadline(deadline) {
                         Ok(operation) => operation,
@@ -1573,6 +1668,13 @@ where
                     .recv(&self.media_receiver)
                     .expect("Unexpected media process channel panic in constellation")
                     .map(Request::MediaProcess),
+                #[cfg(feature = "multiprocess")]
+                8 => {
+                    let (pipeline_id, redirect) = oper
+                        .recv(&self.redirect_receiver)
+                        .expect("The constellation holds a sender of the redirects");
+                    Ok(Request::Redirect(pipeline_id, redirect))
+                },
                 _ => {
                     // A process has ended and has been collected.
                     let process_index = index - FIRST_LIFELINE;
@@ -1613,6 +1715,18 @@ where
             },
             #[cfg(feature = "multiprocess")]
             Request::MediaProcess(message) => self.handle_media_process_request(message),
+            #[cfg(feature = "multiprocess")]
+            Request::Redirect(pipeline_id, Redirected::Away(redirect)) => {
+                self.handle_redirect_to_another_site(pipeline_id, *redirect)
+            },
+            #[cfg(feature = "multiprocess")]
+            Request::Redirect(pipeline_id, Redirected::Within(status)) => {
+                // The load of the page is now the request that follows the redirect: what a
+                // later redirect or a reload starts from.
+                if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
+                    follow_redirect(&mut pipeline.load_data, status);
+                }
+            },
             Request::Embedder(message) => self.handle_request_from_embedder(message),
             Request::Script(message) => {
                 self.handle_request_from_script(message);
@@ -1627,6 +1741,7 @@ where
                 match self.process_manager.remove(index) {
                     crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) => {
                         self.media_processes.end(event_loop_id);
+                        self.orphan_ports_of(event_loop_id);
                         self.handle_event_loop_lost(
                             event_loop_id,
                             "The content process of this page ended unexpectedly".to_string(),
@@ -2237,13 +2352,13 @@ where
                 failed,
             ) => {
                 self.handle_message_port_transfer_completed(router_id, succeeded);
-                self.handle_message_port_transfer_failed(failed);
+                self.handle_message_port_transfer_failed(failed, source_pipeline_id);
             },
             ScriptToConstellationMessage::RerouteMessagePort(port_id, task) => {
-                self.handle_reroute_messageport(port_id, task);
+                self.handle_reroute_messageport(port_id, task, source_pipeline_id);
             },
             ScriptToConstellationMessage::MessagePortShipped(port_id) => {
-                self.handle_messageport_shipped(port_id);
+                self.handle_messageport_shipped(port_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::NewMessagePortRouter(router_id, callback) => {
                 self.handle_new_messageport_router(router_id, callback);
@@ -3404,6 +3519,8 @@ where
                     let new_info = MessagePortInfo {
                         state: TransferState::Managed(router_id),
                         entangled_with: entry.get().entangled_with,
+                        sent_off_by: None,
+                        keeper: None,
                     };
                     entry.insert(new_info);
                 },
@@ -3415,14 +3532,20 @@ where
     fn handle_message_port_transfer_failed(
         &mut self,
         ports: FxHashMap<MessagePortId, PortTransferInfo>,
+        source_pipeline_id: PipelineId,
     ) {
-        for (port_id, mut transfer_info) in ports.into_iter() {
+        if ports.is_empty() {
+            return;
+        }
+        let sender = self.port_sender(source_pipeline_id);
+        for (port_id, transfer_info) in ports.into_iter() {
             let Some(entry) = self.message_ports.remove(&port_id) else {
                 warn!(
                     "Constellation received a port transfer completed msg for unknown messageport {port_id:?}",
                 );
                 continue;
             };
+            let sender = sender.clone().counted_against(entry.keeper.clone());
             let new_info = match entry.state {
                 TransferState::CompletionFailed(mut current_buffer) => {
                     // The transfer failed,
@@ -3431,13 +3554,13 @@ where
 
                     // Tasks in the previous buffer are older,
                     // hence need to be added to the front of the current one.
-                    while let Some(task) = transfer_info.port_message_queue.pop_back() {
-                        current_buffer.push_front(task);
-                    }
+                    current_buffer.put_back(transfer_info.port_message_queue, &sender);
                     // Update the state to transfer-in-progress.
                     MessagePortInfo {
                         state: TransferState::TransferInProgress(current_buffer),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: entry.keeper,
                     }
                 },
                 TransferState::CompletionRequested(target_router_id, mut current_buffer) => {
@@ -3450,23 +3573,26 @@ where
 
                     // Tasks in the previous buffer are older,
                     // hence need to be added to the front of the current one.
-                    while let Some(task) = transfer_info.port_message_queue.pop_back() {
-                        current_buffer.push_front(task);
-                    }
+                    current_buffer.put_back(transfer_info.port_message_queue, &sender);
                     // Forward the buffered message-queue to complete the current transfer.
+                    let mut tasks = current_buffer.into_tasks();
+                    let mut room = MOST_SHARED_IN_ONE_MESSAGE;
+                    let after = what_goes_after(&mut tasks, &mut room);
+                    let disentangled = entry.entangled_with.is_none();
                     if let Some(ipc_sender) = self.message_port_routers.get(&target_router_id) {
                         if ipc_sender
                             .send(MessagePortMsg::CompletePendingTransfer(
                                 port_id,
                                 PortTransferInfo {
-                                    port_message_queue: current_buffer,
-                                    disentangled: entry.entangled_with.is_none(),
+                                    port_message_queue: tasks,
+                                    disentangled: disentangled && after.is_empty(),
                                 },
                             ))
                             .is_err()
                         {
                             warn!("Constellation failed to send complete port transfer response.");
                         }
+                        send_what_goes_after(ipc_sender, port_id, after, disentangled);
                     } else {
                         warn!("No message-port sender for {:?}", target_router_id);
                     }
@@ -3475,6 +3601,8 @@ where
                     MessagePortInfo {
                         state: TransferState::CompletionInProgress(target_router_id),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: None,
                     }
                 },
                 _ => {
@@ -3493,6 +3621,8 @@ where
         ports: Vec<MessagePortId>,
     ) {
         let mut response = FxHashMap::default();
+        let mut room = MOST_SHARED_IN_ONE_MESSAGE;
+        let mut after_response = Vec::new();
         for port_id in ports.into_iter() {
             let Some(entry) = self.message_ports.remove(&port_id) else {
                 warn!(
@@ -3502,19 +3632,27 @@ where
             };
             let new_info = match entry.state {
                 TransferState::TransferInProgress(buffer) => {
+                    let mut tasks = buffer.into_tasks();
+                    let after = what_goes_after(&mut tasks, &mut room);
+                    let disentangled = entry.entangled_with.is_none();
                     response.insert(
                         port_id,
                         PortTransferInfo {
-                            port_message_queue: buffer,
-                            disentangled: entry.entangled_with.is_none(),
+                            port_message_queue: tasks,
+                            disentangled: disentangled && after.is_empty(),
                         },
                     );
+                    if !after.is_empty() {
+                        after_response.push((port_id, after, disentangled));
+                    }
 
                     // If the port was in transfer, and a global is requesting completion,
                     // we note the start of the completion.
                     MessagePortInfo {
                         state: TransferState::CompletionInProgress(router_id),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: None,
                     }
                 },
                 TransferState::CompletionFailed(buffer) |
@@ -3534,6 +3672,8 @@ where
                     MessagePortInfo {
                         state: TransferState::CompletionRequested(router_id, buffer),
                         entangled_with: entry.entangled_with,
+                        sent_off_by: entry.sent_off_by,
+                        keeper: entry.keeper,
                     }
                 },
                 _ => {
@@ -3553,6 +3693,9 @@ where
                 {
                     warn!("Constellation failed to send complete port transfer response.");
                 }
+                for (port_id, after, disentangled) in after_response {
+                    send_what_goes_after(ipc_sender, port_id, after, disentangled);
+                }
             } else {
                 warn!("No message-port sender for {:?}", router_id);
             }
@@ -3560,7 +3703,14 @@ where
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_reroute_messageport(&mut self, port_id: MessagePortId, task: PortMessageTask) {
+    fn handle_reroute_messageport(
+        &mut self,
+        port_id: MessagePortId,
+        task: PortMessageTask,
+        source_pipeline_id: PipelineId,
+    ) {
+        let keeper = self.port_keeper(port_id);
+        let sender = self.port_sender(source_pipeline_id).counted_against(keeper);
         let Some(info) = self.message_ports.get_mut(&port_id) else {
             return warn!(
                 "Constellation asked to re-route msg to unknown messageport {:?}",
@@ -3578,34 +3728,128 @@ where
                     warn!("No message-port sender for {:?}", router_id);
                 }
             },
-            TransferState::TransferInProgress(queue) => queue.push_back(task),
-            TransferState::CompletionFailed(queue) => queue.push_back(task),
-            TransferState::CompletionRequested(_, queue) => queue.push_back(task),
+            TransferState::TransferInProgress(queue) |
+            TransferState::CompletionFailed(queue) |
+            TransferState::CompletionRequested(_, queue) => queue.push(task, &sender),
         }
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_messageport_shipped(&mut self, port_id: MessagePortId) {
+    fn handle_messageport_shipped(
+        &mut self,
+        port_id: MessagePortId,
+        source_pipeline_id: PipelineId,
+    ) {
+        let event_loop = self.event_loop_of_sender(source_pipeline_id);
+        let sent_off_by = event_loop.as_ref().map(|event_loop| event_loop.id());
+        #[cfg(feature = "multiprocess")]
+        let keeper = event_loop
+            .and_then(|event_loop| event_loop.process_record().cloned())
+            .map(PortSender::Process);
+        #[cfg(not(feature = "multiprocess"))]
+        let keeper = None;
         if let Some(info) = self.message_ports.get_mut(&port_id) {
             match info.state {
                 TransferState::Managed(_) => {
                     // If shipped while managed, note the start of a transfer.
-                    info.state = TransferState::TransferInProgress(VecDeque::new());
+                    info.state = TransferState::TransferInProgress(PortBacklog::default());
                 },
                 TransferState::CompletionInProgress(_) => {
                     // If shipped while completion of a transfer was in progress,
                     // the completion failed.
                     // This will be followed by a MessagePortTransferFailed message,
                     // containing the buffer we previously sent.
-                    info.state = TransferState::CompletionFailed(VecDeque::new());
+                    info.state = TransferState::CompletionFailed(PortBacklog::default());
                 },
-                _ => warn!("Unexpected messageport shipped received"),
+                // Sent on again by one that was still to take it: a page may do so in the
+                // task in which it got the port. What waits stays; who keeps it changes.
+                TransferState::TransferInProgress(_) |
+                TransferState::CompletionFailed(_) |
+                TransferState::CompletionRequested(..) => {},
+            }
+            info.sent_off_by = sent_off_by;
+            info.keeper = keeper;
+            #[cfg(feature = "multiprocess")]
+            if opts::get().multiprocess {
+                self.orphaned_ports
+                    .shipped(port_id, sent_off_by, Instant::now());
             }
         } else {
             warn!(
                 "Constellation asked to mark unknown messageport as shipped {:?}",
                 port_id
             );
+        }
+    }
+
+    /// The process that keeps `port_id` on its way, if it is on its way and that is known.
+    fn port_keeper(&self, port_id: MessagePortId) -> Option<PortSender> {
+        self.message_ports.get(&port_id)?.keeper.clone()
+    }
+
+    /// Whose a message for a port is, from the page that it came with.
+    fn port_sender(&self, source_pipeline_id: PipelineId) -> PortSender {
+        #[cfg(feature = "multiprocess")]
+        {
+            let record = self
+                .event_loop_of_sender(source_pipeline_id)
+                .and_then(|event_loop| event_loop.process_record().cloned());
+            match record {
+                Some(record) => return PortSender::Process(record),
+                None if opts::get().multiprocess => return PortSender::Gone,
+                None => {},
+            }
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = source_pipeline_id;
+        PortSender::Unbounded
+    }
+
+    /// The event loop whose message names `source_pipeline_id` as its page.
+    fn event_loop_of_sender(&self, source_pipeline_id: PipelineId) -> Option<Rc<EventLoop>> {
+        if let Some(pipeline) = self.pipelines.get(&source_pipeline_id) {
+            return Some(pipeline.event_loop.clone());
+        }
+        // As for what a message names of other pages (`named_pages_are_the_senders`): a page
+        // that the constellation has closed, or has not been told of, may be run by the process
+        // that made its number.
+        #[cfg(feature = "multiprocess")]
+        return self.event_loops().into_iter().find(|event_loop| {
+            event_loop
+                .process_record()
+                .is_some_and(|record| record.made_and_not_given_away(source_pipeline_id))
+        });
+        #[cfg(not(feature = "multiprocess"))]
+        None
+    }
+
+    /// The process of `event_loop_id` has ended: what it sent off and nobody has taken yet is
+    /// given up after [`WAIT_FOR_AN_ORPHANED_PORT`](crate::orphaned_ports).
+    #[cfg(feature = "multiprocess")]
+    fn orphan_ports_of(&mut self, event_loop_id: ScriptEventLoopId) {
+        let ports = self
+            .message_ports
+            .iter()
+            .filter(|(_, info)| info.sent_off_by == Some(event_loop_id) && info.state.is_waiting())
+            .map(|(port_id, _)| *port_id);
+        self.orphaned_ports
+            .owner_ended(event_loop_id, ports, Instant::now());
+    }
+
+    /// End the ports whose time has passed, with what waits for them.
+    #[cfg(feature = "multiprocess")]
+    fn end_orphaned_ports(&mut self) {
+        let message_ports = &self.message_ports;
+        let ports = self.orphaned_ports.take_due(Instant::now(), |port_id| {
+            message_ports
+                .get(&port_id)
+                .is_some_and(|info| info.state.is_waiting())
+        });
+        for port_id in ports {
+            if let Some(info) = self.message_ports.get(&port_id) {
+                let other = info.entangled_with;
+                self.handle_disentangle_messageports(port_id, other);
+            }
         }
     }
 
@@ -3633,6 +3877,8 @@ where
                 let info = MessagePortInfo {
                     state: TransferState::Managed(router_id),
                     entangled_with: None,
+                    sent_off_by: None,
+                    keeper: None,
                 };
                 entry.insert(info);
             },
@@ -4518,6 +4764,7 @@ where
             TargetSnapshotParams::default(),
             None,
             None,
+            None,
         );
 
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
@@ -4826,6 +5073,7 @@ where
             load_data,
             is_private,
             TargetSnapshotParams::default(),
+            None,
             None,
             None,
         );
@@ -5196,17 +5444,42 @@ where
         let mut load_data = load_info.load_data;
         if let Some(request) = frame_request {
             let Entry::Occupied(asked) = self.asked_frame_loads.entry(browsing_context_id) else {
-                return debug!("{browsing_context_id}: No load is asked for");
+                // Stopped, or replaced by a load of the parent's own. The `<iframe>` may have
+                // got the question only after that load, and still wait for this answer.
+                debug!("{browsing_context_id}: No load is asked for");
+                return self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
             };
             if asked.get().request != request {
                 // The frame has asked for something else since: that answer is on its way.
                 return debug!("{browsing_context_id}: The load that was asked for is replaced");
             }
             let asked = asked.remove();
+            #[cfg(feature = "multiprocess")]
+            if let Some((old_pipeline_id, redirect)) = asked.redirected {
+                let pending = self
+                    .webviews
+                    .get(&webview_id)
+                    .is_some_and(|webview| webview.pipeline_is_pending(old_pipeline_id));
+                if !pending {
+                    self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
+                    return;
+                }
+                let mut load_data = asked.load_data;
+                load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+                return self.restart_redirected_page(
+                    old_pipeline_id,
+                    new_pipeline_id,
+                    Some(parent_pipeline_id),
+                    load_data,
+                    target_snapshot_params,
+                    name,
+                    redirect,
+                );
+            }
             // As when it was asked: a page that the frame has left meanwhile loads nothing.
             let source = self.get_activity(asked.source_id);
             if route_frame_load(false, source, false) == FrameLoad::Drop {
-                self.settle_frame(browsing_context_id);
+                self.settle_frame(browsing_context_id, UpdatePipelineIdReason::NotLoaded);
                 return;
             }
             load_data = asked.load_data;
@@ -5214,24 +5487,28 @@ where
             // The flags are those of the `<iframe>` in the parent's page, as for any
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
-        } else if load_data.js_eval_result.is_some() {
-            // What a frame asked for itself, above, was looked at when it asked. A parent
-            // runs a script in the frame's window itself, so the two share an event loop.
-            let shown = self
-                .browsing_contexts
-                .get(&browsing_context_id)
-                .map(|context| context.pipeline_id);
-            let event_loop = |page: PipelineId| {
-                self.pipelines
-                    .get(&page)
-                    .map(|pipeline| pipeline.event_loop.id())
-            };
-            if !shown.is_some_and(|shown| {
-                event_loop(shown) == event_loop(parent_pipeline_id) &&
-                    self.may_load_in_place_of(shown, &load_data)
-            }) {
-                self.settle_frame(browsing_context_id);
-                return;
+        } else {
+            // What the parent loads into its frame now is newer than what the frame asked for.
+            self.asked_frame_loads.remove(&browsing_context_id);
+            if load_data.js_eval_result.is_some() {
+                // What a frame asked for itself, above, was looked at when it asked. A parent
+                // runs a script in the frame's window itself, so the two share an event loop.
+                let shown = self
+                    .browsing_contexts
+                    .get(&browsing_context_id)
+                    .map(|context| context.pipeline_id);
+                let event_loop = |page: PipelineId| {
+                    self.pipelines
+                        .get(&page)
+                        .map(|pipeline| pipeline.event_loop.id())
+                };
+                if !shown.is_some_and(|shown| {
+                    event_loop(shown) == event_loop(parent_pipeline_id) &&
+                        self.may_load_in_place_of(shown, &load_data)
+                }) {
+                    self.settle_frame(browsing_context_id, UpdatePipelineIdReason::Reload);
+                    return;
+                }
             }
         }
 
@@ -5294,6 +5571,7 @@ where
             target_snapshot_params,
             name,
             None,
+            None,
         );
 
         // A new address for a frame that history is loading again ends the whole traversal: the
@@ -5328,9 +5606,182 @@ where
         self.close_ended_pipelines(webview_id, ended_pipelines);
     }
 
-    /// A load that the parent's event loop made a number for is not made. Its `<iframe>` waits
-    /// for that number, so it is told which page the frame has.
-    fn settle_frame(&mut self, browsing_context_id: BrowsingContextId) {
+    /// The network redirected the load of the pending page `pipeline_id` to another site, and
+    /// its process was not told (#941). The page is started again in the process of that site.
+    #[cfg(feature = "multiprocess")]
+    fn handle_redirect_to_another_site(
+        &mut self,
+        pipeline_id: PipelineId,
+        redirect: PendingRedirect,
+    ) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
+        };
+        let (webview_id, browsing_context_id) = (pipeline.webview_id, pipeline.browsing_context_id);
+        // A load that was ended or replaced meanwhile goes nowhere.
+        let Some(replaces) = self
+            .webviews
+            .get(&webview_id)
+            .and_then(|webview| webview.pending_change_for_pipeline(pipeline_id))
+            .map(|change| change.replace.is_some())
+        else {
+            return;
+        };
+        let Some(load_data) = redirected_load(&pipeline.load_data, &redirect) else {
+            return;
+        };
+        if browsing_context_id == BrowsingContextId::from(webview_id) {
+            let target_snapshot_params = pipeline.target_snapshot_params;
+            return self.restart_redirected_page(
+                pipeline_id,
+                PipelineId::new(),
+                None,
+                load_data,
+                target_snapshot_params,
+                None,
+                redirect,
+            );
+        }
+
+        // The number of a frame's page is made by its parent's event loop, as for any load of a
+        // frame. A load that the frame has asked for since wins.
+        if self.asked_frame_loads.contains_key(&browsing_context_id) {
+            return;
+        }
+        let Some(parent_pipeline_id) = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .and_then(|browsing_context| browsing_context.parent_pipeline_id)
+        else {
+            return;
+        };
+        let Some(parent_loop) = self
+            .pipelines
+            .get(&parent_pipeline_id)
+            .map(|parent| parent.event_loop.clone())
+        else {
+            return;
+        };
+        let history_handling = if replaces {
+            NavigationHistoryBehavior::Replace
+        } else {
+            NavigationHistoryBehavior::Push
+        };
+        self.last_frame_request += 1;
+        let request = self.last_frame_request;
+        parent_loop.expect_frame_load(browsing_context_id, request);
+        self.asked_frame_loads.insert(
+            browsing_context_id,
+            AskedFrameLoad {
+                request,
+                source_id: pipeline_id,
+                load_data,
+                history_handling: history_handling.clone(),
+                redirected: Some((pipeline_id, redirect)),
+            },
+        );
+        let msg = ScriptThreadMessage::NavigateIframe(
+            parent_pipeline_id,
+            browsing_context_id,
+            // The parent sends this load back, and the gate refuses one from a content
+            // process that says it is the constellation's own.
+            LoadData::new_for_no_page(
+                ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
+            ),
+            history_handling,
+            Some(request),
+        );
+        if let Err(error) = parent_loop.send(msg) {
+            self.handle_send_error(parent_pipeline_id, error);
+        }
+    }
+
+    /// Start the pending page `old_pipeline_id` again as `new_pipeline_id`, to follow
+    /// `redirect`. It takes the place of the old one in the pending change, so what becomes of
+    /// the history and of the window is what it would have been.
+    #[cfg(feature = "multiprocess")]
+    #[expect(clippy::too_many_arguments)]
+    fn restart_redirected_page(
+        &mut self,
+        old_pipeline_id: PipelineId,
+        new_pipeline_id: PipelineId,
+        parent_pipeline_id: Option<PipelineId>,
+        load_data: LoadData,
+        target_snapshot_params: TargetSnapshotParams,
+        name: Option<String>,
+        redirect: PendingRedirect,
+    ) {
+        let Some(pipeline) = self.pipelines.get(&old_pipeline_id) else {
+            return;
+        };
+        let (webview_id, opener) = (pipeline.webview_id, pipeline.opener);
+        let Some(mut change) = self
+            .webviews
+            .get_mut(&webview_id)
+            .and_then(|webview| webview.remove_pending_change_for_pipeline(old_pipeline_id))
+        else {
+            return;
+        };
+        let Some(is_private) = change
+            .new_browsing_context_info
+            .as_ref()
+            .map(|info| info.is_private)
+            .or_else(|| {
+                self.browsing_contexts
+                    .get(&change.browsing_context_id)
+                    .map(|context| context.is_private)
+            })
+        else {
+            return;
+        };
+
+        // A resize that came since the load began was sent to the old page only, and is kept
+        // where `replace_first_page` finds it.
+        change.viewport_details = self
+            .browsing_contexts
+            .get(&change.browsing_context_id)
+            .map(|context| context.viewport_details)
+            .or_else(|| {
+                self.webviews
+                    .get_mut(&webview_id)?
+                    .take_pending_viewport_details(&change.browsing_context_id)
+            })
+            .unwrap_or(change.viewport_details);
+
+        self.new_pipeline(
+            new_pipeline_id,
+            change.browsing_context_id,
+            webview_id,
+            parent_pipeline_id,
+            opener,
+            change.viewport_details,
+            load_data,
+            is_private,
+            target_snapshot_params,
+            name,
+            change.cuts_ties.as_ref().map(|cut| &cut.group),
+            Some(redirect),
+        );
+
+        change.new_pipeline_id = new_pipeline_id;
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            webview.pending_pipeline_replaced(old_pipeline_id, new_pipeline_id);
+            webview.add_pending_change(change);
+        }
+        // Closed only now: with no change pending, a waiting screenshot would be taken of the
+        // old page.
+        self.close_pipeline(old_pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// A load that the parent's event loop was asked a number for is not made. Its `<iframe>`
+    /// waits for that number, so it is told which page the frame has. The `reason` is `NotLoaded`
+    /// for a load that the frame asked for, which only settles the question, and `Reload` for a
+    /// refused load of the parent's own, which also ends the hold on `load`.
+    fn settle_frame(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        reason: UpdatePipelineIdReason,
+    ) {
         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
             return;
         };
@@ -5342,7 +5793,7 @@ where
             browsing_context_id,
             browsing_context.webview_id,
             browsing_context.pipeline_id,
-            UpdatePipelineIdReason::Reload,
+            reason,
         );
         self.send_message_to_pipeline(parent_pipeline_id, msg, "Frame load dropped after closure");
     }
@@ -6124,11 +6575,13 @@ where
         };
         let mut superseded_pending_changes =
             webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
-        let Some((new_browsing_context_info, viewport_details)) =
-            superseded_pending_changes.iter_mut().find_map(|change| {
+        let Some((new_browsing_context_info, viewport_details)) = superseded_pending_changes
+            .iter_mut()
+            .find_map(|change| {
                 let info = change.new_browsing_context_info.take()?;
                 Some((info, change.viewport_details))
             })
+            .or_else(|| webview.first_page_given_up.take())
         else {
             return warn!("{}: LoadUrl for unknown browsing context", webview_id);
         };
@@ -6162,6 +6615,7 @@ where
             load_data,
             is_private,
             TargetSnapshotParams::default(),
+            None,
             None,
             None,
         );
@@ -6358,6 +6812,18 @@ where
                 if what == FrameLoad::Drop {
                     return None;
                 }
+                // A reload loads the page that is shown again. If another is on its way into the
+                // frame, the reload would take its place.
+                if load_data.reload_navigation &&
+                    self.webviews.get(&webview_id).is_some_and(|webview| {
+                        webview
+                            .pending_changes
+                            .iter()
+                            .any(|change| change.browsing_context_id == browsing_context_id)
+                    })
+                {
+                    return None;
+                }
                 // A frame of another event loop asks for itself. The parent's event loop only
                 // makes the number of the new page, and is told nothing of the load: it may be
                 // the process of another site. A `javascript:` URL is run by the parent's thread.
@@ -6372,6 +6838,8 @@ where
                             source_id,
                             load_data,
                             history_handling: history_handling.clone(),
+                            #[cfg(feature = "multiprocess")]
+                            redirected: None,
                         },
                     );
                     // The parent's process sends this back in its answer, so it is a load that
@@ -6460,6 +6928,7 @@ where
                     target_snapshot_params,
                     None,
                     cuts_ties.as_ref().map(|cut| &cut.group),
+                    None,
                 );
 
                 // An address given while history loads the tab's page again ends that traversal:
@@ -6604,13 +7073,21 @@ where
 
     #[servo_tracing::instrument(skip_all)]
     fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
-        let Some(change) = self
+        let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
             .and_then(|webview| webview.remove_pending_change_for_pipeline(new_pipeline_id))
         else {
             return;
         };
+
+        // The first page of a tab: keep what the tab was to be made with (issue #1508).
+        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
+            let Some(info) = change.new_browsing_context_info.take() &&
+            let Some(webview) = self.webviews.get_mut(&webview_id)
+        {
+            webview.first_page_given_up = Some((info, change.viewport_details));
+        }
 
         // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
         // Told before the pipeline is closed, which is how the frame is found (issue #1388).
@@ -6621,8 +7098,22 @@ where
 
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == top_level && !self.webview_is_navigating(webview_id) {
-            self.end_load_of_tab(webview_id);
+        let frame = change.browsing_context_id;
+        if frame == top_level {
+            if !self.webview_is_navigating(webview_id) {
+                self.end_load_of_tab(webview_id);
+            }
+        } else if !self.asked_frame_loads.contains_key(&frame) &&
+            !self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == frame)
+            })
+        {
+            // Answered with 204 or 205: the `<iframe>` may wait for this page. Not while
+            // another load of the frame is asked for or on its way.
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -7426,6 +7917,7 @@ where
                     target_snapshot_params,
                     None,
                     None,
+                    None,
                 );
 
                 let webview = self
@@ -7828,6 +8320,7 @@ where
             target_snapshot_params,
             None,
             None,
+            None,
         );
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return warn!("Reload of a lost page in unknown WebView: {webview_id:?}");
@@ -7885,6 +8378,33 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
+
+        // Nor is what a frame asked for and its parent has not answered yet.
+        let asked: Vec<BrowsingContextId> = self
+            .asked_frame_loads
+            .keys()
+            .filter(|id| {
+                self.browsing_contexts
+                    .get(id)
+                    .is_some_and(|context| context.webview_id == webview_id)
+            })
+            .copied()
+            .collect();
+        for frame in asked {
+            self.asked_frame_loads.remove(&frame);
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
+        }
+
+        // A parent that has answered waits for its page until it is told otherwise.
+        let loading: Vec<BrowsingContextId> = self
+            .webviews
+            .get(&webview_id)
+            .into_iter()
+            .flat_map(|webview| &webview.pending_changes)
+            .map(|change| change.browsing_context_id)
+            .filter(|id| *id != top_level)
+            .collect();
+
         // A traversal that waits for the one that is ended here would go on after it.
         self.drop_queued_history_traversals(webview_id);
 
@@ -7894,6 +8414,9 @@ where
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
+        }
+        for frame in loading {
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
         }
 
         if self.send_message_to_pipeline(
@@ -9831,6 +10354,11 @@ where
 
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
+
+        // Apart from the load status, which can be the same for the new document as for the one
+        // before: the embedder hears of each document of the tab here, and once.
+        self.embedder_proxy
+            .send(EmbedderMsg::NotifyNewDocument(webview_id, new_pipeline_id));
 
         // The first process hears of the change before the script thread does: the page that
         // is the web view's now may set its title and icon and send the updates of

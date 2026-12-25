@@ -48,6 +48,7 @@ mod multiprocess {
     pub(crate) mod file_dates;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
+    pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
@@ -65,10 +66,14 @@ mod multiprocess {
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
     pub(crate) mod opened_documents;
+    pub(crate) mod opened_local_files;
     pub(crate) mod page_zoom;
+    pub(crate) mod port_messages;
+    pub(crate) mod port_messages_kept;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
+    pub(crate) mod redirect_to_another_site;
     pub(crate) mod reload_after_crash;
     pub(crate) mod request_numbers;
     pub(crate) mod sandboxing_flags;
@@ -78,6 +83,7 @@ mod multiprocess {
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
     pub(crate) mod unanswered_script;
+    pub(crate) mod unbuilt_gates;
     pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;

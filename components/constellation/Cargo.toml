@@ -42,11 +42,13 @@ devtools_traits = { workspace = true, optional = true }
 embedder_traits = { workspace = true }
 euclid = { workspace = true }
 fonts = { workspace = true }
+http = { workspace = true }
 hyper_serde = { workspace = true }
 ipc-channel = { workspace = true }
 keyboard-types = { workspace = true }
 layout_api = { workspace = true }
 log = { workspace = true }
+malloc_size_of = { workspace = true }
 media = { workspace = true }
 net = { workspace = true }
 net_traits = { workspace = true }

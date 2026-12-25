@@ -28,6 +28,7 @@ use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
     PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
 };
+use net_traits::response::PendingRedirect;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
@@ -958,6 +959,8 @@ impl Held {
 /// The record of one content process. Made when the process is made; dropped with it.
 pub struct ProcessRecord {
     label: String,
+    /// Why one of the process's channels or gates could not be made.
+    start_failure: OnceLock<String>,
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
     /// See [`ProcessRecord::page_of_unknown_numbers`].
@@ -987,7 +990,19 @@ pub struct ProcessRecord {
     /// Counts the messages of a request's own channel that the network could not read
     /// ([`unreadable_report`](ProcessRecord::unreadable_report)).
     unreadable: OnceLock<UnreadableListener>,
+    /// Told of a navigation of the process that the network redirected to another site
+    /// ([`on_redirect_to_another_site`](ProcessRecord::on_redirect_to_another_site)).
+    redirects: OnceLock<RedirectListener>,
+    /// Told of the status of a redirect that the process is given to follow
+    /// ([`on_redirect_within_the_site`](ProcessRecord::on_redirect_within_the_site)).
+    followed_redirects: OnceLock<FollowedListener>,
 }
+
+/// Told of the page whose navigation the process is to follow a redirect for, and of its status.
+type FollowedListener = Box<dyn Fn(PipelineId, u16) + Send + Sync>;
+
+/// Told of the page whose navigation was redirected to another site, and of the redirect.
+type RedirectListener = Box<dyn Fn(PipelineId, PendingRedirect) + Send + Sync>;
 
 impl ProcessRecord {
     pub(crate) fn fonts(&self) -> MutexGuard<'_, crate::paint::Fonts> {
@@ -1012,6 +1027,9 @@ impl ProcessRecord {
                 DescriptorBudget::of_this_process(),
             )),
             unreadable: OnceLock::new(),
+            redirects: OnceLock::new(),
+            followed_redirects: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
             page_of_unknown_numbers: new_page_of_unknown_numbers(),
@@ -1057,6 +1075,9 @@ impl ProcessRecord {
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds, budget)),
             unreadable: OnceLock::new(),
+            redirects: OnceLock::new(),
+            followed_redirects: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
             page_of_unknown_numbers: new_page_of_unknown_numbers(),
@@ -1083,6 +1104,17 @@ impl ProcessRecord {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// A channel or a gate of the process could not be made (no descriptor, no thread): the
+    /// process must not be started. The first reason is kept.
+    pub(crate) fn fail_start(&self, why: String) {
+        let _ = self.start_failure.set(why);
+    }
+
+    /// Why the process must not be started, if it must not. Ask after the last gate was made.
+    pub fn start_failure(&self) -> Option<&str> {
+        self.start_failure.get().map(String::as_str)
     }
 
     /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
@@ -1239,6 +1271,78 @@ impl ProcessRecord {
     /// it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
+        self.note_initiator_and_body(pipeline, load);
+    }
+
+    /// The constellation puts the page of `pipeline` into this process to follow the redirect
+    /// from `from` to `to`, another site, that the network answered the navigation of another
+    /// process with (#941). The process may follow it, once
+    /// ([`use_up_answer`](ProcessRecord::use_up_answer)). It is not given the address as a name,
+    /// and it does not come to hold the site of `from`.
+    pub fn name_redirect(
+        &self,
+        pipeline: PipelineId,
+        load: &LoadData,
+        from: &ServoUrl,
+        to: &ServoUrl,
+    ) {
+        Self::hold_redirect(&mut self.held(), pipeline, from, to);
+        self.note_initiator_and_body(pipeline, load);
+    }
+
+    /// Set who is told of the status of each redirect that the network answers a navigation of
+    /// the process with and that stays in its site. The first call counts.
+    pub fn on_redirect_within_the_site(
+        &self,
+        listener: impl Fn(PipelineId, u16) + Send + Sync + 'static,
+    ) {
+        let _ = self.followed_redirects.set(Box::new(listener));
+    }
+
+    pub(crate) fn redirected_within_the_site(&self, pipeline: PipelineId, status: u16) {
+        if let Some(listener) = self.followed_redirects.get() {
+            listener(pipeline, status);
+        }
+    }
+
+    /// Set who is told of the navigations of the process that are redirected to another site.
+    /// The first call counts.
+    pub fn on_redirect_to_another_site(
+        &self,
+        listener: impl Fn(PipelineId, PendingRedirect) + Send + Sync + 'static,
+    ) {
+        let _ = self.redirects.set(Box::new(listener));
+    }
+
+    /// A navigation of the process was redirected to another site: say so to the listener.
+    /// `false` if there is none.
+    pub(crate) fn redirected_to_another_site(
+        &self,
+        pipeline: PipelineId,
+        redirect: PendingRedirect,
+    ) -> bool {
+        let Some(listener) = self.redirects.get() else {
+            return false;
+        };
+        listener(pipeline, redirect);
+        true
+    }
+
+    fn hold_redirect(held: &mut Held, pipeline: PipelineId, from: &ServoUrl, to: &ServoUrl) {
+        if !matches!(to.scheme(), "http" | "https") {
+            return;
+        }
+        let answer = Answer {
+            pipeline,
+            from: navigation_key(from),
+            to: navigation_key(to),
+        };
+        held.forgot_a_name |= keep_newest(&mut held.answers, MOST_UNFOLLOWED_ANSWERS, answer);
+    }
+
+    /// What a page that is put into the process brings with its load: whether the person made it
+    /// (check 8), the initiator and who wrote the body.
+    fn note_initiator_and_body(&self, pipeline: PipelineId, load: &LoadData) {
         {
             let mut held = self.held();
             held.user_navigations.retain(|page| *page != pipeline);
@@ -1451,15 +1555,8 @@ impl ProcessRecord {
                 held.sites.insert(site);
             }
         }
-        if let Some(to) = redirect_to &&
-            matches!(to.scheme(), "http" | "https")
-        {
-            let answer = Answer {
-                pipeline,
-                from: navigation_key(response),
-                to: navigation_key(to),
-            };
-            held.forgot_a_name |= keep_newest(&mut held.answers, MOST_UNFOLLOWED_ANSWERS, answer);
+        if let Some(to) = redirect_to {
+            Self::hold_redirect(&mut held, pipeline, response, to);
         }
     }
 
@@ -3307,6 +3404,8 @@ impl ProcessRecord {
             if !held.closed {
                 held.told_to_end = Some(Instant::now());
             }
+            // Before the listeners are given up below: a rule that finds one gone asks this
+            // next.
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
@@ -3474,13 +3573,28 @@ impl ProcessRecord {
 
     /// Whether the process registered the cookie listener `id`.
     pub fn owns_cookie_listener(&self, id: &CookieStoreId) -> bool {
-        COOKIE_LISTENERS.owns(id, self.owner)
+        let owns = COOKIE_LISTENERS.owns(id, self.owner);
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        owns
     }
 
     /// Whether [`close`](ProcessRecord::close) was called. The process may still send its last
     /// messages: it ends after the constellation has let go of it.
     pub fn is_closed(&self) -> bool {
-        self.held().closed
+        let closed = self.held().closed;
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        closed
+    }
+
+    /// Close the record just after the question that was asked, as another thread can, if a
+    /// test has set [`CLOSE_AFTER_THE_NEXT_QUESTION`].
+    #[cfg(test)]
+    fn close_if_a_test_says_so(&self) {
+        if CLOSE_AFTER_THE_NEXT_QUESTION.take() {
+            self.close();
+        }
     }
 
     /// The process removes the cookie listener `id`.
@@ -3763,6 +3877,13 @@ impl ProcessRecord {
     pub fn refusals(&self) -> Vec<Refusal> {
         self.held().refusals.clone()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// See `ProcessRecord::close_if_a_test_says_so`.
+    static CLOSE_AFTER_THE_NEXT_QUESTION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -4229,6 +4350,15 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_load_that_is_redirected_is_still_the_persons() {
+        let record = ProcessRecord::quiet("test");
+        let mut load = LoadData::new_for_new_unrelated_webview(url("http://b.example/"));
+        load.user_navigation = true;
+        record.name_redirect(pipeline(1), &load, &url("http://a.example/"), &load.url);
+        assert!(record.is_user_navigation(pipeline(1)));
+    }
+
+    #[test]
     fn a_page_that_was_left_is_active_again_when_it_is_shown_again() {
         let record = ProcessRecord::quiet("test");
         let webview = TEST_WEBVIEW_ID;
@@ -4471,6 +4601,56 @@ mod tests {
             });
             assert_eq!(answer, expected);
         }
+    }
+
+    /// Check 20, issue #1581: the last message of a page, the removal of its cookie listener, is
+    /// honest also when the record is closed between two questions of the rule.
+    #[test]
+    fn check_20_a_record_that_closes_while_a_removal_is_checked_does_not_refuse_it() {
+        let id = |index| CookieStoreId {
+            namespace_id: servo_base::id::PipelineNamespaceId(1581),
+            index: servo_base::id::Index::new(index).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        assert!(record.claim_cookie_listener(id(1)));
+
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(record.is_closed(), "it was closed during the check");
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        // Another process's listener stays that process's.
+        let (record, another) = (
+            ProcessRecord::quiet("ending"),
+            ProcessRecord::quiet("running"),
+        );
+        assert!(another.claim_cookie_listener(id(2)));
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(record.is_closed());
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
+    }
+
+    #[test]
+    fn check_20_a_closed_record_removes_no_free_number_of_another_namespace() {
+        let id = |namespace| CookieStoreId {
+            namespace_id: PipelineNamespaceId(namespace),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        assert!(record.claim_cookie_listener(id(1)));
+        record.close();
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
     }
 
     #[test]

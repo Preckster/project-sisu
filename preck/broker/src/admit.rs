@@ -88,7 +88,11 @@ pub fn admit_with(
         waker,
         record.answers().scope_of(EMBEDDER_CHANNEL),
         move |message| embedder::rule(&checked, message),
-    );
+    )
+    .unwrap_or_else(|error| {
+        record.fail_start(format!("no way to the embedder could be made: {error}"));
+        ScriptToEmbedderChan::dead()
+    });
 
     Admitted {
         record,
