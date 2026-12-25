@@ -14,6 +14,8 @@
 //! none is named.
 
 mod common;
+#[path = "multiprocess/history_of_replaced_page.rs"]
+mod history_of_replaced_page;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -42,6 +44,22 @@ use url::Url;
 
 /// The tests of this program, by the name `nextest` gives them.
 const TESTS: &[(&str, fn())] = &[
+    (
+        "test_history_after_replace_in_one_process",
+        history_of_replaced_page::test_history_after_replace_in_one_process,
+    ),
+    (
+        "test_history_after_replace_in_several_processes",
+        history_of_replaced_page::test_history_after_replace_in_several_processes,
+    ),
+    (
+        "test_back_in_a_written_document_in_one_process",
+        history_of_replaced_page::test_back_in_a_written_document_in_one_process,
+    ),
+    (
+        "test_back_in_a_written_document_in_several_processes",
+        history_of_replaced_page::test_back_in_a_written_document_in_several_processes,
+    ),
     (
         "test_multiprocess_preference_observer",
         test_multiprocess_preference_observer,
