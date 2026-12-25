@@ -45,9 +45,9 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use crate::command_line::{command_line, command_line_as_written};
@@ -176,13 +176,32 @@ impl AsHandle for MadeProcess {
     }
 }
 
-/// Make the process that `command` describes, suspended, with what `creation` says.
+/// Make the process that `command` describes, suspended, with what `creation` says, in the job
+/// that ends it when this process does ([`crate::lifetime::job`]).
 ///
 /// Of `command`, its program (taken as the path that it is, with no search), its arguments, the
 /// variables set on it and its directory are used. The new process gets those variables and none
 /// of this process's own (issue #570). What it says about standard input,
 /// output and error is not: see the module's documentation.
 pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<MadeProcess> {
+    // In the job from the start: this process may end before it does anything more with the
+    // child, and a suspended child that is in no job then stays for good (issue #1584).
+    if let Some(job) = crate::lifetime::job() {
+        match create_in(command, creation, Some(job)) {
+            Ok(made) => return Ok(made),
+            // A system that does not let this process's job hold another still starts its
+            // children, as before; `lifetime::after_spawn` says what becomes of them.
+            Err(error) => log::warn!("A child could not be made in the job object: {error}"),
+        }
+    }
+    create_in(command, creation, None)
+}
+
+fn create_in(
+    command: &Command,
+    creation: &Creation<'_>,
+    job: Option<HANDLE>,
+) -> io::Result<MadeProcess> {
     let program = wide(command.get_program())?;
     let arguments: Vec<Vec<u16>> = command
         .get_args()
@@ -215,7 +234,14 @@ pub(crate) fn create(command: &Command, creation: &Creation<'_>) -> io::Result<M
     let no_child_processes = NO_CHILD_PROCESSES;
     let not_all_packages = NOT_ALL_APPLICATION_PACKAGES;
 
-    let mut attributes = Attributes::new(5)?;
+    let mut attributes = Attributes::new(6)?;
+    if let Some(job) = &job {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            ptr::from_ref(job).cast(),
+            mem::size_of::<HANDLE>(),
+        )?;
+    }
     if !handles.is_empty() {
         attributes.set(
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST,

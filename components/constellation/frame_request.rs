@@ -21,19 +21,19 @@ pub(crate) enum FrameLoad {
 }
 
 /// `parent_loop` says whether the page that asks runs in the parent's event loop, `source` is the
-/// activity of that page, and `javascript` says whether the address is a `javascript:` URL, which
-/// the parent's script thread runs.
+/// activity of that page, and `never_asked_for` says whether the address is one that a page of
+/// another event loop has no load of: a `javascript:` URL (a page runs it itself and asks for the
+/// load of what it gave, at its own address) or `about:srcdoc` (a network error for any
+/// navigation but that of the `srcdoc` attribute). Neither is handed to the parent's event loop.
 pub(crate) fn route_frame_load(
     parent_loop: bool,
     source: DocumentActivity,
-    javascript: bool,
+    never_asked_for: bool,
 ) -> FrameLoad {
     if parent_loop {
         FrameLoad::SendToParent
-    } else if source == DocumentActivity::Inactive {
+    } else if source == DocumentActivity::Inactive || never_asked_for {
         FrameLoad::Drop
-    } else if javascript {
-        FrameLoad::SendToParent
     } else {
         FrameLoad::AskParent
     }
@@ -77,9 +77,9 @@ mod tests {
 
     #[test]
     fn a_page_that_was_left_loads_nothing_from_another_event_loop() {
-        for javascript in [false, true] {
+        for never_asked_for in [false, true] {
             assert_eq!(
-                route_frame_load(false, DocumentActivity::Inactive, javascript),
+                route_frame_load(false, DocumentActivity::Inactive, never_asked_for),
                 FrameLoad::Drop
             );
         }
@@ -94,10 +94,10 @@ mod tests {
     }
 
     #[test]
-    fn a_javascript_url_is_sent_to_the_parent() {
+    fn an_address_that_is_never_asked_for_is_not_handed_to_the_parent() {
         assert_eq!(
             route_frame_load(false, DocumentActivity::FullyActive, true),
-            FrameLoad::SendToParent
+            FrameLoad::Drop
         );
     }
 

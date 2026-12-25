@@ -108,9 +108,9 @@ impl App {
                 return self.run_zoom_command(command);
             },
             Command::ToggleBlocking => {
-                if self.site.turn(&self.page_address()) &&
-                    let Some(engine) = &self.engine
-                {
+                let reload = self.site.turn(&self.page_address());
+                self.keep_off_sites();
+                if reload && let Some(engine) = &self.engine {
                     engine.reload();
                 }
             },
