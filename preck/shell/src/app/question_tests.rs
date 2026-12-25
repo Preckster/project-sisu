@@ -536,6 +536,8 @@ fn a_question_that_has_come_does_not_come_again_elsewhere() {
     app.tabs.active_mut().content = Content::Web;
     app.permissions.show(Some("https://example.org/"));
     app.permissions.click_on_page();
+    // The window has seen this tab before the question is asked, so that it comes.
+    let _ = app.update(Message::Input);
     let _ = app.permissions.request(Feature::Geolocation);
     let _ = app.update(Message::Input);
     let start = Instant::now();

@@ -113,9 +113,9 @@ pub struct Surfaces {
     tab: Option<TabId>,
     /// Every tab that has been shown: one of these that is shown again is as it was left.
     seen: Vec<TabId>,
-    /// The kinds that are still coming: the find bar and the sidebar, which also appear when a
-    /// person only goes to a tab that has them, and then are just there; and a question, which
-    /// can change its place in a low window and then does not come again.
+    /// The kinds that are still coming: the find bar, the sidebar and a question, which also
+    /// appear when a person only goes to a tab that has them, and then are just there. A
+    /// question can change its place in a low window too, and then does not come again.
     slid: Vec<u64>,
 }
 
@@ -132,7 +132,7 @@ impl Surfaces {
             let was = self.up.iter().find(|surface| surface.kind() == kind);
             let is = now.iter().find(|surface| surface.kind() == kind);
             match (was, is) {
-                (None, Some(_)) if kind == QUESTION || (!back && !first) => self.slid.push(kind),
+                (None, Some(_)) if !back && !first => self.slid.push(kind),
                 // The same bar on the same tab, also with other words on it, goes on sliding.
                 (Some(_), Some(_)) if same => {},
                 _ => self.slid.retain(|slid| *slid != kind),
@@ -322,11 +322,31 @@ mod tests {
             ))
         };
         let mut surfaces = Surfaces::default();
+        surfaces.note(Vec::new(), 1, true, Side::Column);
         surfaces.note(vec![question()], 1, true, Side::Column);
         assert!(surfaces.slides(QUESTION), "it comes");
         surfaces.came(QUESTION);
         // Something else comes over the rows, and the question changes its place.
         surfaces.note(vec![question(), find("a")], 1, true, Side::Column);
+        assert!(!surfaces.slides(QUESTION), "it is just there");
+    }
+
+    #[test]
+    fn a_question_is_just_there_on_the_tab_that_is_gone_back_to() {
+        let question = || {
+            Surface::Question(Question::new(
+                &[crate::permission::Kind::Location],
+                "example.org",
+                true,
+                None,
+            ))
+        };
+        let mut surfaces = Surfaces::default();
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![question()], 1, true, Side::Column);
+        surfaces.came(QUESTION);
+        surfaces.note(Vec::new(), 2, true, Side::Column);
+        surfaces.note(vec![question()], 1, true, Side::Column);
         assert!(!surfaces.slides(QUESTION), "it is just there");
     }
 

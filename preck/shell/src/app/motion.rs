@@ -318,6 +318,14 @@ pub(super) struct Drawn {
 #[cfg(test)]
 impl Drawn {
     pub(crate) fn new() -> Self {
+        // The window's own fonts first: a font that another test loads between two pictures
+        // would change the width of a label, and the tabs would slide.
+        for bytes in [crate::fonts::REGULAR_BYTES, crate::fonts::BOLD_BYTES] {
+            iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("the fonts")
+                .load_font(std::borrow::Cow::Borrowed(bytes));
+        }
         Drawn {
             tree: iced::advanced::widget::Tree::empty(),
             renderer: crate::drawing::processor_renderer(iced::Font::DEFAULT, iced::Pixels(16.0)),
