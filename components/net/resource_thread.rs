@@ -64,7 +64,7 @@ use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::{FetchParams, SharedPreloadedResources};
 use crate::fetch::methods::{
     AutoRequestBodyStreamCloser, BackpressureListener, CancellationListener, FetchContext,
-    SharedInflightKeepAliveRecords, WebSocketChannel, fetch,
+    SharedInflightKeepAliveRecords, WebSocketChannel, fetch, track_keep_alive_request,
     transfers_request_body_stream_to_later_manual_redirect,
 };
 use crate::filemanager_thread::FileManager;
@@ -1305,6 +1305,8 @@ impl CoreResourceManager {
 
                     let timing = ResourceFetchTiming::new(request.timing_type()).into();
                     let mut fetch_params = FetchParams::new(request, timing);
+                    // A redirect that the page's process follows does not come through `fetch`.
+                    let record = track_keep_alive_request(&fetch_params.request, &context);
                     let mut request_body_stream_closer =
                         AutoRequestBodyStreamCloser::new(fetch_params.request.body.as_ref());
                     let response = http_redirect_fetch(
@@ -1316,6 +1318,7 @@ impl CoreResourceManager {
                         &context,
                     )
                     .await;
+                    drop(record);
                     // A redirect that cannot be followed ends before main fetch, which is
                     // what tells the target. Tell it here, or the load never ends.
                     if !sender.answered() {

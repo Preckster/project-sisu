@@ -65,7 +65,7 @@ jobs:
         run: python3 etc/ci/check_engine_calls.py
 
       # Reads text files only: the `cargo test` commands of the build workflows against
-      # the table of tests in docs/checks.md.
+      # the tables of tests under docs/checks/tests/.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
         run: |
           python3 etc/ci/check_checks_doc.py
