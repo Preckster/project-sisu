@@ -16,7 +16,7 @@ use script_traits::{
 use servo_base::generic_channel::SendError;
 use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
 use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 
 use crate::Constellation;
 use crate::event_loop::EventLoop;
@@ -109,6 +109,11 @@ pub struct Pipeline {
 
     /// The Load Data used to create this pipeline.
     pub load_data: LoadData,
+
+    /// The origin and the internal ancestor origin objects list of this pipeline's document, as
+    /// its script thread said them. `None` until it has a document. A page below this one is
+    /// answered from here, so that its script thread does not wait for this one's (#1260).
+    pub document_origin_details: Option<(OriginSnapshot, Vec<ImmutableOrigin>)>,
 
     /// The active history state for this pipeline.
     pub history_state_id: Option<HistoryStateId>,
@@ -235,6 +240,7 @@ impl Pipeline {
             worker_callbacks_active: FxHashSet::default(),
             last_callbacks_active_sent_to_paint: false,
             load_data,
+            document_origin_details: None,
             history_state_id: None,
             sandboxing_flags: SandboxingFlagSet::empty(),
             completely_loaded: false,
