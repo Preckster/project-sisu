@@ -49,6 +49,8 @@ tests![
     test_typed_address_discarded_pages_in_several_processes,
     test_typed_address_discarded_notice_in_one_process,
     test_typed_address_discarded_notice_in_several_processes,
+    test_typed_address_history_states_in_one_process,
+    test_typed_address_history_states_in_several_processes,
 ];
 
 fn test_typed_address_cuts_ties_in_one_process() {
@@ -121,6 +123,14 @@ fn test_typed_address_discarded_notice_in_one_process() {
 
 fn test_typed_address_discarded_notice_in_several_processes() {
     in_several_processes(Part::NoticeBeforeTheCut);
+}
+
+fn test_typed_address_history_states_in_one_process() {
+    in_one_process(Part::HistoryStates);
+}
+
+fn test_typed_address_history_states_in_several_processes() {
+    in_several_processes(Part::HistoryStates);
 }
 
 fn in_one_process(part: Part) {
@@ -439,6 +449,8 @@ enum Part {
     DiscardedBeforeTheCut,
     /// The notice about a form, discarded before the cut.
     NoticeBeforeTheCut,
+    /// The history states of the pages that the cut ends.
+    HistoryStates,
 }
 
 /// Run `part`. `content_processes` counts the content processes started so far.
@@ -466,7 +478,28 @@ fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
             discarded_before_the_cut(&browser, multiprocess, content_processes)
         },
         Part::NoticeBeforeTheCut => notice_before_the_cut(&browser),
+        Part::HistoryStates => history_states_after_the_cut(&browser),
     }
+}
+
+/// The page that the cut ends, and that is loaded again on the way back, has its history states.
+fn history_states_after_the_cut(browser: &Browser) {
+    let opener = browser.tab(browser.one("/opener"));
+    let popup = browser.popup(&opener, &browser.one("/popup"), "p");
+    browser.run(
+        &popup,
+        "history.replaceState('first', ''); history.pushState('second', '', '/pushed')",
+    );
+    browser.types(&popup, &browser.other("/typed"));
+
+    popup.go_back(1);
+    browser.shows(&popup, &browser.one("/pushed"));
+    // The cut has ended the page: this is a new one, with no opener.
+    assert_eq!(browser.ask(&popup, "window.opener === null"), "true");
+    assert_eq!(browser.ask(&popup, "history.state"), "second");
+    popup.go_back(1);
+    browser.shows(&popup, &browser.one("/popup"));
+    assert_eq!(browser.ask(&popup, "history.state"), "first");
 }
 
 /// The messages about another event loop's frames are judged by the tab of the page that asks.

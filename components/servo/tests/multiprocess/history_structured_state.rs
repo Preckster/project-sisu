@@ -5,9 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Going back and forward within a page to a `history.state` that holds more than plain data
-//! (issue #1675). The stored state does not keep such a value yet (issue #1454): after a
-//! traversal the plain members are there, the value is missing or `null`, and the page's
-//! script goes on.
+//! (issues #1675 and #1454): after a traversal the value is there, as one of its own kind,
+//! in `history.state` and in the state of `popstate`.
 
 use std::time::Duration;
 
@@ -28,25 +27,25 @@ tests![
 ];
 
 /// One entry for each kind of value, between two of plain data.
-const KINDS: &[&str] = &[
-    "image",
-    "bitmap",
-    "blob",
-    "file",
-    "rect",
-    "point",
-    "matrix",
-    "quad",
-    "exception",
-    "quota",
+const KINDS: &[(&str, &str)] = &[
+    ("image", "ImageData"),
+    ("bitmap", "ImageBitmap"),
+    ("blob", "Blob"),
+    ("file", "File"),
+    ("rect", "DOMRect"),
+    ("point", "DOMPoint"),
+    ("matrix", "DOMMatrix"),
+    ("quad", "DOMQuad"),
+    ("exception", "DOMException"),
+    ("quota", "QuotaExceededError"),
     #[cfg(feature = "subtlecrypto")]
-    "key",
+    ("key", "CryptoKey"),
 ];
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
-// A state as text, without the members that are `null`: 'none' if there is none.
+// A state as text, with the kind of its value: 'none' if there is no state.
 window.shown = state => state == null ? 'none' :
-    JSON.stringify(state, (name, member) => member === null ? undefined : member);
+    state.kind + ':' + (state.value == null ? 'missing' : state.value.constructor.name);
 window.popped = '';
 onpopstate = event => popped = shown(event.state);
 
@@ -125,11 +124,11 @@ fn check(servo_test: &ServoTest, url: url::Url, window: &str) -> Vec<String> {
     };
     wait("typeof w.push", "function");
 
-    let entries: Vec<&str> = std::iter::once("plain")
+    let entries: Vec<(&str, &str)> = std::iter::once(("plain", "String"))
         .chain(KINDS.iter().copied())
-        .chain(["plain"])
+        .chain([("plain", "String")])
         .collect();
-    for kind in &entries {
+    for (kind, _) in &entries {
         run(format!("w.push('{kind}')"));
         wait("String(w.said)", "pushed");
     }
@@ -137,12 +136,8 @@ fn check(servo_test: &ServoTest, url: url::Url, window: &str) -> Vec<String> {
     // What the page shows on an entry: its path, its state and the state of `popstate`.
     // Each traversal is noted and they are compared at the end, so that one run tells of all.
     let mut wrong = Vec::new();
-    let mut arrives = |step: &str, kind: &str| {
-        let state = if kind == "plain" {
-            r#"{"kind":"plain","value":"plain"}"#.to_owned()
-        } else {
-            format!(r#"{{"kind":"{kind}"}}"#)
-        };
+    let mut arrives = |step: &str, (kind, class): (&str, &str)| {
+        let state = format!("{kind}:{class}");
         let wanted = Ok(JSValue::String(format!("/{kind} {state} {state}")));
         run(format!("w.popped = ''; w.history.{step}()"));
         let script = format!(
@@ -158,10 +153,10 @@ fn check(servo_test: &ServoTest, url: url::Url, window: &str) -> Vec<String> {
     };
     // Back to the first entry and forward again, which reads each stored state twice.
     for kind in entries[..entries.len() - 1].iter().rev() {
-        arrives("back", kind);
+        arrives("back", *kind);
     }
     for kind in &entries[1..] {
-        arrives("forward", kind);
+        arrives("forward", *kind);
     }
     wrong
 }
