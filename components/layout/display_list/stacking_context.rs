@@ -631,6 +631,11 @@ impl Fragment {
         stacking_context: &mut StackingContext,
         parent_info: &StackingContextParentInfo,
     ) {
+        if self.is_hidden_by_line_clamp() {
+            self.place_hidden_for_queries(containing_block_info);
+            return;
+        }
+
         match self {
             Fragment::Box(fragment) | Fragment::Float(fragment) => {
                 // Absolutely positioned elements are processed when their originating
@@ -691,6 +696,38 @@ impl Fragment {
             },
             Fragment::Text(_) | Fragment::Image(_) | Fragment::IFrame(_) => {},
         }
+    }
+}
+
+impl Fragment {
+    /// A fragment that `-webkit-line-clamp` hides gets no part in the stacking context tree,
+    /// but it and its descendants are told where they are, for the queries of scripts.
+    fn place_hidden_for_queries(&self, containing_block_info: &ContainingBlockInfo) {
+        let containing_block = containing_block_info.for_non_absolute_descendants;
+        let cumulative_containing_block = containing_block
+            .rect
+            .translate(containing_block.accumulated_reference_frame_offset);
+        let scroll_node_id = containing_block.scroll_node_id;
+        self.find(
+            &cumulative_containing_block,
+            0,
+            &mut |fragment, _, content_rect| {
+                fragment.set_cumulative_content_rect(content_rect);
+                match fragment {
+                    Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
+                        box_fragment.clear_stacking_context_tree_traversal_data();
+                        box_fragment.spatial_tree_node.set(Some(scroll_node_id));
+                    },
+                    Fragment::Positioning(positioning_fragment) => {
+                        positioning_fragment
+                            .spatial_tree_node
+                            .set(Some(scroll_node_id));
+                    },
+                    _ => {},
+                }
+                None::<()>
+            },
+        );
     }
 }
 

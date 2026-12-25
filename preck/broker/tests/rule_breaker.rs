@@ -414,11 +414,11 @@ fn request_namespace(
 #[test]
 fn the_namespace_gate_drops_what_a_rule_breaker_sends() {
     let (record, ..) = process();
-    let (constellation, port) = channel::<PipelineNamespaceRequest>().expect("a channel");
+    let (constellation, port) = unbounded();
     let gate = admit_namespace_requests(&record, constellation);
     break_the_rules(&record);
     let _answer = request_namespace(&gate);
-    assert!(port.try_recv_timeout(SHORT).is_err());
+    assert!(port.recv_timeout(SHORT).is_err());
 }
 
 #[test]

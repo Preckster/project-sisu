@@ -327,12 +327,26 @@ impl Drop for FontGate {
     }
 }
 
-/// The process's own channel for its requests for a pipeline namespace (check 31).
+/// A request for a pipeline namespace that has passed a process's gate, with whose it is.
+pub type NamespaceAsked = (
+    Arc<ProcessRecord>,
+    Result<PipelineNamespaceRequest, SendError>,
+);
+
+/// The process's own channel for its requests for a pipeline namespace (check 31). What passes
+/// arrives in `asked` with the process's record, on which the answerer notes the namespace
+/// (check 64).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
-    target: GenericSender<PipelineNamespaceRequest>,
+    asked: Sender<NamespaceAsked>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    profilers::namespace_gate(record, target)
+    profilers::namespace_gate(
+        record,
+        profilers::NamedAsker {
+            record: Arc::clone(record),
+            asked,
+        },
+    )
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process
@@ -408,8 +422,10 @@ where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     F: FnMut(Result<T, SendError>) + Send + 'static,
 {
+    let writer = record.unreadable_report();
     let checked = Arc::clone(record);
-    GenericCallback::new_in_group(record.router_group(), move |message| {
+    GenericCallback::new_in_group(writer.group(), move |message| {
+        let _end = writer.end_at_panic();
         if !checked.broke_the_rules() {
             callback(message);
         }
@@ -426,19 +442,23 @@ where
     let (sender, receiver) =
         generic_channel::channel::<T>().expect("a channel for the content process");
     let receiver = receiver.into_ipc().expect("several processes");
+    let writer = record.unreadable_report();
     let checked = Arc::clone(record);
     ROUTER.add_typed_route_in_group(
         receiver,
-        record.router_group(),
-        Box::new(move |message| match message {
-            // An error of the send means that the first process is shutting down.
-            Ok(message) => {
-                // As in `gate.rs` (#1334).
-                if !checked.broke_the_rules() {
-                    let _ = target.send(message);
-                }
-            },
-            Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+        writer.group(),
+        Box::new(move |message| {
+            let _end = writer.end_at_panic();
+            match message {
+                // An error of the send means that the first process is shutting down.
+                Ok(message) => {
+                    // As in `gate.rs` (#1334).
+                    if !checked.broke_the_rules() {
+                        let _ = target.send(message);
+                    }
+                },
+                Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+            }
         }),
     );
     sender
@@ -451,14 +471,15 @@ pub fn admit_paint_relay(
     sender: Sender<Result<PaintMessage, SendError>>,
     waker: Box<dyn EventLoopWaker>,
 ) -> Result<CrossProcessPaintApi, SendError> {
+    let writer = record.unreadable_report();
+    let group = writer.group();
+    let watch = move || writer.end_at_panic();
     let checked = Arc::clone(record);
-    CrossProcessPaintApi::new_checked(sender, waker, record.router_group(), move |message| {
-        match message {
-            Ok(message) => (!checked.broke_the_rules()).then_some(message),
-            Err(error) => {
-                log::warn!("A message of a content process cannot be read: {error}");
-                None
-            },
-        }
+    CrossProcessPaintApi::new_checked(sender, waker, group, watch, move |message| match message {
+        Ok(message) => (!checked.broke_the_rules()).then_some(message),
+        Err(error) => {
+            log::warn!("A message of a content process cannot be read: {error}");
+            None
+        },
     })
 }

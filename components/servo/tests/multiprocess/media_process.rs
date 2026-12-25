@@ -39,6 +39,7 @@ tests![
     test_media_process_that_does_not_answer,
     test_media_process_of_the_other_page,
     test_media_process_that_ends_by_itself,
+    test_media_process_ends_once,
 ];
 
 /// Send a signal to a process.
@@ -222,10 +223,16 @@ fn samples_of(file: &Path) -> Vec<f32> {
 
 /// Waits until the clip of a page has ended, and returns how long it took.
 fn seconds_to_the_end(servo_test: &ServoTest, webview: &servo::WebView) -> (f64, f64) {
-    assert!(
-        comes_true(servo_test, webview, "window.seconds > 0"),
-        "The clip should play to its end"
-    );
+    if !comes_true(servo_test, webview, "window.seconds > 0") {
+        let state = evaluate_javascript(
+            servo_test,
+            webview.clone(),
+            "`at ${video.currentTime} of ${video.duration}, readyState ${video.readyState}, \
+             paused ${video.paused}, ended ${video.ended}, seeking ${video.seeking}, \
+             error ${video.error && video.error.code}`",
+        );
+        panic!("The clip should play to its end: {state:?}");
+    }
     let number = |script: &str| match evaluate_javascript(servo_test, webview.clone(), script) {
         Ok(JSValue::Number(number)) => number,
         other => panic!("{script} should be a number: {other:?}"),
@@ -305,6 +312,44 @@ fn test_media_process_sound() {
     );
     assert!(both.iter().all(|sample| sample.abs() <= 1.0));
     assert_eq!(delegate.crashes.get(), 0);
+    server.close();
+}
+
+/// Issue #1455: a clip that ended is not reported as ended again, also when its page is busy
+/// while it ends and the player looks for a lost end.
+fn test_media_process_ends_once() {
+    let MediaPage {
+        servo_test,
+        webview,
+        server,
+        ..
+    } = media_page();
+    // The page is busy from shortly before the end of the clip until well after it.
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "play(); window.ends = 0; window.busy = false;
+         video.addEventListener('ended', () => {
+             window.ends += 1;
+             setTimeout(() => { window.settled = true; }, 1000);
+         });
+         video.addEventListener('timeupdate', () => {
+             if (!busy && !video.ended && video.currentTime > 4.5) {
+                 busy = true;
+                 const until = performance.now() + 2500;
+                 while (performance.now() < until) {}
+             }
+         });",
+    );
+    assert!(
+        comes_true(&servo_test, &webview, "window.settled === true"),
+        "The clip should play to its end"
+    );
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "`${busy} ${ends}`"),
+        Ok(JSValue::String("true 1".into())),
+        "The page should have been busy, and have been told of one end"
+    );
     server.close();
 }
 

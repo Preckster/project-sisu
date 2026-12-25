@@ -18,6 +18,9 @@
 </style>
 <div class="box" id="centred" style="text-align: center"><!---->XX</div>
 <div class="box" id="long">XXXX XXXX XXXX</div>
+<div class="box" id="margins"><div style="margin: 0 30px; padding: 0 5px">XXXX XXXX XXXX</div></div>
+<div class="box" id="two-blocks"><div>XXXX XXXX XXXX</div><div>X</div></div>
+<div style="display: flex; width: 50px"><div class="box" id="narrow" style="width: auto"><div>XXXX XXXX</div><div>XXXX XXXX</div></div></div>
 <div class="box" id="beside">XX<div>X</div></div>
 <div class="box" id="inline"><span>XX</span><b>XX</b><div>X</div></div>
 <div class="box" id="runs"><span>X</span><div>X</div><span>X</span></div>
@@ -54,6 +57,25 @@ promise_test(async () => {
   await document.fonts.ready;
   assert_equals($("long").offsetHeight, 40);
 }, "Bare text wraps at the width of the box");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const item = $("margins").firstElementChild;
+  assert_equals(item.offsetWidth, 140);
+  assert_equals(item.offsetHeight, 60);
+}, "An item is no wider than the box less its margins");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const [first, second] = $("two-blocks").children;
+  assert_equals(first.offsetWidth, 200);
+  assert_equals(second.offsetLeft, 200);
+}, "Items do not shrink to make room for each other");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals($("narrow").offsetWidth, 160);
+}, "The smallest width of a box is the sum of that of its items");
 
 promise_test(async () => {
   await document.fonts.ready;

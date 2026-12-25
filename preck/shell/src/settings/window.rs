@@ -737,6 +737,37 @@ mod tests {
     }
 
     #[test]
+    fn while_a_proxy_is_set_the_page_says_that_opened_downloads_do_not_use_it() {
+        use crate::settings::page::{OpenAt, Page};
+        use crate::settings::profile::change;
+        for (choice, named, windows, says) in [
+            ("none", true, false, false),
+            ("manual", false, false, true),
+            ("manual", false, true, true),
+            ("system", true, false, true),
+            ("system", false, false, false),
+        ] {
+            let mut context = context();
+            context.system.windows = windows;
+            context.system.named = named.then(proxy::Named::default);
+            let profile = change(&context, &Profile::new(&context), proxy::CHOICE, choice).after;
+            let page = Page::open(
+                context,
+                keymap(),
+                profile,
+                Default::default(),
+                OpenAt::Proxy,
+            );
+            assert_eq!(
+                page.lines_of(thing(proxy::CHOICE))
+                    .contains(&words::PROXY_OPENED_DOWNLOADS.to_owned()),
+                says,
+                "{choice}, named: {named}, windows: {windows}"
+            );
+        }
+    }
+
+    #[test]
     fn a_choice_of_the_proxy_is_kept_for_the_next_start() {
         use crate::settings::profile::change;
         let directory = tempfile::tempdir().expect("a folder");
