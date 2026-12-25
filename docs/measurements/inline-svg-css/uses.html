@@ -9,10 +9,13 @@
 <title>1,000 icons that use 5 symbols</title>
 <!-- How long the page is busy with styles and layout after a change, in milliseconds. The console gets
      a line for each kind of change with the median, the lowest and the highest of its rounds, and
-     "done" at the end. `uses.html?none` has empty boxes in place of the icons.
+     "done" at the end. `uses.html?none` has empty boxes in place of the icons, and `uses.html?colors`
+     icons that each have a color of their own to pass on to their symbol.
      text     a paragraph changes its color
      svg      an inline SVG that no icon has to do with changes its color
-     symbols  the symbols change their color, and nothing else does -->
+     icons    the icons pass another color on to their symbols
+     symbols  the symbols change their color where they are written, and nothing else does
+     rule     a new rule changes the color of what the icons show -->
 <style>
   body { margin: 8px; font: 14px sans-serif; }
   .icon { width: 24px; height: 24px; margin: 2px; display: inline-block; }
@@ -20,8 +23,10 @@
   #text.changed { color: #0077cc; }
   #svg.changed rect { fill: #0077cc; }
   #symbols.changed .line { stroke: #0077cc; }
-  .line { fill: none; stroke: #223344; stroke-width: 2; }
+  #icons.changed { fill: #0077cc; }
+  .line { stroke: #223344; stroke-width: 2; }
 </style>
+<style id="rules"></style>
 <body>
 <p id="text">Some text</p>
 <svg id="svg" class="icon" viewBox="0 0 24 24"><rect width="24" height="24"/></svg>
@@ -31,19 +36,28 @@
   const byId = id => document.getElementById(id);
   const symbol = n => `<symbol id="icon-${n}" viewBox="0 0 24 24"><g class="line">` +
     `<path d="M3 ${4 + n}h18M${4 + n} 3v18"/><circle cx="12" cy="12" r="9"/></g></symbol>`;
+  const color = i => location.search == "?colors" ? ` style="color: rgb(0, ${i >> 8}, ${i % 256})"` : "";
   const icon = location.search == "?none"
     ? () => `<span class="icon"></span>`
-    : n => `<svg class="icon" viewBox="0 0 24 24"><use href="#icon-${n}"/></svg>`;
+    : i => `<svg class="icon" viewBox="0 0 24 24"${color(i)}><use href="#icon-${i % 5}"/></svg>`;
   byId("symbols").innerHTML =
     `<svg class="sprite">${[0, 1, 2, 3, 4].map(symbol).join("")}</svg>`;
-  byId("icons").innerHTML = Array.from({ length: 1000 }, (_, i) => icon(i % 5)).join("");
+  byId("icons").innerHTML = Array.from({ length: 1000 }, (_, i) => icon(i)).join("");
 
+  const toggleRule = () => {
+    const { sheet } = byId("rules");
+    if (sheet.cssRules.length) {
+      sheet.deleteRule(0);
+    } else {
+      sheet.insertRule("symbol .line { stroke: #0077cc; }");
+    }
+  };
   const wait = time => new Promise(resolve => setTimeout(resolve, time));
-  const measure = async (id, rounds, pause) => {
+  const measure = async (id, rounds, pause, change = () => byId(id).classList.toggle("changed")) => {
     const times = [];
     for (let round = 0; round < rounds; round++) {
       const start = performance.now();
-      byId(id).classList.toggle("changed");
+      change();
       // The first asks for the new styles, and the second for the layout of what these changed.
       document.body.getBoundingClientRect();
       document.body.getBoundingClientRect();
@@ -60,7 +74,9 @@
     await wait(3000);
     await measure("text", 101, 20);
     await measure("svg", 101, 50);
+    await measure("icons", 21, 1000);
     await measure("symbols", 21, 1000);
+    await measure("rule", 21, 1000, toggleRule);
     console.log("done");
   };
 </script>

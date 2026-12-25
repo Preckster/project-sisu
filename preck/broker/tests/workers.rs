@@ -201,6 +201,7 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
         ("TopLevelHeadParsed", M::TopLevelHeadParsed),
         ("DiscardDocument", M::DiscardDocument),
         ("DiscardLeftPage", M::DiscardLeftPage),
+        ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
         ("PipelineExited", M::PipelineExited),
         ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         (

@@ -106,6 +106,7 @@ use crate::query::{
     process_effective_overflow_query, process_node_scroll_area_request,
     process_offset_parent_query, process_padding_request, process_resolved_font_style_query,
     process_resolved_style_request, process_scroll_container_query,
+    process_styles_of_detached_tree_query,
 };
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
@@ -623,6 +624,34 @@ impl Layout for LayoutThread {
                 &pseudo,
                 &property_id,
             )
+        })
+    }
+
+    #[servo_tracing::instrument(skip_all)]
+    fn query_styles_of_detached_tree(
+        &self,
+        root: TrustedNodeAddress,
+        parent_style: ServoArc<ComputedValues>,
+        animations: DocumentAnimationSet,
+        animation_timeline_value: f64,
+    ) -> Vec<Option<ServoArc<ComputedValues>>> {
+        with_layout_state(|| {
+            let root = unsafe { ServoLayoutNode::new(&root) };
+            let document = unsafe { root.dangerous_style_node() }.owner_doc();
+            let shared_locks = document.shared_style_locks();
+            let guards = StylesheetGuards {
+                author: &shared_locks.author.read(),
+                ua_or_user: &shared_locks.ua_or_user.read(),
+            };
+            let snapshot_map = SnapshotMap::new();
+            let shared_style_context = self.build_shared_style_context(
+                guards,
+                &snapshot_map,
+                animation_timeline_value,
+                &animations,
+                TraversalFlags::empty(),
+            );
+            process_styles_of_detached_tree_query(&shared_style_context, root, parent_style)
         })
     }
 

@@ -170,6 +170,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("TopLevelHeadParsed", M::TopLevelHeadParsed),
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
+            ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
             ("PipelineExited", M::PipelineExited),
             ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         ]
@@ -2316,6 +2317,7 @@ fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longe
             ("PipelineExited", M::PipelineExited),
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
+            ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
             (
                 "ReplaceHistoryState",
                 M::ReplaceHistoryState(HistoryStateId::new(), own()),

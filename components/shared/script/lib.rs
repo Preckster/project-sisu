@@ -216,8 +216,17 @@ pub enum ScriptThreadMessage {
     UnloadDocument(PipelineId),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
     HidePage(PipelineId, LeftPage),
+    /// Notifies the script that the browser has closed this tab. It comes before anything else
+    /// that the pages of the tab are told about that.
+    CloseTab(WebViewId),
+    /// Notifies the script to fire `beforeunload` at the document with this pipeline, and at
+    /// no other. Nothing waits for it.
+    FireBeforeUnload(PipelineId),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
+    /// The person sent a tab to another site: what this thread holds of the tab's browsing
+    /// contexts is of no use from now on. The handles say `closed`, and no name finds them.
+    SeverBrowsingContext(WebViewId),
     /// Notifies the script that the whole thread should be closed.
     ExitScriptThread,
     /// Sends a DOM event.

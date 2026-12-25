@@ -26,7 +26,10 @@ use preck_broker::webxr::{
     LONGEST_FEATURE, MOST_CALLBACKS, MOST_FEATURES, MOST_MOCK_DEVICES, MOST_REQUESTS,
     MOST_SESSIONS, Prefs, REQUEST_WINDOW, Shared, State, admit_observed, check,
 };
-use preck_broker::{MOST_PENDING_REPLIES, ProcessRecord, UserInput, WRITE_WINDOW};
+use preck_broker::{
+    AnswerBounds, DESCRIPTORS_OF_A_CHANNEL, DescriptorBudget, MOST_PENDING_REPLIES, ProcessRecord,
+    UserInput, WRITE_WINDOW,
+};
 use profile_traits::generic_callback::GenericCallback;
 use servo_base::generic_channel::{self, GenericReceiver, GenericSender};
 use servo_base::id::{PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId};
@@ -302,7 +305,16 @@ fn process_with(main: &Main, namespace: u32, prefs: Prefs) -> Process {
     if !NAMESPACE_INSTALLED.replace(true) {
         PipelineNamespace::install(PipelineNamespaceId(9));
     }
-    let record = ProcessRecord::quiet(format!("test {namespace}"));
+    process_of(
+        main,
+        ProcessRecord::quiet(format!("test {namespace}")),
+        namespace,
+        prefs,
+    )
+}
+
+/// As [`process_with`], with the process's record.
+fn process_of(main: &Main, record: Arc<ProcessRecord>, namespace: u32, prefs: Prefs) -> Process {
     let painter = PainterId::from(IdNamespace(namespace));
     record.hold_url(&own());
     let page = page(namespace, 1);
@@ -651,6 +663,43 @@ fn check_38_a_process_has_only_so_many_callbacks() {
         main.count(&Seen::Set(page(3, MOST_CALLBACKS as u32 + 3))),
         1
     );
+}
+
+/// Each callback for `devicechange` is a channel of the first process (#532).
+#[test]
+fn check_532_callbacks_for_devicechange_are_in_the_budget() {
+    let main = Main::new();
+    let mut mine = process(&main, 3, false);
+    mine.record
+        .hold_pipeline(page(3, 2), WebViewId::new(mine.painter), &own());
+    let before = mine.record.answers().descriptors();
+    mine.set_callback(mine.page);
+    mine.set_callback(page(3, 2));
+    wait_until("the callbacks", || main.count(&Seen::Set(page(3, 2))) == 1);
+    // The stand-in keeps the callbacks, as the registry does.
+    assert_eq!(
+        mine.record.answers().descriptors() - before,
+        2 * DESCRIPTORS_OF_A_CHANNEL
+    );
+
+    // With no descriptor left for the process, a callback is refused and not passed on.
+    let record = ProcessRecord::quiet_with_budget(
+        "no room",
+        AnswerBounds::default(),
+        DescriptorBudget::for_limit(0),
+    );
+    let mut other = process_of(
+        &main,
+        record,
+        4,
+        Prefs {
+            test_api: false,
+            assume_user_intent: false,
+        },
+    );
+    other.set_callback(other.page);
+    wait_until("the refusal", || other.record.refused() == 1);
+    assert_eq!(main.count(&Seen::Set(other.page)), 0);
 }
 
 #[test]

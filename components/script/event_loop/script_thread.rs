@@ -199,6 +199,13 @@ pub(crate) struct RealmPrerequisites {
     pub(crate) image_cache: Arc<dyn ImageCache>,
 }
 
+/// How long the pages of a closed tab have for their synchronous requests: as long as the hang
+/// monitor gives a thread that is told to end.
+const CLOSED_TAB_WAIT: Duration = Duration::from_secs(3);
+
+/// What a synchronous request has, also one that is made when that time has passed.
+const LATE_REQUEST_WAIT: Duration = Duration::from_millis(500);
+
 thread_local!(static SCRIPT_THREAD_ROOT: Cell<Option<*const ScriptThread>> = const { Cell::new(None) });
 
 fn with_optional_script_thread<R>(f: impl FnOnce(Option<&ScriptThread>) -> R) -> R {
@@ -372,6 +379,11 @@ pub struct ScriptThread {
     background_hang_monitor: Box<dyn BackgroundHangMonitor>,
     /// A flag set to `true` by the BHM on exit, and checked from within the interrupt handler.
     closing: Arc<AtomicBool>,
+
+    /// The tabs that the browser has closed and whose pages may still be here, each with the
+    /// time when its synchronous requests end.
+    #[no_trace]
+    closed_tabs: RefCell<FxHashMap<WebViewId, Instant>>,
 
     /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
     /// in the [`ScriptThread`] event loop.
@@ -637,6 +649,22 @@ impl ScriptThread {
 
     pub(crate) fn can_continue_running() -> bool {
         with_script_thread(|script_thread| script_thread.can_continue_running_inner())
+    }
+
+    /// Whether a synchronous request of a page of the tab `webview_id`, started at `started`,
+    /// is waited for no longer: the tab has had its time since it was closed, or the thread is
+    /// told to end. A request that a last handler makes after that still gets a moment.
+    pub(crate) fn synchronous_request_is_over(webview_id: WebViewId, started: Instant) -> bool {
+        with_script_thread(|script_thread| {
+            let now = Instant::now();
+            let tab_is_over = script_thread
+                .closed_tabs
+                .borrow()
+                .get(&webview_id)
+                .is_some_and(|end| now >= *end);
+            (tab_is_over || !script_thread.can_continue_running_inner()) &&
+                now >= started + LATE_REQUEST_WAIT
+        })
     }
 
     pub(crate) fn prepare_for_shutdown() {
@@ -1084,6 +1112,7 @@ impl ScriptThread {
                     task_queue,
                     background_hang_monitor,
                     closing,
+                    closed_tabs: Default::default(),
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
@@ -2327,12 +2356,24 @@ impl ScriptThread {
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
+            ScriptThreadMessage::CloseTab(webview_id) => {
+                self.closed_tabs
+                    .borrow_mut()
+                    .entry(webview_id)
+                    .or_insert_with(|| Instant::now() + CLOSED_TAB_WAIT);
+            },
+            ScriptThreadMessage::FireBeforeUnload(pipeline_id) => {
+                self.handle_fire_before_unload(cx, pipeline_id)
+            },
             ScriptThreadMessage::ExitPipeline(
                 webview_id,
                 pipeline_id,
                 discard_browsing_context,
             ) => {
                 self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, discard_browsing_context)
+            },
+            ScriptThreadMessage::SeverBrowsingContext(webview_id) => {
+                self.window_proxies.sever(cx, webview_id)
             },
             ScriptThreadMessage::PaintMetric(pipeline_id, event) => {
                 self.handle_paint_metric(cx, pipeline_id, event)
@@ -3566,6 +3607,14 @@ impl ScriptThread {
         }
     }
 
+    /// What the document asks for is not heard: see `check_if_unloading_is_cancelled`.
+    fn handle_fire_before_unload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        if let Some(document) = document.filter(|document| document.is_fully_active()) {
+            document.fire_beforeunload(cx);
+        }
+    }
+
     fn handle_update_pipeline_id(
         &self,
         cx: &mut JSContext,
@@ -3789,7 +3838,13 @@ impl ScriptThread {
 
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
-        let document = self.documents.borrow_mut().remove(pipeline_id);
+        // The document stays in the list while its last handlers run: a task of a page that is
+        // not in it is dropped, and a synchronous request would never be answered.
+        // One whose window has a new document by now has to leave the list too.
+        let document = self
+            .documents
+            .borrow()
+            .find_document_even_if_detached(pipeline_id);
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
@@ -3815,9 +3870,13 @@ impl ScriptThread {
                 // layout information as well such as `getBoundingClientRect`
                 if discard_browsing_context == DiscardBrowsingContext::Yes && window.is_top_level()
                 {
-                    window.close(cx);
+                    window.close_by_the_browser(cx);
                 }
+            }
 
+            self.documents.borrow_mut().remove(pipeline_id);
+
+            if !document.window_detached() {
                 debug!("{pipeline_id}: Shutting down layout");
                 document.window().layout_mut().exit_now();
             }
@@ -4779,7 +4838,7 @@ impl ScriptThread {
             FetchResponseMsg::ProcessCspViolations(request_id, violations) => {
                 self.handle_csp_violations(cx, pipeline_id, request_id, violations)
             },
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessContentLength(_request_id, _size) => {},
         }
     }

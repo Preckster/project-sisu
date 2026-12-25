@@ -538,6 +538,7 @@ impl Paint {
                 display_list_descriptor,
                 display_list_info,
                 display_list_data,
+                display_list_depth,
             } => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
                     painter.install_display_list(
@@ -545,6 +546,7 @@ impl Paint {
                         display_list_descriptor,
                         *display_list_info,
                         display_list_data,
+                        display_list_depth,
                     );
                 }
             },

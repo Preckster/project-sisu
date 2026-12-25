@@ -2097,6 +2097,12 @@ impl Element {
         })
     }
 
+    pub(crate) fn current_script_animation_values(
+        &self,
+    ) -> Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+        self.rare_data().as_ref()?.script_animation_values.clone()
+    }
+
     pub(crate) fn set_script_animation_values(
         &self,
         no_gc: &NoGC,
