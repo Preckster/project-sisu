@@ -29,6 +29,8 @@ mod left_page;
 mod logging;
 #[cfg(feature = "multiprocess")]
 mod media_processes;
+#[cfg(feature = "multiprocess")]
+mod orphaned_ports;
 mod pipeline;
 mod port_backlog;
 mod private_session;

@@ -29,7 +29,7 @@ tests![test_messages_for_a_port_on_its_way];
 /// small messages than one process may have waiting.
 const PAGE: &str = r#"<!doctype html><title>starting</title><script>
     async function send(name, number, make) {
-        const worker = new Worker("worker.js");
+        const worker = new Worker("worker.js?" + name);
         const channel = new MessageChannel();
         worker.postMessage(null, [channel.port2]);
         for (let i = 0; i < number; i++) {
@@ -58,14 +58,13 @@ const PAGE: &str = r#"<!doctype html><title>starting</title><script>
 /// Stands still until the server has heard that the page has sent, so that its port has not
 /// arrived until then. Then counts what arrives, in order, until nothing more does.
 const WORKER: &str = r#"
-    function ask(name) {
+    function sent() {
         const request = new XMLHttpRequest();
-        request.open("GET", "ready", false);
+        request.open("GET", "ready-" + location.search.slice(1), false);
         request.send();
-        return request.responseText;
+        return request.responseText == "1";
     }
-    const before = Number(ask());
-    while (Number(ask()) == before) {}
+    while (!sent()) {}
     onmessage = event => {
         let count = 0;
         let inOrder = true;
@@ -92,13 +91,11 @@ fn test_messages_for_a_port_on_its_way() {
     let (server, url) = make_server(
         move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
-            let sent = |flag: &AtomicBool| u8::from(flag.load(Ordering::SeqCst));
+            let sent = |flag: &AtomicBool| u8::from(flag.load(Ordering::SeqCst)).to_string();
             let (kind, body) = match request.uri().path() {
                 "/worker.js" => ("text/javascript", WORKER.to_owned()),
-                "/ready" => (
-                    "text/plain",
-                    (sent(&pictures_sent) + sent(&small_sent)).to_string(),
-                ),
+                "/ready-pictures" => ("text/plain", sent(&pictures_sent)),
+                "/ready-small" => ("text/plain", sent(&small_sent)),
                 "/sent-pictures" => {
                     pictures_sent.store(true, Ordering::SeqCst);
                     ("text/plain", String::new())

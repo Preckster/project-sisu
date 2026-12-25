@@ -209,6 +209,8 @@ use crate::frame_request::{FrameLoad, route_frame_load};
 use crate::left_page::left_page_to_discard;
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+#[cfg(feature = "multiprocess")]
+use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
 use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortBacklog, PortSender, what_goes_after};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
@@ -316,11 +318,6 @@ struct MessagePortInfo {
     /// The event loop that last sent the port off: a port that is never finished ends with it.
     sent_off_by: Option<ScriptEventLoopId>,
 }
-
-/// How long after its sender's process has ended a port may still arrive: the message that
-/// carries it may be on its way to a page that is busy.
-#[cfg(feature = "multiprocess")]
-const WAIT_FOR_AN_ORPHANED_PORT: Duration = Duration::from_secs(60);
 
 #[cfg(feature = "webgpu")]
 /// WebRender related objects required by WebGPU threads
@@ -626,10 +623,9 @@ pub struct Constellation<STF, SWF> {
     /// A map of router-id to ipc-sender, to route messages to ports.
     message_port_routers: FxHashMap<MessagePortRouterId, GenericCallback<MessagePortMsg>>,
 
-    /// The ports that a process which has ended sent off and that have not arrived, and when
-    /// they are given up.
+    /// The ports on their way that no living process answers for, and when they are given up.
     #[cfg(feature = "multiprocess")]
-    orphaned_ports: VecDeque<(Instant, ScriptEventLoopId, Vec<MessagePortId>)>,
+    orphaned_ports: OrphanedPorts,
 
     /// Bookkeeping for BroadcastChannel functionnality.
     broadcast_channels: BroadcastChannels,
@@ -1560,8 +1556,7 @@ where
         #[cfg(feature = "multiprocess")]
         let deadline = self
             .orphaned_ports
-            .front()
-            .map(|(due, ..)| *due)
+            .next_due()
             .into_iter()
             .chain(self.quit_deadline)
             .min();
@@ -3575,11 +3570,9 @@ where
         source_pipeline_id: PipelineId,
     ) {
         let sent_off_by = self
-            .pipelines
-            .get(&source_pipeline_id)
-            .map(|pipeline| pipeline.event_loop.id());
+            .event_loop_of_sender(source_pipeline_id)
+            .map(|event_loop| event_loop.id());
         if let Some(info) = self.message_ports.get_mut(&port_id) {
-            info.sent_off_by = sent_off_by;
             match info.state {
                 TransferState::Managed(_) => {
                     // If shipped while managed, note the start of a transfer.
@@ -3592,7 +3585,13 @@ where
                     // containing the buffer we previously sent.
                     info.state = TransferState::CompletionFailed(PortBacklog::default());
                 },
-                _ => warn!("Unexpected messageport shipped received"),
+                _ => return warn!("Unexpected messageport shipped received"),
+            }
+            info.sent_off_by = sent_off_by;
+            #[cfg(feature = "multiprocess")]
+            if opts::get().multiprocess {
+                self.orphaned_ports
+                    .shipped(port_id, sent_off_by, Instant::now());
             }
         } else {
             warn!(
@@ -3606,17 +3605,9 @@ where
     fn port_sender(&self, source_pipeline_id: PipelineId) -> PortSender {
         #[cfg(feature = "multiprocess")]
         {
-            // As for what a message names of other pages (`named_pages_are_the_senders`): a page
-            // that the constellation has closed may still be run by the process that made it.
-            let record = match self.pipelines.get(&source_pipeline_id) {
-                Some(pipeline) => pipeline.event_loop.process_record().cloned(),
-                None => self.event_loops().iter().find_map(|event_loop| {
-                    event_loop
-                        .process_record()
-                        .filter(|record| record.made_and_not_given_away(source_pipeline_id))
-                        .cloned()
-                }),
-            };
+            let record = self
+                .event_loop_of_sender(source_pipeline_id)
+                .and_then(|event_loop| event_loop.process_record().cloned());
             match record {
                 Some(record) => return PortSender::Process(record),
                 None if opts::get().multiprocess => return PortSender::Gone,
@@ -3628,42 +3619,50 @@ where
         PortSender::Unbounded
     }
 
+    /// The event loop whose message names `source_pipeline_id` as its page.
+    fn event_loop_of_sender(&self, source_pipeline_id: PipelineId) -> Option<Rc<EventLoop>> {
+        if let Some(pipeline) = self.pipelines.get(&source_pipeline_id) {
+            return Some(pipeline.event_loop.clone());
+        }
+        // As for what a message names of other pages (`named_pages_are_the_senders`): a page
+        // that the constellation has closed, or has not been told of, may be run by the process
+        // that made its number.
+        #[cfg(feature = "multiprocess")]
+        return self.event_loops().into_iter().find(|event_loop| {
+            event_loop
+                .process_record()
+                .is_some_and(|record| record.made_and_not_given_away(source_pipeline_id))
+        });
+        #[cfg(not(feature = "multiprocess"))]
+        None
+    }
+
     /// The process of `event_loop_id` has ended: what it sent off and nobody has taken yet is
-    /// given up after [`WAIT_FOR_AN_ORPHANED_PORT`].
+    /// given up after [`WAIT_FOR_AN_ORPHANED_PORT`](crate::orphaned_ports).
     #[cfg(feature = "multiprocess")]
     fn orphan_ports_of(&mut self, event_loop_id: ScriptEventLoopId) {
-        let ports: Vec<_> = self
+        let ports = self
             .message_ports
             .iter()
             .filter(|(_, info)| info.sent_off_by == Some(event_loop_id) && info.state.is_waiting())
-            .map(|(port_id, _)| *port_id)
-            .collect();
-        if !ports.is_empty() {
-            let due = Instant::now() + WAIT_FOR_AN_ORPHANED_PORT;
-            self.orphaned_ports.push_back((due, event_loop_id, ports));
-        }
+            .map(|(port_id, _)| *port_id);
+        self.orphaned_ports
+            .owner_ended(event_loop_id, ports, Instant::now());
     }
 
     /// End the ports whose time has passed, with what waits for them.
     #[cfg(feature = "multiprocess")]
     fn end_orphaned_ports(&mut self) {
-        while self
-            .orphaned_ports
-            .front()
-            .is_some_and(|(due, ..)| *due <= Instant::now())
-        {
-            let Some((_, event_loop_id, ports)) = self.orphaned_ports.pop_front() else {
-                return;
-            };
-            for port_id in ports {
-                // Not one that has arrived meanwhile, or that another has sent off again.
-                let Some(info) = self.message_ports.get(&port_id) else {
-                    continue;
-                };
-                if info.sent_off_by == Some(event_loop_id) && info.state.is_waiting() {
-                    let other = info.entangled_with;
-                    self.handle_disentangle_messageports(port_id, other);
-                }
+        let message_ports = &self.message_ports;
+        let ports = self.orphaned_ports.take_due(Instant::now(), |port_id| {
+            message_ports
+                .get(&port_id)
+                .is_some_and(|info| info.state.is_waiting())
+        });
+        for port_id in ports {
+            if let Some(info) = self.message_ports.get(&port_id) {
+                let other = info.entangled_with;
+                self.handle_disentangle_messageports(port_id, other);
             }
         }
     }
