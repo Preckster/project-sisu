@@ -17,6 +17,7 @@ use iced::widget::column;
 use iced::{Pixels, Rectangle};
 
 use super::*;
+use crate::app::view::gone_find_bar;
 use crate::broken::line;
 use crate::look::{Colours, Scheme, System, Variant};
 use crate::notice::Row;
@@ -164,6 +165,24 @@ fn seven_above_and_below(row: Rectangle, control: Rectangle, width: f32) {
     );
 }
 
+/// The bar that is going lies where the open one stood (issue #1223).
+#[test]
+fn the_going_find_bar_has_the_places_of_the_open_one() {
+    let facts = crate::find::Facts {
+        query: "needle".to_owned(),
+        count: "No matches".to_owned(),
+    };
+    for width in WIDTHS {
+        let open = bar(width);
+        let going = find_bar(paint(), &facts, Focus::Find, [true; 3], width, 1.0);
+        let going = laid_out(width, gone_find_bar(paint(), going, |bar| bar));
+        for id in [BAR_ID, FIELD_ID] {
+            let (open, going) = (open.of(Id::new(id)), going.of(Id::new(id)));
+            assert_eq!(open, going, "{id} at {width}");
+        }
+    }
+}
+
 #[test]
 fn the_field_gets_narrower_before_the_words_give_way() {
     let field = |width| bar(width).of(Id::new(FIELD_ID)).width;
@@ -236,6 +255,8 @@ fn the_question_of_a_site_is_in_the_window() {
                 Focus::Page,
                 |_| Message::CloseMenu,
                 stacked,
+                false,
+                Message::CloseMenu,
             ),
         );
         let card = places.of(Id::new(question_view::QUESTION_ID));
