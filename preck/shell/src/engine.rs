@@ -146,11 +146,6 @@ impl PageWheel {
     fn is_a_step(self) -> bool {
         matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
     }
-
-    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
-    fn glides(self, less_motion: bool) -> bool {
-        !less_motion && self.is_a_step()
-    }
 }
 
 /// One picture of the page, ready to be shown.
@@ -1043,8 +1038,6 @@ pub struct Engine {
     gather: RefCell<Gather>,
     /// The clock's picture in which the last call for `gather` was made.
     gather_asked: Cell<Option<u64>>,
-    /// Whether the system asks for less motion, as of the last turn of the wheel.
-    wheel_less_motion: Cell<bool>,
     /// A picture that was not drawn because the window is hidden is waited for.
     held: Arc<AtomicBool>,
     /// The folder of what websites keep, where the window keeps it. The last field, so that it
@@ -1281,7 +1274,6 @@ impl Engine {
             clock,
             gather: RefCell::default(),
             gather_asked: Cell::new(None),
-            wheel_less_motion: Cell::new(false),
             held: Arc::default(),
             websites,
         };
@@ -1300,6 +1292,13 @@ impl Engine {
     pub fn set_less_motion(&self, on: bool) {
         self.servo
             .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
+    }
+
+    /// Whether the system asks for less motion: then nothing glides, and the steps of the
+    /// wheel and of keys jump. Pages are not told of this; see [`Engine::set_less_motion`].
+    pub fn set_system_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_scroll_glide_enabled", PrefValue::Bool(!on));
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
@@ -1783,7 +1782,7 @@ impl Engine {
                     } else {
                         PageWheel::Pixels { x: dx, y: dy }
                     };
-                    self.give_wheel(wheel, x, y, self.wheel_less_motion.get());
+                    self.give_wheel(wheel, x, y);
                 },
             }
         }
@@ -1872,9 +1871,7 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    /// With `less_motion` (what the system says) no step glides.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
-        self.wheel_less_motion.set(less_motion);
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         let (lines, dx, dy) = match wheel {
             PageWheel::Lines { x, y } => (true, x, y),
             PageWheel::Pixels { x, y } => (false, x, y),
@@ -1888,7 +1885,7 @@ impl Engine {
         });
     }
 
-    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
+    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1902,7 +1899,7 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        event.glide = wheel.glides(less_motion);
+        event.glide = wheel.is_a_step();
         let _ = self
             .view()
             .webview
@@ -2185,10 +2182,6 @@ mod wheel_tests {
         assert!(!lines(0.5, 1.0));
         assert!(!lines(1.0, -1.5));
         assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
-
-        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
-        assert!(step.glides(false));
-        assert!(!step.glides(true));
     }
 }
 
