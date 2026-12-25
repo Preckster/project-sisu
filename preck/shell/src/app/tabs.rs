@@ -273,6 +273,8 @@ impl App {
         ) else {
             return Task::none();
         };
+        // A proxy server that was typed is taken before its page is left.
+        self.take_settings_draft();
         self.leave_row_menus();
         let incoming = self.parked.remove(&coming).unwrap_or_default();
         let outgoing = self.exchange(incoming);
@@ -375,6 +377,8 @@ impl App {
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
     pub(super) fn close_tab(&mut self, index: usize) -> Task<Message> {
+        // A proxy server that was typed is taken before its page can go.
+        self.take_settings_draft();
         if self.tabs.len() < 2 {
             return exit();
         }

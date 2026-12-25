@@ -182,6 +182,7 @@ fn a_page_with_a_tracker_an_icon_and_a_redirect() {
         1.0,
         url,
         Some(hook.clone()),
+        None,
         false,
     )
     .expect("the engine starts");

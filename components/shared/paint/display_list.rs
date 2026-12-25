@@ -667,6 +667,22 @@ impl ScrollTree {
         None
     }
 
+    /// The offset of the node with this id, and the offset that it would have after it was
+    /// asked to go to `to`. Nothing is moved.
+    pub fn reachable_offset(
+        &self,
+        external_id: ExternalScrollId,
+        to: LayoutVector2D,
+        context: ScrollType,
+    ) -> Option<(LayoutVector2D, LayoutVector2D)> {
+        self.nodes.iter().find_map(|node| match node.info {
+            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == external_id => {
+                Some((info.offset, info.clamped_offset(info.offset, to, context)))
+            },
+            _ => None,
+        })
+    }
+
     /// The first node, from this one up, that a person can scroll, and whether sideways and
     /// whether up and down. `None` if nothing there can move.
     pub fn scrollable_node_or_ancestor(

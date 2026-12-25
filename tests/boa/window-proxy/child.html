@@ -17,4 +17,7 @@ var parentSaw = parent.variable;
 function readWritten() { return window.written; }
 var heard = 0;
 function handleEvent() { heard += 1; }
+// Called after the frame has navigated: names alone, which are read and written on this page's own window.
+function ownTitle() { return document.title; }
+function setOnclick(f) { onclick = f; }
 </script>
