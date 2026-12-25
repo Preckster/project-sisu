@@ -2098,10 +2098,16 @@ mod tests {
         // 1000 x 1000 pixels, 1 x 1000, 1000 x 1, and a single one.
         let sizes = [(100.0, 100.0), (0.09, 100.0), (100.0, 0.09), (0.09, 0.09)];
         for (part, measured) in [
-            ("<feGaussianBlur stdDeviation='1'/>", [177, 5_181, 713, 92_326]),
+            (
+                "<feGaussianBlur stdDeviation='1'/>",
+                [177, 5_181, 713, 92_326],
+            ),
             ("<feDropShadow stdDeviation='1'/>", [227, 404, 15, 10_684]),
             ("<feTurbulence/>", [122, 753, 265, 161_130]),
-            ("<feTurbulence numOctaves='9'/>", [1_241, 1_855, 1_023, 161_604]),
+            (
+                "<feTurbulence numOctaves='9'/>",
+                [1_241, 1_855, 1_023, 161_604],
+            ),
             (
                 &format!("<feComponentTransfer>{gamma}</feComponentTransfer>"),
                 [62, 944, 233, 247_190],
@@ -2224,8 +2230,7 @@ mod tests {
         };
         assert_eq!(
             with_second("a") - with_second("b"),
-            PIXELS / 2 * FILTER_PIXEL +
-                (FILTERED - 56 * 100) * (PRIMITIVE_PIXEL + FLOOD_PIXEL)
+            PIXELS / 2 * FILTER_PIXEL + (FILTERED - 56 * 100) * (PRIMITIVE_PIXEL + FLOOD_PIXEL)
         );
         // The layer of a filter that is turned is drawn slowly.
         let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;

@@ -2275,7 +2275,8 @@ mod test {
 
         // The slowest curves that were found: these two together took 1,683 units.
         let curves = "c9e37 9e37 0 9e37 9e37 0c-9e37 9e37 0 9e37-9e37 0".repeat(1_000);
-        let path = |attributes: &str| work("", &format!(r#"<path d="M0 0{curves}" {attributes}/>"#));
+        let path =
+            |attributes: &str| work("", &format!(r#"<path d="M0 0{curves}" {attributes}/>"#));
         assert!(path(r#"pathLength="1""#) >= path("") + 1_000 * 1_683);
     }
 
