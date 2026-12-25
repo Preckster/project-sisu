@@ -146,6 +146,58 @@ fn hash_of(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
+thread_local! {
+    /// What [`AsksWhenFreed`] asks, and what it was told.
+    static ASKED: RefCell<Option<WeakRef<Node>>> = const { RefCell::new(None) };
+    static TOLD: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Roots [`ASKED`] as it is freed, as the `Drop` of a WebGL object roots its context.
+struct AsksWhenFreed;
+
+impl Drop for AsksWhenFreed {
+    fn drop(&mut self) {
+        let rooted = ASKED.with_borrow(|weak| weak.as_ref().map(|weak| weak.root().is_some()));
+        if let Some(rooted) = rooted {
+            TOLD.with_borrow_mut(|told| told.push(rooted));
+        }
+    }
+}
+
+impl Finalize for AsksWhenFreed {}
+
+// SAFETY: it holds no handle of the collector.
+unsafe impl Trace for AsksWhenFreed {
+    empty_trace!();
+}
+
+#[repr(C)]
+#[derive(Trace, Finalize)]
+struct Asker {
+    asks: AsksWhenFreed,
+}
+
+// SAFETY: `#[repr(C)]`, not over-aligned, and only made in the call of `Dom::new`.
+unsafe impl DomStruct for Asker {}
+
+/// While the collector frees objects a weak reference gives nothing, also one to an object that
+/// is held: reading a handle then asserts, and ended a content process (issue #1449).
+#[test]
+fn a_weak_reference_roots_to_nothing_while_the_collector_frees() {
+    on_a_thread_of_its_own(|| {
+        let held = node("context");
+        ASKED.set(Some(WeakRef::new(&*held)));
+        drop(Dom::new(Asker {
+            asks: AsksWhenFreed,
+        }));
+        force_collect();
+        assert_eq!(TOLD.take(), [false]);
+
+        let weak = ASKED.take().expect("set above");
+        assert!(weak.root().is_some(), "after the collection it roots again");
+    });
+}
+
 // --- The criteria of the issue ---------------------------------------------------------------
 
 /// A weak reference to an object that is held is alive, and is rooted to a new handle.

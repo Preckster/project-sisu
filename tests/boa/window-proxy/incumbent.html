@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Script that the engine runs with nothing below it has an incumbent global (issue #1449)</title>
+<!-- `document.fonts.ready` is resolved from the event loop, with no script below it. Resolving it asks the
+     FontFaceSet for `then`, so a getter of that name is script that runs while the settings stack is empty.
+     `postMessage` needs the incumbent global there, and ended the process without one. -->
+<script>
+function report(ok, what) {
+    console.log("W1449 " + (ok ? "PASS " : "FAIL ") + what);
+}
+window.who = "page";
+let sent = false;
+Object.defineProperty(FontFaceSet.prototype, "then", {
+    configurable: true,
+    get() {
+        if (sent) {
+            return undefined;
+        }
+        sent = true;
+        try {
+            const who = new TestBinding().incumbentGlobal().who;
+            report(who === "page", "the incumbent global is the page's: " + who);
+        } catch (error) {
+            report(false, "the incumbent global: " + error);
+        }
+        // Structured cloning is not written on Boa (issue #916): an exception there is as good as a message.
+        try {
+            postMessage("page", "*");
+            report(true, "postMessage returns");
+        } catch (error) {
+            report(error.name === "NotSupportedError" || error.name === "DataCloneError", "postMessage threw " + error);
+        }
+        report(true, "the page goes on");
+        console.log("W1449 DONE");
+        return undefined;
+    },
+});
+document.fonts.ready;
+</script>
