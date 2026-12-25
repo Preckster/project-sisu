@@ -1290,8 +1290,10 @@ fn may_be_passed_on(record: &ProcessRecord, message: &CoreResourceMsg) -> bool {
         CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => builder,
         _ => return true,
     };
-    let answered_into_a_callback =
-        matches!(message, CoreResourceMsg::Fetch(_, FetchChannels::ResponseMsg(_)));
+    let answered_into_a_callback = matches!(
+        message,
+        CoreResourceMsg::Fetch(_, FetchChannels::ResponseMsg(_))
+    );
     !record.is_closed() ||
         (answered_into_a_callback &&
             builder.keep_alive &&
