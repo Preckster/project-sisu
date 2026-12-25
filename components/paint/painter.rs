@@ -1275,19 +1275,20 @@ impl Painter {
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
         display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
     ) {
-        let Ok(display_list_info) = display_list_info_receiver.recv() else {
+        let Ok(mut display_list_info) = display_list_info_receiver.recv() else {
             return log::error!("Could not receive display list info");
         };
         let Ok(display_list_data) = display_list_data_receiver.recv() else {
             return log::error!("Could not receive display list data");
         };
+        // Layout in this process says how large the list is. Nobody has looked at how deep it goes.
+        let display_list_depth = std::mem::take(&mut display_list_info.depth);
         self.install_display_list(
             webview_id,
             display_list_descriptor,
             display_list_info,
             display_list_data,
-            // Nobody has looked at how deep it goes.
-            DisplayListDepth::default(),
+            display_list_depth,
         );
     }
 
@@ -1316,12 +1317,12 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
-        let too_deep = match self.embedded_pages.install(
+        let left_out = match self.embedded_pages.install(
             pipeline_id,
             &display_list_info.iframes,
             display_list_depth,
         ) {
-            Ok(too_deep) => too_deep,
+            Ok(left_out) => left_out,
             Err(reason) => {
                 return warn!("The display list of {pipeline_id:?} {reason}");
             },
@@ -1381,8 +1382,11 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
-        for page in too_deep {
-            warn!("The display list of {page:?} is too deep for the place that it is embedded in");
+        for page in left_out {
+            warn!(
+                "The display list of {page:?} is too deep or too large for its place, or too \
+                 large for the window"
+            );
             transaction.remove_pipeline(page);
         }
 
