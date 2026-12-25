@@ -1,0 +1,125 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>reading</title>
+<script>
+// Issue #1392: a slice has no bytes of its own, so the blob that it was cut from must be kept
+// after script has let go of it, and let go when the slice is gone.
+// The query is the path of a file that begins with the ten digits.
+// Needs the preferences dom_testutils_enabled, dom_servo_helpers_enabled and
+// dom_testing_html_input_element_select_files_enabled.
+
+// Runs in the page and, from its source, in a worker.
+async function check(sources, report) {
+    const collect = async () => {
+        for (let i = 0; i < 2; i++) {
+            await TestUtils.gc();
+            // The blobs are cleaned up after a task, not in the one that collects.
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+    };
+    // Cuts a slice and lets go of the blob and of the slices on the way.
+    const cut = async (source, chain) => {
+        const blob = await source();
+        const slice = chain.reduce((part, range) => part.slice(...range), blob);
+        return { slice, parent: new WeakRef(blob) };
+    };
+    const read = async blob => new Response(blob.stream()).text();
+    const chains = [["slice", [[2, 8]], "234567"], ["slice of a slice", [[2, 8], [1, 5]], "3456"]];
+
+    for (const [kind, source] of Object.entries(sources)) {
+        for (const [chainName, chain, expected] of chains) {
+            const name = `${kind}, ${chainName}`;
+            await collect();
+            const before = ServoTestUtils.keptBlobCount();
+            const kept = () => ServoTestUtils.keptBlobCount() - before;
+
+            let { slice, parent } = await cut(source, chain);
+            await collect();
+            report(`${name}: the blob is collected`, parent.deref() === undefined, true);
+            report(`${name}: the slice and the blob are kept`, kept(), 2);
+            report(`${name}: size`, slice.size, expected.length);
+            report(`${name}: stream`, await read(slice), expected);
+            report(`${name}: arrayBuffer`, new TextDecoder().decode(await slice.arrayBuffer()), expected);
+            report(`${name}: a slice of it`, await read(slice.slice(1)), expected.slice(1));
+            slice = null;
+            await collect();
+            report(`${name}: both are let go`, kept(), 0);
+
+            // With a URL the slice has an entry of its own in the file manager.
+            ({ slice } = await cut(source, chain));
+            await collect();
+            const url = URL.createObjectURL(slice);
+            await collect();
+            report(`${name}: the blob is let go once the slice has a URL`, kept(), 1);
+            report(`${name}: text`, await slice.text(), expected);
+            report(`${name}: fetch`, await (await fetch(url)).text(), expected);
+        }
+    }
+}
+
+const failures = [];
+function report(name, seen, expected) {
+    if (seen === expected) {
+        console.log(`W1392 PASS ${name}`);
+    } else {
+        failures.push(`${name}: ${seen}`);
+        console.log(`W1392 FAIL ${name}: ${seen}, not ${expected}`);
+    }
+}
+
+async function chosenFile() {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.selectFiles([decodeURIComponent(location.search.slice(1))]);
+    while (!input.files.length) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    return input.files[0];
+}
+
+function inWorker() {
+    const source = `${check}
+        check(
+            { "worker": () => new Blob(["0123456789"]) },
+            (name, seen, expected) => postMessage([name, seen, expected]),
+        ).then(() => postMessage(null), error => postMessage(["worker", String(error), "no error"]));`;
+    const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+    return new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => data ? report(...data) : resolve();
+        worker.onerror = event => reject(event.message);
+    });
+}
+
+async function run() {
+    await check(
+        {
+            "memory": () => new Blob(["0123456789"]),
+            "file": chosenFile,
+        },
+        report,
+    );
+    try {
+        await inWorker();
+    } catch (error) {
+        // Boa cannot start a worker yet. The test on SpiderMonkey waits for "read" alone.
+        if (error.name !== "NotSupportedError") {
+            throw error;
+        }
+        return "read without a worker";
+    }
+    return "read";
+}
+
+run().then(
+    title => document.title = failures.length ? failures.slice(0, 5).join("; ") : title,
+    error => {
+        document.title = `error: ${error}`;
+        console.log(`W1392 FAIL ${error}`);
+    },
+).finally(() => console.log("W1392 DONE"));
+</script>

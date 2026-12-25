@@ -25,7 +25,8 @@ use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::match_domstring_ascii;
 use script_bindings::reflector::DomObject;
-use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
+use servo_base::generic_channel::GenericSharedMemory;
+use servo_constellation_traits::{FormPost, LoadData, LoadOrigin, NavigationHistoryBehavior};
 use style::attr::AttrValue;
 use style::str::split_html_space_chars;
 use stylo_atoms::Atom;
@@ -1135,6 +1136,11 @@ impl HTMLFormElement {
         };
 
         let global = self.global();
+
+        load_data.form_post = Some(FormPost {
+            url: load_data.url.clone(),
+            body: GenericSharedMemory::from_bytes(&bytes),
+        });
 
         let request_body = bytes
             .extract(cx, &global, false)

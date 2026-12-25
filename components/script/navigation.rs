@@ -13,7 +13,7 @@ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::Sender;
 use embedder_traits::ViewportDetails;
 use embedder_traits::user_contents::UserContentManagerId;
-use http::header;
+use http::{Method, header};
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
@@ -49,6 +49,7 @@ use crate::dom::node::node::NodeTraits;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::WindowProxy;
 use crate::event_loop::script_thread::ScriptThread;
+use crate::fetch::body::in_memory_request_body;
 use crate::messaging::MainThreadScriptMsg;
 
 #[derive(Clone)]
@@ -181,6 +182,8 @@ pub(crate) struct InProgressLoad {
     pub(crate) target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub(crate) frame_name: Option<String>,
+    /// Whether a redirect turned the `POST` of this load into a `GET`.
+    pub(crate) post_became_get: bool,
 }
 
 impl InProgressLoad {
@@ -207,6 +210,7 @@ impl InProgressLoad {
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
+            post_became_get: false,
         }
     }
 
@@ -243,6 +247,13 @@ impl InProgressLoad {
             top_level_url: None,
         };
 
+        // A form that is sent again has its bytes and no body yet.
+        let body = self.load_data.data.clone().or_else(|| {
+            let form_post = self.load_data.form_post.as_ref()?;
+            (self.load_data.method == Method::POST)
+                .then(|| in_memory_request_body(form_post.body.clone()))
+        });
+
         let mut request_builder = RequestBuilder::new(
             Some(webview_id),
             UrlWithBlobClaim::from_url_without_having_claimed_blob(self.load_data.url.clone()),
@@ -257,11 +268,12 @@ impl InProgressLoad {
         .referrer_policy(self.load_data.referrer_policy)
         .policy_container(self.load_data.policy_container.clone().unwrap_or_default())
         .headers(self.load_data.headers.clone())
-        .body(self.load_data.data.clone())
+        .body(body)
         .redirect_mode(RedirectMode::Manual)
         .crash(self.load_data.crash.clone())
         .client(request_client)
         .user_activation(self.load_data.has_transient_activation)
+        .user_navigation(self.load_data.user_navigation)
         .url_list(self.url_list.clone());
 
         request_builder.reload_navigation = self.load_data.reload_navigation;

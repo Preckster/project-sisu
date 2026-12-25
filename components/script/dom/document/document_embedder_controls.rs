@@ -508,7 +508,11 @@ impl ContextMenuNodes {
                     return;
                 };
                 if let Some(url) = anchor_element.full_href_url_for_user_interface() {
-                    document.event_handler().open_url_in_new_webview(cx, url);
+                    document.event_handler().open_url_in_new_webview(
+                        cx,
+                        anchor_element.upcast(),
+                        url,
+                    );
                 };
             },
             ContextMenuAction::CopyImageLink => {
@@ -527,7 +531,11 @@ impl ContextMenuNodes {
                     return;
                 };
                 if let Some(url) = image_element.full_image_url_for_user_interface() {
-                    document.event_handler().open_url_in_new_webview(cx, url);
+                    document.event_handler().open_url_in_new_webview(
+                        cx,
+                        image_element.upcast(),
+                        url,
+                    );
                 }
             },
             ContextMenuAction::Cut => {

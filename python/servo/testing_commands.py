@@ -276,6 +276,9 @@ class MachCommands(CommandBase):
             args += ["--no-fail-fast"]
 
         env = self.build_env()
+        # The tests draw in software, which Mesa has to be told before a display is initialised.
+        if sys.platform.startswith(("linux", "freebsd")):
+            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
         crown_cargo_command: List[str] = ["cargo"]
         cargo_command: str
