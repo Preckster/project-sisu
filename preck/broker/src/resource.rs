@@ -522,18 +522,27 @@ fn cookie_listener_of_the_process(
 /// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
 /// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
 /// constellation lets go of the process, and the record gives its listeners up (`close`), before
-/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
-/// still may not remove one that another process holds, and a record that is not closed may remove
-/// only its own.
+/// that message arrives, so a record that is closed may remove a number that nobody holds now, in a
+/// namespace that it may make numbers in (a process registers no others). It still may not remove
+/// one that another process holds, and a record that is not closed may remove only its own.
+///
+/// The record can be closed on another thread between two questions. So whether the number is the
+/// process's is asked first, and whether the record is closed only before a refusal: `close` says
+/// that it is closed before it gives the listeners up.
 fn cookie_listener_of_the_process_or_left_behind(
     record: &ProcessRecord,
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+    let own = cookie_listener_of_the_process(record, message, id);
+    if own.is_err() &&
+        record.is_closed() &&
+        record.may_make_numbers_in(id.namespace_id) &&
+        !record.cookie_listener_is_taken(id)
+    {
         return Ok(());
     }
-    cookie_listener_of_the_process(record, message, id)
+    own
 }
 
 fn cookie_listener_that_is_free(
