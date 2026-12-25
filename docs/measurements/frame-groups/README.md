@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Frames that do not blend with the page around them: what it costs
 
 Measured on 25 December 2026 for issue #1568. Pull request 1412 gave the group of the root element
@@ -22,7 +28,9 @@ the time to paint and read back one pixel (the median), and the processor time o
 for each step. `job.sh` builds it twice, with `components/layout/display_list` as it is and as it
 was before pull request 1412, and `run.py` runs the two in turns, five times on each page. The
 build with the change also reports each document that got a new group (`count.diff`). `pages.txt`
-has the public pages; the made ones are in `run.py`.
+has the public pages; the made ones are in `run.py`. What was measured is commit ac571f3e119 (pull
+request 1412) plus this folder; on a later `dev`, `job.sh` would also measure every later change to
+`display_list`.
 
 **Not measured:** drawing with a graphics card. No test machine has one, and the probe would need a
 window's rendering context for it.
@@ -73,10 +81,11 @@ One further run of each build on three made pages, on a GitHub Actions Linux run
 
 ## A limit of the made pages
 
-The pictures of the two builds are the same byte for byte, before the first scroll and after the
-last, and the blending box in each frame shows its own colour. So on a page like this one, which can
-be scrolled, the build from before pull request 1412 did not visibly blend the frames with the page
-around them either. The two builds do differ: only the later one reports the new groups. A likely
-reason is that WebRender keeps the background of a page that can be scrolled apart from its
-contents; this was not checked. The numbers say what the new groups cost, not what it costs to make
-a visible blend go away.
+On the three made pages that do not move (`100-frames-plain`, `100-frames-blend`,
+`no-frames-blend`), the pictures of the two builds are the same byte for byte, before the first
+scroll and after the last, and the blending box in each frame shows its own colour. The two moving
+pages cannot be compared like that. So on a page like these three, which can be scrolled, the build
+from before pull request 1412 did not visibly blend the frames with the page around them either. The
+two builds do differ: only the later one reports the new groups. A likely reason is that WebRender
+keeps the background of a page that can be scrolled apart from its contents; this was not checked.
+The numbers say what the new groups cost, not what it costs to make a visible blend go away.
