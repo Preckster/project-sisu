@@ -12,7 +12,7 @@
 - **Builds on:** [starting processes behind one crate](process-launch.md) (#90); [the transport on Windows](../decisions/0004-windows-transport.md) (#91, #243); [the process split](process-split.md) (#54), sections 4 and 6 (step 12); [the test lockdown on Linux](process-lockdown-linux.md) (#92); [the plan for the Boa swap](boa-swap.md), section 4.8, for the ban on new machine code
 - **Feeds:** the work list of [section 7](#7-the-work-list) and the audit of [section 8](#8-the-audit)
 
-**Nothing here has been audited.** This note says with which pieces of Windows a content process is to be confined, shows what each piece did to a real child process on a Windows runner, and lists the work to turn them on for the engine. Since issue #945 `servoshell --sandbox` on Windows is the shape that this note proposes, unless an environment variable names other pieces; [5.15](#515-the-switch-945) says what it holds and what it does not. Until the audit of [section 8](#8-the-audit) has been done and its findings dealt with, nothing in this note, in an option's help, in the README or in the roadmap may call any of this a sandbox, and the browser may not be called security-first.
+**Nothing here has been audited.** This note says with which pieces of Windows a content process is to be confined, shows what each piece did to a real child process on a Windows runner, and lists the work to turn them on for the engine. Since issue #945 `servoshell --sandbox` on Windows is the shape that this note proposes; [5.15](#515-the-switch-945) says what it holds and what it does not. Until the audit of [section 8](#8-the-audit) has been done and its findings dealt with, nothing in this note, in an option's help, in the README or in the roadmap may call any of this a sandbox, and the browser may not be called security-first.
 
 ## In brief
 
@@ -21,7 +21,7 @@
 | What is proposed? | A content process runs (1) under a restricted token that can open nothing by name, with a second token on its first thread for the time before it locks itself down; (2) at untrusted integrity; (3) in a job of its own, with one process at most and the job's limits on the window system; (4) with mitigation policies that are given when the process is made; (5) with no right to make processes, and with strict handle checks. When the content process holds no SpiderMonkey it also gets (6) the ban on new machine code, no calls into the window system's kernel half, and the system's fonts only. It is the shape of Chromium's renderer [1], which the roadmap names as the reference design. [Section 6](#6-the-design). |
 | AppContainer or a restricted token? | A restricted token first. An AppContainer was tried as well. It refused what the proposed token refuses of the user's processes and files, but left the files of Windows and (the plain one) the registry readable, and the plain one could listen on a port ([5.1](#51-the-tokens)); it starts only with a registered profile; and the launcher cannot start a child in one today ([5.5](#55-an-appcontainer)). It is kept as a later layer on top of the token, which is how Chromium uses it. [Section 6.7](#67-an-appcontainer-later-and-on-top). |
 | What is in the code after this? | `preck_process::WindowsLockdown`: five tokens and twelve other pieces, each put on through the lockdown hook of #90. What Windows can be asked about a piece it is asked, in the first process before the child runs one instruction and in the child before it is sent anything ([6.8](#68-a-piece-that-is-not-there-stops-the-start)). The hook has a fourth part, `Lockdown::start`, because on Windows most of what confines a process is an argument of the call that makes it. [Section 3](#3-the-pieces-and-how-they-are-put-on). |
-| Does `--sandbox` change? | Not with this note. Since issue #270 it does, and since issue #945 it is, without the environment variable `PRECK_WINDOWS_LOCKDOWN`, the shape of [section 6](#6-the-design) ([5.15](#515-the-switch-945)). With the variable, the named pieces; a name that is no piece starts nothing. |
+| Does `--sandbox` change? | Not with this note. Since issue #270 it does, and since issue #945 it is the shape of [section 6](#6-the-design) ([5.15](#515-the-switch-945)). The environment variable `PRECK_WINDOWS_LOCKDOWN`, which could name other pieces until then, is no longer read by it. |
 | Was it run? | Yes, on a `windows-2022` runner: the probe, as the runner's administrator (2,317 answers) and as a user who is no administrator (2,244 answers), and servoshell itself under thirteen shapes. Ten broken versions of the lockdown were run against the probe as well, and it failed on each. [Section 4](#4-the-probe) and [5.7](#57-the-engine-under-the-pieces). |
 | What did it find that matters most? | Under every token but the plainest one, **a content process cannot make a channel**: `ipc-channel` makes a pipe with a name and opens it by that name, and Windows refuses one or the other. The engine makes channels in a content process from its first moments, so under the proposed token servoshell's content process starts, locks itself down, and fails at the first channel it makes. [5.4](#54-the-transport-under-each-token) and [5.7](#57-the-engine-under-the-pieces). (Since issues #271 and #272 a content process makes no pipe by name: the launcher makes the channels of the start, and the first process makes every later one and puts both ends into the child. Under the proposed token an empty page then opens, and a page with content does not load yet: [5.12](#512-a-childs-channels-since-272). Since issue #943 pages of text are drawn under it: [5.14](#514-text-and-fonts-since-943).) |
 | What can today's engine run under? | The shape of [section 6](#6-the-design), since issue #945: the headless smoke test and the page tests of `preck-shell` run under it in the Windows check ([5.15](#515-the-switch-945)). When this note was written it was much less: the token at low integrity, and not the restricted token, untrusted integrity, the ban on new machine code or the policy against Win32k ([5.7](#57-the-engine-under-the-pieces)). |
@@ -135,7 +135,7 @@ What this costs is said in [the risks](#10-risks): between the moment the first 
 
 ### 3.5 Asking for pieces
 
-The environment variable `PRECK_WINDOWS_LOCKDOWN` names a token and any of the other pieces, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. servoshell reads it when `--sandbox` is given; the first process passes it on to each child, so that the child knows what to find itself under. Without the variable, `--sandbox` was the test token of #91 when this note was written, and since issue #270 it is the pieces that are turned on, `WindowsLockdown::TURNED_ON` ([5.10](#510-what---sandbox-is-since-270)). A value that names something that is no piece gives a lockdown that refuses every start with the reason, so that a mistyped name cannot end in a child that is confined less than was asked for (`a_name_that_is_no_piece_starts_nothing`).
+Until issue #945 the environment variable `PRECK_WINDOWS_LOCKDOWN` named a token and any of the other pieces for `--sandbox`, with commas between them, as in `lockdown,untrusted,job,job-ui,policies,no-child,strict-handles`. The measurements of [section 5](#5-findings) were made that way. Now `--sandbox` is the pieces that are turned on, `WindowsLockdown::TURNED_ON`, whatever the environment says (`the_environment_does_not_change_what_sandbox_asks_for`). The first process still writes the variable for each child, so that a child of the probe knows what to find itself under; it does not read it itself.
 
 ### 3.6 What a child inherits (since #1066)
 
@@ -935,7 +935,7 @@ One more, on Windows Server 2022 (run 51554188035): where the launcher keeps a c
 
 ### 5.14 Text and fonts since #943
 
-Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. This changes none of the pieces of `--sandbox`; the first shape of [5.3](#53-the-two-shapes) is still named by the environment variable.
+Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. This changes none of the pieces of `--sandbox`; the first shape of [5.3](#53-the-two-shapes) was still named by the environment variable, until issue #945.
 
 #### What changed
 
@@ -960,7 +960,7 @@ Items 4 and 5 of the [work list](#7-the-work-list), as far as text needs them. T
 
 ### 5.15 The switch (#945)
 
-Items 8 and 12 of the [work list](#7-the-work-list). Without the environment variable, `--sandbox` on Windows is now the shape of [section 6](#6-the-design): `lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop`, and `no-new-code` as well when the engine makes no machine code at run time (the feature `engine-makes-machine-code` of `preck-process`, which Servo's `js_jit` turns on). This replaces what 5.10, 5.13 and 5.14 say `--sandbox` is.
+Items 8 and 12 of the [work list](#7-the-work-list). `--sandbox` on Windows is now the shape of [section 6](#6-the-design): `lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop`, and `no-new-code` as well when the engine makes no machine code at run time (the feature `engine-makes-machine-code` of `preck-process`, which Servo's `js_jit` turns on). This replaces what 5.10, 5.13 and 5.14 say `--sandbox` is.
 
 #### A program without the window system
 
@@ -971,7 +971,7 @@ The price is that nothing in the program's import table shows what a content pro
 #### What it holds
 
 - A content process can open nothing by name: no file, no key of the registry, no other process, the first process included, and no pipe or event.
-- It cannot load another library, start a program, or call into the window system, in the user's part of it or the kernel's.
+- It cannot load another library from a file (shown with `version.dll`; the libraries that Windows keeps mapped for every process, in `\KnownDlls`, have not been tried), start a program, or call into the window system, in the user's part of it or the kernel's.
 - It cannot reach the network with Windows' sockets, which do not start under the token. That is what was observed, not a rule of its own ([5.1](#51-the-tokens)).
 - It holds no privilege.
 
@@ -985,15 +985,14 @@ The price is that nothing in the program's import table shows what a content pro
 - **An engine that writes machine code** (SpiderMonkey's JIT) may make new machine code, so a fault in it can be turned into code of an attacker's choice inside the process.
 - **The network** has no rule of its own; an AppContainer would be one ([6.7](#67-an-appcontainer-later-and-on-top)).
 - **What runs before `enter`** runs with the starting token. No page has sent anything then.
-- **The environment variable is still read.** Whoever can set it for the first process can ask for less. Item 12 has it removed; the probe and the smoke test still use it.
 - **Windows 10** has not been tried.
 - **The window**, `preck-shell`, has no `--sandbox` option. Only its page tests ask for the lockdown.
 
 #### How it is shown
 
-- `preck-headless smoke --sandbox` in the Windows check, also as a user who is no administrator: every content process at untrusted integrity, with the policies reported as on, without `user32.dll`; every page holds; six pages of text are drawn the same, to the byte, as under `low` (this takes the place of the comparison of 5.14, between `--sandbox` and the first shape).
+- `preck-headless smoke --sandbox` in the Windows check, also as a user who is no administrator: every content process at untrusted integrity, with the policies reported as on, without `user32.dll`; every page holds; six pages of text are drawn the same, to the byte, as without `--sandbox` (this takes the place of the comparison of 5.14, between `--sandbox` and the first shape).
 - The Windows check runs the page tests of `preck-shell` with the pages in content processes twice: without the lockdown and under it.
-- The probe requires of its child under `--sandbox` what it requires of the shape.
+- The probe requires of its child under `--sandbox` what it requires of the shape, and that no value of `PRECK_WINDOWS_LOCKDOWN` changes what `--sandbox` asks for.
 
 ## 6. The design
 
@@ -1076,7 +1075,7 @@ In order. Each item ends with what shows that it is done. Items 1 to 3 are issue
 9. **No privilege in the token**, and none in the starting token. *Shown by:* a row of the probe that reads the privileges of both from outside. *Done in issue #944: [5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944).*
 10. **A list of every handle that a content process holds after `enter`**, compared with a written list by a test, because of what Chromium says about a leaked handle ([3.4](#34-the-starting-token)). *Done in issue #944, for the probe's child: [5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944).*
 11. **The questions that the probe left open** (*answered in issue #944 as far as the machines we have allow, Windows 10 not among them: [5.13](#513-a-desktop-no-privileges-and-a-list-of-handles-944)*): why the child under `low,no-win32k` does not finish as a user who is no administrator ([5.6](#56-as-a-user-who-is-no-administrator)); whether `microsoft-only` can be turned on from inside ([6.5](#65-the-policies)); the job's limits on the window system on other versions of Windows ([5.2](#52-the-other-pieces)); the line about a receiver that the transport's set does not know, which came in 11 of 33, 1 of 43 and 8 of 43 runs of an empty page in three runs of the engine, under the test token too ([5.7](#57-the-engine-under-the-pieces)), and, as issue #270 found, in 7 of 30 runs without `--sandbox`, and once with an exit code that was not 0 ([5.10](#510-what---sandbox-is-since-270)); why strict handle checks do not end a child that closes a handle that is not one ([5.10](#510-what---sandbox-is-since-270)); the probe on Windows 10 and 11.
-12. **The switch.** *Done in issue #945, but for the environment variable, which is still read: [5.15](#515-the-switch-945).* `--sandbox` on Windows is the shape, chosen by the build's engine ([6.6](#66-the-ban-on-new-machine-code)); the environment variable goes; the smoke test runs under the shape in the Windows check, and its own check of a content process's level, which requires low (`0x1000`) today (`preck/headless/src/smoke.rs`), follows the shape.
+12. **The switch.** *Done in issue #945: [5.15](#515-the-switch-945).* `--sandbox` on Windows is the shape, chosen by the build's engine ([6.6](#66-the-ban-on-new-machine-code)); the environment variable goes; the smoke test runs under the shape in the Windows check, and its own check of a content process's level, which requires low (`0x1000`) today (`preck/headless/src/smoke.rs`), follows the shape.
 13. **How the programs are built**: control flow guard and the other protections that are a matter of the compiler and the linker.
 14. **An AppContainer on top** ([6.7](#67-an-appcontainer-later-and-on-top)).
 

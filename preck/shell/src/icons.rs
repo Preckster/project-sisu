@@ -89,9 +89,17 @@ icons! {
     Site => "globe",
     OpenOutside => "external-link",
     Delete => "trash",
+    Location => "map-pin",
+    Microphone => "mic",
+    Notifications => "bell",
+    Clipboard => "clipboard",
     Folder => "folder",
     NewFolder => "folder-plus",
     Upload => "upload",
+    Pause => "pause",
+    OpenFolder => "folder-open",
+    TextFile => "file-text",
+    Archive => "archive",
     PreviousMatch => "chevron-up",
     NextMatch => "chevron-down",
     CloseFind => "x",
@@ -119,8 +127,12 @@ pub fn coverage(icon: Icon, filled: bool, side: u32) -> Vec<u8> {
     } else {
         icon.svg().to_owned()
     };
-    let tree = usvg::Tree::from_str(&source, &usvg::Options::default())
-        .expect("the tests read every icon");
+    let tree = usvg::Tree::from_str(
+        &source,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .expect("the tests read every icon");
     let side = side.max(1);
     let mut picture = tiny_skia::Pixmap::new(side, side).expect("an icon is small and not empty");
     let size = tree.size();

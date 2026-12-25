@@ -68,6 +68,10 @@ fn main() -> ExitCode {
         return code;
     }
 
+    // Before any child is started. Pages run in this process unless asked otherwise, and a
+    // library may then start one itself, such as the file window (issue #1269).
+    preck_process::take_back_child_signal();
+
     let options = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(options)) => options,
         Ok(Command::Help) => {
@@ -184,11 +188,22 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
+    // Two frames are shown first, so that the loss is one of a window that was being drawn.
+    let lose_card = options.lose_card;
+    if lose_card {
+        iced_wgpu::loss::lose_after(2);
+    }
+
     limit::step("starting the window");
     if let Err(error) = preck_shell::app::run(options) {
         eprintln!("preck-shell: the window could not be opened: {error}");
         return ExitCode::from(2);
     }
     limit::step("ending the program");
-    ExitCode::from(preck_shell::app::exit_code() as u8)
+    let code = preck_shell::app::exit_code() as u8;
+    if lose_card && code == 0 && !iced_wgpu::loss::recovered() {
+        eprintln!("preck-shell: no frame was shown after the graphics card was lost");
+        return ExitCode::from(1);
+    }
+    ExitCode::from(code)
 }

@@ -13,7 +13,7 @@ members = [
     "tests/unit/*",
 ]
 default-members = ["ports/servoshell"]
-exclude = [".cargo", "support/crown"]
+exclude = [".cargo", "support/crown", "third_party/iced_wgpu"]
 
 [workspace.package]
 version = "0.9.0"
@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "233e39958609458187781c689a7c77480a4d1261", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "233e39958609458187781c689a7c77480a4d1261", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "d0f80c72abc618dcfc3642f81ed86d9684e86421", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "d0f80c72abc618dcfc3642f81ed86d9684e86421", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -122,7 +122,7 @@ gstreamer-sys = "0.25"
 gstreamer-video = "0.25"
 gstreamer-webrtc = { version = "0.25", features = ["v1_18"] }
 half = "2"
-hashlink = "0.11"
+hashlink = "0.12"
 harfrust = "0.15"
 headers = "0.4"
 hilog = "0.2.2"
@@ -147,7 +147,7 @@ inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
 ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "5151c1764e2ddc45051d67ee819e06040468d52f" }
 ipnet = "2"
-itertools = "0.15"
+itertools = "0.16"
 jiff = "1.0.0"
 jni = "0.22"
 k12 = "0.5"
@@ -236,10 +236,10 @@ rayon = "1"
 read-fonts = "0.46"
 realfft = "3.5.0"
 regex = "1.12"
-resvg = "0.50.0"
+resvg = "0.51.0"
 rfd = "0.18.0"
 rsa = { version = "0.10", features = ["pkcs1v15"] }
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustc-demangle = "0.1"
 rustc-hash = "2.1.2"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12"] }
@@ -249,16 +249,15 @@ rustls-platform-verifier = "0.7.0"
 rustls-webpki = { version = "0.103", default-features = false, features = ["std"] }
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
-sea-query-rusqlite = "0.8.0"
 seccompiler = { version = "0.5.0", default-features = false }
-selectors = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+selectors = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
 serde = "1.0.228"
 serde_bytes = "0.11"
 serde_core = "1.0.226"
 serde_json = "1.0"
 serde_test = "1.0"
 serde_with = "3.13"
-servo_arc = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+servo_arc = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
@@ -270,12 +269,12 @@ speexdsp-resampler = "0.1.0"
 sponge-cursor = "0.1"
 string_cache = "0.11"
 strum = { version = "0.28", features = ["derive"] }
-stylo = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
-stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "14ac54e2a9607ad053bd1dadff31c5bda4260c4d" }
+stylo = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
 surfman = "0.14.0"
 svgtypes = "0.16"
 swapper = "0.1"
@@ -371,6 +370,7 @@ script_bindings = { package = "servo-script-bindings", version = "=0.9.0", path 
 script_traits = { package = "servo-script-traits", version = "=0.9.0", path = "components/shared/script" }
 script_webcrypto = { package = "servo-script-webcrypto", version = "=0.9.0", path = "components/script_webcrypto", default-features = false }
 script_webgpu = { package = "servo-script-webgpu", version = "=0.9.0", path = "components/script_webgpu", default-features = false }
+sea-query-rusqlite = { package = "servo-sea-query-rusqlite", version = "=0.9.0", path = "third_party/sea-query-rusqlite" }
 servo = { version = "=0.9.0", path = "components/servo", default-features = false }
 servo-allocator = { version = "=0.9.0", path = "components/allocator" }
 servo-background-hang-monitor = { version = "=0.9.0", path = "components/background_hang_monitor" }
@@ -517,6 +517,10 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# Iced's GPU renderer 0.14.0 with one change of ours: a lost graphics device is replaced and
+# the window goes on (issue #1221; third_party/iced_wgpu/PRECK.md). It goes away with a
+# release of Iced that does this itself.
+iced_wgpu = { path = "third_party/iced_wgpu" }
 # Our fork of cssparser, pinned by full revision: 0.38.0, its newest release, with one
 # correction of Servo's that no release has yet (PRECK.md there). A patch, so that Stylo gets
 # the same copy. It goes away with the first release that has the correction. See
@@ -551,6 +555,8 @@ wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "6ef
 #
 # Or for mozjs:
 #
+# mozjs = { path = "../mozjs/mozjs" }
+# mozjs_sys = { path = "../mozjs/mozjs-sys" }
 #
 # Or for CSP crate:
 # content-security-policy = { path = "../rust-content-security-policy" }
