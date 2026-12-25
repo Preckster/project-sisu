@@ -89,6 +89,7 @@ media = { workspace = true }
 pixels = { workspace = true }
 profile = { workspace = true }
 servo-default-resources = { workspace = true }
+storage = { workspace = true }
 stylo = { workspace = true }
 stylo_atoms = { workspace = true }
 webrender = { workspace = true }

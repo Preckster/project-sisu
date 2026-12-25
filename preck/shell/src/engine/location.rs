@@ -44,14 +44,15 @@ use std::time::Duration;
 use servo::DefaultGeolocationDelegate;
 use servo::{
     GeolocationDelegate, GeolocationError, GeolocationErrorKind, GeolocationPositionData,
-    GeolocationResult, GeolocationWatchId, PermissionFeature, PositionRequest, PositionWatch,
-    PrefValue, WebView,
+    GeolocationResult, GeolocationWatchId, PermissionFeature, PipelineId, PositionRequest,
+    PositionWatch, PrefValue, WebView,
 };
 
 use super::{Engine, Shared};
 use crate::permission::location::{
     Found, Place, Position, Source, SystemService, Told, Trouble, Watches, Why, told,
 };
+use crate::permission::waiting::take_of_others;
 
 /// How often a page that watches is told what the system's service says now, in seconds: a
 /// judgement. The service is asked again for each, so it is not asked often.
@@ -155,16 +156,23 @@ impl Tab {
     /// page that was left: a page that watched under the system's service keeps no watch (rule
     /// LS3). Servo keeps the old document in the history of the tab and says that its page has
     /// gone only when it is dropped from there, so this cannot wait for that.
-    pub(super) fn new_document(&self, webview: &WebView) {
+    pub(super) fn new_document(&self, webview: &WebView, document: PipelineId) {
         self.told_none.set(false);
         self.trouble.set(None);
-        self.end_system_watches(webview);
+        let ended = take_of_others(&mut self.system_watches.borrow_mut(), document, |watch| {
+            watch.id.pipeline_id
+        });
+        self.stop_system_watches(webview, ended);
     }
 
     /// Ends every watch under the system's service: no thread asks Windows for it any more, and
     /// on Linux GeoClue is told to stop.
-    fn end_system_watches(&self, _webview: &WebView) {
+    fn end_system_watches(&self, webview: &WebView) {
         let ended = self.system_watches.take();
+        self.stop_system_watches(webview, ended);
+    }
+
+    fn stop_system_watches(&self, _webview: &WebView, ended: Vec<SystemWatch>) {
         #[cfg(target_os = "linux")]
         for watch in &ended {
             if let Some(delegate) = &watch.engines {

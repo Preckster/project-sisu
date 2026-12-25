@@ -28,8 +28,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
-    LaterScope, StreamOf, answer_size, forward_ipc_stream, proxy_ipc_sender, proxy_ipc_stream,
-    read_answers_through,
+    LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream, measure_answer,
+    note_held_region, note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;
@@ -144,6 +144,15 @@ fn serialize_generic_sender_variants<T: Serialize, S: Serializer>(
             let sender_clone_addr = Box::into_raw(Box::new(sender.clone())) as *mut _ as usize;
             s.serialize_newtype_variant("GenericSender", 1, "Crossbeam", &sender_clone_addr)
         },
+    }
+}
+
+impl<T: Serialize> GenericSender<T> {
+    /// A sender that leads nowhere, for when the channel that was wanted could not be made: a
+    /// send fails, and in several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        let (sender, _) = crossbeam_channel::unbounded();
+        GenericSender(GenericSenderVariants::Crossbeam(sender))
     }
 }
 

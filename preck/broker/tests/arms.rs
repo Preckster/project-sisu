@@ -736,6 +736,7 @@ fn check_2_no_handle_to_a_cache_is_given_with_service_workers_on() {
         callback: callback.clone(),
         proxy: proxy(41),
         origin: own(),
+        writer: Default::default(),
     };
 
     let refused = storage::check_cache_storage(&record, &open()).expect_err("no gate looks at it");
