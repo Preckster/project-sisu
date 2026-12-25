@@ -21,7 +21,7 @@ The window's flags are also what every later load in it takes, as before. An hon
 
 ## Tests
 
-`sandbox_limits.rs` has a test of each rule. `components/servo/tests/webview.rs` has four pages below a sandboxed frame: a frame inside it, a window from the empty page of a frame inside it, a window of a window of it, and a window that escapes the sandbox. An honest process states the limits itself, so the first three pass also without the constellation's addition. To show what the addition does, a script crate has to be changed to leave the inherited flags out of what it sends.
+`sandbox_limits.rs` has a test of each rule. `components/servo/tests/webview.rs` has four pages below a sandboxed frame: a frame inside it, a window from the empty page of a frame inside it, a window of a window of it, and a window that escapes the sandbox. An honest process states the limits itself, so the first three pass also without the constellation's addition. `components/servo/tests/multiprocess/sandboxing_flags.rs` shows what the addition does, with a process that states no flags at all ([check 53](1114-sandboxing-flags-of-frames-and-windows.md)).
 
 ## What is left
 

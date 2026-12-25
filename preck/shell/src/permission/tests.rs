@@ -360,6 +360,22 @@ fn the_eighteen_requests_of_section_5_2() {
 
 const DISMISSAL_COUNT: u32 = super::world::DISMISSALS;
 
+/// A read that the engine has refused already (pages in content processes, issue #1061) is a
+/// read with no click: it leaves "asked" behind or is as a read that is allowed and came with
+/// no click, it puts no question, and the window's own click is still there for the next read.
+#[test]
+fn a_read_that_the_engine_refused_is_one_with_no_click_and_uses_no_click_up() {
+    let clipboard = &[Kind::Clipboard];
+    let mut w = fresh(Page::https("example.org"));
+    w.click(1);
+    assert_eq!(w.refused_read(1), Outcome::NoGesture);
+    assert!(is_question(&w.request(1, clipboard)));
+    w.answer(1, Answer::Always).expect("a question was open");
+    w.click(1);
+    assert_eq!(w.refused_read(1), Outcome::AllowedNoGesture);
+    assert_eq!(w.request(1, clipboard), Outcome::Allowed);
+}
+
 /// Rule PG10: a read of the clipboard uses the click or key press that it follows up, and that
 /// click or key press is good for two seconds, not five (issue #398: the standard's transient
 /// activation, per document and consumed by use; the first process holds a content process to the
