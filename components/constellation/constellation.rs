@@ -8218,8 +8218,12 @@ where
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
     fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
-        if self.pipelines.contains_key(&pipeline_id) &&
-            self.screen_wake_lock_holders.insert(pipeline_id) &&
+        // A request that comes late from a page whose web view is hidden gets nothing.
+        if self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+            self.webviews
+                .get(&pipeline.webview_id)
+                .is_some_and(|webview| !webview.hidden())
+        }) && self.screen_wake_lock_holders.insert(pipeline_id) &&
             self.screen_wake_lock_holders.len() == 1 &&
             let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
         {
