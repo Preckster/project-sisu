@@ -177,6 +177,8 @@ fn process() -> (Arc<ProcessRecord>, PainterId, WebViewId, PipelineId) {
         "test",
         AnswerBounds::with_channels(MOST_ANSWER_CHANNELS),
     );
+    // The floods here are longer than what ends a process, and are to be read to their end.
+    record.never_end_for_testing();
     let painter = PainterId::from(IdNamespace(3));
     let webview = WebViewId::new(painter);
     let pipeline = PipelineId {

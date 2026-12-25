@@ -859,6 +859,9 @@ struct Held {
     /// Whether the first process runs a test or WebDriver session, in which a page may ask the
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
+    /// Whether refusals never end the process, for a test of what a gate holds while it goes on
+    /// reading ([`ProcessRecord::never_end_for_testing`]).
+    never_ends_for_testing: bool,
     /// The copies of session storage that the constellation has allowed: for each window that a
     /// page of this process opened, the opener's web view, the new web view and the first page of
     /// the new one, once, and only while the process still holds that page (check 22).
@@ -877,7 +880,8 @@ impl Held {
             self.recent_refusals.pop_front();
         }
         self.recent_refusals.push_back(now);
-        if self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
+        if !self.never_ends_for_testing &&
+            self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
             self.recent_refusals
                 .front()
                 .is_some_and(|first| now.saturating_duration_since(*first) <= REFUSAL_WINDOW)
@@ -3284,6 +3288,13 @@ impl ProcessRecord {
         let gates = make()?;
         held.token_gates = Some(gates.clone());
         Ok(gates)
+    }
+
+    /// No number of refusals ends this process (check 50 is off for it). For the tests of what a
+    /// gate holds while it refuses a flood (check 32): a process that is to be ended is not
+    /// listened to (#1334), so its flood would end there. The engine never calls this.
+    pub fn never_end_for_testing(&self) {
+        self.held().never_ends_for_testing = true;
     }
 
     /// Whether this is a test or WebDriver session, in which the file manager selects the files
