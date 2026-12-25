@@ -268,7 +268,7 @@ mod tests {
 
     /// A record that has given out `numbers`, for keys that a test makes by hand.
     fn given(numbers: &[u32]) -> KnownFonts {
-        let mut fonts = given(&[1, 2, 3, 7]);
+        let mut fonts = KnownFonts::default();
         fonts.open.extend(numbers);
         fonts
     }
