@@ -1012,7 +1012,7 @@ impl ProcessRecord {
         let held = self.held();
         held.pipelines
             .keys()
-            .chain(held.gone.iter())
+            .chain(held.gone.iter().map(|(page, _)| page))
             .copied()
             .collect()
     }
