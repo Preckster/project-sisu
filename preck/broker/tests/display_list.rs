@@ -1630,6 +1630,22 @@ fn check_744_what_waits_for_painting_is_within_the_share() {
         .record
         .hold_image_keys([ImageKey::new(IdNamespace(2), 0)]);
     let way = raw(&flooding.api);
+    // Behind a list whose data does not come the lists wait, each with its two receivers.
+    let idle = flooding.record.answers().descriptors();
+    let silent = announce(&flooding);
+    for _ in 0..100 {
+        announce_and_leave(&flooding, &way);
+    }
+    let start = Instant::now();
+    while flooding.record.answers().descriptors() < idle + 200 {
+        assert!(start.elapsed() < AT_ONCE, "waiting lists are not counted");
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(silent);
+    while flooding.record.answers().descriptors() > idle {
+        assert!(start.elapsed() < LONG, "their count is not given back");
+        thread::sleep(Duration::from_millis(20));
+    }
     let before = open_descriptors();
     for number in 0..5_000 {
         way.send(picture(&flooding, number)).expect("sending");
@@ -1640,7 +1656,7 @@ fn check_744_what_waits_for_painting_is_within_the_share() {
     // The margin is for the tests that run beside.
     assert!(grown <= share + 200, "{grown} descriptors more");
     assert!(flooding.record.answers().descriptors() <= share);
-    // The pictures wait, and are counted: the refusals are those of a share that is used up.
+    // The pictures wait, and are counted.
     assert!(flooding.record.answers().descriptors() > share / 2);
     assert!(flooding.record.refused() > 0, "nothing was refused");
 
