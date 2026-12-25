@@ -26,7 +26,7 @@ use cssparser::SourceLocation;
 use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
-    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScriptToEmbedderChan,
+    AlertResponse, ConfirmResponse, EmbedderMsg, PromptResponse, ScriptToEmbedderChan,
     SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
@@ -193,6 +193,7 @@ use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::speech::speechsynthesis::SpeechSynthesis;
 use crate::dom::storage::Storage;
+use crate::dom::svg::used_copies::UsedCopies;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
@@ -200,6 +201,7 @@ use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
+use crate::dom::window::barprop::BarProp;
 use crate::dom::window::layout_image::fetch_image_for_layout;
 use crate::dom::window::screen::Screen;
 use crate::dom::window::scrolling_box::{ScrollingBox, ScrollingBoxSource};
@@ -543,6 +545,19 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-locationbar>
+    location_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-menubar>
+    menu_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-personalbar>
+    personal_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-scrollbars>
+    scrollbars: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-statusbar>
+    status_bar: MutNullableDom<BarProp>,
+    /// <https://html.spec.whatwg.org/multipage/#dom-window-toolbar>
+    toolbar: MutNullableDom<BarProp>,
 }
 
 impl Window {
@@ -675,7 +690,8 @@ impl Window {
     }
 
     /// The origin and the internal ancestor origin objects list of the container document of
-    /// this window's frame, asked of the script thread that has that document.
+    /// this window's frame, answered by the constellation from what that document's script thread
+    /// told it.
     ///
     /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
     ///
@@ -1007,7 +1023,6 @@ impl Window {
     pub(crate) fn stop_loading(&self, cx: &mut JSContext) {
         // 1. Let document be navigable's active document.
         let document = self.Document();
-        let was_loading = document.ReadyState() != DocumentReadyState::Complete;
 
         // 2. If document's unload counter is 0, and navigable's ongoing navigation is a navigation
         // ID, then set the ongoing navigation for navigable to null.
@@ -1026,10 +1041,6 @@ impl Window {
         // frames need to be notified that this frame is no longer blocking the load.
         // See <https://github.com/whatwg/html/issues/10252>.
         document.notify_constellation_that_load_finished(true /* aborted */);
-
-        if self.is_top_level() && was_loading {
-            document.report_load_status(LoadStatus::Stopped);
-        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
@@ -1046,9 +1057,22 @@ impl Window {
         self.send_to_constellation(ScriptToConstellationMessage::DiscardTopLevelBrowsingContext);
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#close-a-top-level-traversable>
-    pub(crate) fn close(&self, cx: &mut JSContext) {
-        // Step 1. If traversable's is closing is true, then return.
+    /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
+    fn definitely_close(&self, cx: &mut JSContext) {
+        let document = self.Document();
+        // Step 1. Let toUnload be traversable's active document's inclusive descendant navigables.
+        //
+        // `check_if_unloading_is_cancelled` goes through the frames itself.
+        // Step 2. If the result of checking if unloading is canceled for toUnload is not "continue", then return.
+        if !document.check_if_unloading_is_cancelled(cx) {
+            return;
+        }
+        self.unload_and_destroy(cx);
+    }
+
+    /// Closes the page of a tab that the browser has closed, by itself or because it quits. The
+    /// constellation has already had `beforeunload` fired, and no answer could keep the tab.
+    pub(crate) fn close_by_the_browser(&self, cx: &mut JSContext) {
         if self
             .window_proxy
             .get()
@@ -1056,21 +1080,12 @@ impl Window {
         {
             return;
         }
-
-        // Step 2. Definitely close traversable.
-        self.definitely_close(cx);
+        self.unload_and_destroy(cx);
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
-    fn definitely_close(&self, cx: &mut JSContext) {
+    /// The rest of definitely closing a top-level traversable, once it is not cancelled.
+    fn unload_and_destroy(&self, cx: &mut JSContext) {
         let document = self.Document();
-        // Step 1. Let toUnload be traversable's active document's inclusive descendant navigables.
-        //
-        // Implemented by passing `false` into the method below
-        // Step 2. If the result of checking if unloading is canceled for toUnload is not "continue", then return.
-        if !document.check_if_unloading_is_cancelled(cx, false) {
-            return;
-        }
         // Step 3. Append the following session history traversal steps to traversable:
         // TODO
         // Step 3.2. Unload a document and its descendants given traversable's active document, null, and afterAllUnloads.
@@ -2620,6 +2635,30 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     fn TrustedTypes(&self, cx: &mut JSContext) -> DomRoot<TrustedTypePolicyFactory> {
         self.trusted_types
             .or_init(|| TrustedTypePolicyFactory::new(cx, self.as_global_scope()))
+    }
+
+    fn Locationbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.location_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Menubar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.location_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Personalbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.personal_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Scrollbars(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.scrollbars.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Statusbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.status_bar.or_init(|| BarProp::new(cx, self))
+    }
+
+    fn Toolbar(&self, cx: &mut JSContext) -> DomRoot<BarProp> {
+        self.toolbar.or_init(|| BarProp::new(cx, self))
     }
 }
 
@@ -4284,8 +4323,10 @@ impl Window {
             }
         }
 
+        // What `<use>` elements show is the same for many icons, so the updates share it.
+        let used_copies = UsedCopies::default();
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
-            if svg.update_serialized_subtree(cx) {
+            if svg.update_serialized_subtree(cx, &used_copies) {
                 svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };
@@ -4616,6 +4657,12 @@ impl Window {
                 UserActivationTimestamp::PositiveInfinity,
             ),
             close_watcher_manager: CloseWatcherManager::new(),
+            location_bar: MutNullableDom::new(None),
+            menu_bar: MutNullableDom::new(None),
+            personal_bar: MutNullableDom::new(None),
+            scrollbars: MutNullableDom::new(None),
+            status_bar: MutNullableDom::new(None),
+            toolbar: MutNullableDom::new(None),
         });
 
         let window = WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win);

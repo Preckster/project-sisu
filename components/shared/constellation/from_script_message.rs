@@ -103,6 +103,13 @@ pub enum ServiceWorkerManagerMsg {
         /// The script url origin.
         origin: ImmutableOrigin,
     },
+    /// <https://w3c.github.io/ServiceWorker/#service-worker-registration-updatefound-event>
+    UpdateFound {
+        /// The identity of the service worker registration.
+        registration_id: ServiceWorkerRegistrationId,
+        /// The script url origin.
+        origin: ImmutableOrigin,
+    },
 }
 
 /// <https://w3c.github.io/ServiceWorker/#dfn-state>
@@ -359,6 +366,7 @@ pub enum ServiceWorkerMsg {
     HandleAlgorithm(ServiceWorkerAlgorithm),
     FinishInstall(ServiceWorkerId),
     SetNetworkOnlineState(bool),
+    ServiceWorkerUpdateFound(ServiceWorkerRegistrationId),
     /// Exit the service worker manager
     Exit,
 }
@@ -836,6 +844,11 @@ pub enum ScriptToConstellationMessage {
         usize,
         GenericSender<Option<BrowsingContextId>>,
     ),
+    /// Say the origin and the internal ancestor origin objects list of the sender's document. The
+    /// constellation keeps them and answers [`Self::GetDocumentOrigin`] and
+    /// [`Self::GetDocumentOriginDetails`] from them, so that no script thread waits for another
+    /// one for them.
+    SetDocumentOriginDetails(OriginSnapshot, Vec<ImmutableOrigin>),
     /// Get the origin of the document corresponding to the given pipeline
     GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
     /// If the document corresponding to the given pipeline is fully active
@@ -899,6 +912,8 @@ pub enum ScriptToConstellationMessage {
     CreateAuxiliaryWebView(AuxiliaryWebViewCreationRequest),
     /// Mark a new document as active
     ActivateDocument,
+    /// Mark a document as having parsed its `<head>` if it's a top-level.
+    TopLevelHeadParsed,
     /// Update the pipeline Url, which can change after redirections.
     SetFinalUrl(ServoUrl),
     /// A log entry, with the top-level browsing context id and thread name
@@ -912,6 +927,9 @@ pub enum ScriptToConstellationMessage {
     DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,
+    /// The sender's page is about to be left, and has frames: fire `beforeunload` in those of
+    /// them that the sender's script thread does not run.
+    FireBeforeUnloadInFrames,
     /// Notifies the constellation that this pipeline has exited.
     PipelineExited,
     /// Send messages from postMessage calls from serviceworker

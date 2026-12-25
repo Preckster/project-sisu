@@ -34,7 +34,7 @@ use pixels::{
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
 use resvg::tiny_skia;
-use resvg::usvg::{self, fontdb};
+use resvg::usvg::{self};
 use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, WebViewId};
@@ -123,10 +123,24 @@ const SVG_TOO_LARGE: SvgError = SvgError::Refused("it is too large");
 fn parse_svg_document_in_memory(
     bytes: &[u8],
     usvg_options: Arc<usvg::Options>,
+    font_resolver: Arc<dyn FontResolver>,
 ) -> Result<(usvg::Tree, VectorImageNaturalSize), SvgError> {
+    let image_string_href_resolver =
+        Box::new(move |_: &str, _: &usvg::Options, _: &usvg::Resolvers| {
+            // Do not try to load `href` in <image> as local file path.
+            None
+        });
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: svg_data_resolver(),
+            resolve_string: image_string_href_resolver,
+        },
+        font: font_resolver.as_ref(),
+    };
+
     SVG_SOURCE_LEFT.set(Some(MAX_SVG_SOURCE));
     let source = svg_source(bytes)?;
-    let result = parse_svg_tree(&source, &usvg_options);
+    let result = parse_svg_tree(&source, &usvg_options, &resolvers);
     // `usvg` leaves out a picture inside of this one that is refused, and goes on.
     if SVG_SOURCE_LEFT.get().is_none() {
         return Err(SvgError::Refused(
@@ -169,18 +183,18 @@ fn svg_source(bytes: &[u8]) -> Result<Cow<'_, [u8]>, SvgError> {
 /// What `usvg` calls for the pictures in `data:` addresses. The limits hold for SVG in them too.
 fn svg_data_resolver() -> usvg::ImageHrefDataResolverFn<'static> {
     let resolve = usvg::ImageHrefResolver::default_data_resolver();
-    Box::new(move |mime, data, options| {
+    Box::new(move |mime, data, options, resolvers| {
         if !mime
             .split_once('/')
             .is_some_and(|(main, sub)| is_svg_type(main, sub))
         {
-            return resolve(mime, data, options);
+            return resolve(mime, data, options, resolvers);
         }
         let unpacked = match svg_source(&data).ok()? {
             Cow::Owned(unpacked) => Some(Arc::new(unpacked)),
             Cow::Borrowed(_) => None,
         };
-        resolve(mime, unpacked.unwrap_or(data), options)
+        resolve(mime, unpacked.unwrap_or(data), options, resolvers)
     })
 }
 
@@ -196,6 +210,7 @@ fn parse_svg_xml(text: &str) -> Result<usvg::roxmltree::Document<'_>, usvg::Erro
 fn parse_svg_tree(
     bytes: &[u8],
     usvg_options: &usvg::Options,
+    resolvers: &usvg::Resolvers,
 ) -> Result<(usvg::Tree, VectorImageNaturalSize), SvgError> {
     let invalid = |error: usvg::Error| SvgError::Invalid(error.to_string());
     // This is what `usvg::Tree::from_data` does as well.
@@ -213,7 +228,7 @@ fn parse_svg_tree(
     take_svg_work(drawn, MAX_SVG_DEPTH, &Cell::new(MAX_SVG_WORK)).map_err(|_| {
         SvgError::Refused("it is too large, or it uses its parts too often or too deeply")
     })?;
-    let svg_tree = usvg::Tree::from_xmltree(drawn, usvg_options).map_err(invalid)?;
+    let svg_tree = usvg::Tree::from_xmltree(drawn, usvg_options, resolvers).map_err(invalid)?;
     let natural_size = natural_size_of_svg_document(&document, &svg_tree);
     Ok((svg_tree, natural_size))
 }
@@ -273,6 +288,7 @@ fn decode_bytes_sync(
     cors: CorsStatus,
     content_type: Option<Mime>,
     usvg_options: Arc<usvg::Options>,
+    font_resolver: Arc<dyn FontResolver>,
 ) -> DecoderMsg {
     let is_svg_document = content_type.is_some_and(|content_type| {
         (
@@ -285,7 +301,7 @@ fn decode_bytes_sync(
     // A picture that cannot be decoded is a broken picture, also if the decoder panics.
     let image = catch_decoder_panic(|| {
         if is_svg_document {
-            match parse_svg_document_in_memory(bytes, usvg_options) {
+            match parse_svg_document_in_memory(bytes, usvg_options, font_resolver) {
                 Ok((svg_tree, natural_size)) => Ok(RasterOrVectorImage::Vector(VectorImageData {
                     natural_size,
                     svg_tree: Arc::new(svg_tree),
@@ -1062,26 +1078,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
         paint_api: &CrossProcessPaintApi,
         font_resolver: Arc<dyn FontResolver>,
     ) -> Arc<dyn ImageCache> {
-        let image_string_href_resolver = Box::new(move |_: &str, _: &usvg::Options| {
-            // Do not try to load `href` in <image> as local file path.
-            None
-        });
-        let font_resolver2 = font_resolver.clone();
-        let font_resolver3 = font_resolver.clone();
-        let usvg_font_resolver = usvg::FontResolver {
-            select_font: Box::new(move |font, database| font_resolver2.resolve(font, database)),
-            select_fallback: Box::new(move |char, ids, database| {
-                font_resolver3.resolve_fallback(char, ids, database)
-            }),
-        };
-
         let opt = usvg::Options {
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: svg_data_resolver(),
-                resolve_string: image_string_href_resolver,
-            },
-            font_resolver: usvg_font_resolver,
-            fontdb: Arc::new(fontdb::Database::new()),
             max_depth: MAX_SVG_DEPTH,
             ..usvg::Options::default()
         };
@@ -1104,7 +1101,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
             broken_image_icon_data: self.broken_image_icon_data.clone(),
             thread_pool: self.thread_pool.clone(),
             usvg_options: Arc::new(opt),
-            usvg_font_resolver: font_resolver.clone(),
+            usvg_font_resolver: font_resolver,
             image_codec: self.image_decoder.clone(),
         })
     }
@@ -1121,7 +1118,7 @@ pub struct ImageCacheImpl {
     /// same process.
     thread_pool: Arc<ThreadPool>,
     /// The options for usvg. Contains a fontdb::Database and fontresolver.
-    usvg_options: Arc<usvg::Options<'static>>,
+    usvg_options: Arc<usvg::Options>,
     /// A font resolve used for resolving fonts when rasterizing SVGs.
     ///
     /// This is only used inside `usvg::Options` but is here so we can measure it.
@@ -1592,6 +1589,7 @@ impl ImageCache for ImageCacheImpl {
                         let local_store = self.store.clone();
                         let usvg_options = self.usvg_options.clone();
                         let image_decoder = self.image_codec.clone();
+                        let font_resolver = self.usvg_font_resolver.clone();
                         self.thread_pool.spawn(move || {
                             let msg = decode_bytes_sync(
                                 image_decoder.as_ref(),
@@ -1600,6 +1598,7 @@ impl ImageCache for ImageCacheImpl {
                                 cors_status,
                                 content_type,
                                 usvg_options,
+                                font_resolver,
                             );
                             local_store.lock().handle_decoder(msg);
                         });
@@ -1617,6 +1616,7 @@ impl ImageCache for ImageCacheImpl {
                     pending_load.bytes.set_capacity(size);
                 }
             },
+            (FetchResponseMsg::Accepted(..), _) => {},
         }
     }
 

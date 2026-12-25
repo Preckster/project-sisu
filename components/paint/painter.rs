@@ -13,7 +13,8 @@ use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
     EventLoopWaker, InputEvent, InputEventAndId, InputEventId, InputEventResult,
-    PaintHitTestResult, ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
+    PaintHitTestResult, ScreenshotCaptureError, Scroll, TouchAction, ViewportDetails, WebViewPoint,
+    WebViewRect,
 };
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
@@ -21,7 +22,7 @@ use image::RgbaImage;
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
-    PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
+    DisplayListDepth, PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
 };
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
@@ -48,8 +49,8 @@ use webrender::{
     ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
-    DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
-    WorldPoint,
+    DevicePixel, DevicePoint, DeviceVector2D, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform,
+    LayoutVector2D, WorldPoint,
 };
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
@@ -700,6 +701,7 @@ impl Painter {
                     pipeline_id,
                     point_in_viewport: Point2D::from_untyped(item.point_in_viewport.to_untyped()),
                     external_scroll_id,
+                    touch_action: TouchAction::decode(item.tag.1),
                 }
             })
             .collect()
@@ -1129,8 +1131,35 @@ impl Painter {
         };
         let scroll_results = webview_renderer.advance_scroll_glides(Instant::now());
         let keep_observing = webview_renderer.keep_observing_scroll_glides();
-        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+        // A driven node gets its next frame also when this one moved nothing.
+        let driving = webview_renderer.autoscroll_driving();
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, scroll_results);
         keep_observing
+    }
+
+    pub(crate) fn start_autoscroll(
+        &mut self,
+        webview_id: WebViewId,
+        point: DevicePoint,
+    ) -> Option<(bool, bool)> {
+        self.webview_renderers
+            .get_mut(&webview_id)?
+            .start_autoscroll(&self.webrender_api, point)
+    }
+
+    pub(crate) fn set_autoscroll_speed(&mut self, webview_id: WebViewId, speed: DeviceVector2D) {
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer.set_autoscroll_speed(speed);
+            // The first frame: a speed moves nothing until one is painted.
+            let driving = webview_renderer.autoscroll_driving();
+            self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, Vec::new());
+        }
+    }
+
+    pub(crate) fn stop_autoscroll(&mut self, webview_id: WebViewId) {
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer.stop_autoscroll();
+        }
     }
 
     pub(crate) fn scroll_viewport_by_delta(
@@ -1194,6 +1223,8 @@ impl Painter {
             display_list_descriptor,
             display_list_info,
             display_list_data,
+            // Nobody has looked at how deep it goes.
+            DisplayListDepth::default(),
         );
     }
 
@@ -1203,6 +1234,7 @@ impl Painter {
         display_list_descriptor: BuiltDisplayListDescriptor,
         display_list_info: PaintDisplayListInfo,
         display_list_data: SerializableDisplayListPayload,
+        display_list_depth: DisplayListDepth,
     ) {
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
@@ -1221,12 +1253,16 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
-        if !self
-            .embedded_pages
-            .install(pipeline_id, &display_list_info.iframes)
-        {
-            return warn!("The display list of {pipeline_id:?} embeds a page that it may not");
-        }
+        let too_deep = match self.embedded_pages.install(
+            pipeline_id,
+            &display_list_info.iframes,
+            display_list_depth,
+        ) {
+            Ok(too_deep) => too_deep,
+            Err(reason) => {
+                return warn!("The display list of {pipeline_id:?} {reason}");
+            },
+        };
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
 
         details.install_new_scroll_tree_and_iframes(
@@ -1282,6 +1318,10 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        for page in too_deep {
+            warn!("The display list of {page:?} is too deep for the place that it is embedded in");
+            transaction.remove_pipeline(page);
+        }
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
         self.send_transaction(transaction);

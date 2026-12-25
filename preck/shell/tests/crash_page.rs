@@ -224,8 +224,6 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "the tab is told of the second crash", |engine| {
         engine.page().crashed.is_some()
     });
-    // The engine reports the crash before the page for a crashed tab is there, and drops an
-    // address that is asked for in between.
     until(&engine, "the page for a crashed tab again", shown);
     engine.load(address("fourth"));
     assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
@@ -243,6 +241,57 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
         engine.page().crashed.is_some()
     });
     until(&engine, "the page for a crashed empty page", shown);
+
+    // Issue #1155: what is asked for right after the crash, before the page for a crashed tab
+    // is there, is done too.
+    // Only the process of the page shown may be ended. The loss of any other that holds a page
+    // of the tab, one in the history or one on its way out, is reported for the tab a second
+    // time, perhaps after the next address has been asked for. So a new tab takes over, which
+    // has no page for a crashed tab in its history, and each time the processes that pages
+    // have left are waited for.
+    let alone = engine.open_tab(address("alone"));
+    engine.select_tab(alone);
+    until(&engine, "a tab of its own", |engine| {
+        loaded(engine, alone, "alone")
+    });
+    assert!(engine.close_tab(1, 0));
+    assert!(engine.close_tab(0, 0));
+    let crash = |engine: &Engine| {
+        until(engine, "one content process", |_| {
+            content_processes(own).len() == 1
+        });
+        for pid in content_processes(own) {
+            end(pid);
+        }
+        until(engine, "the tab is told of a crash", |engine| {
+            engine.page().crashed.is_some()
+        });
+    };
+    let show = |engine: &Engine, title: &str| {
+        until(engine, title, |engine| {
+            loaded(engine, 0, title) && text(engine) == format!("page {title}")
+        });
+    };
+    for round in 0..50 {
+        let title = format!("address{round}");
+        crash(&engine);
+        engine.load(address(&title));
+        show(&engine, &title);
+    }
+    crash(&engine);
+    engine.reload();
+    show(&engine, "address49");
+    crash(&engine);
+    engine.go_back();
+    show(&engine, "address48");
+    engine.go_forward();
+    show(&engine, "address49");
+    // The page that was lost is in the history behind the address that took its place.
+    crash(&engine);
+    engine.load(address("after"));
+    show(&engine, "after");
+    engine.go_back();
+    show(&engine, "address49");
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program

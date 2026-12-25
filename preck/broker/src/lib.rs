@@ -26,6 +26,7 @@
 //! done, and the table of the design lists the message types that are not checked yet.
 
 mod admit;
+mod budget;
 mod gate;
 mod gpu;
 mod ids;
@@ -37,6 +38,7 @@ mod record;
 pub mod answers;
 pub mod canvas;
 pub mod constellation;
+pub mod display_list;
 pub mod embedder;
 pub mod files;
 pub mod fonts;
@@ -62,6 +64,10 @@ pub use crate::admit::{
 pub use crate::answers::{
     AnswerBounds, Answers, ChannelAnswers, MOST_ANSWER_CHANNELS, MOST_UNSENT_BYTES, ProcessSender,
 };
+pub use crate::budget::{
+    DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget,
+    GUARANTEED_DESCRIPTORS, HeldDescriptors, LEAST_DESCRIPTORS, MOST_PREFETCHES, MOST_WEBSOCKETS,
+};
 pub use crate::gate::{
     TurnedAway, gate, gate_answering, gate_direct, gate_direct_notify, gate_direct_then,
 };
@@ -70,15 +76,15 @@ pub use crate::gpu::{
     MOST_PENDING_REPLIES, MOST_WEBGL_AREA, MOST_WEBGL_CONTEXTS, MOST_WEBGL_PIXELS,
 };
 pub use crate::lifeline::{
-    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, watch as watch_lifeline,
-    watch_reading as watch_lifeline_reading, what_was_read,
+    CHANNEL as LIFELINE_CHANNEL, LifelineRead, LifelineTimes, wait_within_thread_limit,
+    watch as watch_lifeline, watch_reading as watch_lifeline_reading, what_was_read,
 };
 pub use crate::media::admit as admit_media_process;
 pub use crate::page::PageAddress;
 pub use crate::record::{
-    ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, MOST_BOTTLES, MOST_FILE_TOKENS,
-    MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS, MOST_KEPT_ANSWERS,
-    MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_IN_WINDOW,
+    ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, KEEPALIVE_AFTER_CLOSE, MOST_BOTTLES,
+    MOST_FILE_TOKENS, MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS,
+    MOST_KEPT_ANSWERS, MOST_OPEN_QUESTIONS, MOST_PENDING_BOTTLE_REQUESTS, MOST_REFUSALS_IN_WINDOW,
     MOST_REFUSALS_LOGGED, MOST_REPORTERS, MOST_REQUESTS, NAMESPACE_RATE, NamespaceRate,
     PASTE_WINDOW, ProcessRecord, READ_WINDOW, REFUSAL_WINDOW, RELEASED_GRACE, Refusal, Shown,
     UserInput, WRITE_WINDOW,

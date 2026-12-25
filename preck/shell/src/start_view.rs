@@ -72,11 +72,15 @@ pub fn new_tab<'a, M: Clone + 'a>(
     for (index, site) in sites.iter().enumerate() {
         body = body.push(stop(
             paint,
-            button(text(site.title.clone()).size(look::TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(open(index)),
+            crate::animate::button(
+                paint,
+                button(text(site.title.clone()).size(look::TEXT))
+                    .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                    .on_press(open(index)),
+                paint.button(),
+                true,
+            ),
             focus == Some(index),
         ));
     }
@@ -153,11 +157,15 @@ pub fn welcome<'a, M: Clone + 'a>(
         .spacing(look::GAP),
         stop(
             paint,
-            button(text(strings::WELCOME_CONTINUE).size(look::TEXT))
-                .height(look::TARGET)
-                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                .style(paint.button())
-                .on_press(proceed),
+            crate::animate::button(
+                paint,
+                button(text(strings::WELCOME_CONTINUE).size(look::TEXT))
+                    .height(look::TARGET)
+                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                    .on_press(proceed),
+                paint.button(),
+                true
+            ),
             focus == Some(2),
         ),
         Space::new().height(look::GAP),

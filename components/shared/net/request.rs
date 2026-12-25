@@ -617,6 +617,9 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
     pub destination: Destination,
     pub synchronous: bool,
+    /// Whether the sender asks the first process to say that it has passed the request on
+    /// ([`crate::FetchResponseMsg::Accepted`]). Only the fetch thread sets it.
+    pub wants_acceptance: bool,
     pub mode: RequestMode,
 
     /// <https://fetch.spec.whatwg.org/#concept-request-cache-mode>
@@ -681,9 +684,11 @@ pub struct RequestBuilder {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    pub retain_response_for_cache: bool,
 }
 
 impl RequestBuilder {
+    /// <https://fetch.spec.whatwg.org/#concept-request>
     pub fn new(
         webview_id: Option<WebViewId>,
         url: UrlWithBlobClaim,
@@ -702,6 +707,7 @@ impl RequestBuilder {
             service_workers_mode: ServiceWorkersMode::All,
             destination: Destination::None,
             synchronous: false,
+            wants_acceptance: false,
             mode: RequestMode::NoCors,
             cache_mode: CacheMode::Default,
             use_cors_preflight: false,
@@ -728,6 +734,7 @@ impl RequestBuilder {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            retain_response_for_cache: false,
         }
     }
 

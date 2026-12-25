@@ -1614,7 +1614,7 @@ fn check_7_a_frame_of_another_site_is_fetched_for_the_origin_that_the_constellat
     );
 
     // The constellation names the origin of the page that framed this one, for this page.
-    record.name_initiator(PAGE, &origin(&parent));
+    record.name_initiator(PAGE, &own(), &origin(&parent));
     assert!(resource::check(&record, &request(&parent, PAGE, RequestMode::Navigate)).is_ok());
     // The origin of the request's client is held to the same rule, and is passed the same way.
     assert!(
@@ -1749,7 +1749,7 @@ fn check_7_the_redirect_of_a_frame_of_another_site_is_followed_for_the_same_orig
     );
 
     // Named, it is followed (the helper makes the request for `own()`, the page that framed).
-    record.name_initiator(PAGE, &origin(&own()));
+    record.name_initiator(PAGE, &own(), &origin(&own()));
     assert!(resource::check(&record, &redirect(PAGE)).is_ok());
     // ... for that page's answer only (check 8), and once.
     assert!(resource::check(&record, &redirect(pipeline(2))).is_err());
@@ -2059,6 +2059,39 @@ fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
             "{name}: {:?}",
             record.refusals()
         );
+    }
+}
+
+/// Check 12, an answer that is kept for the Cache API: while service workers are off, the mark that
+/// asks for one is taken off a request, which goes on without it (`keep_nothing_for_the_cache_api`
+/// in `src/resource.rs`).
+#[test]
+fn check_12_no_answer_is_kept_for_the_cache_api_while_it_is_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let next = url("http://www.own.example/next.html");
+    let (request, _received) = watched_fetch(own().as_str(), RequestMode::NoCors);
+    let (redirect, _redirect_received) = redirect_to(
+        own().as_str(),
+        Some(Ok(next.clone())),
+        RequestMode::Navigate,
+    );
+    for (name, mut message) in [("Fetch", request), ("FetchRedirect", redirect)] {
+        let record = holding_one_site();
+        record.name_page(PAGE, &own());
+        record.hold_answer(PAGE, &own(), Some(&next));
+        match &mut message {
+            CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
+                builder.retain_response_for_cache = true;
+            },
+            other => panic!("not a request: {other:?}"),
+        }
+        match resource::rule(&record, message) {
+            Some(
+                CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..),
+            ) => assert!(!builder.retain_response_for_cache, "{name}"),
+            other => panic!("{name}: {other:?}, {:?}", record.refusals()),
+        }
     }
 }
 

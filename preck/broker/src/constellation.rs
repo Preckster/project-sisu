@@ -317,10 +317,13 @@ fn iframe(
 /// constellation then loads what the frame asked for, in the frame's name. So it must be a
 /// question that the constellation asked this process, for that iframe, and has not had an answer
 /// to: otherwise a process could say when a frame of another site loads.
+///
+/// The record keeps the questions of a limited number of iframes, and a page may have more that
+/// all ask at once. So a refusal is not held against the process (check 50).
 fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Result<(), Refused> {
     match load.info.frame_request {
         Some(request) if !record.expects_frame_load(load.info.browsing_context_id, request) => {
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "ScriptLoadedURLInIFrame",
                 format!(
                     "it answered for a load of the frame {:?} that nobody asked for",
@@ -415,12 +418,15 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         !placeholder &&
         !record.holds_pipeline_of(pipeline, webview)
     {
+        // Not held against the process if it had the page and the constellation closed it (check
+        // 50), as at painting's gate.
         return Err(Refused::new(
             variant_name(content),
             format!(
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
-        ));
+        )
+        .asked_by_a_page_if(record.has_gone(pipeline)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -466,9 +472,11 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -527,6 +535,17 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
             ))
         },
         M::LoadUrl(load, ..) => load_data(record, "LoadUrl", load),
+        // Check 15: the constellation answers other pages' processes from this, so the origin is
+        // one that the process may have: of a site that it holds, or opaque. An `about:blank`
+        // page that a page of another process navigated has the origin of that one, which the
+        // constellation named for it. The list of the origins above is the constellation's to
+        // check, against its own tree.
+        M::SetDocumentOriginDetails(origin, _) => {
+            if record.is_initiator_of_blank_page(pipeline, origin.immutable()) {
+                return Ok(());
+            }
+            origin_of_a_held_site(record, "SetDocumentOriginDetails", origin.immutable())
+        },
         M::ScriptLoadedURLInIFrame(load) => {
             iframe(record, "ScriptLoadedURLInIFrame", webview, load, false)?;
             asked_frame_load(record, load)
@@ -704,10 +723,12 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::ScriptNewIFrame(_) |
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -718,7 +739,8 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::TriggerGarbageCollection |
         M::AcquireWakeLock(_) |
         M::ReleaseWakeLock(_) |
-        M::AddTupleToUpgradeInsecureNavigationsSet(_) => Vec::new(),
+        M::AddTupleToUpgradeInsecureNavigationsSet(_) |
+        M::SetDocumentOriginDetails(..) => Vec::new(),
         #[cfg(feature = "webgpu")]
         M::RequestAdapter(..) | M::GetWebGPUChan(_) => Vec::new(),
     }
@@ -972,9 +994,11 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ScriptLoadedURLInIFrame(_) |
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -986,6 +1010,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::AcquireWakeLock(_) |
         M::ReleaseWakeLock(_) |
         M::AddTupleToUpgradeInsecureNavigationsSet(_) |
+        M::SetDocumentOriginDetails(..) |
         M::FocusAncestorBrowsingContextsForFocusingSteps(..) |
         M::FocusRemoteBrowsingContext(..) |
         M::GetTopForBrowsingContext(..) |
