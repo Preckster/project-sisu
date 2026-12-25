@@ -7,6 +7,7 @@
 //! `sendBeacon` and the beacons that wait for a turn (issue #1684): their bodies count towards
 //! the 64 KiB as those under way do, and the room comes back when they have ended.
 
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
@@ -112,12 +113,13 @@ fn test_beacons_that_wait_for_a_turn_count_towards_the_limit() {
     // The held requests go, so the two beacons that were taken get their turns.
     let done = evaluate_javascript(&servo_test, webview.clone(), "held.abort(); true");
     assert_eq!(done, Ok(JSValue::Boolean(true)));
-    let mut lengths = Vec::new();
+    let lengths = RefCell::new(Vec::new());
     let start = Instant::now();
     servo_test.spin(|| {
-        lengths.extend(arrived.try_iter());
-        lengths.len() < 2 && start.elapsed() < WAIT
+        lengths.borrow_mut().extend(arrived.try_iter());
+        lengths.borrow().len() < 2 && start.elapsed() < WAIT
     });
+    let mut lengths = lengths.into_inner();
     lengths.sort();
     assert_eq!(lengths, [24576, 40960]);
 
@@ -139,10 +141,10 @@ fn test_beacons_that_wait_for_a_turn_count_towards_the_limit() {
         thread::sleep(Duration::from_millis(50));
     }
     let start = Instant::now();
-    let mut last = None;
+    let last = Cell::new(None);
     servo_test.spin(|| {
-        last = last.or_else(|| arrived.try_recv().ok());
-        last.is_none() && start.elapsed() < WAIT
+        last.set(last.get().or_else(|| arrived.try_recv().ok()));
+        last.get().is_none() && start.elapsed() < WAIT
     });
-    assert_eq!(last, Some(65536));
+    assert_eq!(last.get(), Some(65536));
 }
