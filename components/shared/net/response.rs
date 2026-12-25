@@ -4,15 +4,19 @@
 
 //! The [Response](https://fetch.spec.whatwg.org/#responses) object
 //! resulting from a [fetch operation](https://fetch.spec.whatwg.org/#concept-fetch)
+use std::cell::Cell;
 use std::sync::atomic::AtomicBool;
 
 use http::HeaderMap;
 use hyper_serde::Serde;
 use malloc_size_of_derive::MallocSizeOf;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use servo_arc::Arc;
-use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, SendError};
+use servo_base::generic_channel::{
+    GenericCallback, GenericSender, GenericSharedMemory, RouterGroup, SendError,
+};
 use servo_url::ServoUrl;
 use tokio::sync::watch;
 
@@ -23,6 +27,34 @@ use crate::{
     FetchMetadata, FilteredMetadata, Metadata, NetworkError, ReferrerPolicy, ResourceFetchTiming,
     TlsSecurityInfo,
 };
+
+/// Decode [`Response::internal_response`], which holds no internal response of its own: a
+/// filtered response is made from the actual one ([`Response::to_filtered`]). Decoding recurses, and
+/// a process writes the answer of `CacheOperation::Put`, so a chain without a limit would use up
+/// the stack of the thread that reads it. Refused before the next level is decoded.
+fn deserialize_internal_response<'de, D>(deserializer: D) -> Result<Option<Box<Response>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    thread_local!(static INSIDE: Cell<bool> = const { Cell::new(false) });
+
+    struct Internal(Box<Response>);
+
+    impl<'de> Deserialize<'de> for Internal {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            if INSIDE.replace(true) {
+                return Err(D::Error::custom(
+                    "an internal response has an internal response",
+                ));
+            }
+            let response = Response::deserialize(deserializer);
+            INSIDE.set(false);
+            response.map(|response| Internal(Box::new(response)))
+        }
+    }
+
+    Ok(Option::<Internal>::deserialize(deserializer)?.map(|internal| internal.0))
+}
 
 /// [Response type](https://fetch.spec.whatwg.org/#concept-response-type)
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
@@ -62,11 +94,14 @@ pub(crate) type OpaqueResponseBodySender =
     watch::Sender<Option<Result<Arc<Mutex<ResponseBody>>, NetworkError>>>;
 
 /// <https://fetch.spec.whatwg.org/#concept-internal-response>
-pub(crate) fn opaque_response_body()
--> Result<(OpaqueResponseBody, OpaqueResponseBodySender), SendError> {
+/// `group` is the group of the router of the process that is given the handle, which writes into
+/// it (issue #1450).
+pub(crate) fn opaque_response_body(
+    group: RouterGroup,
+) -> Result<(OpaqueResponseBody, OpaqueResponseBodySender), SendError> {
     let (sender, receiver) = watch::channel(None::<Result<Arc<Mutex<ResponseBody>>, NetworkError>>);
     let runtime = tokio::runtime::Handle::current();
-    let handle = OpaqueResponseBody::new(move |reply| {
+    let handle = OpaqueResponseBody::new_in_group(group, move |reply| {
         let Ok(reply) = reply else { return };
         let mut receiver = receiver.clone();
         runtime.spawn(async move {
@@ -127,6 +162,20 @@ pub struct ResponseInit {
     pub location_url: Option<Result<ServoUrl, String>>,
 }
 
+/// A redirect of a navigation to another site, which the process of the new site follows in place
+/// of the one that was given it (issue #941): what the network answered with, as the first process
+/// read it, and what the request had been at.
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct PendingRedirect {
+    /// The answer, to hand back to the network with the redirected request. Of its headers only
+    /// `Location` and `Referrer-Policy` are here: the others are the other site's.
+    pub response: ResponseInit,
+    /// The referrer policy of the request after the redirect.
+    pub referrer_policy: ReferrerPolicy,
+    /// The address list of the request, with the address that answered.
+    pub url_list: Vec<ServoUrl>,
+}
+
 /// A [Response](https://fetch.spec.whatwg.org/#concept-response) as defined by the Fetch spec
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct Response {
@@ -154,6 +203,7 @@ pub struct Response {
     pub location_url: Option<Result<ServoUrl, String>>,
     /// [Internal response](https://fetch.spec.whatwg.org/#concept-internal-response), only used if the Response
     /// is a filtered response
+    #[serde(deserialize_with = "deserialize_internal_response")]
     pub internal_response: Option<Box<Response>>,
     /// whether or not to try to return the internal_response when asked for actual_response
     pub return_internal: bool,

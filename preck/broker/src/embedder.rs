@@ -219,7 +219,13 @@ fn optional_window_held(
     message: &'static str,
     webview: Option<WebViewId>,
 ) -> Result<(), Refused> {
-    webview.map_or(Ok(()), |webview| window_held(record, message, webview))
+    webview.map_or(Ok(()), |webview| {
+        // A service worker logs and notifies for the window of the page that registered it, for
+        // as long as it runs (check 50).
+        window_held(record, message, webview).map_err(|refused| {
+            refused.asked_by_a_page_if(record.service_worker_outlived_window(webview))
+        })
+    })
 }
 
 /// **Check 26, for a control.** A control of the window (a dialog, a menu, a picker) names the
@@ -303,6 +309,27 @@ fn top_page_held(
             "it spoke for the top of the window {webview:?}, and it holds no page there that is the window's page now or is loading (an iframe, a page that was left, or one that was closed)"
         ),
     ))
+}
+
+/// **Check 15, the address that comes with an icon** (#1627): an address that a page at the top of
+/// the window may give a history entry of its own, not one of any site that the process holds. A
+/// late one, of a page that was left or closed a moment ago, is dropped and not counted.
+fn address_of_an_icon(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    url: &ServoUrl,
+) -> Result<Timing, Refused> {
+    match record.may_give_icon_address(webview, url) {
+        Some(true) => Ok(Timing::InTime),
+        Some(false) => Ok(Timing::TooLate),
+        None => Err(Refused::new(
+            message,
+            format!(
+                "it gave an icon for {url}, which no page of it at the top of the window {webview:?} may say it is at"
+            ),
+        )),
+    }
 }
 
 /// **Check 26, the accessibility tree.** An update is the tree of the window's page: it is passed
@@ -524,7 +551,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // Without one it is dropped like a late message: an honest page that was busy for longer
         // says it late too. The window opens a file only from a file, so a document that says it
         // is one must have been put at that address.
-        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document) => {
+        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document, load) => {
             let timing = window_shows_it(record, name, *webview)
                 .map_err(not_counted_if_closed(record, *pipeline))?;
             if timing == Timing::TooLate {
@@ -538,6 +565,19 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                     ),
                 )
                 .asked_by_a_page_if(record.has_gone(*pipeline)));
+            }
+            // The constellation passes the origin on to the process of the new tab, which may make
+            // the request for it (check 7), so it is not the sender's to choose.
+            if let Some(origin) = &load.origin &&
+                !record.holds_site_of_origin(origin.immutable())
+            {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it named the origin {}, whose site it does not hold",
+                        origin.immutable().ascii_serialization()
+                    ),
+                ));
             }
             if document.scheme() == "file" {
                 // A page that was closed lately is not known any more: its link is dropped.
@@ -573,9 +613,21 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview)?,
         // What is the window's own, not an iframe's or a history page's: the title and the icon
         // of the tab (check 26).
-        EmbedderMsg::ChangePageTitle(webview, _) | EmbedderMsg::SetFavicon(webview, _) => {
+        EmbedderMsg::ChangePageTitle(webview, _) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
+        },
+        // The window shows an icon on the pages of the site of the address that comes with it,
+        // so that address is one that the page may give as its own (check 15).
+        EmbedderMsg::SetFavicon(webview, icon) => {
+            window_held(record, name, *webview)?;
+            if top_page_held(record, name, *webview)? == Timing::TooLate {
+                return Ok(Timing::TooLate);
+            }
+            if let Some((document, _)) = icon {
+                let document = ServoUrl::from_url(document.clone());
+                return address_of_an_icon(record, name, *webview, &document);
+            }
         },
         // The accessibility tree of the window is the active top-level page's (check 26).
         EmbedderMsg::AccessibilityTreeUpdate(webview, update, epoch) => {
@@ -629,12 +681,22 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         },
         // A permission (check 11, and what follows it, check 29).
         EmbedderMsg::RequestPermission(webview, _feature, source, _) => {
+            // A service worker asks in the name of the page that registered it, for as long as
+            // it runs (check 50).
+            // Only for the window of that page, and for a site that the process holds.
+            let outlived = |refused: Refused| {
+                refused.asked_by_a_page_if(
+                    record.service_worker_outlived_in(source.pipeline_id, *webview) &&
+                        record.holds_site_of_serialised_origin(&source.origin),
+                )
+            };
             window_held(record, name, *webview)
-                .map_err(not_counted_if_closed(record, source.pipeline_id))?;
-            document_that_asks(record, name, *webview, source)?;
+                .map_err(not_counted_if_closed(record, source.pipeline_id))
+                .and_then(|()| document_that_asks(record, name, *webview, source))
+                .map_err(outlived)?;
             // One that is too late is not asked, so it opens no question.
             let shown = record.shown_page(source.pipeline_id, *webview);
-            if shown_now(name, *webview, shown)? == Timing::TooLate {
+            if shown_now(name, *webview, shown).map_err(outlived)? == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {
@@ -694,8 +756,9 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         },
         // Check 27: the first process starts these, not a content process. The load status of a
         // tab is the constellation's to say; a page tells it with `TopLevelHeadParsed` and
-        // `LoadFinished`.
+        // `LoadFinished`. Which document is the tab's page is the constellation's to say too.
         EmbedderMsg::NotifyLoadStatusChanged(..) |
+        EmbedderMsg::NotifyNewDocument(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
         EmbedderMsg::ClipboardReadRefused(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |

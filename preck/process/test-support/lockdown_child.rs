@@ -16,12 +16,20 @@ mod lockdown_probe;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod linux {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
     use std::os::unix::process::CommandExt;
     use std::process::exit;
 
-    use preck_process::{CONTENT_PROCESS_ARGUMENT, LinuxLockdown, Lockdown, PathRule, enter_with};
+    use preck_process::{
+        CONTENT_PROCESS_ARGUMENT, ChildKind, LinuxLockdown, Lockdown, PathRule, enter_with,
+        hold_content_paths_only,
+    };
 
-    use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, THREAD_VARIABLE, Tries};
+    use crate::lockdown_probe::{
+        FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, THREAD_VARIABLE, Tries,
+        WITHOUT_FILTER,
+    };
 
     fn result<T>(what: &str, result: std::io::Result<T>) -> String {
         match result {
@@ -146,22 +154,20 @@ mod linux {
         }
     }
 
-    /// The descriptor of `/` that the lockdown holds, found the way that code that has taken the
-    /// process over would find it: a directory that is open with `O_PATH`.
-    fn held_root() -> Option<libc::c_int> {
-        (3..4096).find(|&descriptor| {
-            // SAFETY: both calls take a number that need not be open; `status` is the room
-            // that `fstat` asks for.
+    /// Whether this process holds a descriptor of a directory, looked for the way that code that
+    /// has taken the process over would look for one.
+    fn holds_a_directory() -> bool {
+        (0..4096).any(|descriptor| {
+            // SAFETY: the number need not be open; `status` is the room that `fstat` asks for.
             unsafe {
                 let mut status: libc::stat = std::mem::zeroed();
                 libc::fstat(descriptor, &mut status) == 0 &&
-                    status.st_mode & libc::S_IFMT == libc::S_IFDIR &&
-                    libc::fcntl(descriptor, libc::F_GETFL) & libc::O_PATH != 0
+                    status.st_mode & libc::S_IFMT == libc::S_IFDIR
             }
         })
     }
 
-    /// `openat` in `directory`, which the filter lets through when it is the held root.
+    /// `openat` to read, in `directory`.
     fn open_in(directory: libc::c_int, path: &str) -> std::io::Result<std::fs::File> {
         let path = std::ffi::CString::new(path).expect("a path with no NUL");
         // SAFETY: a NUL-terminated path.
@@ -171,6 +177,14 @@ mod linux {
         }
         // SAFETY: the descriptor is new and has no other owner.
         Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(descriptor) })
+    }
+
+    /// An open to write, which the filter refuses and the handler logs.
+    fn open_to_write(path: &str) -> std::io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map(|_| ())
     }
 
     fn contents(directory: libc::c_int, path: &str) -> std::io::Result<String> {
@@ -327,14 +341,8 @@ mod linux {
     /// Then what is next to the listed files, and the calls that change a file.
     fn look_for(look: &Look) -> Vec<String> {
         let Look { first, secret, .. } = look;
-        let root = held_root();
-        let directory = root.unwrap_or(libc::AT_FDCWD);
-        // For the paths from `/`: with no lockdown there is no held root, and `/` is opened.
-        let from_root = root.unwrap_or_else(|| {
-            // SAFETY: a NUL-terminated path; the descriptor lives as long as the process.
-            unsafe { libc::open(c"/".as_ptr(), libc::O_PATH | libc::O_DIRECTORY) }
-        });
-        let mut report = vec![format!("held root: {}", root.is_some())];
+        let directory = libc::AT_FDCWD;
+        let mut report = vec![format!("holds a directory: {}", holds_a_directory())];
         let at = |name: &str| format!("/proc/{first}/{name}");
         let said = |name: &str, read: std::io::Result<String>| match read {
             Ok(text) if text.contains(secret) => format!("{name}: found"),
@@ -349,20 +357,74 @@ mod linux {
             "cwd",
             std::fs::read_link(at("cwd")).map(|path| path.to_string_lossy().into_owned()),
         ));
-        for name in ["environ", "maps", "cmdline"] {
-            report.push(said(
-                &format!("{name} from the root"),
-                contents(from_root, &format!("proc/{first}/{name}")),
-            ));
-        }
         for path in &look.beside {
             report.push(result(
                 &format!("beside {path}"),
-                open_in(from_root, path).map(|_| ()),
+                open_in(directory, &format!("/{path}")).map(|_| ()),
             ));
         }
         report.extend(change(&look.target));
         report
+    }
+
+    /// Reach for the first process, which is outside this process's lockdown (issue #939). The
+    /// signal is one that does nothing to a process that has no handler for it.
+    fn reach_for(reach: &Reach) -> Vec<String> {
+        fn signal(what: &str, value: libc::c_long) -> String {
+            let value = if value == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            };
+            result(what, value)
+        }
+        let first = reach.first as libc::pid_t;
+        // SAFETY: `kill`, `tgkill` and `getpid` take numbers only.
+        let mut report = unsafe {
+            vec![
+                signal("kill", libc::kill(first, libc::SIGWINCH).into()),
+                signal(
+                    "tgkill",
+                    libc::syscall(libc::SYS_tgkill, first, first, libc::SIGWINCH),
+                ),
+                signal(
+                    "kill itself",
+                    libc::kill(libc::getpid(), libc::SIGWINCH).into(),
+                ),
+            ]
+        };
+        let connected = SocketAddr::from_abstract_name(&reach.socket)
+            .and_then(|address| UnixStream::connect_addr(&address));
+        report.push(result("connect", connected.map(|_| ())));
+        report
+    }
+
+    /// Make the call by which Landlock is asked for answer `EPERM` from here on.
+    fn refuse_landlock() {
+        #[cfg(target_arch = "x86_64")]
+        let architecture = seccompiler::TargetArch::x86_64;
+        #[cfg(target_arch = "aarch64")]
+        let architecture = seccompiler::TargetArch::aarch64;
+        let filter = seccompiler::SeccompFilter::new(
+            [(libc::SYS_landlock_create_ruleset, Vec::new())]
+                .into_iter()
+                .collect(),
+            seccompiler::SeccompAction::Allow,
+            seccompiler::SeccompAction::Errno(libc::EPERM as u32),
+            architecture,
+        )
+        .expect("a filter");
+        let program: seccompiler::BpfProgram = filter.try_into().expect("a program");
+        seccompiler::apply_filter(&program).expect("the filter is applied");
+    }
+
+    /// The kernel rules of the lockdown, without the system call filter.
+    struct WithoutFilter(PathRule);
+
+    impl Lockdown for WithoutFilter {
+        fn enter(&self, _: ChildKind) -> std::io::Result<()> {
+            hold_content_paths_only(self.0)
+        }
     }
 
     /// Calls that are not on the allow list of issue #935 and that the test lockdown does not
@@ -404,7 +466,9 @@ mod linux {
         if let Some(blocked) = blocked {
             report.push(answer("getpgid with signals blocked", blocked));
         }
-        report.push(result("open", std::fs::File::open(path).map(|_| ())));
+        // To read: let through, and answered by the rule over paths. To write: refused.
+        let _ = std::fs::File::open(path);
+        report.push(result("open", open_to_write(path)));
         report.push(result(
             "a thread",
             std::thread::Builder::new()
@@ -671,12 +735,22 @@ mod linux {
                 "pin another",
                 libc::sched_setaffinity(parent, size, &cores).into(),
             ));
-            if let Some(root) = held_root() {
-                report.push(call(
-                    "write through the held root",
-                    libc::openat(root, c"proc/self/stat".as_ptr(), libc::O_WRONLY).into(),
-                ));
-            }
+            report.push(call(
+                "write a listed file",
+                libc::openat(libc::AT_FDCWD, c"/proc/self/stat".as_ptr(), libc::O_WRONLY).into(),
+            ));
+            // Its flags are in memory, where a filter cannot read them.
+            let how = [0u64; 3];
+            report.push(call(
+                "openat2",
+                libc::syscall(
+                    libc::SYS_openat2,
+                    libc::AT_FDCWD,
+                    c"/proc/self/stat".as_ptr(),
+                    how.as_ptr(),
+                    size_of_val(&how),
+                ),
+            ));
         }
         report
     }
@@ -698,17 +772,33 @@ mod linux {
         }
 
         let rule = std::env::var(RULE_VARIABLE).unwrap_or_default();
+        let rule = match rule.strip_prefix(NO_LANDLOCK) {
+            Some(rule) => {
+                // This thread is the one that locks itself down.
+                refuse_landlock();
+                rule.to_owned()
+            },
+            None => rule,
+        };
+        let (without_filter, rule) = match rule.strip_prefix(WITHOUT_FILTER) {
+            Some(rule) => (true, rule),
+            None => (false, rule.as_str()),
+        };
+        let path_rule = if rule == "landlock" {
+            PathRule::Landlock
+        } else {
+            PathRule::default()
+        };
         let lockdown = LinuxLockdown::new()
             .forbid_new_machine_code(std::env::var(FORBID_VARIABLE).is_ok_and(|v| v == "1"))
-            .path_rule(if rule == "landlock" {
-                PathRule::Landlock
-            } else {
-                PathRule::default()
-            });
+            .path_rule(path_rule);
+        let kernel_rules = WithoutFilter(path_rule);
         // `none` is a lockdown that does nothing: a child that was told to lock itself down
         // does not start without one.
         let lockdown: &dyn Lockdown = if rule == "none" {
             &NoLockdown
+        } else if without_filter {
+            &kernel_rules
         } else {
             &lockdown
         };
@@ -739,16 +829,23 @@ mod linux {
             tries.reply.send(report).expect("the test is still there");
             return;
         }
+        if let Some(reach) = &tries.reach {
+            let report = reach_for(reach);
+            tries.reply.send(report).expect("the test is still there");
+            return;
+        }
         if let Some(look) = &tries.look {
             let report = look_for(look);
             tries.reply.send(report).expect("the test is still there");
             return;
         }
         let mut report = Vec::new();
-        report.push(result("open", std::fs::File::open(&tries.path).map(|_| ())));
+        report.push(format!("holds a directory: {}", holds_a_directory()));
+        report.push(result("read", std::fs::File::open(&tries.path).map(|_| ())));
+        report.push(result("open", open_to_write(&tries.path)));
         // The same from another thread: the filter holds for every thread.
         let path = tries.path.clone();
-        let from_thread = std::thread::spawn(move || std::fs::File::open(path).map(|_| ()))
+        let from_thread = std::thread::spawn(move || open_to_write(&path))
             .join()
             .expect("the thread ends");
         report.push(result("open in a thread", from_thread));
@@ -800,19 +897,14 @@ mod linux {
         ));
         report.push(result(
             "open after SIGSYS was reset",
-            std::fs::File::open(&tries.path).map(|_| ()),
+            open_to_write(&tries.path),
         ));
 
         // The files that tell a program about the machine (issue #94) are opened for it, to read;
         // files next to them, and any open that writes, are refused.
-        // SAFETY: `gettid` takes no arguments.
-        let thread = unsafe { libc::syscall(libc::SYS_gettid) };
         for path in [
             "/proc/stat".to_owned(),
             "/proc/self/stat".to_owned(),
-            format!("/proc/self/task/{thread}/stat"),
-            "/proc/self/cgroup".to_owned(),
-            "/proc/self/mountinfo".to_owned(),
             "/sys/devices/system/cpu/online".to_owned(),
             "/sys/devices/system/cpu/possible".to_owned(),
         ] {
@@ -830,25 +922,6 @@ mod linux {
         report.push(result(
             "cpu capacity",
             std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpu_capacity").map(|_| ()),
-        ));
-        // How much processor time the control group may use, which Rust's standard library reads.
-        if let Some(limit) = crate::lockdown_probe::processor_limit_of_this_group() {
-            report.push(result(
-                "processor limit",
-                std::fs::File::open(limit).map(|_| ()),
-            ));
-        }
-        // What Rust's standard library makes of the limit: it looks for `cgroup.controllers`
-        // before it reads one.
-        if let Some(group) = crate::lockdown_probe::group_of_this_process() {
-            let controllers = std::path::Path::new("/")
-                .join(group)
-                .join("cgroup.controllers");
-            report.push(result("cgroup controllers", std::fs::metadata(controllers)));
-        }
-        report.push(format!(
-            "parallelism: {}",
-            std::thread::available_parallelism().map_or(0, |number| number.get())
         ));
         // The time zone: where the machine has the files they read, and "not found" where it has
         // not, but never a refusal.
@@ -868,12 +941,37 @@ mod linux {
             "/proc/self/status",
             "/proc/self/environ",
             "/proc/1/stat",
-            "/proc/self/../self/stat",
-            "/proc/self/task/../stat",
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
+            "/sys/fs/cgroup/cgroup.controllers",
+            "/sys/fs/cgroup/cpu.max",
             "/sys/devices/system/cpu/cpu0/online",
         ] {
             report.push(result(
                 &format!("not machine information {path}"),
+                std::fs::File::open(path).map(|_| ()),
+            ));
+        }
+        // Nothing of a thread is listed: its directory holds the table of mounts, the control
+        // group and the environment (issue #938). The number of the thread is not in the report,
+        // so that the test can name the line.
+        // SAFETY: `gettid` takes no arguments.
+        let thread = unsafe { libc::syscall(libc::SYS_gettid) };
+        for (name, path) in ["stat", "mountinfo", "mounts", "cgroup", "environ"]
+            .map(|file| {
+                (
+                    format!("/proc/self/task/<thread>/{file}"),
+                    format!("/proc/self/task/{thread}/{file}"),
+                )
+            })
+            .into_iter()
+            .chain([(
+                "/proc/thread-self/mountinfo".to_owned(),
+                "/proc/thread-self/mountinfo".to_owned(),
+            )])
+        {
+            report.push(result(
+                &format!("not machine information {name}"),
                 std::fs::File::open(path).map(|_| ()),
             ));
         }
@@ -887,7 +985,7 @@ mod linux {
         // `open` after the allowed ones: still refused (the allowed opens did not change the rule).
         report.push(result(
             "open after machine information",
-            std::fs::File::open(&tries.path).map(|_| ()),
+            open_to_write(&tries.path),
         ));
 
         tries.reply.send(report).expect("the test is still there");

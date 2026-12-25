@@ -16,6 +16,7 @@
 //! another tab is shown.
 
 use iced::widget::scrollable::AbsoluteOffset;
+use servo::LinkLoad;
 
 use super::*;
 use crate::group_row::{self, Hit, Sizes, Strip};
@@ -290,6 +291,15 @@ impl App {
     /// Opens a tab after the last, and shows it if `show` (rule TB4). `web` is the address that it
     /// loads; without one it shows the new tab page.
     pub(super) fn open_tab(&mut self, web: Option<Url>, show: bool) -> Task<Message> {
+        self.add_tab(web, None, show)
+    }
+
+    /// Opens a tab behind for the link `url` of a page, which the request says.
+    pub(super) fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> Task<Message> {
+        self.add_tab(Some(url), Some(link), false)
+    }
+
+    fn add_tab(&mut self, web: Option<Url>, link: Option<LinkLoad>, show: bool) -> Task<Message> {
         let Some(engine) = &mut self.engine else {
             return Task::none();
         };
@@ -308,7 +318,10 @@ impl App {
                     .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"))
             },
         };
-        engine.open_tab(load);
+        match link {
+            Some(link) => engine.open_link_tab(load, link),
+            None => engine.open_tab(load),
+        };
         let place = self.tabs.open(tab);
         if let Some(id) = self.tabs.get(place).map(|tab| tab.id) {
             self.permissions.open_tab(id);
@@ -335,35 +348,44 @@ impl App {
         }
         let mut tasks = Vec::new();
         for address in addresses {
-            tasks.push(self.open_tab(None, true));
-            if address.is_empty() {
-                tasks.push(self.set_focus(Focus::Address));
-            } else {
-                // What the command line would refuse is refused here too, and not searched for
-                // as words typed in the field are.
-                match parse_address(&address) {
-                    Ok(_) => {
-                        self.tabs.active_mut().address = address;
-                        tasks.push(self.submit_address());
-                    },
-                    Err(error @ AddressError::CannotOpen(_)) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        self.notice.sent_to(address);
-                    },
-                    Err(error) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        let tab = self.tabs.active_mut();
-                        tab.address = address;
-                        tab.refuse_address(&error);
-                    },
-                }
-            }
+            tasks.push(self.open_in_front(address));
         }
         tasks.push(
             window::oldest()
                 .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
         );
         Task::batch(tasks)
+    }
+
+    /// Opens a tab in front on an address that was given from outside the window; with an empty
+    /// one, the new tab page with the cursor in the address field.
+    pub(super) fn open_in_front(&mut self, address: String) -> Task<Message> {
+        let opened = self.open_tab(None, true);
+        let given = if address.is_empty() {
+            self.set_focus(Focus::Address)
+        } else {
+            // What the command line would refuse is refused here too, and not searched for as
+            // words typed in the field are.
+            match parse_address(&address) {
+                Ok(_) => {
+                    self.tabs.active_mut().address = address;
+                    self.submit_address()
+                },
+                Err(error @ AddressError::CannotOpen(_)) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    self.notice.sent_to(address);
+                    Task::none()
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    let tab = self.tabs.active_mut();
+                    tab.address = address;
+                    tab.refuse_address(&error);
+                    Task::none()
+                },
+            }
+        };
+        Task::batch([opened, given])
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
@@ -610,11 +632,13 @@ impl App {
             let id = tab.id;
             let parked = self.parked.entry(id).or_default();
             for seen in seen {
-                if matches!(seen, Seen::NewDocument) {
+                if matches!(seen, Seen::NewDocument(_)) {
                     parked.notice.document_started(tab.content != Content::Web);
                     parked.new_document = true;
                 }
-                self.blocked_days.see(&seen, blocked_days::today());
+                self.blocked_days
+                    .borrow_mut()
+                    .see(&seen, blocked_days::today());
                 parked.site.see(seen);
             }
             for address in refused {
@@ -632,7 +656,7 @@ impl App {
                 tab.content == Content::Web,
                 pending,
                 address.as_deref(),
-                tab.page.failure.is_some() || tab.page.crashed.is_some(),
+                (tab.page.failure.is_some() && !loading) || tab.page.crashed.is_some(),
             );
             let loads = tab.page.loads;
             // A page that a page of the window's own stands in front of is the same document
@@ -672,7 +696,8 @@ impl App {
     /// Opens the tabs that were open last time round the one that the window started with,
     /// which stays the one that is shown, and makes their groups again.
     pub(super) fn restore_tabs(&mut self) {
-        if let Some(saved) = self.loaded.take_tabs_after_restart() {
+        let restarted = self.loaded.borrow().take_tabs_after_restart();
+        if let Some(saved) = restarted {
             self.restore_unloaded(saved);
             return;
         }
@@ -730,11 +755,14 @@ impl App {
                 .as_ref()
                 .is_none_or(|(kept, _)| *kept != tabs)
         {
-            let come_back = self.loaded.keep_for_restart(&tabs, crate::notice::WINDOW);
+            let come_back = self
+                .loaded
+                .borrow()
+                .keep_for_restart(&tabs, crate::notice::WINDOW);
             self.after_restart = Some((tabs.clone(), come_back));
         }
         if tabs != self.remembered {
-            self.loaded.remember_tabs(&tabs);
+            self.loaded.borrow().remember_tabs(&tabs);
             self.remembered = tabs;
         }
     }
@@ -808,6 +836,7 @@ impl App {
         let (title, address) = check_typing::BOOKMARK;
         self.bookmarks
             .bookmarks
+            .borrow_mut()
             .add_link(&[], title, address, history::now());
         self.options.address = Some(pages[0].clone());
         self.script = Some(Script::typing(
@@ -854,12 +883,12 @@ impl App {
         if run == check_tabs::Run::First {
             let profile = crate::settings::profile::change(
                 &self.context,
-                &self.loaded.profile,
+                &self.loaded.borrow().profile,
                 "startup.open",
                 "last_tabs",
             )
             .after;
-            self.loaded.keep(&profile);
+            self.loaded.borrow_mut().keep(&profile);
             let [first, ..] = pages;
             self.options.address = Some(first);
         }

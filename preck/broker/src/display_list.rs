@@ -6,7 +6,7 @@
 
 //! **Check 18, the display list itself** (issue #1014). Before painting has a list from a content
 //! process, the gate goes through it: it is whole, as layout makes it, and it refers only to what it
-//! defines itself.
+//! defines itself. The images that it names are its process's (issue #1421).
 //!
 //! The rules are written down in `docs/design/process-broker/1014-whole-display-lists.md`. The
 //! numbers in a list are given by WebRender's `DisplayListBuilder`, which counts up. The checks
@@ -19,10 +19,11 @@ use paint_api::display_list::{
     DisplayListDepth, MOST_GRADIENT_STOPS, MOST_NESTED, Nesting, PaintDisplayListInfo, ScrollTree,
     SpatialTreeNodeInfo,
 };
+use paint_api::scene_work::SceneWork;
 use webrender_api::units::{LayoutRect, LayoutSize};
 use webrender_api::{
     BorderDetails, BuiltDisplayList, ClipChainId, ClipId, CommonItemProperties, DisplayItem,
-    DisplayItemRef, ExternalScrollId, FilterOp, MAX_TEXT_RUN_LENGTH, MixBlendMode,
+    DisplayItemRef, ExternalScrollId, FilterOp, ImageKey, MAX_TEXT_RUN_LENGTH, MixBlendMode,
     NinePatchBorderSource, PipelineId, PrimitiveFlags, PropertyBinding, PropertyBindingKey,
     RasterSpace, ReferenceFrameKind, ReferenceTransformBinding, SpatialId, SpatialTreeItem,
     TransformStyle,
@@ -39,21 +40,26 @@ const NOT_LAYOUTS: &str = "asks for something that layout never makes";
 const OUTSIDE: &str = "has something outside the reference frame of what it is in";
 const CLIP_OUTSIDE: &str = "has a clip in another reference frame than what it clips";
 const MASK_IN_3D: &str = "has a mask or an embedded page directly in a 3D context";
-/// The one fault here that a page's script can bring about.
+const NOT_ITS_IMAGE: &str = "names an image that its process was not given";
+/// This fault and the next are the ones here that a page's script can bring about, or nearly.
 pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
+/// Layout stops before this, so that the rest of its page is painted.
+pub(crate) const TOO_LARGE: &str = "makes a scene that is too large";
 
 type Checked<T = ()> = Result<T, &'static str>;
 
 /// How deep `list` goes and which pages its items embed, or what is wrong with the list, which is
-/// for `page`. `each` is given every item that keeps to the rules.
+/// for `page`. `has_image` says whether the process that sent it was given an image key. `each` is
+/// given every item that keeps to the rules.
 ///
 /// Panics, as WebRender's own reader does, if the bytes are no display list.
 pub(crate) fn read(
     list: &BuiltDisplayList,
     page: PipelineId,
+    has_image: &dyn Fn(ImageKey) -> bool,
     mut each: impl FnMut(&DisplayItemRef<'_, '_>),
 ) -> Checked<DisplayListDepth> {
-    let mut reader = Reader::new(page);
+    let mut reader = Reader::new(page, has_image);
     let mut checked = Ok(());
     list.iter_spatial_tree(|node| {
         if checked.is_ok() {
@@ -64,6 +70,9 @@ pub(crate) fn read(
     let mut items = list.iter();
     while let Some(item) = items.next_raw() {
         reader.item(&item)?;
+        if reader.work.is_too_much() {
+            return Err(TOO_LARGE);
+        }
         each(&item);
     }
     reader.end()
@@ -155,6 +164,11 @@ fn reference_frame_kind(kind: ReferenceFrameKind, page: PipelineId) -> Checked {
 fn is_own_key<T>(key: PropertyBindingKey<T>, page: PipelineId) -> bool {
     let key: u64 = key.into();
     key == (u64::from(page.0) << 32) + u64::from(page.1)
+}
+
+/// The number of a clip chain in its list, or none for "no clip".
+fn number_of_chain(id: ClipChainId) -> Option<usize> {
+    (id != ClipChainId::INVALID).then_some(id.0 as usize)
 }
 
 /// The number of entries of an array that belongs to an item. All of them are read, so that they are
@@ -311,8 +325,9 @@ struct Clip {
 }
 
 /// What a list has defined up to the item that is read.
-struct Reader {
+struct Reader<'a> {
     page: PipelineId,
+    has_image: &'a dyn Fn(ImageKey) -> bool,
     spatial_nodes: Vec<SpatialNode>,
     /// The place in here is the clip's number.
     clips: Vec<Clip>,
@@ -328,12 +343,14 @@ struct Reader {
     stops: usize,
     filters: usize,
     embedded: Vec<(PipelineId, Nesting)>,
+    work: SceneWork,
 }
 
-impl Reader {
-    fn new(page: PipelineId) -> Self {
+impl<'a> Reader<'a> {
+    fn new(page: PipelineId, has_image: &'a dyn Fn(ImageKey) -> bool) -> Self {
         Self {
             page,
+            has_image,
             spatial_nodes: (1..=ROOT_SPATIAL_NODES)
                 .map(|depth| SpatialNode {
                     depth,
@@ -356,6 +373,7 @@ impl Reader {
             stops: 0,
             filters: 0,
             embedded: Vec::new(),
+            work: SceneWork::default(),
         }
     }
 
@@ -413,6 +431,14 @@ impl Reader {
     fn space(&self, id: SpatialId) -> Checked {
         if id.pipeline_id() != self.page || id.0 >= self.spatial_nodes.len() {
             return Err("names a spatial node that it does not define");
+        }
+        Ok(())
+    }
+
+    /// WebRender finds an image by its key among those of all pages of the window.
+    fn own_image(&self, key: ImageKey) -> Checked {
+        if !(self.has_image)(key) {
+            return Err(NOT_ITS_IMAGE);
         }
         Ok(())
     }
@@ -504,7 +530,9 @@ impl Reader {
         }
         // A chain without a clip is a step too.
         chain.clips = deeper(chain.clips, 1)?;
+        let mut count = 0;
         for (index, clip) in clips.enumerate() {
+            count += 1;
             if clip.1 != self.page || !(FIRST_CLIP..self.clips.len()).contains(&clip.0) {
                 return Err("names a clip that it has not defined");
             }
@@ -518,12 +546,15 @@ impl Reader {
         if id != ClipChainId(self.clip_chains.len() as u64, self.page) {
             return Err("defines a clip chain out of turn");
         }
+        self.work
+            .define_clip_chain(parent.and_then(number_of_chain), count.max(1));
         self.clip_chains.push(chain);
         Ok(())
     }
 
-    fn common(&self, common: &CommonItemProperties) -> Checked {
+    fn common(&mut self, common: &CommonItemProperties) -> Checked {
         self.place(common.spatial_id, common.clip_chain_id)?;
+        self.work.draw_item(number_of_chain(common.clip_chain_id));
         primitive_flags(common.flags)
     }
 
@@ -571,13 +602,16 @@ impl Reader {
             DisplayItem::HitTest(area) => {
                 self.space(area.spatial_id)?;
                 self.clip_chain_or_none(area.clip_chain_id)?;
+                self.work.add_hit_test(number_of_chain(area.clip_chain_id));
                 primitive_flags(area.flags)?;
             },
             DisplayItem::Text(text) => {
                 self.common(&text.common)?;
-                if entries(item.glyphs().iter()) > MAX_TEXT_RUN_LENGTH {
+                let glyphs = entries(item.glyphs().iter());
+                if glyphs > MAX_TEXT_RUN_LENGTH {
                     return Err("has too many glyphs in one piece");
                 }
+                self.work.draw_glyphs(glyphs);
             },
             DisplayItem::Line(line) => self.common(&line.common)?,
             DisplayItem::Border(border) => {
@@ -587,7 +621,7 @@ impl Reader {
                         return Err("has a border of an image without a size");
                     }
                     match patch.source {
-                        NinePatchBorderSource::Image(..) => {},
+                        NinePatchBorderSource::Image(key, _) => self.own_image(key)?,
                         NinePatchBorderSource::Gradient(_) |
                         NinePatchBorderSource::RadialGradient(_) |
                         NinePatchBorderSource::ConicGradient(_) => enough_stops(self.stops)?,
@@ -610,10 +644,14 @@ impl Reader {
                 enough_stops(self.stops)?;
                 tiles(&gradient.bounds, gradient.tile_size, gradient.tile_spacing)?;
             },
-            DisplayItem::Image(image) => self.common(&image.common)?,
+            DisplayItem::Image(image) => {
+                self.common(&image.common)?;
+                self.own_image(image.image_key)?;
+            },
             DisplayItem::RepeatingImage(image) => {
                 self.common(&image.common)?;
                 tiles(&image.bounds, image.stretch_size, image.tile_spacing)?;
+                self.own_image(image.image_key)?;
             },
             DisplayItem::BackdropFilter(backdrop) => {
                 self.common(&backdrop.common)?;
@@ -625,7 +663,10 @@ impl Reader {
             DisplayItem::RoundedRectClip(clip) => {
                 self.define_clip(clip.id, clip.spatial_id, false)?
             },
-            DisplayItem::ImageMaskClip(clip) => self.define_clip(clip.id, clip.spatial_id, true)?,
+            DisplayItem::ImageMaskClip(clip) => {
+                self.own_image(clip.image_mask.image)?;
+                self.define_clip(clip.id, clip.spatial_id, true)?
+            },
             DisplayItem::ClipChain(chain) => {
                 self.define_clip_chain(chain.id, chain.parent, item.clip_chain_items().iter())?
             },
@@ -642,6 +683,7 @@ impl Reader {
                 let around = Nesting {
                     stacking_contexts: self.contexts.depth,
                     spatial_nodes: self.spatial_nodes[place.spatial_id.0].depth,
+                    clips: self.work.embed_page(number_of_chain(place.clip_chain_id)),
                 };
                 self.embedded.push((frame.pipeline_id, around));
             },
@@ -676,6 +718,11 @@ impl Reader {
                 }
                 let one_more = is_3d || context.mix_blend_mode != MixBlendMode::Normal;
                 let depth = self.deeper_context(1 + self.filters + usize::from(one_more))?;
+                let has_effect = self.filters > 0 || context.mix_blend_mode != MixBlendMode::Normal;
+                self.work.push_stacking_context(
+                    context.clip_chain_id.and_then(number_of_chain),
+                    has_effect,
+                );
                 self.open.push(Open::StackingContext(self.contexts));
                 self.contexts = Contexts {
                     depth,
@@ -695,16 +742,19 @@ impl Reader {
                     return Err("pops a stacking context that it did not push last");
                 };
                 self.contexts = outside;
+                self.work.pop_stacking_context();
             },
             DisplayItem::PushShadow(shadow) => {
                 let place = shadow.space_and_clip;
                 self.place(place.spatial_id, place.clip_chain_id)?;
                 self.shadow_frame = Some(self.spatial_nodes[place.spatial_id.0].frame);
+                self.work.push_shadow(number_of_chain(place.clip_chain_id));
             },
             DisplayItem::PopAllShadows => {
                 if self.shadow_frame.take().is_none() {
                     return Err("pops a shadow that it did not push");
                 }
+                self.work.pop_all_shadows();
             },
             DisplayItem::YuvImage(_) | DisplayItem::DebugMarker(_) => return Err(NOT_LAYOUTS),
         }
@@ -728,8 +778,11 @@ impl Reader {
                     .map(|node| node.depth)
                     .max()
                     .unwrap_or_default(),
+                clips: 0,
             },
             embedded: self.embedded,
+            walks: self.work.walks(),
+            work: self.work.total(),
         })
     }
 }

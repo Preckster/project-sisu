@@ -4,10 +4,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the handlers of a page are told when the browser quits (issue #1140).
+//! What the handlers of a page are told when the browser quits (issue #1140), how long the last
+//! handlers of a closed tab may run (issue #1391), and that a beacon that still waits for a turn
+//! then is not lost (issue #1509).
 
 use std::cell::RefCell;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,8 +21,9 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
-use servo::{EmbedderControl, WebView, WebViewBuilder, WebViewDelegate};
+use servo::{EmbedderControl, JSValue, WebView, WebViewBuilder, WebViewDelegate};
 use servo_config::opts;
+use url::Url;
 
 use crate::common::ServoTest;
 use crate::{spin_for_at_most, wait_for_title};
@@ -36,6 +40,20 @@ tests![
     test_closing_a_tab_ends_its_stuck_last_handler_beside_another_tab_in_several_processes,
     test_closing_a_tab_ends_a_request_it_is_stuck_in_in_one_process,
     test_closing_a_tab_ends_a_request_it_is_stuck_in_in_several_processes,
+    test_an_endless_loop_of_a_closed_tab_ends_in_one_process,
+    test_an_endless_loop_of_a_closed_tab_ends_in_several_processes,
+    test_endless_requests_of_a_closed_tab_end_in_one_process,
+    test_endless_promise_jobs_of_a_closed_tab_end_in_one_process,
+    test_endless_microtasks_of_a_closed_tab_end_in_one_process,
+    test_waiting_promise_jobs_of_a_closed_tab_are_dropped_in_one_process,
+    test_waiting_microtasks_of_a_closed_tab_are_dropped_in_one_process,
+    test_an_endless_observer_of_a_closed_tab_ends_in_one_process,
+    test_endless_mutations_of_a_closed_tab_end_in_one_process,
+    test_an_endless_native_observer_of_a_closed_tab_ends_in_one_process,
+    test_endless_elements_of_a_closed_tab_end_in_one_process,
+    test_a_closed_tab_sends_its_last_data_in_one_process,
+    test_a_closed_tab_sends_its_last_data_in_several_processes,
+    test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed,
 ];
 
 /// A document that says what it is told by a synchronous request, which the server has had when
@@ -43,7 +61,9 @@ tests![
 /// first request was answered. With `loop` its last two handlers never end, with `open` it first
 /// opens a tab that runs on its thread, with `stuck` its `pagehide` asks a server that never
 /// answers, and with `busy` it asks that server while it is still shown. With `alert` it opens a
-/// dialog.
+/// dialog. With `endless` its `pagehide` never ends, in the way that is named, and listeners
+/// after that one say that they ran. With `send` its `pagehide` sends data in the ways that a
+/// page has for its end.
 const GOODBYE: &str = r#"<!DOCTYPE html><title>goodbye</title><body><script>
 const say = (what) => {
   for (let i = 0; i < 10000000; i++);
@@ -79,6 +99,76 @@ if (asked.has('busy')) {
 }
 if (asked.has('alert')) {
   setTimeout(() => alert('stay'), 2000);
+}
+if (asked.has('endless')) {
+  addEventListener('pagehide', () => {
+    const how = asked.get('endless');
+    if (how === 'observer') {
+      // Its callback runs after this handler, also after one that was interrupted.
+      new MutationObserver(() => {
+        for (;;) {}
+      }).observe(document.body, { childList: true });
+      document.body.append('gone');
+    }
+    if (how === 'mutations') {
+      // Each call changes the page, so the next one is due at once.
+      new MutationObserver(() => document.body.replaceChildren('again'))
+        .observe(document.body, { childList: true });
+      document.body.append('gone');
+    }
+    if (how === 'native') {
+      // The same without script that could be interrupted. All arguments are bound: a native
+      // function that reads the records it is called with can be interrupted while it does.
+      const again = document.body.setAttribute.bind(document.body, 'data-again', '');
+      new MutationObserver(again).observe(document.body, { attributes: true });
+      again();
+    }
+    if (how === 'elements') {
+      // Script that starts after an interrupt: the second element, then the loop below.
+      customElements.define('x-stuck', class extends HTMLElement {
+        connectedCallback() {
+          for (;;) {}
+        }
+      });
+      document.body.append(document.createElement('x-stuck'), document.createElement('x-stuck'));
+    }
+    if (how === 'loop' || how === 'observer' || how === 'elements') {
+      for (;;) {}
+    }
+    if (how === 'requests') {
+      for (;;) say('again');
+    }
+    if (how === 'jobs') {
+      const job = () => Promise.resolve().then(job);
+      job();
+    }
+    if (how === 'microtasks') {
+      const task = () => queueMicrotask(task);
+      task();
+    }
+    // What already waits behind a job that uses up the time: the interrupt ends only that one.
+    const stuck = () => {
+      for (;;) {}
+    };
+    const late = () => navigator.sendBeacon('/said/later');
+    if (how === 'waiting-jobs') {
+      Promise.resolve().then(stuck);
+      Promise.resolve().then(late);
+    }
+    if (how === 'waiting-microtasks') {
+      queueMicrotask(stuck);
+      queueMicrotask(late);
+    }
+  });
+  for (const what of ['pagehide', 'unload']) {
+    addEventListener(what, () => navigator.sendBeacon('/said/later'));
+  }
+}
+if (asked.has('send')) {
+  addEventListener('pagehide', () => {
+    navigator.sendBeacon('/said/beacon');
+    fetch('/said/keepalive', { method: 'POST', keepalive: true });
+  });
 }
 if (asked.has('open')) {
   window.open('/empty');
@@ -270,11 +360,12 @@ fn test_the_last_handlers_run_on_quitting(multiprocess: bool) {
     assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
-/// Issue #1140: handlers that never end are ended, one after the other, also where two tabs
-/// share a script thread, which closing each of the tabs alone does not end.
+/// Issue #1140: handlers that never end are ended, also where two tabs share a script thread,
+/// which closing each of the tabs alone does not end. `pagehide` takes all the time that the
+/// last handlers have together, so `unload` is not run (issue #1391).
 fn test_endless_last_handlers_do_not_hold_the_browser_open(multiprocess: bool) {
     let (took, said) = quit_with_a_page(multiprocess, "loop&open");
-    assert_eq!(said, ["beforeunload", "pagehide", "unload"]);
+    assert_eq!(said, ["beforeunload", "pagehide"]);
     assert!(took < Duration::from_secs(9), "{took:?}");
 }
 
@@ -302,6 +393,227 @@ fn test_a_page_that_cannot_be_ended_does_not_hold_the_browser_open_in_several_pr
     std::mem::forget(opened);
     assert!(took >= Duration::from_secs(9), "not stuck: {took:?}");
     assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+/// Issue #1391: closes a tab whose `pagehide` never ends, in the way `how`, while a second tab
+/// shares its script thread. The second tab has to run script again, and nothing of the closed
+/// page may run any more.
+fn close_a_tab_with_an_endless_handler(multiprocess: bool, how: &str) {
+    let Goodbye {
+        servo_test,
+        _server,
+        webview,
+        opened,
+        said,
+    } = load_goodbye(multiprocess, &format!("endless={how}&open"));
+    let other = opened.tabs.borrow()[0].clone();
+
+    drop(webview);
+    let answer = Rc::new(RefCell::new(None));
+    let answered = answer.clone();
+    other.evaluate_javascript("6 * 7", move |result| {
+        *answered.borrow_mut() = Some(result);
+    });
+    spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+        answer.borrow().is_none()
+    });
+    assert_eq!(
+        *answer.borrow(),
+        Some(Ok(JSValue::Number(42.))),
+        "the other tab does not go on"
+    );
+
+    // What the page still sent would arrive now.
+    let heard = said.lock().unwrap().len();
+    spin_for_at_most(&servo_test, Duration::from_secs(1), || true);
+    let said = said.lock().unwrap().clone();
+    assert_eq!(said.len(), heard, "the closed page goes on");
+    assert_eq!(said[..2], ["beforeunload", "pagehide"]);
+    assert!(said[2..].iter().all(|what| what == "again"), "{said:?}");
+
+    drop(other);
+    drop(opened.tabs.take());
+}
+
+/// Issue #1391: the data that a closed tab sends in time arrives.
+fn close_a_tab_that_sends_its_last_data(multiprocess: bool) {
+    let Goodbye {
+        servo_test,
+        _server,
+        webview,
+        opened,
+        said,
+    } = load_goodbye(multiprocess, "send&open");
+
+    drop(webview);
+    spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+        said.lock().unwrap().len() < 5
+    });
+    let mut said = said.lock().unwrap().clone();
+    said.sort();
+    assert_eq!(
+        said,
+        ["beacon", "beforeunload", "keepalive", "pagehide", "unload"]
+    );
+
+    drop(opened.tabs.take());
+}
+
+/// More `keepalive` requests than a content process has under way, none of which is ever
+/// answered, and a beacon when the page is left. Closing the page does not cancel them, so no
+/// turn gets free for the beacon. It goes to another site, `localhost`, for the connections of
+/// this one are all taken. The requests are made after the load: a page that has not finished
+/// loading has no `pagehide`.
+const BUSY_PAGE: &str = r#"<!DOCTYPE html><body><script>
+addEventListener('pagehide', () => {
+  navigator.sendBeacon(`http://localhost:${location.port}/beacon`, 'told');
+});
+addEventListener('load', () => setTimeout(() => {
+  for (let i = 0; i < 150; i++) {
+    fetch(`/never?${i}`, { keepalive: true }).catch(() => {});
+  }
+}));
+</script>"#;
+
+#[derive(Default)]
+struct Received {
+    /// The connections that are never answered, kept open.
+    never: Vec<TcpStream>,
+    beacons: Vec<String>,
+}
+
+fn answer_or_hold(mut stream: TcpStream, received: &Mutex<Received>) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') &&
+            name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    let path = request_line.split(' ').nth(1).unwrap_or_default();
+    if path.starts_with("/never") {
+        received.lock().unwrap().never.push(stream);
+        return Ok(());
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    if path == "/beacon" {
+        let body = String::from_utf8_lossy(&body).into_owned();
+        received.lock().unwrap().beacons.push(body);
+    }
+    let page = if path == "/page" { BUSY_PAGE } else { "" };
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{page}",
+        page.len()
+    )
+}
+
+/// The address of [`BUSY_PAGE`] on a server that goes on as long as the test program.
+fn holding_server() -> (Url, Arc<Mutex<Received>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("its address");
+    let received = Arc::new(Mutex::new(Received::default()));
+    let for_the_server = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let received = for_the_server.clone();
+            // A connection that breaks off is one that the browser gave up.
+            std::thread::spawn(move || answer_or_hold(stream, &received));
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/page")).expect("a URL");
+    (url, received)
+}
+
+/// Issue #1509: a beacon that waits for a turn is sent although its page's process ends.
+fn test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        opts.hard_fail = false;
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.opts(opts).preferences(preferences)
+    });
+    let (url, received) = holding_server();
+    let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .build();
+    let under_way = || received.lock().unwrap().never.len();
+    // The network has at most 64 connections to one site, so no more reach the server. The page
+    // makes all its requests in one task, so by the time it is left the 100 turns are taken
+    // and the beacon has to wait.
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || under_way() < 64);
+    assert!(under_way() >= 64, "{}", under_way());
+
+    drop(tab);
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+        received.lock().unwrap().beacons.is_empty()
+    });
+    assert_eq!(received.lock().unwrap().beacons, ["told"]);
+}
+
+fn test_an_endless_loop_of_a_closed_tab_ends_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "loop");
+}
+
+fn test_an_endless_loop_of_a_closed_tab_ends_in_several_processes() {
+    close_a_tab_with_an_endless_handler(true, "loop");
+}
+
+fn test_endless_requests_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "requests");
+}
+
+fn test_endless_promise_jobs_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "jobs");
+}
+
+fn test_endless_microtasks_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "microtasks");
+}
+
+fn test_waiting_promise_jobs_of_a_closed_tab_are_dropped_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "waiting-jobs");
+}
+
+fn test_waiting_microtasks_of_a_closed_tab_are_dropped_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "waiting-microtasks");
+}
+
+fn test_an_endless_observer_of_a_closed_tab_ends_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "observer");
+}
+
+fn test_endless_mutations_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "mutations");
+}
+
+fn test_an_endless_native_observer_of_a_closed_tab_ends_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "native");
+}
+
+fn test_endless_elements_of_a_closed_tab_end_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "elements");
+}
+
+fn test_a_closed_tab_sends_its_last_data_in_one_process() {
+    close_a_tab_that_sends_its_last_data(false);
+}
+
+fn test_a_closed_tab_sends_its_last_data_in_several_processes() {
+    close_a_tab_that_sends_its_last_data(true);
 }
 
 fn test_the_last_handlers_run_on_quitting_in_one_process() {

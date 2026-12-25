@@ -206,7 +206,7 @@ fn initial_script_state() -> (InitialScriptState, Others) {
             cache_storage_thread,
         ),
         #[cfg(feature = "bluetooth")]
-        bluetooth_sender: channel().0,
+        bluetooth_sender: None,
         time_profiler_sender: profile_traits::time::ProfilerChan(None),
         memory_profiler_sender: profile_traits::mem::ProfilerChan(memory_profiler),
         #[cfg(feature = "devtools")]
@@ -221,6 +221,7 @@ fn initial_script_state() -> (InitialScriptState, Others) {
         connection_is_direct: true,
         user_contents_for_manager_id: Default::default(),
         online: true,
+        is_private: false,
     };
     let others = Others {
         constellation,
@@ -538,6 +539,7 @@ impl Thread<'_> {
                     webview_hidden: false,
                     target_snapshot_params: TargetSnapshotParams::default(),
                     frame_name: None,
+                    redirect: None,
                 },
             );
             Page(pipeline_id)

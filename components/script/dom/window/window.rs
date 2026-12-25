@@ -171,6 +171,7 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
@@ -408,7 +409,7 @@ pub(crate) struct Window {
     /// A handle for communicating messages to the bluetooth thread.
     #[no_trace]
     #[cfg(feature = "bluetooth")]
-    bluetooth_thread: GenericSender<BluetoothRequest>,
+    bluetooth_thread: Option<GenericSender<BluetoothRequest>>,
 
     #[cfg(feature = "bluetooth")]
     bluetooth_extra_permission_data: BluetoothExtraPermissionData,
@@ -797,6 +798,12 @@ impl Window {
         *self.endpoints_list.borrow_mut() = endpoints;
     }
 
+    /// The window proxy, discarded or not.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn window_proxy_if_any(&self) -> Option<DomRoot<WindowProxy>> {
+        self.window_proxy.get()
+    }
+
     /// Returns the window proxy if it has not been discarded.
     /// <https://html.spec.whatwg.org/multipage/#a-browsing-context-is-discarded>
     pub(crate) fn undiscarded_window_proxy(&self) -> Option<DomRoot<WindowProxy>> {
@@ -821,8 +828,11 @@ impl Window {
     }
 
     #[cfg(feature = "bluetooth")]
-    pub(crate) fn bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.bluetooth_thread.clone()
+    pub(crate) fn send_to_bluetooth(&self, request: BluetoothRequest) -> ErrorResult {
+        self.bluetooth_thread
+            .as_ref()
+            .and_then(|thread| thread.send(request).ok())
+            .ok_or_else(|| Error::NotFound(Some("Bluetooth is not available".into())))
     }
 
     #[cfg(feature = "bluetooth")]
@@ -4565,6 +4575,10 @@ impl Window {
             match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                    // Only the embedder asks for this, for the person.
+                    if let Some(button) = target.downcast::<HTMLButtonElement>() {
+                        button.resend_the_form_of_a_notice();
+                    }
                 },
                 Action::Focus => {
                     let Some(document) = self.document.get() else {
@@ -4709,7 +4723,7 @@ impl Window {
         image_cache_sender: Sender<ImageCacheResponseMessage>,
         resource_threads: ResourceThreads,
         storage_threads: StorageThreads,
-        #[cfg(feature = "bluetooth")] bluetooth_thread: GenericSender<BluetoothRequest>,
+        #[cfg(feature = "bluetooth")] bluetooth_thread: Option<GenericSender<BluetoothRequest>>,
         mem_profiler_chan: MemProfilerChan,
         time_profiler_chan: TimeProfilerChan,
         #[cfg(feature = "devtools")] devtools_chan: Option<

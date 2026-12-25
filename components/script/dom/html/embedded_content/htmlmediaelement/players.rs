@@ -97,6 +97,97 @@ enum Readiness {
     PausedInView,
 }
 
+/// What an element that changed tells its player.
+#[derive(Debug, Eq, PartialEq)]
+pub enum PlayerOrder {
+    Nothing,
+    Play,
+    Pause,
+}
+
+/// A new player that is still catching up must not sound from the start of the resource: it is
+/// told to play when it has its position.
+pub fn player_order(catching_up: bool, is_playing: bool, potentially_playing: bool) -> PlayerOrder {
+    match (is_playing, potentially_playing) {
+        _ if catching_up => PlayerOrder::Nothing,
+        (false, true) => PlayerOrder::Play,
+        (true, false) => PlayerOrder::Pause,
+        (true, true) | (false, false) => PlayerOrder::Nothing,
+    }
+}
+
+/// The picture while a new player catches up: the one that is shown stays, and the latest that
+/// comes is held back.
+#[derive(MallocSizeOf)]
+pub struct HeldPicture<T> {
+    frozen: bool,
+    pending: Option<T>,
+    /// The new player's picture from before it was told to seek.
+    first: Option<T>,
+}
+
+// Not derived: that would ask a picture to have a default too.
+impl<T> Default for HeldPicture<T> {
+    fn default() -> Self {
+        Self {
+            frozen: false,
+            pending: None,
+            first: None,
+        }
+    }
+}
+
+impl<T> HeldPicture<T> {
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    /// The picture to show now, if it is not held back.
+    pub fn offer(&mut self, picture: T) -> Option<T> {
+        if self.frozen {
+            self.pending = Some(picture);
+            return None;
+        }
+        Some(picture)
+    }
+
+    /// The player is told to seek: what it showed before must not be seen.
+    pub fn set_aside_pending(&mut self) {
+        self.first = self.pending.take();
+    }
+
+    /// The seek cannot be done. The new player plays from its start, and its first picture is
+    /// the one to show: it may draw no other one before it is at its end.
+    pub fn take_back_set_aside(&mut self) {
+        let first = self.first.take();
+        self.pending = self.pending.take().or(first);
+    }
+
+    /// The picture that was held back, to be shown now.
+    pub fn thaw(&mut self) -> Option<T> {
+        self.frozen = false;
+        self.first = None;
+        self.pending.take()
+    }
+}
+
+/// Where an element is that has ended: at its duration, if it has one. `last_told` is what the
+/// media engine said last.
+pub fn position_when_ended(last_told: f64, duration: f64) -> f64 {
+    if duration.is_finite() {
+        duration
+    } else {
+        last_told
+    }
+}
+
+/// Whether a seek is done without asking the player. One that stopped at its end is at the start
+/// already and answers no seek there. A looping element plays on, so its player is told to seek:
+/// nothing else would start it again.
+pub fn seek_is_done_without_player(stopped_at_start: bool, to_start: bool, looping: bool) -> bool {
+    stopped_at_start && to_start && !looping
+}
+
 impl HTMLMediaElement {
     pub(super) fn player_kind(&self) -> MediaPlayerKind {
         match self.media_type_id() {
@@ -463,18 +554,30 @@ impl HTMLMediaElement {
     }
 
     /// The new player of a resuming element knows the resource: tell it where to go on.
-    pub(super) fn resume_at_position(&self, cx: &mut JSContext) {
+    pub(super) fn resume_at_position(&self, cx: &mut JSContext, duration: Option<Duration>) {
         if self.player_use.resume_seek_sent.get() {
             return;
         }
         let position = self.current_playback_position.get();
+        // The file may have changed while the element had no player. The metadata has the new
+        // length then, and no event for it need follow.
+        if let Some(length) = duration {
+            if length.as_secs_f64() < position {
+                self.resume_shorter(cx, duration);
+                return;
+            }
+            self.playback_duration_changed(duration);
+        }
         if !self.seeking.get() && position == 0. {
             self.finish_resume(cx);
             return;
         }
         self.player_use.resume_seek_sent.set(true);
         // A picture from before the seek must not be shown.
-        self.video_renderer.lock().unwrap().drop_pending_picture();
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .set_aside_pending_picture();
         // In a statement of its own: `finish_resume` locks the player again.
         let sought = self
             .player
@@ -485,6 +588,10 @@ impl HTMLMediaElement {
             error!("Could not seek player: {error:?}");
             // The file may have got shorter. A seek that the page asked for ends all the same.
             self.playback_seek_done(cx, self.current_seek_position.get());
+            self.video_renderer
+                .lock()
+                .unwrap()
+                .take_back_set_aside_picture();
             self.finish_resume(cx);
         }
     }
@@ -503,21 +610,34 @@ impl HTMLMediaElement {
         self.finish_resume(cx);
     }
 
-    /// A new player may learn the length of the file only after it was told where to go. If the
-    /// file got shorter than that, its answer is for another place, and nothing else would end
-    /// the page's seek.
+    /// A new player may learn the length of the file, or a better one, only after its metadata.
     pub(super) fn resume_duration_changed(&self, cx: &mut JSContext, duration: Option<Duration>) {
         let Some(length) = duration.map(|duration| duration.as_secs_f64()) else {
             return;
         };
         let position = self.current_playback_position.get();
-        if !self.player_use.resume_seek_sent.get() || length >= position {
-            return;
+        if length >= position {
+            self.playback_duration_changed(duration);
+        } else if self.player_use.resume_seek_sent.get() {
+            // The player was told to go to a place that the file does not have: its answer is
+            // for another one, and nothing else would end the page's seek.
+            self.resume_shorter(cx, duration);
         }
+    }
+
+    /// Ends the resume of an element whose file is now shorter than where the element was.
+    fn resume_shorter(&self, cx: &mut JSContext, duration: Option<Duration>) {
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .take_back_set_aside_picture();
+        // Go on first, while the element still has the old length: one that is not paused plays,
+        // as when the new player knows the length at once. From the new end it would not be
+        // started, and would never be told that it got there.
+        self.finish_resume(cx);
         // This seeks to the new end, as for any element whose resource got shorter.
         self.playback_duration_changed(duration);
         self.playback_seek_done(cx, self.current_seek_position.get());
-        self.finish_resume(cx);
     }
 
     fn finish_resume(&self, cx: &mut JSContext) {

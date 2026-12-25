@@ -34,6 +34,7 @@ use background_hang_monitor_api::{
     HangAnnotation, MonitoredComponentId, MonitoredComponentType,
 };
 use bytes::Bytes;
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::unbounded;
 use data_url::mime::Mime;
 #[cfg(feature = "devtools")]
@@ -41,6 +42,7 @@ use devtools_traits::{
     CSSError, DevtoolScriptControlMsg, DevtoolsPageInfo, NavigationState,
     ScriptToDevtoolsControlMsg,
 };
+use embedder_traits::resources::{self, Resource};
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
@@ -51,6 +53,7 @@ use encoding_rs::Encoding;
 use euclid::Rect;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
+use http::Method;
 use http::header::REFRESH;
 use hyper_serde::Serde;
 use jiff::ZonedDateTime;
@@ -72,7 +75,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
 use net_traits::pub_domains::is_same_site;
-use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
+use net_traits::request::{RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
@@ -171,6 +174,7 @@ use crate::event_loop::devtools::{self, DevtoolsState};
 use crate::event_loop::document_collection::DocumentCollection;
 use crate::event_loop::document_loader::DocumentLoader;
 use crate::event_loop::held_responses::{HELD_TASK_LIMIT, HeldResponses};
+use crate::event_loop::last_handler_limit::LastHandlerLimit;
 use crate::event_loop::script_mutation_observers::ScriptMutationObservers;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::event_loop::svg_font::SvgFontResolver;
@@ -181,7 +185,7 @@ use crate::messaging::{
     ScriptThreadReceivers, ScriptThreadSenders,
 };
 use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
-use crate::navigation::{InProgressLoad, NavigationListener};
+use crate::navigation::{InProgressLoad, NavigationListener, set_up_redirected_request};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
@@ -199,11 +203,18 @@ pub(crate) struct RealmPrerequisites {
     pub(crate) image_cache: Arc<dyn ImageCache>,
 }
 
-/// How long the pages of a closed tab have for their synchronous requests: as long as the hang
-/// monitor gives a thread that is told to end.
+/// How long all last handlers of a closed tab have together, their synchronous requests
+/// included: as long as the hang monitor gives a thread that is told to end.
+///
+/// Chrome waits 500 ms for the `beforeunload` and `unload` handlers of a page
+/// (`kUnloadTimeout` in `render_frame_host_impl.cc`). Firefox waits 1 s for `beforeunload`
+/// (`dom.beforeunload_timeout_ms`), offers to stop any script after 10 s
+/// (`dom.max_script_run_time`) and ends a content process that has not shut down after 20 s
+/// (`dom.ipc.tabs.shutdownTimeoutSecs`).
 const CLOSED_TAB_WAIT: Duration = Duration::from_secs(3);
 
-/// What a synchronous request has, also one that is made when that time has passed.
+/// What a synchronous request has at least, also one that is made just before that time has
+/// passed.
 const LATE_REQUEST_WAIT: Duration = Duration::from_millis(500);
 
 thread_local!(static SCRIPT_THREAD_ROOT: Cell<Option<*const ScriptThread>> = const { Cell::new(None) });
@@ -311,6 +322,13 @@ impl Default for SharedRwLocks {
     }
 }
 
+/// Whether the settings object of a page takes the new state of a service worker of `worker`:
+/// it has one, and of that origin (step 3 of
+/// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>).
+pub fn takes_worker_state(document: Option<&ImmutableOrigin>, worker: &ImmutableOrigin) -> bool {
+    document == Some(worker)
+}
+
 #[derive(JSTraceable)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_in_rc)]
@@ -384,6 +402,9 @@ pub struct ScriptThread {
     /// time when its synchronous requests end.
     #[no_trace]
     closed_tabs: RefCell<FxHashMap<WebViewId, Instant>>,
+
+    /// The end of the time of the closed tab whose last handlers run now, if any.
+    last_handlers_end: Cell<Option<Instant>>,
 
     /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
     /// in the [`ScriptThread`] event loop.
@@ -489,6 +510,9 @@ pub struct ScriptThread {
     /// Whether no proxy is set (XP12).
     connection_is_direct: Cell<bool>,
 
+    /// Whether this event loop's pages are those of private web views.
+    is_private: bool,
+
     /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
     peer_connections: DOMTracker<RTCPeerConnection>,
 
@@ -514,11 +538,12 @@ impl BackgroundHangMonitorExitSignal for BHMExitSignal {
 #[cfg(feature = "spidermonkey")]
 #[expect(unsafe_code)]
 unsafe extern "C" fn interrupt_callback(_cx: *mut UnsafeJSContext) -> bool {
-    let res = ScriptThread::can_continue_running();
-    if !res {
+    if !ScriptThread::can_continue_running() {
         ScriptThread::prepare_for_shutdown();
+        return false;
     }
-    res
+    // The thread goes on for its other pages; only what runs now ends.
+    !ScriptThread::last_handlers_are_over()
 }
 
 // On Boa there is no callback: the request itself ends the script, and every script after it, because nothing
@@ -581,6 +606,9 @@ impl ScriptThreadFactory for ScriptThread {
             .name(format!("Script#{script_thread_id}"))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 profile_traits::debug_event!(
                     "ScriptThread::spawned",
                     script_thread_id = script_thread_id.to_string()
@@ -665,6 +693,47 @@ impl ScriptThread {
             (tab_is_over || !script_thread.can_continue_running_inner()) &&
                 now >= started + LATE_REQUEST_WAIT
         })
+    }
+
+    /// Whether the last handlers of a closed tab run now and have had their time. No script
+    /// of the page is started any more then. False on threads that are not script threads.
+    pub(crate) fn last_handlers_are_over() -> bool {
+        with_optional_script_thread(|script_thread| {
+            script_thread
+                .and_then(|script_thread| script_thread.last_handlers_end.get())
+                .is_some_and(|end| Instant::now() >= end)
+        })
+    }
+
+    /// Whether `webview_id` is a closed tab and the last handlers that run now have had their
+    /// time. False for the other tabs of the thread, which go on.
+    pub(crate) fn closed_tab_is_out_of_time(webview_id: Option<WebViewId>) -> bool {
+        Self::last_handlers_are_over() &&
+            webview_id.is_some_and(|webview_id| {
+                with_optional_script_thread(|script_thread| {
+                    script_thread.is_some_and(|script_thread| {
+                        script_thread.closed_tabs.borrow().contains_key(&webview_id)
+                    })
+                })
+            })
+    }
+
+    /// If the embedder has closed the tab `webview_id`: ends the script that runs while the
+    /// result lives, once the tab has had its time.
+    fn limit_last_handlers(
+        &self,
+        cx: &mut JSContext,
+        webview_id: WebViewId,
+    ) -> Option<LastHandlerLimit<'_>> {
+        let end = self.closed_tabs.borrow().get(&webview_id).copied()?;
+        // What other pages of the thread have queued is not to be ended with these handlers.
+        self.perform_a_microtask_checkpoint(cx);
+        Some(LastHandlerLimit::new(
+            self.js_runtime.thread_safe_js_context(),
+            self.closing.clone(),
+            end,
+            &self.last_handlers_end,
+        ))
     }
 
     pub(crate) fn prepare_for_shutdown() {
@@ -1113,6 +1182,7 @@ impl ScriptThread {
                     background_hang_monitor,
                     closing,
                     closed_tabs: Default::default(),
+                    last_handlers_end: Default::default(),
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
@@ -1145,6 +1215,7 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    is_private: state.is_private,
                     connection_is_direct: Cell::new(state.connection_is_direct),
                     peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
@@ -2125,15 +2196,26 @@ impl ScriptThread {
     /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
     fn handle_update_service_worker_state(
         &self,
+        webview_id: WebViewId,
         pipeline_id: PipelineId,
+        origin: ImmutableOrigin,
         state: ServiceWorkerState,
         worker_id: ServiceWorkerId,
     ) {
-        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
-            log::warn!(
-                "Received update sw worker state for unknown pipeline: {:?}",
-                pipeline_id
-            );
+        let global = self.documents.borrow().find_global(pipeline_id);
+        let document_origin = global
+            .as_ref()
+            .map(|global| global.origin().immutable().clone());
+        let Some(global) = global.filter(|_| takes_worker_state(document_origin.as_ref(), &origin))
+        else {
+            // The constellation waits for each page that it told. A page that is still loading
+            // has no settings object, and one that a redirect took to another origin is not
+            // among them: there is no task to run, so answer at once.
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(worker_id, pipeline_id),
+            ));
             return;
         };
 
@@ -2188,10 +2270,18 @@ impl ScriptThread {
             },
             ScriptThreadMessage::UpdateServiceWorkerState {
                 pipeline_id,
+                webview_id,
+                origin,
                 state,
                 worker_id,
             } => {
-                self.handle_update_service_worker_state(pipeline_id, state, worker_id);
+                self.handle_update_service_worker_state(
+                    webview_id,
+                    pipeline_id,
+                    origin,
+                    state,
+                    worker_id,
+                );
             },
             ScriptThreadMessage::StopDelayingLoadEventsMode(pipeline_id) => {
                 self.handle_stop_delaying_load_events_mode(pipeline_id)
@@ -3580,6 +3670,7 @@ impl ScriptThread {
     fn handle_hide_page(&self, cx: &mut JSContext, pipeline_id: PipelineId, left: LeftPage) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
+            let _limit = self.limit_last_handlers(cx, document.window().webview_id());
             document.hide_page(cx, left);
         }
     }
@@ -3588,6 +3679,7 @@ impl ScriptThread {
     fn handle_fire_before_unload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document.filter(|document| document.is_fully_active()) {
+            let _limit = self.limit_last_handlers(cx, document.window().webview_id());
             document.fire_beforeunload(cx);
         }
     }
@@ -3832,6 +3924,8 @@ impl ScriptThread {
                     .any(|load| load.pipeline_id == pipeline_id)
             );
 
+            // Dropped when the handlers have run: what follows runs no script of the page.
+            let limit = self.limit_last_handlers(cx, webview_id);
             if let Some(parser) = document.get_current_parser() {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
@@ -3850,6 +3944,7 @@ impl ScriptThread {
                     window.close_by_the_browser(cx);
                 }
             }
+            drop(limit);
 
             self.documents.borrow_mut().remove(pipeline_id);
 
@@ -4101,6 +4196,10 @@ impl ScriptThread {
         let final_url = metadata.final_url.clone();
         let _ = script_to_constellation_chan
             .send(ScriptToConstellationMessage::SetFinalUrl(final_url.clone()));
+        if incomplete.post_became_get {
+            let _ = script_to_constellation_chan
+                .send(ScriptToConstellationMessage::PostRedirectedToGet);
+        }
 
         debug!(
             "ScriptThread: loading {} on pipeline {:?}",
@@ -4163,12 +4262,16 @@ impl ScriptThread {
                 .recv()
                 .expect("Failed to get the activity of the parent from constellation.")
         });
+        // Asked here, before parts of the load data are moved away.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+
         // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
         // now, and would skip its scripts for good in a document that was not fully active.
         let is_fetched = !matches!(
             incomplete.load_data.url.as_str(),
             "about:blank" | "about:srcdoc"
-        ) && incomplete.load_data.js_eval_result.is_none();
+        ) && incomplete.load_data.js_eval_result.is_none() &&
+            !is_resubmission_notice;
         if is_fetched &&
             parent_is_fully_active == Some(false) &&
             incomplete.activity == DocumentActivity::FullyActive
@@ -4311,7 +4414,13 @@ impl ScriptThread {
             Some(metadata.status.raw_code()),
             incomplete.load_data.is_initial_about_blank,
             true,
-            incomplete.load_data.inherited_insecure_requests_policy,
+            // Only a nested document takes the policy over. A tab's page decides for itself,
+            // whatever the page that led to it upgrades.
+            // <https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting>
+            incomplete
+                .load_data
+                .inherited_insecure_requests_policy
+                .filter(|_| incomplete.parent_info.is_some()),
             incomplete.load_data.has_trustworthy_ancestor_origin,
             self.custom_element_reaction_stack.clone(),
             incomplete.load_data.creation_sandboxing_flag_set,
@@ -4340,6 +4449,9 @@ impl ScriptThread {
         // A frame below this page may ask for its origin before the list is set, and for good
         // where nothing is parsed (an initial `about:blank`).
         document.tell_constellation_origin_details();
+        if is_resubmission_notice {
+            document.set_resubmission_notice();
+        }
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
         window.set_webview_hidden(incomplete.webview_hidden);
@@ -4724,6 +4836,13 @@ impl ScriptThread {
             Some((creator.origin().clone(), creator.cookie_url()))
         };
 
+        // Nothing is fetched for the notice, and it takes nothing from the page that sent the
+        // form.
+        if incomplete.load_data.shows_resubmission_notice() {
+            self.start_synchronous_page_load(cx, incomplete, None, None);
+            return;
+        }
+
         let url_str = incomplete.load_data.url.as_str();
         // The page shown for a crash is fetched, whatever the page that crashed was made of:
         // what is parsed here and now is that page's own content.
@@ -4736,14 +4855,27 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if !is_crash_page && url_str == "about:srcdoc" {
+        // Only the `srcdoc` attribute makes an `about:srcdoc` page, which may then be loaded
+        // again. A navigation by `location`, a link or a form is fetched: a network error.
+        let is_srcdoc = url_str == "about:srcdoc";
+        if !is_crash_page &&
+            is_srcdoc &&
+            incomplete.parent_info.is_some() &&
+            (incomplete.load_data.destination == net_traits::request::Destination::IFrame ||
+                incomplete.load_data.reload_navigation)
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
             return;
         }
 
-        let source_origin = origin_from_snapshot();
+        // The error page for `about:srcdoc` has an origin of its own.
+        let source_origin = if is_srcdoc {
+            None
+        } else {
+            origin_from_snapshot()
+        };
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
@@ -4758,7 +4890,25 @@ impl ScriptThread {
             .borrow_mut()
             .push((incomplete.pipeline_id, context));
 
-        let request_builder = incomplete.request_builder();
+        // The navigation of another process was redirected here: the redirect is followed, with
+        // the address list that the request had come to.
+        let redirect = incomplete.redirect.take();
+        if let Some(redirect) = &redirect {
+            incomplete.url_list = redirect
+                .url_list
+                .iter()
+                .map(|url| UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()))
+                .collect();
+        }
+        let mut request_builder = incomplete.request_builder();
+        let response_init = redirect.map(|redirect| {
+            set_up_redirected_request(
+                &mut request_builder,
+                redirect.response.referrer.clone(),
+                redirect.referrer_policy,
+            );
+            redirect.response
+        });
         self.navigation_fetches.borrow_mut().insert(
             incomplete.pipeline_id,
             FetchController::new(
@@ -4768,7 +4918,7 @@ impl ScriptThread {
             ),
         );
         NavigationListener::new(request_builder, self.senders.self_sender.clone())
-            .initiate_fetch(&self.resource_threads.core_thread, None);
+            .initiate_fetch(&self.resource_threads.core_thread, response_init);
         self.incomplete_loads.borrow_mut().push(incomplete);
     }
 
@@ -4940,6 +5090,11 @@ impl ScriptThread {
             return;
         };
 
+        let status = metadata
+            .status
+            .try_code()
+            .map(|code| code.as_u16())
+            .unwrap_or(200);
         // Update the `url_list` of the incomplete load to track all redirects. This will be reflected
         // in the new `RequestBuilder` as well.
         incomplete_load
@@ -4949,18 +5104,11 @@ impl ScriptThread {
             ));
 
         let mut request_builder = incomplete_load.request_builder();
-        request_builder.referrer = metadata
-            .referrer
-            .clone()
-            .map(Referrer::ReferrerUrl)
-            .unwrap_or(Referrer::NoReferrer);
-        request_builder.referrer_policy = metadata.referrer_policy;
-        request_builder.origin = request_builder
-            .client
-            .as_ref()
-            .expect("Must have a client during redirect")
-            .origin
-            .clone();
+        set_up_redirected_request(
+            &mut request_builder,
+            metadata.referrer.clone(),
+            metadata.referrer_policy,
+        );
 
         let headers = metadata
             .headers
@@ -4973,12 +5121,21 @@ impl ScriptThread {
             location_url: metadata.location_url.clone(),
             headers,
             referrer: metadata.referrer.clone(),
-            status_code: metadata
-                .status
-                .try_code()
-                .map(|code| code.as_u16())
-                .unwrap_or(200),
+            status_code: status,
         });
+
+        // The network makes a `GET` of this request, and so must a request that is built for a
+        // later redirect, and whoever loads the page once more.
+        // <https://fetch.spec.whatwg.org/#http-redirect-fetch>, step 12.
+        let drops_body = match status {
+            301 | 302 => incomplete_load.load_data.method == Method::POST,
+            303 => incomplete_load.load_data.is_unsafe_to_repeat(),
+            _ => false,
+        };
+        if drops_body {
+            incomplete_load.load_data.drop_body();
+            incomplete_load.post_became_get = true;
+        }
 
         // Nobody reads the rest of the redirect's answer, and it may never come (#743).
         self.end_navigation_fetch(id);
@@ -5003,6 +5160,13 @@ impl ScriptThread {
         source_origin: Option<MutableOrigin>,
         inherited_cookie_url: Option<ServoUrl>,
     ) {
+        // A document's limits are those of the frame or window that holds it, not the ones
+        // that its load states, so the notice sets its own here. Without the flag for scripts:
+        // the page has none, and the embedder's may run.
+        if incomplete.load_data.shows_resubmission_notice() {
+            incomplete.target_snapshot_params.sandboxing_flags = SandboxingFlagSet::all() -
+                SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG;
+        }
         let mut context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
@@ -5019,12 +5183,25 @@ impl ScriptThread {
 
         // If this page load is the result of a javascript scheme url, map
         // the evaluation result into a response.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+        // The notice in a frame has no button.
+        let notice = if incomplete.parent_info.is_some() {
+            Resource::ResubmitFormInFrameHTML
+        } else {
+            Resource::ResubmitFormHTML
+        };
         let chunk = match incomplete.load_data.js_eval_result {
+            _ if is_resubmission_notice => resources::read_string(notice),
             Some(ref mut content) => std::mem::take(content),
             None => String::new(),
         };
 
-        let policy_container = incomplete.load_data.policy_container.clone();
+        // The notice is ours: the policy of the site does not hold for it.
+        let policy_container = incomplete
+            .load_data
+            .policy_container
+            .clone()
+            .filter(|_| !is_resubmission_notice);
         let about_base_url = incomplete.load_data.about_base_url.clone();
         self.incomplete_loads.borrow_mut().push(incomplete);
 
@@ -5309,6 +5486,10 @@ impl ScriptThread {
             let mut realm = enter_auto_realm(cx, &*global);
             connection.Close(&mut realm.current_realm());
         }
+    }
+
+    pub(crate) fn is_private() -> bool {
+        with_script_thread(|script_thread| script_thread.is_private)
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {

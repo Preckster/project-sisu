@@ -8,6 +8,10 @@
 pub use crate::dom::bindings::str::{ByteString, DOMString};
 // pub use crate::dom::node::Node;
 
+pub mod service_worker {
+    pub use crate::event_loop::script_thread::takes_worker_state;
+}
+
 pub mod area {
     pub use crate::dom::html::htmlareaelement::{Area, Shape};
 }
@@ -253,6 +257,12 @@ pub mod real_nodes {
 
 pub mod srcset {
     pub use crate::dom::srcset::{Descriptor, ImageSource, parse_a_srcset_attribute};
+}
+
+pub mod media_players {
+    pub use crate::dom::html::htmlmediaelement::{
+        HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
+    };
 }
 
 pub mod timeranges {

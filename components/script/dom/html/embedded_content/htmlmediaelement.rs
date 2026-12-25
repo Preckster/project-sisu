@@ -115,6 +115,9 @@ use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 mod players;
+pub use players::{
+    HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
+};
 use players::{Place, PlayerState, PlayerUse};
 
 /// A CSS file to style the media controls.
@@ -482,13 +485,6 @@ impl HTMLMediaElement {
     }
 
     fn update_media_state(&self) {
-        // A new player that is still catching up must not sound from the start of the resource.
-        // It is told to play when it has its position.
-        if self.player_use.state.get() == PlayerState::Resuming {
-            self.update_keep_alive();
-            return;
-        }
-
         let is_playing = self
             .player
             .borrow()
@@ -497,8 +493,9 @@ impl HTMLMediaElement {
 
         let is_potentially_playing = self.is_potentially_playing();
 
-        match (is_playing, is_potentially_playing) {
-            (false, true) => {
+        let catching_up = self.player_use.state.get() == PlayerState::Resuming;
+        match player_order(catching_up, is_playing, is_potentially_playing) {
+            PlayerOrder::Play => {
                 if let Some(ref player) = *self.player.borrow() {
                     let player = player.lock().unwrap();
 
@@ -513,14 +510,14 @@ impl HTMLMediaElement {
                     }
                 }
             },
-            (true, false) => {
+            PlayerOrder::Pause => {
                 if let Some(ref player) = *self.player.borrow() &&
                     let Err(error) = player.lock().unwrap().pause()
                 {
                     error!("Could not pause player: {error:?}");
                 }
             },
-            (true, true) | (false, false) => {},
+            PlayerOrder::Nothing => {},
         }
 
         self.update_keep_alive();
@@ -2255,12 +2252,12 @@ impl HTMLMediaElement {
         if self.player_use.state.get() == PlayerState::Normal {
             self.player_use.quiet_fetch.set(false);
         }
-        // A player that stopped at its end is at the start already and answers no seek there:
-        // that seek is done without it, and playing starts the player again. A looping element
-        // plays on, so its player is told to seek: nothing else would start it again.
-        let there_already = self.player_use.stopped_at_start.take() &&
-            time == self.earliest_possible_position() &&
-            !self.Loop();
+        // Playing starts a stopped player again.
+        let there_already = seek_is_done_without_player(
+            self.player_use.stopped_at_start.take(),
+            time == self.earliest_possible_position(),
+            self.Loop(),
+        );
         if !catching_up &&
             !there_already &&
             let Some(ref player) = *self.player.borrow() &&
@@ -2311,6 +2308,15 @@ impl HTMLMediaElement {
         self.seeking.set(false);
 
         self.current_seek_position.set(f64::NAN);
+
+        // Only the end of playback lowers the ready state to HAVE_CURRENT_DATA, and nothing else
+        // raises it again: without this, the element stays blocked and does not play after a seek
+        // back from the end.
+        if self.ready_state.get() == ReadyState::HaveCurrentData &&
+            !self.ended_playback(LoopCondition::Ignored)
+        {
+            self.change_ready_state(cx, ReadyState::HaveEnoughData);
+        }
 
         // Step 15. Run the time marches on steps.
         self.time_marches_on(cx, PlaybackPositionWasMoved::ExplicitMove);
@@ -2558,16 +2564,24 @@ impl HTMLMediaElement {
             return;
         }
 
-        // Step 2. As defined above, the ended IDL attribute starts returning true once the event
-        // loop returns to step 1.
-        // The last position that the media engine told can be a little before the end. It is at
-        // the end now: an element that has ended is paused, and its player can be taken back.
-        let duration = self.duration.get();
-        if duration.is_finite() {
-            self.current_playback_position.set(duration);
-            self.official_playback_position.set(duration);
+        // The position is then the end of the media resource. The player may stop short of it (the
+        // container names a duration that is longer than the last sample), and it goes back to the
+        // start when it is paused after the end of its stream.
+        let end = position_when_ended(self.current_playback_position.get(), self.duration.get());
+        if self.duration.get().is_finite() {
+            let _ = self
+                .played
+                .borrow_mut()
+                .add(self.current_playback_position.get(), end);
+            self.current_playback_position.set(end);
+            self.official_playback_position.set(end);
+            // The position changed, so time marches on: a cue that lasts until the end is left
+            // before `ended`, and no later position of the player would do it.
+            self.time_marches_on(cx, PlaybackPositionWasMoved::NormalPlayback);
         }
 
+        // Step 2. As defined above, the ended IDL attribute starts returning true once the event
+        // loop returns to step 1.
         // Step 3. Queue a media element task given the media element and the following steps:
         let this = Trusted::new(self);
         let generation_id = self.generation_id.get();
@@ -3031,13 +3045,13 @@ impl HTMLMediaElement {
             return;
         }
 
-        // GStreamer stops at the end and then reports position 0. An element that has ended
-        // stays at the end until it is sought, with or without its player.
-        if position == 0. &&
-            self.direction_of_playback() == PlaybackDirection::Forwards &&
+        // At the end of the resource, what the player still says of the position is not of this
+        // playback: GStreamer stops there and then reports position 0. A seek or a new load moves
+        // the element away from the end first.
+        if self.direction_of_playback() == PlaybackDirection::Forwards &&
             self.ended_playback(LoopCondition::Ignored)
         {
-            self.player_use.stopped_at_start.set(true);
+            self.player_use.stopped_at_start.set(position == 0.);
             return;
         }
         self.player_use.stopped_at_start.set(false);
@@ -4604,7 +4618,9 @@ impl HTMLMediaElementEventHandler {
         // A new player of a resumed element begins at the start; the page hears nothing of it.
         if element.player_use.state.get() == PlayerState::Resuming {
             match event {
-                PlayerEvent::MetadataUpdated(_) => return element.resume_at_position(cx),
+                PlayerEvent::MetadataUpdated(ref metadata) => {
+                    return element.resume_at_position(cx, metadata.duration);
+                },
                 PlayerEvent::SeekDone(position) => return element.resume_seek_done(cx, position),
                 PlayerEvent::DurationChanged(duration) => {
                     return element.resume_duration_changed(cx, duration);

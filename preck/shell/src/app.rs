@@ -11,8 +11,10 @@
 //! the engine was made.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -124,6 +126,7 @@ mod page_area;
 mod page_input;
 mod permissions;
 mod places;
+mod program;
 mod pump;
 #[cfg(test)]
 mod question_tests;
@@ -144,6 +147,7 @@ mod view;
 mod zoom;
 
 use self::chrome::{Chrome, ChromeMessage};
+use self::program::Program;
 use self::tabs::follow_pointer;
 use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
@@ -519,6 +523,9 @@ enum Message {
     LinePressed(usize),
     /// An answer of the question that a site's request brought up was pressed.
     QuestionAnswer(PermissionAnswer),
+    /// A picture has shown the site's question, as it appeared the time with this number: its
+    /// half second starts (rule PQ10).
+    QuestionSeen(u64),
     /// A site's question has scrolled.
     QuestionScrolled,
     /// The label that stands beside the site button while a question is open was pressed: the
@@ -675,7 +682,10 @@ struct Parked {
     question_from: Focus,
 }
 
+/// One window. What it shares with other windows of the same profile is reached through
+/// `program`, and the fields that hold the same are handles to it.
 struct App {
+    program: Program,
     options: Options,
     engine: Option<Engine>,
     /// Why there is no engine, if there is none.
@@ -759,7 +769,9 @@ struct App {
     settings: Option<SettingsPage>,
     settings_items: Vec<SettingsItem>,
     /// The profile's settings, the file beside the program, and what they ask of the window.
-    loaded: Loaded,
+    loaded: Rc<RefCell<Loaded>>,
+    /// What `loaded.changes` was when the settings page last looked.
+    settings_seen: u64,
     context: SettingsContext,
     /// The setting `appearance.text_size`, as a factor: the browser's own windows are drawn this
     /// much larger.
@@ -842,9 +854,9 @@ struct App {
     /// The zoom of pages (`app/zoom.rs`).
     zoom: zoom::ZoomState,
     /// What was blocked in the last 7 days, for the new tab page (`blocked_days.rs`).
-    blocked_days: BlockedDays,
+    blocked_days: Rc<RefCell<BlockedDays>>,
     /// The files that were taken, and the list of them (`download_manager.rs`).
-    downloads: Downloads,
+    downloads: Rc<RefCell<Downloads>>,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
     /// The row of downloads whose menu is open.
@@ -967,6 +979,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         follow_pointer(&mut self.tabs_pointer, &message);
+        self.follow_profile();
         let task = self.handle(message);
         self.tell_frame();
         // The engine is told when the page gains or loses the keyboard, so that a field of the
@@ -1227,6 +1240,10 @@ impl App {
                 Task::none()
             },
             Message::QuestionAnswer(answer) => self.answer_question(answer),
+            Message::QuestionSeen(showing) => {
+                self.permissions.seen(showing);
+                Task::none()
+            },
             Message::QuestionScrolled if self.access.attached => self.survey(),
             Message::QuestionScrolled => Task::none(),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
@@ -1559,6 +1576,7 @@ impl App {
     /// turns it on.
     fn deletes_site_data_on_close(&self) -> bool {
         self.loaded
+            .borrow()
             .profile
             .in_force(&self.context, "site_data.clear_on_close") ==
             "on"
@@ -1569,13 +1587,17 @@ impl Drop for App {
     fn drop(&mut self) {
         // The window can be closed while a proxy server is being typed: it is written, and
         // nothing else is done with it, because nothing loads any more.
+        self.follow_profile();
         if let Some(page) = self.settings.as_mut() &&
             page.draft.is_some()
         {
             page.take_draft();
-            self.loaded.keep(&page.profile);
+            self.loaded.borrow_mut().keep(&page.profile);
         }
-        self.downloads.stop_all();
+        // The downloads are the program's: they go on while another window is open.
+        if self.program.close_window() {
+            self.downloads.borrow_mut().stop_all();
+        }
         // The value at the close counts, so that a change during the run works.
         if let Some(engine) = &self.engine {
             engine.forget_websites_at_close(self.deletes_site_data_on_close());
@@ -1613,7 +1635,7 @@ fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
     Ok((directory, url))
 }
 
-fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
+pub(crate) fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
     let (width, height) = (screenshot.size.width, screenshot.size.height);
     let pixels = image::RgbaImage::from_raw(width, height, screenshot.rgba.to_vec())
         .ok_or_else(|| "the screenshot has the wrong number of bytes".to_string())?;

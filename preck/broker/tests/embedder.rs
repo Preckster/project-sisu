@@ -19,14 +19,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
     GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId,
-    InputEventId, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
-    PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister,
-    SimpleDialogRequest, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    InputEventId, KeyboardEvent, LinkLoad, LoadStatus, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature,
+    PermissionSource, PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration,
+    RegisterOrUnregister, SimpleDialogRequest, TouchEvent, TouchEventType, TouchId,
+    TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
@@ -40,9 +42,10 @@ use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedM
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
+use servo_constellation_traits::{LoadData, LoadOrigin};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::ServoUrl;
+use servo_url::{MutableOrigin, ServoUrl};
 use webrender_api::IdNamespace;
 use webrender_api::units::DevicePoint;
 
@@ -260,6 +263,17 @@ fn sender<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'stati
     channel::<T>().expect("a channel").0
 }
 
+/// An image of one pixel.
+fn image() -> Image {
+    Image::new(
+        1,
+        1,
+        Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
+        0..4,
+        PixelFormat::RGBA8,
+    )
+}
+
 /// What a test reads of the answer that a refused message was given: the receiver that the sender
 /// of the message belongs to is the test's. Waits for it; there must be one.
 fn got<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>(
@@ -282,15 +296,6 @@ fn answered<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'sta
 /// that the design note's table gives it, and the message, made for a page `page` of the window
 /// `webview` (the page's own origin and its own web view, and the channels of a process).
 fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg)> {
-    let image = || {
-        Image::new(
-            1,
-            1,
-            Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
-            0..4,
-            PixelFormat::RGBA8,
-        )
-    };
     let dialog_id = control(webview, page);
     vec![
         ("Status", EmbedderMsg::Status(webview, None)),
@@ -373,11 +378,15 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
                 page,
                 url("http://www.own.example/next.html").into_url(),
                 url("http://www.own.example/page.html").into_url(),
+                Default::default(),
             ),
         ),
         (
             "SetFavicon",
-            EmbedderMsg::SetFavicon(webview, Some(image())),
+            EmbedderMsg::SetFavicon(
+                webview,
+                Some((url("http://www.own.example/page.html").into_url(), image())),
+            ),
         ),
         (
             "ClearCursors",
@@ -394,6 +403,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         (
             "NotifyFullscreenStateChanged",
             EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
+        ),
+        (
+            "NotifyNewDocument",
+            EmbedderMsg::NotifyNewDocument(webview, page),
         ),
         (
             "NotifyLoadStatusChanged",
@@ -583,6 +596,7 @@ const FIRST_PROCESS_ONLY: &[&str] = &[
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
     "NotifyLoadStatusChanged",
+    "NotifyNewDocument",
 ];
 
 /// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and
@@ -599,7 +613,7 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (34 of the 36
+/// The list is of every kind of message that the engine builds without the gamepad (35 of the 37
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -607,8 +621,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 34);
-    assert_eq!(unique.len(), 34, "{names:?}");
+    assert_eq!(names.len(), 35);
+    assert_eq!(unique.len(), 35, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -626,8 +640,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
 
 /// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
 /// listed, the two that were checked, the two that the list left out (the cursors), the two of the
-/// middle button and the news of a refused read (issue #1061), 36 in all, and 34 of them built
-/// here (the other two, the gamepad's, only with its feature).
+/// middle button, the news of a refused read (issue #1061) and the one for a new document, 37 in
+/// all, and 35 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
@@ -652,9 +666,9 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        36,
-        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read: \
-         {row_names:?}"
+        37,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read, 1 for a \
+         new document: {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {
@@ -787,6 +801,7 @@ fn a_middle_clicked_link_is_dropped_without_a_click_or_a_file_page() {
         world.page,
         url("file:///tmp/secret.html").into_url(),
         url("http://www.own.example/page.html").into_url(),
+        Default::default(),
     );
     assert_eq!(fate(&to_a_file), Ok(Timing::TooLate));
     assert_eq!(fate(&link), Ok(Timing::InTime));
@@ -837,8 +852,33 @@ fn a_middle_clicked_link_is_refused_from_a_false_file_address() {
         world.page,
         url("file:///tmp/secret.html").into_url(),
         url("file:///tmp/page.html").into_url(),
+        Default::default(),
     );
     assert!(embedder::check(&world.record, &link).is_err());
+}
+
+/// The new tab's request is made for the origin that the message names, so it is one of the
+/// sender's (issue #1348).
+#[test]
+fn a_middle_clicked_link_is_refused_with_the_origin_of_another_site() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link_from = |origin: &str| {
+        EmbedderMsg::MiddleClickedLink(
+            world.webview,
+            world.page,
+            url("http://www.own.example/next.html").into_url(),
+            url("http://www.own.example/page.html").into_url(),
+            LinkLoad {
+                origin: Some(MutableOrigin::new(url(origin).origin()).snapshot()),
+                ..Default::default()
+            },
+        )
+    };
+    let other = link_from("http://www.other.example/");
+    assert!(embedder::check(&world.record, &other).is_err());
+    let own = link_from("http://www.own.example/");
+    assert!(embedder::check(&world.record, &own).is_ok());
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.
@@ -1629,6 +1669,84 @@ fn check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted(
             assert_eq!(two.refused(), before + 1, "{name}: another window");
         }
     }
+}
+
+/// Check 15, the address that comes with an icon (issue #1627): the window shows the icon on the
+/// pages of that address's site, so it is one that the page may give a history entry of its own.
+#[test]
+fn check_15_the_address_of_an_icon_is_one_that_its_page_may_say_it_is_at() {
+    let world = world();
+    let (webview, page) = (world.webview, world.page);
+    let icon = |webview, address: &str| {
+        EmbedderMsg::SetFavicon(webview, Some((url(address).into_url(), image())))
+    };
+    let record = record_of(webview, &[(page, false)]);
+    record.activate_top_level(page, Epoch(1));
+    // A second site that the process holds, by a page in another window.
+    let bank = "http://bank.example/";
+    record.hold_url(&url(bank));
+    record.hold_pipeline(world.second_page, world.second_webview, &url(bank));
+
+    let pushed = "http://www.own.example/pushed";
+    record.note_history_address(page, &url(pushed));
+    for own in ["http://www.own.example/another/path", pushed] {
+        assert!(
+            embedder::rule(&record, icon(webview, own)).is_some(),
+            "{own}"
+        );
+    }
+    assert!(embedder::rule(&record, EmbedderMsg::SetFavicon(webview, None)).is_some());
+
+    // A blank popup that its opener writes with `document.open()` is at the opener's address.
+    let (popup, popup_webview) = (
+        pipeline(1, 20),
+        WebViewId::new(PainterId::from(IdNamespace(3))),
+    );
+    let mut blank = LoadData::new_for_no_page(url("about:blank"));
+    blank.load_origin = LoadOrigin::Script(
+        MutableOrigin::new(url("http://www.own.example/page.html").origin()).snapshot(),
+    );
+    record.note_blank_page(popup, page, &blank, SandboxingFlagSet::empty());
+    record.hold_pipeline(popup, popup_webview, &url("about:blank"));
+    let lent = "http://www.own.example/page.html";
+    assert!(embedder::rule(&record, icon(popup_webview, lent)).is_some());
+    assert_eq!(record.refused(), 0);
+
+    for (refused, other) in [
+        "http://cdn.own.example/a",
+        "about:blank",
+        "data:text/html,a",
+        "file:///tmp/x",
+        bank,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            embedder::rule(&record, icon(webview, other)).is_none(),
+            "{other}"
+        );
+        assert_eq!(record.refused(), refused + 1, "{other}");
+    }
+
+    // The next page of the window is loading: the old page's icon is late, not refused.
+    let counted = record.refused();
+    let next = "http://cdn.own.example/a";
+    record.hold_pipeline(pipeline(1, 21), webview, &url(next));
+    record.leave_top_level(page);
+    assert!(embedder::rule(&record, icon(webview, lent)).is_none());
+    assert!(embedder::rule(&record, icon(webview, next)).is_some());
+    assert_eq!(record.refused(), counted, "a page that was left");
+
+    // The old page is closed, not left: its icon is late all the same.
+    record.release_pipeline(page);
+    assert!(embedder::rule(&record, icon(webview, lent)).is_none());
+    assert_eq!(record.refused(), counted, "a page that was closed");
+
+    // No page at the top any more: dropped before the address is looked at.
+    record.release_pipeline(pipeline(1, 21));
+    assert!(embedder::rule(&record, icon(webview, bank)).is_none());
+    assert_eq!(record.refused(), counted, "a late message");
 }
 
 /// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and

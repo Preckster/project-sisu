@@ -34,11 +34,11 @@ use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
-    GenericCallback, GenericSender, GenericSharedMemory, SendResult,
+    GenericCallback, GenericSender, GenericSharedMemory, SendError, SendResult,
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
-use servo_url::ServoUrl;
+use servo_url::{OriginSnapshot, ServoUrl};
 use strum::{EnumMessage, IntoStaticStr};
 use style::queries::values::PrefersColorScheme;
 use style_traits::CSSPixel;
@@ -547,11 +547,13 @@ pub enum EmbedderMsg {
     /// not a link, and the page did not prevent the press (issue #1227). It names that press.
     UnusedMiddlePress(WebViewId, InputEventId),
     /// A link was clicked with the middle button, and the page did not prevent it: the document
-    /// that holds the link (its pipeline, and its address last) and the address of the link.
-    MiddleClickedLink(WebViewId, PipelineId, Url, Url),
+    /// that holds the link (its pipeline, then after the link's address its own), the address
+    /// of the link, and what the link's load says of that document.
+    MiddleClickedLink(WebViewId, PipelineId, Url, Url, LinkLoad),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
-    /// that there is no favicon, `None` is sent.
-    SetFavicon(WebViewId, Option<Image>),
+    /// that there is no favicon, `None` is sent. A favicon comes with the address of the
+    /// document that it was read for, which the embedder may not have been told of yet.
+    SetFavicon(WebViewId, Option<(Url, Image)>),
     /// Clears the cursors from the embedder registry
     ClearCursors(WebViewId, Vec<CursorId>),
     /// Get the device independent window rectangle.
@@ -560,8 +562,13 @@ pub enum EmbedderMsg {
     GetScreenMetrics(WebViewId, GenericSender<ScreenMetrics>),
     /// Entered or exited fullscreen.
     NotifyFullscreenStateChanged(WebViewId, bool),
-    /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where a page that
-    /// has become the page of the `WebView` again only repeats its status.
+    /// The page of the `WebView` is another document than before. Said once for each, also where
+    /// the load status stays as it was. The [`PipelineId`] is that of the new top-level document.
+    NotifyNewDocument(WebViewId, PipelineId),
+    /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where the status
+    /// must not end a reload that has been asked for meanwhile: a page that has become the page
+    /// of the `WebView` again only repeats its status, and the page shown for a crash is not
+    /// what the reload asks for.
     NotifyLoadStatusChanged(WebViewId, LoadStatus, bool),
     /// Open dialog to select bluetooth device.
     GetSelectedBluetoothDevice(
@@ -783,6 +790,8 @@ pub struct WebResourceRequest {
     /// The tab that the request is for, also when that tab has been closed meanwhile. `None`
     /// for a request that belongs to no tab.
     pub webview_id: Option<WebViewId>,
+    /// The document that the request is of: the page's, or a frame's.
+    pub pipeline_id: Option<PipelineId>,
     #[serde(
         deserialize_with = "::hyper_serde::deserialize",
         serialize_with = "::hyper_serde::serialize"
@@ -1255,7 +1264,7 @@ impl Display for FocusSequenceNumber {
 
 /// An identifier for a particular JavaScript evaluation that is used to track the
 /// evaluation from the embedding layer to the script layer and then back.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct JavaScriptEvaluationId(pub usize);
 
 /// A JavaScript value produced by evaluation of a script.
@@ -1379,7 +1388,7 @@ impl ScriptToEmbedderChan {
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
-    ) -> ScriptToEmbedderChan {
+    ) -> Result<ScriptToEmbedderChan, SendError> {
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1397,15 +1406,39 @@ impl ScriptToEmbedderChan {
                 let _ = embedder_chan.send(msg);
                 waker.wake();
             },
-        )
-        .expect("Failed to create channel");
-        ScriptToEmbedderChan(embedder_callback)
+        )?;
+        Ok(ScriptToEmbedderChan(embedder_callback))
+    }
+
+    /// A channel that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> ScriptToEmbedderChan {
+        ScriptToEmbedderChan(GenericCallback::dead())
     }
 
     /// Send a message to and wake the Embedder
     pub fn send(&self, msg: EmbedderMsg) -> SendResult {
         self.0.send(msg)
     }
+}
+
+/// What the load of a link says of the page that has it, for an embedder that opens the link in a
+/// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says
+/// nothing of the page. A private window's page only says which requests are upgraded. The engine
+/// takes it only for a `WebView` of the same kind, private or not, as that page's.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct LinkLoad {
+    /// Whether the page is in a private `WebView`.
+    pub private: bool,
+    /// The origin of the page: `Sec-Fetch-Site` and `Origin` are by it.
+    pub origin: Option<OriginSnapshot>,
+    /// The address that `Referer` is made from, if the link may send one.
+    pub referrer: Option<ServoUrl>,
+    /// The `Referrer-Policy` of that request, as the header writes it.
+    pub referrer_policy: String,
+    /// Whether the page has `upgrade-insecure-requests`, by its own policy or an inherited one.
+    pub upgrade_insecure_requests: bool,
+    /// The hosts and ports that a navigation is upgraded for, by the same directive.
+    pub upgrade_insecure_hosts: Vec<(String, u16)>,
 }
 
 /// Used for communicating the details of a new `WebView` created by the embedder
@@ -1418,6 +1451,8 @@ pub struct NewWebViewDetails {
     /// Whether this is a private page. Read for a `WebView` that the embedder opens itself; one
     /// that a page opened has its opener's kind.
     pub is_private: bool,
+    /// Set if the embedder opens the `WebView` for a link of a page.
+    pub link: Option<LinkLoad>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

@@ -160,6 +160,9 @@ pub struct Loaded {
     pub fixed: Read,
     /// A write failed, or there is no folder to write to.
     pub not_kept: bool,
+    /// How many times [`Loaded::keep`] has changed the profile, so that a page of settings knows
+    /// when what it holds is old.
+    pub changes: u64,
 }
 
 /// Opens the profile in `directory` (the folder of `--profile`), and reads the file beside the
@@ -196,12 +199,14 @@ pub fn load(
         profile,
         unreadable,
         fixed: read,
+        changes: 0,
     }
 }
 
 impl Loaded {
     /// Writes the settings (rule EN3), unless the file could not be read in this run.
     pub fn keep(&mut self, profile: &Profile) {
+        self.changes += u64::from(self.profile != *profile);
         self.profile = profile.clone();
         let Some(store) = &self.store else {
             return;

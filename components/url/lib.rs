@@ -124,6 +124,37 @@ impl ServoUrl {
         self.0[..Position::AfterQuery] == other.0[..Position::AfterQuery]
     }
 
+    /// Whether a document at this address can have its address rewritten to `target`: the two
+    /// differ at most in what `pushState` may change.
+    /// <https://html.spec.whatwg.org/multipage/#can-have-its-url-rewritten>
+    pub fn can_be_rewritten_to(&self, target: &ServoUrl) -> bool {
+        // Step 2. If targetURL and documentURL differ in their scheme, username,
+        // password, host, or port components, then return false.
+        if target.scheme() != self.scheme() ||
+            target.username() != self.username() ||
+            target.password() != self.password() ||
+            target.host() != self.host() ||
+            target.port() != self.port()
+        {
+            return false;
+        }
+
+        // Step 3. If targetURL's scheme is an HTTP(S) scheme, then return true.
+        if target.scheme() == "http" || target.scheme() == "https" {
+            return true;
+        }
+
+        // Step 4. If targetURL's scheme is "file", then return whether the paths are equal.
+        if target.scheme() == "file" {
+            return target.path() == self.path();
+        }
+
+        // Step 5. If targetURL and documentURL differ in their path component
+        // or query components, then return false.
+        // Step 6. Return true.
+        target.path() == self.path() && target.query() == self.query()
+    }
+
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
