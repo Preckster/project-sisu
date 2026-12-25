@@ -5158,3 +5158,8 @@ fn test_the_web_font_loads_of_a_shared_worker_end_with_it() {
         "the end of the font load of the shared worker's worker",
     );
 }
+
+#[test]
+fn test_the_picture_follows_the_page_zoom() {
+    common::assert_the_picture_follows_the_page_zoom(&ServoTest::new());
+}

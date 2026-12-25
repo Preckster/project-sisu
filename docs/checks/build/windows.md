@@ -21,7 +21,7 @@
      a token that can open nothing, untrusted integrity, a job of its own, and no calls into the window system.
      Every channel and every piece of shared memory that a page needs then reaches its content process through servoshell, so the pages passing is the test of the transport;
      one more check in that run asks Windows from outside for the integrity levels of servoshell and of its content processes, for the mitigation policies of each content process and for the libraries that it has loaded, and requires the content processes to be at untrusted integrity, with every policy on that a piece turns on, and without `user32.dll`.
-     The run also loads each of six pages of text under the plainest piece, `low` (issue #943), and requires the text and the picture to be the same to the byte as under the lockdown.
+     The run also loads each of six pages of text without `--sandbox` (issue #943), and requires the text and the picture to be the same to the byte as under the lockdown.
      A second step runs the same command as a user who is no administrator, whom the step makes for the run (in the group Users and no other, with a random password that stays in the step): the runner's own user is the built-in administrator, whose programs run at high integrity, which a person's browser does not.
      That step fails if the test fails, if it has not ended after ten minutes, or if its output does not hold the lines that say that the user is at medium integrity and that the smoke test and its check of the lockdown passed.
      (On Linux `smoke --sandbox` is not run by the checks: see [headless.md](../../headless.md#with-the-test-lockdown).)
