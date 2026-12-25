@@ -41,7 +41,9 @@ ANGLE translates each shader of a page twice: in the script, and in the WebGL th
    * **Sizes.** The size of a type is computed from the type, not from a list of its elements. The uniforms are added up before they are packed. The limits for the size of a variable hold for the parameters of a function too.
    * **Known slow places** that search a long list again for each entry do it in one pass.
    * **The number of uniform blocks.** A shader may declare as many as the page is told that it may use (`MAX_VERTEX_UNIFORM_BLOCKS`, `MAX_FRAGMENT_UNIFORM_BLOCKS`). Each element of an array of blocks counts. OpenGL ES counts only the blocks that are used, so a shader that declares more and uses few is refused here.
-   * **One counter for each translation:** for memory, for each node that is visited, for written text, and by hand for searches and for lists outside of ANGLE's own memory. Above 10,000,000 steps the source is refused with a line in its log.
+   * **One counter for each translation:** for memory, for each node that is visited, for written text, and by hand for searches, for comparisons of constants, for long names and for lists outside of ANGLE's own memory. Above 10,000,000 steps the source is refused with a line in its log.
+   * **The parser.** It ends only between two of its actions, so no action may grow without a limit. What a struct contains is collected once, the name of a type ends at the limit, and a struct that is nested too deep is not nested further.
+   * **Not counted: the preprocessor.** The limits for macros and for the length of a source hold for it ([#1216](1216-shaders-translated-by-the-thread.md)). They are checked before ANGLE sees the source, in the script and in the thread.
    * **Where it ends.** Not every walk through the shader may end in the middle: a later one could rely on what it found. So a translation ends where it can end anyway: the source ends early for the parser, or a pass over the shader fails. Only the walks that write the text, list the variables or give them a first value end in the middle, because nothing that they made is used then.
    * **Why 10,000,000.** The longest shader of three.js, with everything switched on, takes 0.19 million steps, and the longest of 2,323 shaders in the conformance tests 0.04 million. No source that we know takes a second or a gigabyte below the limit (one computer, optimised build).
    * The script keeps its time limit, for what does not count.
@@ -64,6 +66,6 @@ ANGLE translates each shader of a page twice: in the script, and in the WebGL th
 
 ## Tests of step 2
 
-* In the fork (`src/tests.rs`): the sizes of types and parameters, the number of uniforms, and the counter. A source is allowed the whole of its work and not one step less. Wherever it ends, there is one line in the log and no text.
+* In the fork (`src/tests.rs`): the sizes of types and parameters, the number of uniforms, searches and comparisons, members with the same name, types in types, and the counter. A source is allowed the whole of its work and not one step less. Wherever it ends, there is one line in the log and no text.
 * `check_34_the_limit_for_the_number_of_uniform_blocks` and `check_34_the_limit_for_the_work` (`components/webgl/shaders.rs`).
 * `test_a_shader_that_takes_too_much_work_to_translate_is_refused` (`components/servo/tests/webgl.rs`): a page with the real limit. It reads the line in the log, and draws afterwards.

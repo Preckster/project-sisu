@@ -551,7 +551,7 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Our fork of mozangle, pinned by full revision: the branch `preck-0.7.1` of
 # Preckster/mozangle, which is mozangle 0.7.1 with a limit for the work of ANGLE's shader
 # translator (PRECK.md there). See docs/design/process-broker/1579-bounds-for-the-translation.md.
-mozangle = { git = "https://github.com/Preckster/mozangle", rev = "304095b0ba45869a6a02fa146352f085e7e8f784" }
+mozangle = { git = "https://github.com/Preckster/mozangle", rev = "e311b7ff0578342abc41e617ecf2c48eaa99bd45" }
 # Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
