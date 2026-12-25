@@ -42,6 +42,7 @@ tests![
     test_endless_requests_of_a_closed_tab_end_in_one_process,
     test_endless_promise_jobs_of_a_closed_tab_end_in_one_process,
     test_endless_microtasks_of_a_closed_tab_end_in_one_process,
+    test_an_endless_observer_of_a_closed_tab_ends_in_one_process,
     test_a_closed_tab_sends_its_last_data_in_one_process,
     test_a_closed_tab_sends_its_last_data_in_several_processes,
 ];
@@ -93,7 +94,14 @@ if (asked.has('alert')) {
 if (asked.has('endless')) {
   addEventListener('pagehide', () => {
     const how = asked.get('endless');
-    if (how === 'loop') {
+    if (how === 'observer') {
+      // Its callback runs after this handler, also after one that was interrupted.
+      new MutationObserver(() => {
+        for (;;) {}
+      }).observe(document.body, { childList: true });
+      document.body.append('gone');
+    }
+    if (how === 'loop' || how === 'observer') {
       for (;;) {}
     }
     if (how === 'requests') {
@@ -425,6 +433,10 @@ fn test_endless_promise_jobs_of_a_closed_tab_end_in_one_process() {
 
 fn test_endless_microtasks_of_a_closed_tab_end_in_one_process() {
     close_a_tab_with_an_endless_handler(false, "microtasks");
+}
+
+fn test_an_endless_observer_of_a_closed_tab_ends_in_one_process() {
+    close_a_tab_with_an_endless_handler(false, "observer");
 }
 
 fn test_a_closed_tab_sends_its_last_data_in_one_process() {
