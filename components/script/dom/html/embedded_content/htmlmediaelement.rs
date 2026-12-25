@@ -116,6 +116,7 @@ use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 mod players;
 use players::{Place, PlayerState, PlayerUse};
+pub use players::{player_follows_element, seek_is_done_without_player};
 
 /// A CSS file to style the media controls.
 static MEDIA_CONTROL_CSS: &str = include_str!("../../../resources/media-controls.css");
@@ -482,9 +483,7 @@ impl HTMLMediaElement {
     }
 
     fn update_media_state(&self) {
-        // A new player that is still catching up must not sound from the start of the resource.
-        // It is told to play when it has its position.
-        if self.player_use.state.get() == PlayerState::Resuming {
+        if !player_follows_element(self.player_use.state.get() == PlayerState::Resuming) {
             self.update_keep_alive();
             return;
         }
@@ -2255,12 +2254,12 @@ impl HTMLMediaElement {
         if self.player_use.state.get() == PlayerState::Normal {
             self.player_use.quiet_fetch.set(false);
         }
-        // A player that stopped at its end is at the start already and answers no seek there:
-        // that seek is done without it, and playing starts the player again. A looping element
-        // plays on, so its player is told to seek: nothing else would start it again.
-        let there_already = self.player_use.stopped_at_start.take() &&
-            time == self.earliest_possible_position() &&
-            !self.Loop();
+        // Playing starts a stopped player again.
+        let there_already = seek_is_done_without_player(
+            self.player_use.stopped_at_start.take(),
+            time == self.earliest_possible_position(),
+            self.Loop(),
+        );
         if !catching_up &&
             !there_already &&
             let Some(ref player) = *self.player.borrow() &&

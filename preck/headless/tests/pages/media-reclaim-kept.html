@@ -58,5 +58,31 @@
     clear();
   }
 
-  run("media reclaim kept", [unstarted, longerThanItsData]);
+  // The file is red for a second and a half and then blue. The new player of a resumed element
+  // first shows the start, which must not be seen after a seek that brings no picture of its own.
+  async function pictureBeforeTheSeek() {
+    step = "a new player goes to the end";
+    var blob = await (await fetch("media-red-blue.webm")).blob();
+    var source = URL.createObjectURL(blob);
+    var first = place(video(source));
+    await first.play();
+    first.pause();
+    var sought = next(first, "seeked");
+    first.currentTime = 2;
+    await sought;
+    await until("it is blue", function () { return picture(first) === "blue"; });
+    scrollTo(0, document.body.scrollHeight);
+    place(document.createElement("span"));
+    scrollTo(0, document.body.scrollHeight);
+    drop(await fill(source, VIDEOS));
+    first.scrollIntoView();
+    var end = next(first, "seeked");
+    first.currentTime = first.duration;
+    await end;
+    await sleep(300);
+    expect("the picture at the end", picture(first), "blue");
+    clear();
+  }
+
+  run("media reclaim kept", [unstarted, longerThanItsData, pictureBeforeTheSeek]);
 </script>

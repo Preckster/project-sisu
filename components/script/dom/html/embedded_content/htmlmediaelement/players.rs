@@ -97,6 +97,19 @@ enum Readiness {
     PausedInView,
 }
 
+/// Whether what the element does is passed on to its player. A new player that is still catching up
+/// must not sound from the start of the resource: it is told to play when it has its position.
+pub fn player_follows_element(catching_up: bool) -> bool {
+    !catching_up
+}
+
+/// Whether a seek is done without asking the player. One that stopped at its end is at the start
+/// already and answers no seek there. A looping element plays on, so its player is told to seek:
+/// nothing else would start it again.
+pub fn seek_is_done_without_player(stopped_at_start: bool, to_start: bool, looping: bool) -> bool {
+    stopped_at_start && to_start && !looping
+}
+
 impl HTMLMediaElement {
     pub(super) fn player_kind(&self) -> MediaPlayerKind {
         match self.media_type_id() {

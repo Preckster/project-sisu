@@ -18,6 +18,8 @@ mod held_responses;
 #[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]
+mod media_players;
+#[cfg(test)]
 mod origin;
 #[cfg(all(test, target_pointer_width = "64"))]
 mod size_of;
