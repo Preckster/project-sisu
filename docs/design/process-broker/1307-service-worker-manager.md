@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# Check 53: a service worker manager names its own origin only (#1307)
+# Check 57: a service worker manager names its own origin only (#1307)
 
 Part of [The first process checks what a content process asks for](../process-broker.md).
 
