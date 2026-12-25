@@ -11,7 +11,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use servo::{JSValue, LoadStatus, WebView, WebViewBuilder};
+use servo::{JSValue, LoadStatus, Preferences, WebView, WebViewBuilder};
 use servo_config::opts;
 use url::Url;
 
@@ -24,7 +24,48 @@ tests![
     test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes,
     test_a_content_process_busy_with_unload_ends_by_itself,
     test_a_page_that_is_refused_all_the_time_does_not_end_its_process,
+    test_a_content_process_that_breaks_the_rules_is_ended_and_its_tab_loads_again,
 ];
+
+/// Issue #1305: a process that breaks the rules 1,000 times is ended, its tab shows the crash
+/// page, and loading the tab again gives it a new process. The other tab goes on.
+fn test_a_content_process_that_breaks_the_rules_is_ended_and_its_tab_loads_again() {
+    // `ServoTestUtils` is how the page gets an honest engine to break a rule.
+    let tabs = TwoTabs::open_with("", |preferences| {
+        preferences.dom_servo_helpers_enabled = true;
+    });
+    let tab_a = tabs.tab_a.clone().expect("tab A is open");
+    let broke = evaluate_javascript(
+        &tabs.servo_test,
+        tab_a.clone(),
+        "ServoTestUtils.speakForAnotherPage(2000)",
+    );
+    assert_eq!(broke, Ok(JSValue::Undefined));
+    assert!(
+        !spin_for_at_most(&tabs.servo_test, Duration::from_secs(60), || {
+            is_running(tabs.process_a) || tabs.delegate_a.crashes.get() == 0
+        }),
+        "the process was not ended"
+    );
+
+    // The embedder is told of the crash before the crash page is there, and what is asked of
+    // the tab in between can be lost: a reload ends the crash page's load and leaves no page.
+    assert!(
+        !spin_for_at_most(&tabs.servo_test, Duration::from_secs(10), || {
+            evaluate_javascript(
+                &tabs.servo_test,
+                tab_a.clone(),
+                "document.body.textContent.includes('Servo crashed!')",
+            ) != Ok(JSValue::Boolean(true))
+        }),
+        "the crash page did not come"
+    );
+
+    tab_a.load(page("tab A again"));
+    assert!(wait_for_title(&tabs.servo_test, &tab_a, "tab A again"));
+    assert_eq!(tabs.delegate_a.crashes.get(), 1);
+    tabs.tab_b_goes_on();
+}
 
 /// Whether the system still has a process `pid`. One that ended and has not been collected counts.
 pub(crate) fn is_running(pid: u32) -> bool {
@@ -62,6 +103,10 @@ struct TwoTabs {
 
 impl TwoTabs {
     fn open(page_a: &str) -> TwoTabs {
+        TwoTabs::open_with(page_a, |_| {})
+    }
+
+    fn open_with(page_a: &str, set: impl FnOnce(&mut Preferences)) -> TwoTabs {
         let list = PathBuf::from(
             std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
                 .expect("The test program should have been started with a list of processes"),
@@ -70,7 +115,10 @@ impl TwoTabs {
             let mut opts = opts::Opts::default();
             opts.multiprocess = true;
             opts.hard_fail = false;
-            builder.opts(opts)
+            let mut preferences = Preferences::default();
+            preferences.network_proxy_mode = "none".into();
+            set(&mut preferences);
+            builder.opts(opts).preferences(preferences)
         });
         let open = |url: Url| {
             let delegate = Rc::new(WebViewDelegateImpl::default());

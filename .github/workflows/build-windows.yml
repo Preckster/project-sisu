@@ -7,8 +7,8 @@
 # Windows build and test: a debug build of servoshell with Servo's own `mach`,
 # then the smoke test and the unit tests, and a build of servoshell on Boa that renders the
 # build-check pages. Windows is the first target platform.
-# The work is split into four parts that run at the same time, each a job of its own, and the job
-# `windows`, which waits for the four. See docs/checks.md, "The required checks".
+# The work is split into four parts that run at the same time, each a job of its own. The rulesets
+# require each part and the first job by name. See docs/checks.md, "The required checks".
 
 name: Windows build and test
 
@@ -33,10 +33,14 @@ concurrency:
   group: build-windows-${{ github.event.pull_request.number || github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   # Whether the builds are needed: not for a pull request into dev that changes only documents that no
   # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
-  # job fails or is cancelled, the check that the rulesets require fails.
+  # job fails or is cancelled, it fails as a required check itself.
   changes:
     # A draft's short run reports under another name, so it never counts for the required check.
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.base_ref == 'dev' && !contains(github.event.pull_request.labels.*.name, 'full-checks') && 'Windows changed files (draft)' || 'Windows changed files' }}
@@ -46,7 +50,6 @@ jobs:
       build: ${{ steps.decide.outputs.build }}
       short: ${{ steps.decide.outputs.short }}
       parts: ${{ steps.decide.outputs.parts }}
-      reason: ${{ steps.decide.outputs.reason }}
     steps:
       # The merge commit of a pull request and its first parent, the base branch, are all that the
       # list of changed files needs. For a draft the script also reads changed files and their
@@ -66,6 +69,15 @@ jobs:
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           SYSTEM: windows
         run: python3 etc/ci/builds_needed.py decide
+
+      # The parts show only as skipped, so the reason is said here.
+      - name: Say that nothing is built
+        if: ${{ steps.decide.outputs.build == 'false' || steps.decide.outputs.parts == '[]' }}
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          echo "::notice title=Nothing was built::$REASON"
+          echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
 
   # Four parts at the same time, each a job of its own, so that the rulesets can require each by its
   # name (docs/checks.md, "The required checks"). All run the one list of steps (the anchor
@@ -399,10 +411,23 @@ jobs:
           Get-Content $errFile -ErrorAction SilentlyContinue
           "preck-headless smoke --sandbox as a user who is no administrator ended with $code"
 
+          # What is left is named before it is ended (issue #1584): the command line says
+          # whether it is servoshell or a content process, the age and the parent which run of
+          # the test started it, and suspended threads that it was never let run.
           $left = @(Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue)
           if ($left.Count -gt 0) {
-            $left | Stop-Process -Force
-            throw "The step left $($left.Count) process(es) running; they have been ended."
+            foreach ($one in $left) {
+              $about = Get-CimInstance Win32_Process -Filter "ProcessId = $($one.Id)" -ErrorAction SilentlyContinue
+              if ($null -eq $about) {
+                "left running: $($one.ProcessName) $($one.Id), which ended before it could be asked about"
+                continue
+              }
+              $age = [int]((Get-Date) - $about.CreationDate).TotalSeconds
+              $suspended = @($one.Threads | Where-Object { $_.ThreadState -eq 'Wait' -and $_.WaitReason -eq 'Suspended' })
+              "left running: $($one.ProcessName) $($one.Id), $age s old, parent $($about.ParentProcessId), $($suspended.Count) of $($one.Threads.Count) thread(s) suspended: $($about.CommandLine)"
+            }
+            $left | Stop-Process -Force -ErrorAction SilentlyContinue
+            throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
           }
           # The test has to have run as that user, with content processes under the pieces: a
           # step that passed without those lines would have tested something else.
@@ -610,6 +635,8 @@ jobs:
           Test-Shell --check-tabs --profile $profile
           Test-Shell --check-tabs-again --profile $profile
           Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
+          # Issue #945: the window's own option for the lockdown.
+          Test-Shell --sandbox --check
 
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
@@ -1478,13 +1505,13 @@ jobs:
           & .\etc\ci\collect-windows-build.ps1 -Stage $stage -TargetDir debug `
             -Programs 'preck-shell.exe', 'servoshell.exe' `
             -Commit $env:GITHUB_SHA `
-            -Origin "run $env:GITHUB_RUN_ID of the Windows build and test check"
+            -Origin "run $env:GITHUB_RUN_ID of the Windows build and test workflow"
 
           @"
           Test build of the browser's Windows programs (not for everyday use)
 
           Built from commit $env:GITHUB_SHA of https://github.com/preck-dev/project-sisu
-          by run $env:GITHUB_RUN_ID of the Windows build and test check.
+          by run $env:GITHUB_RUN_ID of the Windows build and test workflow.
 
           These programs are unsigned. Windows may say "Windows protected your PC"
           (SmartScreen): choose "More info", then "Run anyway". They are debug builds of
@@ -1652,48 +1679,6 @@ jobs:
     env: *part-env
     defaults: *part-defaults
     steps: *part-steps
-
-  # The check that the rulesets of `dev` and `main` require, under the name it has always had.
-  # It passes when all four parts passed, or when the first job said that the builds are not needed.
-  # It runs (and fails) also when a job before it has failed or was cancelled, so that the check is
-  # never left waiting and a skipped part never passes for it.
-  windows:
-    # A draft's short run reports under another name, so it never counts for the required check.
-    name: ${{ needs.changes.outputs.short == 'true' && 'Windows build and test (draft)' || 'Windows build and test' }}
-    needs: [changes, build, window, unit, boa]
-    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
-    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
-    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: All the parts passed, or none was needed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          BUILD: ${{ needs.changes.outputs.build }}
-          REASON: ${{ needs.changes.outputs.reason }}
-          WANTED: ${{ needs.changes.outputs.parts }}
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          echo "The first job: $CHANGES, the builds needed: $BUILD"
-          test "$CHANGES" = success
-          failed=0 wanted=0
-          while read -r part result; do
-            if [ "$BUILD" != false ] && [[ "$WANTED" == *"\"group\":\"$part\""* ]]; then expected=success wanted=1; else expected=skipped; fi
-            echo "Part $part: $result, expected $expected"
-            if [ "$result" != "$expected" ]; then failed=1; fi
-          done < <(jq -r 'to_entries[] | select(.key != "changes") | "\(.key) \(.value.result)"' <<< "$NEEDS")
-          test "$failed" = 0
-          if [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; then
-            echo "::notice title=Nothing was built::$REASON"
-            echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
-          else
-            test "$wanted" = 1
-          fi
 
   # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
   # push to dev and deletes nothing of a part that has no newer store. It is a job of its own so that no other

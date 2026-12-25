@@ -17,20 +17,23 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use http::HeaderMap;
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
+use http::{HeaderMap, Method};
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
-    PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
+    PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
-    BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
-    ScriptEventLoopId, WebViewId,
+    BrowsingContextId, CookieStoreId, HistoryStateId, Index, PainterId, PipelineId,
+    PipelineNamespaceId, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{LoadData, LoadOrigin};
 use servo_url::origin::Scheme;
@@ -97,6 +100,10 @@ const MOST_REFUSALS_KEPT: usize = 200;
 /// process, and fetched at once, and the name is then used up; the oldest is forgotten first.
 const MOST_NAMED_PAGES: usize = 1024;
 
+/// How many bodies a record keeps that it was sent for iframes and has not sent back. Each holds a
+/// stream, and so a descriptor of the first process. An honest page sends a body back at once.
+const MOST_CARRIED_BODIES: usize = 64;
+
 /// How many answers of the network a record keeps that have not been followed yet. A redirect is
 /// followed at once, and the answer is then used up; the oldest is forgotten first. A process
 /// cannot make the network answer more than it was given names for, so this is not a way to
@@ -115,6 +122,19 @@ const MOST_RELEASED_PIPELINES: usize = 1024;
 /// runs, so this is how many pages may connect and go after that one before what the worker says
 /// counts.
 const MOST_GONE_PIPELINES: usize = 16_384;
+
+/// The most pages that the record remembers to have registered a service worker (check 50).
+const MOST_SERVICE_WORKER_REGISTRATIONS: usize = 1024;
+
+/// A number for [`ProcessRecord::page_of_unknown_numbers`], another for each record. It is in a
+/// namespace that the constellation, which counts them up from 0, gives to nothing.
+fn new_page_of_unknown_numbers() -> PipelineId {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    PipelineId {
+        namespace_id: PipelineNamespaceId(u32::MAX),
+        index: Index::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("fewer than 2^32 processes"),
+    }
+}
 
 /// The `keepalive` requests of one process that are passed on after its record was closed.
 const MOST_PASSED_AFTER_CLOSE: u32 = 64;
@@ -435,7 +455,33 @@ struct HeldPipeline {
     /// The addresses that the page's own history messages (`PushHistoryState`,
     /// `ReplaceHistoryState`) were passed on for: each is of an origin that the page was at.
     pushed_urls: Vec<String>,
+    /// The paths that the last "send keys" of a WebDriver session to this page named, until the
+    /// page's process asks for them (check 25).
+    named_files: Vec<PathBuf>,
 }
+
+/// A page that began as `about:blank` or `about:srcdoc` in a frame or a window that another page
+/// of the process made. That page's `document.open()` gives it that page's address (#1410).
+struct BlankPage {
+    /// The page whose frame it is, or that opened its window.
+    maker: PipelineId,
+    /// The origin of the blank document, if it is one that has an address on the web.
+    origin: ImmutableOrigin,
+    /// The blank address itself.
+    address: String,
+    /// The history entries that were passed on before the constellation put the page into the
+    /// process.
+    pushed_urls: Vec<String>,
+    /// Which was noted earlier: the lowest makes room first ([`MOST_BLANK_PAGES`]).
+    noted: u64,
+}
+
+/// How many blank pages a record notes. A process can name pages that the constellation never
+/// makes, which nothing releases.
+pub const MOST_BLANK_PAGES: usize = 1024;
+
+/// How many blank pages, one in the other, are followed up to the one that has an address.
+const MOST_BLANK_PAGES_ABOVE: usize = 32;
 
 /// The pages that the constellation made in frames of the process's pages (check 18), by their
 /// numbers. The page in a frame may be another process's.
@@ -586,21 +632,25 @@ struct Load {
     by_the_person: bool,
 }
 
-/// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
-/// it put the page into the process.
-#[derive(Clone, Copy, Debug)]
-struct BodyWriter {
+/// The body of a page's navigation (a form's `POST`), as the constellation had it when it put the
+/// page into the process: its stream and who wrote it.
+#[derive(Debug)]
+struct NavigationBody {
     pipeline: PipelineId,
-    report: UnreadableReport,
+    /// `None` for a form that is sent again: the load has its bytes and no stream, and the
+    /// page's process makes the body itself.
+    body: Option<RequestBody>,
 }
 
 /// A body that the constellation sent to this process inside a load for one of its iframes, which
-/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
+/// the process sends back (`ScriptLoadedURLInIFrame`), as it was sent.
 #[derive(Debug)]
 struct CarriedBody {
+    /// The page that embeds the iframe: the body is let go when that page is.
+    parent: PipelineId,
     context: BrowsingContextId,
     address: String,
-    report: UnreadableReport,
+    body: RequestBody,
 }
 
 /// A redirect that the network answered a navigation of the process with, which the process may
@@ -738,6 +788,8 @@ struct Held {
     /// Whether [`ProcessRecord::close`] was called: the constellation let go of the process, which
     /// may still send what it does while it ends.
     closed: bool,
+    /// Whether the process has ended ([`ProcessRecord::process_ended`]).
+    process_ended: bool,
     /// Since when the process has had nothing left to do (check 50): every page of it has been
     /// asked to close, or the record was closed.
     told_to_end: Option<Instant>,
@@ -762,6 +814,8 @@ struct Held {
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
     named: VecDeque<Name>,
+    /// Those of these pages whose load the person made with the browser itself.
+    user_navigations: VecDeque<PipelineId>,
     /// The origins that the constellation named as the initiators of those pages' navigations
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
@@ -773,8 +827,8 @@ struct Held {
     /// the frame asked for a load from elsewhere, and the numbers of the questions that have not
     /// been answered. One entry for each iframe, however often its frame asks.
     frame_loads: VecDeque<FrameLoad>,
-    /// Who wrote the bodies of those navigations (issue #835).
-    body_writers: VecDeque<BodyWriter>,
+    /// The bodies of those navigations (issues #835 and #1450).
+    navigation_bodies: VecDeque<NavigationBody>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
     carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
@@ -807,6 +861,10 @@ struct Held {
     last_frame: Option<BrowsingContextId>,
     /// The pages that the constellation made in the frames of this process's pages (check 18).
     frames: Frames,
+    /// The blank pages that may take their maker's address by `document.open()` (check 15).
+    blank_pages: HashMap<PipelineId, BlankPage>,
+    /// How many times a blank page was noted.
+    blank_pages_noted: u64,
     /// How many requests for a bottle have a thread of the first process that waits for the
     /// answer (check 30).
     pending_bottle_requests: usize,
@@ -850,6 +908,10 @@ struct Held {
     /// (check 50): see the methods of these names.
     forgot_a_name: bool,
     refused_a_reporter: bool,
+    /// The pages of the process that have registered a service worker, each with its window, at
+    /// most [`MOST_SERVICE_WORKER_REGISTRATIONS`] (check 50): the worker keeps that page's
+    /// channels, and speaks in its name also after the page has closed.
+    service_worker_registrations: VecDeque<(PipelineId, WebViewId)>,
     /// The answers that the network keeps for the process (check 12).
     kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
@@ -890,8 +952,12 @@ impl Held {
 /// The record of one content process. Made when the process is made; dropped with it.
 pub struct ProcessRecord {
     label: String,
+    /// Why one of the process's channels or gates could not be made.
+    start_failure: OnceLock<String>,
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
+    /// See [`ProcessRecord::page_of_unknown_numbers`].
+    page_of_unknown_numbers: PipelineId,
     held: Mutex<Held>,
     /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
@@ -924,6 +990,16 @@ impl ProcessRecord {
         self.fonts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The pages that the constellation put into this process, those that it has closed too.
+    pub(crate) fn pipelines_it_had(&self) -> Vec<PipelineId> {
+        let held = self.held();
+        held.pipelines
+            .keys()
+            .chain(held.gone.iter())
+            .copied()
+            .collect()
+    }
+
     /// Whether the text of the process's display lists may name `instance` (#1238). The lock is
     /// taken for this one question and not for the walk of a list: the thread that serves every
     /// process takes it for the process's font messages, and a list can be very long.
@@ -942,8 +1018,10 @@ impl ProcessRecord {
                 DescriptorBudget::of_this_process(),
             )),
             unreadable: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
+            page_of_unknown_numbers: new_page_of_unknown_numbers(),
             held: Mutex::default(),
             gpu: Mutex::default(),
             fonts: Mutex::default(),
@@ -986,8 +1064,10 @@ impl ProcessRecord {
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds, budget)),
             unreadable: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
+            page_of_unknown_numbers: new_page_of_unknown_numbers(),
             held: Mutex::default(),
             gpu: Mutex::default(),
             fonts: Mutex::default(),
@@ -1011,6 +1091,17 @@ impl ProcessRecord {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// A channel or a gate of the process could not be made (no descriptor, no thread): the
+    /// process must not be started. The first reason is kept.
+    pub(crate) fn fail_start(&self, why: String) {
+        let _ = self.start_failure.set(why);
+    }
+
+    /// Why the process must not be started, if it must not. Ask after the last gate was made.
+    pub fn start_failure(&self) -> Option<&str> {
+        self.start_failure.get().map(String::as_str)
     }
 
     /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
@@ -1052,6 +1143,11 @@ impl ProcessRecord {
         };
         let mut held = self.held();
         held.forgot_a_name |= keep_newest(&mut held.named, MOST_NAMED_PAGES, name);
+    }
+
+    /// Whether the constellation put the page into this process with a load that the person made.
+    pub(crate) fn is_user_navigation(&self, pipeline: PipelineId) -> bool {
+        self.held().user_navigations.contains(&pipeline)
     }
 
     /// Whether a name that the constellation gave the process, or an answer to one of its
@@ -1158,54 +1254,77 @@ impl ProcessRecord {
 
     /// The constellation puts the page of `pipeline` into this process with `load`: it names the
     /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
-    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
-    /// it.
+    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, it keeps
+    /// that body. Of a load that sends a form again, which has no body yet, it notes that the
+    /// process makes it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
+        {
+            let mut held = self.held();
+            held.user_navigations.retain(|page| *page != pipeline);
+            if load.user_navigation {
+                held.forgot_a_name |=
+                    keep_newest(&mut held.user_navigations, MOST_NAMED_PAGES, pipeline);
+            }
+        }
         if let LoadOrigin::Script(initiator) = &load.load_origin {
             self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
         let mut held = self.held();
-        held.body_writers
-            .retain(|writer| writer.pipeline != pipeline);
-        if let Some(body) = &load.data {
+        held.navigation_bodies
+            .retain(|named| named.pipeline != pipeline);
+        let made_there = load.form_post.is_some() && load.method == Method::POST;
+        if load.data.is_some() || made_there {
             keep_newest(
-                &mut held.body_writers,
+                &mut held.navigation_bodies,
                 MOST_NAMED_PAGES,
-                BodyWriter {
+                NavigationBody {
                     pipeline,
-                    report: body.unreadable_report(),
+                    body: load.data.as_ref().map(RequestBody::detached_copy),
                 },
             );
         }
     }
 
-    /// Who wrote the body of the navigation of `pipeline`'s page, if the constellation put the
-    /// page into this process with a body.
-    pub fn body_writer(&self, pipeline: PipelineId) -> Option<UnreadableReport> {
+    /// The body of the navigation of `pipeline`'s page, if the constellation put the page into
+    /// this process with one: `Some(None)` if the process makes it itself (a form that is sent
+    /// again). A copy is the caller's to close.
+    pub fn navigation_body(&self, pipeline: PipelineId) -> Option<Option<RequestBody>> {
         self.held()
-            .body_writers
+            .navigation_bodies
             .iter()
-            .find(|writer| writer.pipeline == pipeline)
-            .map(|writer| writer.report)
+            .find(|named| named.pipeline == pipeline)
+            .map(|named| named.body.as_ref().map(RequestBody::detached_copy))
     }
 
-    /// The constellation sends `load` to this process, for the iframe `context` of one of its
-    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
-    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
-    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+    /// The constellation is about to send `load` to this process, for the iframe `context` of the
+    /// page of `parent`: a body in it was written elsewhere, and is kept, for the load that the
+    /// process sends back ([`stamp_body`](ProcessRecord::stamp_body)). It is kept until then, or
+    /// until `parent` is released or the record is closed.
+    ///
+    /// Returns `false` if the record keeps as many bodies as it may. The load must then not be
+    /// sent: it would come back as the process's own.
+    #[must_use]
+    pub fn carry_body(
+        &self,
+        parent: PipelineId,
+        context: BrowsingContextId,
+        load: &LoadData,
+    ) -> bool {
         let Some(body) = &load.data else {
-            return;
+            return true;
         };
-        keep_newest(
-            &mut self.held().carried_bodies,
-            MOST_NAMED_PAGES,
-            CarriedBody {
-                context,
-                address: navigation_key(&load.url),
-                report: body.unreadable_report(),
-            },
-        );
+        let mut held = self.held();
+        if held.carried_bodies.len() >= MOST_CARRIED_BODIES {
+            return false;
+        }
+        held.carried_bodies.push_back(CarriedBody {
+            parent,
+            context,
+            address: navigation_key(&load.url),
+            body: body.detached_copy(),
+        });
+        true
     }
 
     /// The headers of the load of `pipeline`'s page, as the constellation said them.
@@ -1309,11 +1428,10 @@ impl ProcessRecord {
                 .position(|carried| carried.context == context && carried.address == address)?;
             held.carried_bodies.remove(position)
         });
-        let report = match carried {
-            Some(carried) => carried.report,
-            None => self.unreadable_report(),
-        };
-        body.set_unreadable_report(report);
+        match carried {
+            Some(carried) => *body = carried.body,
+            None => body.set_unreadable_report(self.unreadable_report()),
+        }
     }
 
     /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
@@ -1417,6 +1535,11 @@ impl ProcessRecord {
         if !held.closed {
             held.told_to_end = None;
         }
+        let pushed_urls = held
+            .blank_pages
+            .get_mut(&pipeline)
+            .map(|blank| std::mem::take(&mut blank.pushed_urls))
+            .unwrap_or_default();
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
@@ -1436,7 +1559,8 @@ impl ProcessRecord {
                 closing: false,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
-                pushed_urls: Vec::new(),
+                pushed_urls,
+                named_files: Vec::new(),
             });
         drop(held);
         self.note_step(pipeline, Step::Held);
@@ -1454,6 +1578,13 @@ impl ProcessRecord {
         held.inputs.remove(&pipeline);
         held.frames.forget_those_of(pipeline.into());
         self.frames_changed.notify_all();
+        // The bodies kept for the page, and for its iframes, hold streams of their writers.
+        held.navigation_bodies
+            .retain(|named| named.pipeline != pipeline);
+        held.carried_bodies
+            .retain(|carried| carried.parent != pipeline);
+        held.blank_pages
+            .retain(|page, blank| *page != pipeline && blank.maker != pipeline);
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
         held.session_copies
@@ -1522,6 +1653,71 @@ impl ProcessRecord {
         !held.pipelines.contains_key(&pipeline) &&
             !Self::recently_released(&held).any(|(id, _)| id == pipeline) &&
             held.gone.contains(&pipeline)
+    }
+
+    /// The constellation's gate passed on the registration of a service worker by `pipeline`,
+    /// of `webview`.
+    pub(crate) fn note_service_worker_registration(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+    ) {
+        let registration = (pipeline, webview);
+        let mut held = self.held();
+        if !held.service_worker_registrations.contains(&registration) {
+            keep_newest(
+                &mut held.service_worker_registrations,
+                MOST_SERVICE_WORKER_REGISTRATIONS,
+                registration,
+            );
+        }
+    }
+
+    /// Whether what is said for `pipeline` may be from a service worker that has outlived the
+    /// page: the page registered one, and has gone. It is refused as for any closed page, and is
+    /// not one of the refusals that end a process (check 50).
+    pub(crate) fn service_worker_outlived(&self, pipeline: PipelineId) -> bool {
+        self.has_gone(pipeline) &&
+            self.held()
+                .service_worker_registrations
+                .iter()
+                .any(|(page, _)| *page == pipeline)
+    }
+
+    /// As [`service_worker_outlived`](ProcessRecord::service_worker_outlived), for a message
+    /// that names the page and its web view: `webview` is the one the page registered from.
+    pub(crate) fn service_worker_outlived_in(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+    ) -> bool {
+        self.has_gone(pipeline) &&
+            self.held()
+                .service_worker_registrations
+                .contains(&(pipeline, webview))
+    }
+
+    /// The same for a message that names a web view and no page: a page of `webview` registered
+    /// a service worker, and every page that the process had in it has gone.
+    pub(crate) fn service_worker_outlived_window(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        held.service_worker_registrations
+            .iter()
+            .any(|(_, view)| *view == webview) &&
+            !Self::knows_webview(&held, webview) &&
+            held.left_webviews.contains(&webview)
+    }
+
+    /// The same for a message that names a painter: that of a window in which a page registered
+    /// a service worker, and the process holds no page of the painter any more.
+    pub(crate) fn service_worker_outlived_painter(&self, painter: PainterId) -> bool {
+        if self.holds_painter(painter) {
+            return false;
+        }
+        let held = self.held();
+        held.service_worker_registrations
+            .iter()
+            .any(|(_, view)| PainterId::from(*view) == painter && held.left_webviews.contains(view))
     }
 
     /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's
@@ -1618,6 +1814,18 @@ impl ProcessRecord {
         self.note_step(pipeline, Step::LeftTab);
     }
 
+    /// The constellation sends `load` to this process in a `message`: a test that keeps the trail
+    /// finds it there, written out ([`crate::trail`]).
+    pub fn note_sent_load(&self, message: &'static str, load: &LoadData) {
+        if crate::trail::is_kept() {
+            crate::trail::note_load(crate::trail::Sent {
+                process: self.label.clone(),
+                message,
+                load: format!("{load:?}"),
+            });
+        }
+    }
+
     /// Something happened to `pipeline`, a page of this process: a test that keeps the trail finds
     /// it there, with what the record says of the page at this moment ([`crate::trail`]).
     pub fn note_step(&self, pipeline: PipelineId, step: Step) {
@@ -1711,6 +1919,36 @@ impl ProcessRecord {
         spoke.then_some(false)
     }
 
+    /// Whether a page at the top of `webview` may give `url` as the address of its icon (check
+    /// 15, #1627): an address that it may give a history entry of its own
+    /// ([`ProcessRecord::may_change_history_to`]). `Some(true)` if a page that is waiting or
+    /// active may. `Some(false)` if the message is late: only a page that was left may, or a
+    /// page at the top was closed within [`RELEASED_GRACE`], whose address is no longer known.
+    pub(crate) fn may_give_icon_address(&self, webview: WebViewId, url: &ServoUrl) -> Option<bool> {
+        // The pages first: `may_change_history_to` takes the lock itself.
+        let pages: Vec<(PipelineId, bool)> = self
+            .held()
+            .pipelines
+            .iter()
+            .filter(|(_, info)| info.webview_id == webview && info.standing != Standing::Frame)
+            .map(|(page, info)| (*page, info.standing != Standing::Left))
+            .collect();
+        let may = |at_the_top: bool| {
+            pages
+                .iter()
+                .any(|&(page, is)| is == at_the_top && self.may_change_history_to(page, url))
+        };
+        if may(true) {
+            return Some(true);
+        }
+        if may(false) {
+            return Some(false);
+        }
+        Self::released_within_grace(&self.held())
+            .any(|gone| !gone.is_frame && gone.webview_id == webview)
+            .then_some(false)
+    }
+
     /// Whether an update of an accessibility tree for `webview`, of the tree `tree_id`, with the
     /// epoch `epoch`, is one that the process's page may send: the process holds the page that is
     /// the web view's top-level page now, the tree is that page's own (a `TreeId` is made from the
@@ -1765,6 +2003,7 @@ impl ProcessRecord {
         if held.pipelines.contains_key(&pipeline) || !Self::made_by_process(&held, pipeline) {
             return;
         }
+        held.blank_pages.remove(&pipeline);
         if held.given_away.len() >= MOST_GIVEN_AWAY_PIPELINES {
             let oldest = held.given_away.pop_front();
             held.given_away_up_to = held.given_away_up_to.max(oldest);
@@ -2072,6 +2311,29 @@ impl ProcessRecord {
         pages
     }
 
+    /// Whether the process may name `pipeline` as the page of a request (check 19): a page that
+    /// it was given, however long ago it went, or a number that it made. A record that has no
+    /// namespace (a worker's manager) says yes to every one.
+    pub(crate) fn may_ask_for(&self, pipeline: PipelineId) -> bool {
+        self.was_given_pipeline(pipeline) || {
+            let held = self.held();
+            held.own_namespace.is_none() || Self::made_by_process(&held, pipeline)
+        }
+    }
+
+    /// Whether the constellation has put `pipeline` into the process, at any time (of the last
+    /// [`MOST_GONE_PIPELINES`] that have gone).
+    pub(crate) fn was_given_pipeline(&self, pipeline: PipelineId) -> bool {
+        let held = self.held();
+        held.pipelines.contains_key(&pipeline) || held.gone.contains(&pipeline)
+    }
+
+    /// The page that the `keepalive` requests count for which name no page that the process was
+    /// given, or one that went longer ago than [`RELEASED_GRACE`].
+    pub fn page_of_unknown_numbers(&self) -> PipelineId {
+        self.page_of_unknown_numbers
+    }
+
     /// Whether `pipeline` is one that the process holds, or made, whatever its web view.
     pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
@@ -2309,6 +2571,88 @@ impl ProcessRecord {
             .chain(info.pushed_urls.iter())
     }
 
+    /// `page` is made with `load` and `sandboxing`, in a frame of `maker` or as a window that
+    /// `maker` opened. If it begins blank, `maker`'s `document.open()` gives it `maker`'s address,
+    /// and no message says so: the record notes who made it (check 15, #1410). Not for a page
+    /// whose origin is sandboxed (nobody is same-origin with it, so nobody can open it), and not
+    /// for a `maker` that the record knows nothing of (it has no address to lend). At most
+    /// [`MOST_BLANK_PAGES`] are noted, the oldest making room.
+    pub fn note_blank_page(
+        &self,
+        page: PipelineId,
+        maker: PipelineId,
+        load: &LoadData,
+        sandboxing: SandboxingFlagSet,
+    ) {
+        let mut held = self.held();
+        held.blank_pages.remove(&page);
+        let blank = load.url.scheme() == "about" && matches!(load.url.path(), "blank" | "srcdoc");
+        if !blank || sandboxing.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
+        {
+            return;
+        }
+        let LoadOrigin::Script(origin) = &load.load_origin else {
+            return;
+        };
+        if !held.pipelines.contains_key(&maker) && !held.blank_pages.contains_key(&maker) {
+            return;
+        }
+        if held.blank_pages.len() >= MOST_BLANK_PAGES &&
+            let Some(oldest) = held
+                .blank_pages
+                .iter()
+                .min_by_key(|(_, blank)| blank.noted)
+                .map(|(page, _)| *page)
+        {
+            held.blank_pages.remove(&oldest);
+        }
+        held.blank_pages_noted += 1;
+        let noted = held.blank_pages_noted;
+        held.blank_pages.insert(
+            page,
+            BlankPage {
+                maker,
+                origin: origin.immutable().clone(),
+                address: navigation_key(&load.url),
+                pushed_urls: Vec::new(),
+                noted,
+            },
+        );
+    }
+
+    /// The addresses of `pipeline`'s page itself. A blank page that the process has just made
+    /// has them before the constellation has put it into the process: its script runs on.
+    fn own_addresses(held: &Held, pipeline: PipelineId) -> impl Iterator<Item = &String> {
+        let info = held.pipelines.get(&pipeline);
+        let blank = match info {
+            Some(_) => None,
+            None => held.blank_pages.get(&pipeline),
+        };
+        info.into_iter().flat_map(Self::addresses_of).chain(
+            blank
+                .into_iter()
+                .flat_map(|blank| std::iter::once(&blank.address).chain(&blank.pushed_urls)),
+        )
+    }
+
+    /// The addresses that `document.open()` may have given `pipeline`'s page, if it is a blank
+    /// page of the origin of `url`: those of the pages above it, up to the first blank one of
+    /// another origin. What is above it, and at which addresses, is the first process's own
+    /// record. The caller takes only addresses of that origin.
+    fn lent_addresses<'a>(
+        held: &'a Held,
+        pipeline: PipelineId,
+        url: &ServoUrl,
+    ) -> impl Iterator<Item = &'a String> {
+        let origin = url.origin();
+        std::iter::successors(held.blank_pages.get(&pipeline), move |blank| {
+            held.blank_pages.get(&blank.maker)
+        })
+        .take(MOST_BLANK_PAGES_ABOVE)
+        .take_while(move |blank| blank.origin == origin)
+        .flat_map(move |blank| Self::own_addresses(held, blank.maker))
+    }
+
     /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
     /// `ReplaceHistoryState`): the HTML standard allows only an address that is same-origin with
     /// the document's (for a `file:` page, any `file:` address of the same host), or the
@@ -2319,11 +2663,22 @@ impl ProcessRecord {
     /// bank's address.
     pub fn may_change_history_to(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let held = self.held();
-        let Some(info) = held.pipelines.get(&pipeline) else {
-            return false;
-        };
         let key = navigation_key(url);
-        Self::addresses_of(info).any(|known| *known == key || same_origin_for_history(known, url))
+        // The page's own addresses first: most messages need no others. The lent ones are not
+        // parsed, as there may be thousands: an address begins with its origin as `ServoUrl`
+        // writes it (one with a user name does not, and is lent only as it is).
+        Self::own_addresses(&held, pipeline)
+            .any(|known| *known == key || same_origin_for_history(known, url)) ||
+            {
+                let origin = format!("{}/", url.origin().ascii_serialization());
+                Self::lent_addresses(&held, pipeline, url).any(|known| {
+                    *known == key ||
+                        known
+                            .strip_prefix("blob:")
+                            .unwrap_or(known)
+                            .starts_with(&origin)
+                })
+            }
     }
 
     /// Whether `pipeline`'s page may navigate to the fragment of `url` (`NavigatedToFragment`):
@@ -2331,23 +2686,34 @@ impl ProcessRecord {
     pub fn may_navigate_to_fragment_of(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let key = navigation_key(url);
         let held = self.held();
-        held.pipelines
-            .get(&pipeline)
-            .is_some_and(|info| Self::addresses_of(info).any(|known| *known == key))
+        Self::own_addresses(&held, pipeline)
+            .chain(Self::lent_addresses(&held, pipeline, url))
+            .any(|known| *known == key)
     }
 
     /// A history message of `pipeline`'s page for `url` was passed on: the page is at `url` from
     /// now on, so a navigation to a fragment of it is one of the page's own.
     pub fn note_history_address(&self, pipeline: PipelineId, url: &ServoUrl) {
         let key = navigation_key(url);
-        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
-            !Self::addresses_of(info).any(|known| *known == key)
-        {
-            if info.pushed_urls.len() >= MOST_PUSHED_PER_PIPELINE {
-                info.pushed_urls.remove(0);
+        let mut held = self.held();
+        let held = &mut *held;
+        let pushed = if let Some(info) = held.pipelines.get_mut(&pipeline) {
+            if Self::addresses_of(info).any(|known| *known == key) {
+                return;
             }
-            info.pushed_urls.push(key);
+            &mut info.pushed_urls
+        } else if let Some(blank) = held.blank_pages.get_mut(&pipeline) {
+            if blank.pushed_urls.contains(&key) {
+                return;
+            }
+            &mut blank.pushed_urls
+        } else {
+            return;
+        };
+        if pushed.len() >= MOST_PUSHED_PER_PIPELINE {
+            pushed.remove(0);
         }
+        pushed.push(key);
     }
 
     /// Whether the constellation named `url` for `pipeline`, and the process has not fetched it
@@ -2885,6 +3251,25 @@ impl ProcessRecord {
         }
     }
 
+    /// The process has ended. Said before the constellation hears of it, so that a request of
+    /// its that is read afterwards starts nothing.
+    pub fn process_ended(&self) {
+        self.held().process_ended = true;
+    }
+
+    /// Whether the media process that passed the gate as `number` is still to be started. Not
+    /// for a process that has ended or been let go meanwhile: nothing would end its media
+    /// process (check 19). The number is then recorded as ended.
+    pub fn media_start_wanted(&self, number: u64) -> bool {
+        let held = self.held();
+        let wanted = !held.closed && !held.process_ended;
+        drop(held);
+        if !wanted {
+            self.media_ended(number);
+        }
+        wanted
+    }
+
     /// The media process `number` of this process has ended, or could not be started, and the
     /// first process has seen it (check 19).
     pub fn media_ended(&self, number: u64) {
@@ -3022,9 +3407,13 @@ impl ProcessRecord {
             if !held.closed {
                 held.told_to_end = Some(Instant::now());
             }
+            // Before the listeners are given up below: a rule that finds one gone asks this
+            // next.
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
+            held.navigation_bodies.clear();
+            held.carried_bodies.clear();
             held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();
@@ -3066,7 +3455,8 @@ impl ProcessRecord {
     /// `network` is where the process's requests are passed on to. When the record is closed,
     /// those that were passed on are cancelled there: the network would keep them, and their
     /// descriptors, for as long as their servers do, and the next process would start with a
-    /// share of its own.
+    /// share of its own. It is also told that
+    /// [`page_of_unknown_numbers`](ProcessRecord::page_of_unknown_numbers) is gone.
     pub fn cancel_at_close(&self, network: GenericSender<CoreResourceMsg>) {
         self.held().network = Some(network);
     }
@@ -3089,6 +3479,12 @@ impl ProcessRecord {
         if !now.is_empty() {
             let _ = network.send(CoreResourceMsg::Cancel(now));
         }
+        // No pipeline of the constellation's stands for this page, so nobody else says that it
+        // is gone. The network then ends its requests some time from now, also those that the
+        // record has forgotten and cannot name.
+        let _ = network.send(CoreResourceMsg::ForgetPreloadsOfPage(
+            self.page_of_unknown_numbers,
+        ));
         if later.is_empty() {
             return;
         }
@@ -3159,13 +3555,28 @@ impl ProcessRecord {
 
     /// Whether the process registered the cookie listener `id`.
     pub fn owns_cookie_listener(&self, id: &CookieStoreId) -> bool {
-        COOKIE_LISTENERS.owns(id, self.owner)
+        let owns = COOKIE_LISTENERS.owns(id, self.owner);
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        owns
     }
 
     /// Whether [`close`](ProcessRecord::close) was called. The process may still send its last
     /// messages: it ends after the constellation has let go of it.
     pub fn is_closed(&self) -> bool {
-        self.held().closed
+        let closed = self.held().closed;
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        closed
+    }
+
+    /// Close the record just after the question that was asked, as another thread can, if a
+    /// test has set [`CLOSE_AFTER_THE_NEXT_QUESTION`].
+    #[cfg(test)]
+    fn close_if_a_test_says_so(&self) {
+        if CLOSE_AFTER_THE_NEXT_QUESTION.take() {
+            self.close();
+        }
     }
 
     /// The process removes the cookie listener `id`.
@@ -3279,9 +3690,39 @@ impl ProcessRecord {
         Ok(gates)
     }
 
-    /// Whether this is a test or WebDriver session, in which the file manager selects the files
-    /// at the paths that a page names (the page's `accept_current_paths_for_testing`). Off unless
-    /// the first process says so.
+    /// A WebDriver session sent keys to an element of `pipeline`, and these are the files that
+    /// the text names (check 25). The page's process may be given them, once. What an earlier
+    /// command named for the page is forgotten.
+    ///
+    /// Only absolute paths are kept: a word typed into a text field is not to name a file or a
+    /// folder in the first process's working directory.
+    pub fn name_files(&self, pipeline: PipelineId, mut paths: Vec<PathBuf>) {
+        paths.retain(|path| path.is_absolute());
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.named_files = paths;
+        }
+    }
+
+    /// Whether `paths` are the ones that [`name_files`](ProcessRecord::name_files) named for
+    /// `pipeline`.
+    pub(crate) fn names_files(&self, pipeline: PipelineId, paths: &[PathBuf]) -> bool {
+        self.held()
+            .pipelines
+            .get(&pipeline)
+            .is_some_and(|info| info.named_files == paths)
+    }
+
+    /// The files that were named for `pipeline` are asked for: they are not named any more.
+    pub(crate) fn use_up_named_files(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.named_files.clear();
+        }
+    }
+
+    /// Whether the testing bindings by which a page's script names files are on
+    /// (`HTMLInputElement.selectFiles`). It gives the script nothing (check 25); it says that an
+    /// honest process may ask, so that a refusal does not count towards ending it (check 50).
+    /// Off unless the first process says so.
     pub fn allow_file_selection_for_testing(&self, allowed: bool) {
         self.held().file_selection_for_testing = allowed;
     }
@@ -3448,6 +3889,13 @@ impl ProcessRecord {
     pub fn refusals(&self) -> Vec<Refusal> {
         self.held().refusals.clone()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// See `ProcessRecord::close_if_a_test_says_so`.
+    static CLOSE_AFTER_THE_NEXT_QUESTION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -3914,6 +4362,22 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_was_left_is_active_again_when_it_is_shown_again() {
+        let record = ProcessRecord::quiet("test");
+        let webview = TEST_WEBVIEW_ID;
+        let page = pipeline(1);
+        let tree = accesskit::TreeId::from(page);
+        record.hold_pipeline(page, webview, &url("http://a.example/"));
+        record.activate_top_level(page, Epoch(1));
+        record.leave_top_level(page);
+        assert!(!record.speaks_for_the_top_of(webview));
+        // Back to it: the constellation makes it the web view's page again.
+        record.activate_top_level(page, Epoch(2));
+        assert!(record.speaks_for_the_top_of(webview));
+        assert!(record.may_update_accessibility_tree(webview, tree, Epoch(2)));
+    }
+
+    #[test]
     fn a_closed_page_is_named_for_ten_seconds_and_not_longer() {
         assert_eq!(RELEASED_GRACE, Duration::from_secs(10));
         let webview = TEST_WEBVIEW_ID;
@@ -4140,6 +4604,56 @@ mod tests {
             });
             assert_eq!(answer, expected);
         }
+    }
+
+    /// Check 20, issue #1581: the last message of a page, the removal of its cookie listener, is
+    /// honest also when the record is closed between two questions of the rule.
+    #[test]
+    fn check_20_a_record_that_closes_while_a_removal_is_checked_does_not_refuse_it() {
+        let id = |index| CookieStoreId {
+            namespace_id: servo_base::id::PipelineNamespaceId(1581),
+            index: servo_base::id::Index::new(index).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        assert!(record.claim_cookie_listener(id(1)));
+
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(record.is_closed(), "it was closed during the check");
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        // Another process's listener stays that process's.
+        let (record, another) = (
+            ProcessRecord::quiet("ending"),
+            ProcessRecord::quiet("running"),
+        );
+        assert!(another.claim_cookie_listener(id(2)));
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(record.is_closed());
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
+    }
+
+    #[test]
+    fn check_20_a_closed_record_removes_no_free_number_of_another_namespace() {
+        let id = |namespace| CookieStoreId {
+            namespace_id: PipelineNamespaceId(namespace),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        assert!(record.claim_cookie_listener(id(1)));
+        record.close();
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
     }
 
     #[test]

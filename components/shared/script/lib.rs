@@ -159,6 +159,9 @@ pub enum UpdatePipelineIdReason {
     /// The pipeline id is being updated due to a history traversal that had to load the
     /// document again. The `<iframe>` gets a `load` event when that load finishes.
     Reload,
+    /// The load that the `<iframe>` was asked to make a number for is not made. The pipeline
+    /// id is that of the page the frame has.
+    NotLoaded,
 }
 
 /// The document that is left or closed, of which a frame is told.
@@ -191,6 +194,10 @@ pub enum ScriptThreadMessage {
         state: ServiceWorkerState,
         /// The pipeline.
         pipeline_id: PipelineId,
+        /// The `WebView` of the pipeline, to answer for a page that the thread has nothing of.
+        webview_id: WebViewId,
+        /// The origin of the worker: only a document of it takes the new state.
+        origin: ImmutableOrigin,
     },
     /// Span a new `Pipeline` in this `ScriptThread` and start fetching the contents
     /// according to the provided `LoadData`. This will ultimately create a `Window`
@@ -364,7 +371,7 @@ pub enum ScriptThreadMessage {
     /// by canvas to perform uploads while the display list is being built.
     NoLongerWaitingOnAsychronousImageUpdates(PipelineId),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Request readiness for a screenshot from the given pipeline. The pipeline will
     /// respond when it is ready to take the screenshot or will not be able to take it
     /// in the future.
@@ -534,9 +541,10 @@ pub struct InitialScriptState {
     pub resource_threads: ResourceThreads,
     /// A channel to the storage manager thread.
     pub storage_threads: StorageThreads,
-    /// A channel to the bluetooth thread.
+    /// A channel to the bluetooth thread, only if `dom_bluetooth_enabled` was on when the script
+    /// thread was started.
     #[cfg(feature = "bluetooth")]
-    pub bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
     /// A channel to the time profiler thread.
     pub time_profiler_sender: profile_traits::time::ProfilerChan,
     /// A channel to the memory profiler thread.
@@ -564,6 +572,8 @@ pub struct InitialScriptState {
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.
     pub online: bool,
+    /// Whether the event loop's pages are those of private web views.
+    pub is_private: bool,
 }
 
 /// Errors from executing a paint worklet

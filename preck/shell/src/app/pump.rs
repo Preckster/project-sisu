@@ -21,16 +21,18 @@ impl App {
             // A new document ends what the engine said of the last one, for the line (NM5): on a
             // page of the web. The engine's blank page, which starts a document under the new
             // tab page, is not what an address given at the start was sent from.
-            if matches!(seen, Seen::NewDocument) {
+            if matches!(seen, Seen::NewDocument(_)) {
                 let on_start_page = self.tabs.active().content != Content::Web;
                 self.notice.document_started(on_start_page);
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
                 self.new_document = true;
             }
-            self.blocked_days.see(&seen, blocked_days::today());
+            self.blocked_days
+                .borrow_mut()
+                .see(&seen, blocked_days::today());
             self.site.see(seen);
         }
-        self.blocked_days.save_soon();
+        self.blocked_days.borrow_mut().save_soon();
         // The addresses that a page sent the tab to and that the browser cannot open (NM8): the
         // tab stayed where it was, and the line says so.
         for address in engine.take_refused() {
@@ -149,7 +151,8 @@ impl App {
             tab.content == Content::Web,
             pending,
             tab.page.url.as_deref(),
-            self.ours().is_some(),
+            // A page for a failure that stays while the next page loads does not hide the load.
+            self.ours().is_some() && !(loading && tab.page.failure.is_some()),
         );
         let loads = tab.page.loads;
         let before = self.load;
@@ -449,7 +452,7 @@ impl App {
                     mouse::ScrollDelta::Pixels { x, y } => PageWheel::Pixels { x, y },
                 };
                 if let Some(engine) = &self.engine {
-                    engine.wheel(wheel, point.x * scale, point.y * scale, self.less_motion);
+                    engine.wheel(wheel, point.x * scale, point.y * scale);
                 }
             },
         }

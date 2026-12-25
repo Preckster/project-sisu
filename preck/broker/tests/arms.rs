@@ -26,7 +26,9 @@ use std::collections::HashMap;
 
 use cookie::Cookie;
 use hyper_serde::Serde;
-use net_traits::{CookieOperationId, CookieSource, CoreResourceMsg};
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
+use net_traits::{CookieOperationId, CookieSource, CoreResourceMsg, FetchChannels};
 use preck_broker::{ProcessRecord, Refused, resource, storage};
 use profile_traits::mem::{ProcessReports, ReportsChan};
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel, oneshot};
@@ -34,7 +36,7 @@ use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
-use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
 use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageIdentifier, StorageKey,
     StorageProxyMap, StorageType,
@@ -79,20 +81,7 @@ fn other() -> ImmutableOrigin {
     url("https://shop.other.example/basket").origin()
 }
 
-/// `OpenCache` is refused outright while the preference of the Cache API is off, which is the
-/// default (`rules.rs` shows that). Here it is on, so that the origin and the bottle of the message
-/// are what is looked at. No test of this program switches it off again.
-fn switch_the_cache_api_on() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let mut preferences = servo_config::prefs::get().clone();
-        preferences.dom_serviceworker_enabled = true;
-        servo_config::prefs::set(preferences);
-    });
-}
-
 fn holding_one_site() -> std::sync::Arc<ProcessRecord> {
-    switch_the_cache_api_on();
     let record = ProcessRecord::quiet("test");
     record.hold_url(&url("http://www.own.example/page.html"));
     record
@@ -411,16 +400,6 @@ fn arms_with_an_origin(of: &ImmutableOrigin, bottle: i64) -> Vec<Arm> {
         ),
         named(
             "cache-storage",
-            "OpenCache",
-            Message::Cache(CacheStorageThreadMessage::OpenCache {
-                cache_name: "c".to_owned(),
-                callback: blocking(),
-                proxy: proxy(bottle),
-                origin: o(),
-            }),
-        ),
-        named(
-            "cache-storage",
             "DeleteCache",
             Message::Cache(CacheStorageThreadMessage::DeleteCache {
                 cache_name: "c".to_owned(),
@@ -451,7 +430,6 @@ fn arms_with_a_bottle(bottle: i64) -> Vec<Arm> {
                 "indexed-db::DeleteDatabase" |
                 "indexed-db::AbortPendingUpgrades" |
                 "cache-storage::HasCache" |
-                "cache-storage::OpenCache" |
                 "cache-storage::DeleteCache"
         )
     };
@@ -641,8 +619,8 @@ fn check_2_every_arm_that_carries_an_origin_is_refused_for_another_site() {
     record.grant_bottle(41);
 
     let foreign = arms_with_an_origin(&other(), 41);
-    // 7 of web storage, 16 + 3 of IndexedDB, 4 of client storage, 4 of the Cache API.
-    assert_eq!(foreign.len(), 7 + 16 + 3 + 4 + 4);
+    // 7 of web storage, 16 + 3 of IndexedDB, 4 of client storage, 3 of the Cache API.
+    assert_eq!(foreign.len(), 7 + 16 + 3 + 4 + 3);
     for (name, message) in &foreign {
         let refused = message
             .check(&record)
@@ -670,8 +648,8 @@ fn check_2_every_arm_that_carries_an_origin_is_refused_for_another_site() {
 fn check_3_every_arm_that_names_a_bottle_is_refused_for_one_that_was_not_given() {
     let record = holding_one_site();
 
-    // 3 of IndexedDB, 3 of the Cache API, 2 of client storage.
-    assert_eq!(arms_with_a_bottle(41).len(), 3 + 3 + 2);
+    // 3 of IndexedDB, 2 of the Cache API, 2 of client storage.
+    assert_eq!(arms_with_a_bottle(41).len(), 3 + 2 + 2);
     for (name, message) in &arms_with_a_bottle(41) {
         let refused = message.check(&record).expect_err(&format!(
             "{name} for a bottle it was not given must be refused"
@@ -736,5 +714,83 @@ fn check_6_every_arm_that_only_the_first_process_sends_is_refused() {
             "network::{name}: {}",
             refused.reason
         );
+    }
+}
+
+/// Check 2, the handle of a cache (F43): with `dom_serviceworker_enabled` on, the process is
+/// still given none, not even for its own origin and a bottle of its own. An honest page asks
+/// then, so the refusal does not end a process, and the page is answered.
+///
+/// This is the only test of this program that changes a preference, and no other one here sends
+/// `OpenCache`.
+#[test]
+fn check_2_no_handle_to_a_cache_is_given_with_service_workers_on() {
+    let mut preferences = servo_config::prefs::get().clone();
+    preferences.dom_serviceworker_enabled = true;
+    servo_config::prefs::set(preferences);
+    let record = holding_one_site();
+    record.grant_bottle(41);
+    let (callback, answers) = GenericCallback::new_blocking().expect("a callback");
+    let open = || CacheStorageThreadMessage::OpenCache {
+        cache_name: "c".to_owned(),
+        callback: callback.clone(),
+        proxy: proxy(41),
+        origin: own(),
+        writer: Default::default(),
+    };
+
+    let refused = storage::check_cache_storage(&record, &open()).expect_err("no gate looks at it");
+    assert_eq!(refused.message, "OpenCache");
+    assert!(!refused.counts, "an honest page asks this");
+    assert!(storage::cache_storage_rule(&record, open()).is_none());
+    assert_eq!(record.refused(), 1);
+    assert!(matches!(
+        answers.recv(),
+        Ok(CacheStorageThreadResponse::OpenCacheResult(Err(_)))
+    ));
+
+    // Nor is an answer kept for a cache (check 12): with the mark, the network would give the
+    // process a handle that reads the body past the gate.
+    let at = "http://www.own.example/";
+    let request = || {
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(url(at)).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(own())
+        .pipeline_id(Some(TEST_PIPELINE_ID));
+        builder.retain_response_for_cache = true;
+        builder
+    };
+    let next = url("http://www.own.example/next.html");
+    let redirect = net_traits::response::ResponseInit {
+        url: url(at),
+        headers: http::HeaderMap::new(),
+        status_code: 302,
+        referrer: None,
+        location_url: Some(Ok(next.clone())),
+    };
+    let answered = GenericCallback::new(|_| {}).expect("a callback");
+    for message in [
+        CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch),
+        CoreResourceMsg::FetchRedirect(
+            request()
+                .mode(RequestMode::Navigate)
+                .redirect_mode(RedirectMode::Manual),
+            redirect,
+            answered,
+        ),
+    ] {
+        let record = holding_one_site();
+        record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &url(at));
+        record.name_page(TEST_PIPELINE_ID, &url(at));
+        record.hold_answer(TEST_PIPELINE_ID, &url(at), Some(&next));
+        match resource::rule(&record, message) {
+            Some(
+                CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..),
+            ) => assert!(!builder.retain_response_for_cache),
+            other => panic!("not passed on: {other:?}, {:?}", record.refusals()),
+        }
     }
 }

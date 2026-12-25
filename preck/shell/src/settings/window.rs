@@ -27,6 +27,7 @@ use super::fixed::{self, Read};
 use super::keys::{CommandKeys, Keymap, SYSTEM_KEYS};
 use super::page::Facts;
 use super::profile::{Context, Engine, Profile};
+use super::proxy;
 use super::store::Store;
 use super::tree::Build;
 use crate::address::parse_address;
@@ -39,6 +40,9 @@ use crate::tab::saved::SavedTabs;
 /// The things of the page that this browser carries out today.
 pub const SHOWN: &[&str] = &[
     "startup.open",
+    "network.proxy",
+    "network.proxy_server",
+    "network.proxy_bypass",
     "protection.mode",
     "blocking.enabled",
     "blocking.off_for_sites",
@@ -95,6 +99,12 @@ pub fn context() -> Context {
         default_engine: Some("qwant".to_owned()),
         // The two checks are off until a qualified lawyer has answered (own requests, #233).
         release_checks: (false, false),
+        // The window reads the environment, with the engine's own reader (`app/startup.rs`).
+        system: proxy::Environment {
+            named: None,
+            windows: cfg!(windows),
+            linux: cfg!(target_os = "linux"),
+        },
     }
 }
 
@@ -150,6 +160,9 @@ pub struct Loaded {
     pub fixed: Read,
     /// A write failed, or there is no folder to write to.
     pub not_kept: bool,
+    /// How many times [`Loaded::keep`] has changed the profile, so that a page of settings knows
+    /// when what it holds is old.
+    pub changes: u64,
 }
 
 /// Opens the profile in `directory` (the folder of `--profile`), and reads the file beside the
@@ -169,6 +182,14 @@ pub fn load(
         None => (Profile::new(&context), None),
     };
     profile.lists.off_sites = off_sites.iter().cloned().collect();
+    // Rule XP3 of `docs/design/proxy.md`: with a file that cannot be read the browser does not
+    // know whether a proxy is used, so no value is chosen and nothing is sent until one is. The
+    // choice holds for this run, since the file is left as it is.
+    if unreadable.is_some() {
+        profile
+            .own
+            .insert(proxy::CHOICE.to_owned(), proxy::UNCHOSEN.to_owned());
+    }
     let text = fixed_file.and_then(|path| std::fs::read_to_string(path).ok());
     let read = fixed::read_file(text.as_deref(), context.build.packaged);
     fixed::apply(&mut profile, &read);
@@ -178,12 +199,14 @@ pub fn load(
         profile,
         unreadable,
         fixed: read,
+        changes: 0,
     }
 }
 
 impl Loaded {
     /// Writes the settings (rule EN3), unless the file could not be read in this run.
     pub fn keep(&mut self, profile: &Profile) {
+        self.changes += u64::from(self.profile != *profile);
         self.profile = profile.clone();
         let Some(store) = &self.store else {
             return;
@@ -660,6 +683,78 @@ mod tests {
             "not json"
         );
         assert!(loaded.facts().notices[0].contains("could not be read"));
+    }
+
+    #[test]
+    fn a_damaged_file_of_settings_sends_nothing_and_the_person_gets_out_of_it_on_the_page() {
+        use crate::settings::page::{Key, OpenAt, Page, Stop};
+        for damaged in [
+            "not json",
+            r#"{"form": 1, "mode": "user-friendly", "values": {"network.proxy": "automatic"}}"#,
+        ] {
+            let directory = tempfile::tempdir().expect("a folder");
+            let file = directory.path().join("settings.json");
+            std::fs::write(&file, damaged).expect("a file");
+            let mut loaded = load(Some(directory.path()), None, &BTreeSet::new());
+            let mut context = context();
+            // Also where the environment names a proxy.
+            context.system.named = Some(proxy::Named::default());
+            let told = |profile: &Profile| proxy::preferences(&context, profile).mode;
+            assert_eq!(told(&loaded.profile), "refuse", "{damaged}");
+            assert!(loaded.profile.changed_by_you(&context).is_empty());
+
+            let mut page = Page::open(
+                context.clone(),
+                keymap(),
+                loaded.profile.clone(),
+                loaded.facts(),
+                OpenAt::Proxy,
+            );
+            assert_eq!(page.focus, Stop::Thing(proxy::CHOICE));
+            assert!(
+                page.lines_of(thing(proxy::CHOICE))
+                    .contains(&words::PROXY_UNREADABLE.to_owned())
+            );
+            // "No proxy" asks first, and "Cancel" keeps everything closed.
+            page.choose(proxy::CHOICE, "none");
+            assert_eq!(page.focus, Stop::Cancel);
+            page.press(Key::Enter);
+            assert_eq!(told(&page.profile), "refuse");
+            page.choose(proxy::CHOICE, "none");
+            page.press(Key::Tab);
+            page.press(Key::Enter);
+            assert_eq!(told(&page.profile), "none");
+            assert!(
+                !page
+                    .lines_of(thing(proxy::CHOICE))
+                    .contains(&words::PROXY_UNREADABLE.to_owned())
+            );
+            // The choice holds for this run, and the file stays as it was.
+            loaded.keep(&page.profile);
+            assert_eq!(told(&loaded.profile), "none");
+            assert_eq!(std::fs::read_to_string(&file).expect("the file"), damaged);
+        }
+    }
+
+    #[test]
+    fn a_choice_of_the_proxy_is_kept_for_the_next_start() {
+        use crate::settings::profile::change;
+        let directory = tempfile::tempdir().expect("a folder");
+        let mut loaded = load(Some(directory.path()), None, &BTreeSet::new());
+        let mut context = context();
+        context.system.named = Some(proxy::Named::default());
+        let mut profile = change(&context, &loaded.profile, proxy::CHOICE, "none").after;
+        profile.lists.bypass = vec!["example.org".to_owned()];
+        profile.own.insert(
+            proxy::SERVER.to_owned(),
+            "socks5://proxy.example:".to_owned(),
+        );
+        loaded.keep(&profile);
+        let again = load(Some(directory.path()), None, &BTreeSet::new());
+        // "No proxy" is written, so the environment does not win over it.
+        assert_eq!(proxy::preferences(&context, &again.profile).mode, "none");
+        assert_eq!(again.profile.lists.bypass, ["example.org"]);
+        assert_eq!(proxy::Server::of(&again.profile).host, "proxy.example");
     }
 
     #[test]

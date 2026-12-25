@@ -20,7 +20,9 @@ mod lockdown_probe;
 
 use std::fs::File;
 use std::io;
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -28,7 +30,9 @@ use std::sync::Arc;
 use ipc_channel::ipc;
 use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 
-use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
+use crate::lockdown_probe::{
+    FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, Tries, WITHOUT_FILTER,
+};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-lockdown-child");
 
@@ -39,13 +43,13 @@ struct ToFile {
     standard_error: PathBuf,
     forbid_new_machine_code: bool,
     stacks: bool,
-    rule: &'static str,
+    rule: String,
 }
 
 impl Lockdown for ToFile {
     fn prepare(&self, _kind: ChildKind, command: &mut Command) -> io::Result<()> {
         command.stderr(Stdio::from(File::create(&self.standard_error)?));
-        command.env(RULE_VARIABLE, self.rule);
+        command.env(RULE_VARIABLE, &self.rule);
         command.env(
             FORBID_VARIABLE,
             if self.forbid_new_machine_code {
@@ -131,6 +135,7 @@ fn start_with(
         unlisted: false,
         signals_blocked: false,
         allow_list,
+        reach: None,
     };
     let mut process = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
@@ -138,7 +143,7 @@ fn start_with(
             standard_error: standard_error.clone(),
             forbid_new_machine_code,
             stacks,
-            rule,
+            rule: rule.to_owned(),
         })))
         .spawn(ChildKind::Content, Confinement::LockedDown, tries)
         .expect("a child with the Linux lockdown starts");
@@ -177,8 +182,20 @@ fn rules() -> Vec<&'static str> {
     }
 }
 
+/// What a read of a file that is not listed gives, under the rule over paths that `log` names:
+/// it is not there in a namespace, and Landlock refuses it (issue #938).
+fn not_listed(log: &str) -> &'static str {
+    if log.contains("held by a mount namespace") {
+        "error NotFound (os error 2)"
+    } else {
+        assert!(log.contains("held by Landlock)"), "{log}");
+        "error PermissionDenied (os error 13)"
+    }
+}
+
 /// The acceptance criterion of issue #92: a content process that opens a file gets an error, the
-/// log names the path, and nothing is killed.
+/// log names the path, and nothing is killed. Since issue #938 an open to read is answered by the
+/// rule over paths, without a line, and one to write by the filter.
 #[test]
 fn opening_a_file_is_an_error_the_log_names_the_path_and_nothing_is_killed() {
     let directory = tempfile::tempdir().unwrap();
@@ -186,6 +203,8 @@ fn opening_a_file_is_an_error_the_log_names_the_path_and_nothing_is_killed() {
 
     // The same file opens in this process, so the refusal is the lockdown's.
     assert!(File::open("/etc/passwd").is_ok());
+    assert_eq!(run.line("read:"), format!("read: {}", not_listed(&run.log)));
+    assert_eq!(run.line("holds a directory:"), "holds a directory: false");
     assert_eq!(
         run.line("open:"),
         "open: error PermissionDenied (os error 1)"
@@ -390,8 +409,13 @@ fn only_what_is_on_the_list_is_let_through() {
             )
         );
         assert_eq!(
-            run.line("write through the held root:"),
-            "write through the held root: error PermissionDenied (os error 1)"
+            run.line("write a listed file:"),
+            "write a listed file: error PermissionDenied (os error 1)"
+        );
+        // Not `EPERM`: the C library is to fall back to `openat`.
+        assert_eq!(
+            run.line("openat2:"),
+            format!("openat2: error Unsupported (os error {})", libc::ENOSYS)
         );
         assert_eq!(run.line("most addresses:"), "most addresses: 1099511627776");
         // Under Landlock the kernel would count the user's other programs too, so the limit on
@@ -608,10 +632,10 @@ fn new_machine_code_is_not_banned_when_the_engine_makes_it() {
 }
 
 /// Issue #94: the few files that tell a program about the machine (the number of cores, the time
-/// the process started, the limit of its control group) are opened for it, to read, because the C
-/// library, the JavaScript engine and the Rust standard library read them and no change of
-/// Servo's can stop that. Files next to them, a path that climbs out of the list with `..`, and
-/// every open that writes are still refused and still logged, and nothing is killed.
+/// the process started) can be read, because the C library, the JavaScript engine and the Rust
+/// standard library read them and no change of Servo's can stop that. Files next to them, the
+/// table of mounts and the files of the control group among them (issue #938), cannot, and no
+/// descriptor of a directory is in the child. Every open that writes is refused and logged.
 #[test]
 fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
     // Under either rule over paths (issue #621).
@@ -619,12 +643,13 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
         let directory = tempfile::tempdir().unwrap();
         let run = start(directory.path(), "/etc/passwd", false, false, rule, None);
 
-        let thread_files = run
+        let read = run
             .report
             .iter()
             .filter(|line| line.starts_with("machine information "))
             .count();
-        assert_eq!(thread_files, 7, "{:?}", run.report);
+        assert_eq!(read, 4, "{:?}", run.report);
+        assert_eq!(run.line("holds a directory:"), "holds a directory: false");
         for line in run
             .report
             .iter()
@@ -642,26 +667,6 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
             run.log
         );
         assert!(!run.log.contains("cpu_capacity"), "{}", run.log);
-        if lockdown_probe::processor_limit_of_this_group().is_some() {
-            assert_eq!(run.line("processor limit:"), "processor limit: ok");
-        }
-        // The limit of the control group counts as it does here: `cgroup.controllers` is found,
-        // without which the standard library reads no limit.
-        if lockdown_probe::group_of_this_process().is_some_and(|group| {
-            Path::new("/")
-                .join(group)
-                .join("cgroup.controllers")
-                .exists()
-        }) {
-            assert_eq!(run.line("cgroup controllers:"), "cgroup controllers: ok");
-        }
-        assert_eq!(
-            run.line("parallelism:"),
-            format!(
-                "parallelism: {}",
-                std::thread::available_parallelism().unwrap()
-            )
-        );
         // The time zone files, and the allocator's look at the memory setting: opened where the machine
         // has them, not found where it has not, never refused.
         for line in run
@@ -675,33 +680,32 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
                 run.log
             );
         }
-        for path in ["/etc/localtime", "/usr/share/zoneinfo", "/etc/zoneinfo"] {
-            assert!(
-                !run.log.contains(&format!("openat(\"{path}")),
-                "{path} was refused:\n{}",
-                run.log
-            );
-        }
-        assert!(!run.log.contains("overcommit_memory"), "{}", run.log);
-        // The same file opens here, so a refusal below is the lockdown's and not the system's.
+        // The same files open here, so what the child is answered below is the lockdown's.
         assert!(File::open("/proc/self/status").is_ok());
-        assert!(File::open("/proc/self/environ").is_ok());
+        assert!(File::open("/proc/self/mountinfo").is_ok());
         for path in [
             "/proc/self/status",
             "/proc/self/environ",
             "/proc/1/stat",
-            "/proc/self/../self/stat",
-            "/proc/self/task/../stat",
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
+            "/sys/fs/cgroup/cgroup.controllers",
+            "/sys/fs/cgroup/cpu.max",
             "/sys/devices/system/cpu/cpu0/online",
+            "/proc/self/task/<thread>/stat",
+            "/proc/self/task/<thread>/mountinfo",
+            "/proc/self/task/<thread>/mounts",
+            "/proc/self/task/<thread>/cgroup",
+            "/proc/self/task/<thread>/environ",
+            "/proc/thread-self/mountinfo",
         ] {
-            assert_eq!(
-                run.line(&format!("not machine information {path}:")),
-                format!("not machine information {path}: error PermissionDenied (os error 1)")
-            );
+            let line = run.line(&format!("not machine information {path}:"));
+            let there =
+                Path::new(&path.replace("/proc/self/task/<thread>", "/proc/thread-self")).exists();
             assert!(
-                run.log
-                    .contains(&format!("openat(\"{path}\") was refused (EPERM)")),
-                "the log names {path}:\n{}",
+                line.ends_with(not_listed(&run.log)) ||
+                    (!there && line.ends_with("error NotFound (os error 2)")),
+                "{line}\nthe log:\n{}",
                 run.log
             );
         }
@@ -716,9 +720,9 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
             "{}",
             run.log
         );
-        // The reads left no line: a read that is allowed is not a refusal.
+        // No open to read left a line.
         assert!(
-            !run.log.contains("/sys/devices/system/cpu/online"),
+            !run.log.contains("/sys/devices/system/cpu/") && !run.log.contains("/proc/self/"),
             "{}",
             run.log
         );
@@ -829,8 +833,8 @@ fn metadata(path: &Path) -> Metadata {
 }
 
 /// Issue #621: a content process finds nothing of the first process in `/proc`, under each rule
-/// over paths, also through the descriptor of `/` that gets round the filter. Without the
-/// lockdown it finds all of it.
+/// over paths, which is all that guards an open to read (issue #938). Without the lockdown it finds
+/// all of it.
 ///
 /// A process's `environ` and `cmdline` are those it was started with, so the test starts this
 /// program again, with the secret in both, and that copy starts the children.
@@ -926,16 +930,7 @@ fn be_the_first_process(secret: &str) {
         assert!(run.status.success(), "the child ended with {}", run.status);
         (run, before, metadata(&target))
     };
-    const PLACES: [&str; 8] = [
-        "environ",
-        "maps",
-        "cmdline",
-        "fd",
-        "cwd",
-        "environ from the root",
-        "maps from the root",
-        "cmdline from the root",
-    ];
+    const PLACES: [&str; 5] = ["environ", "maps", "cmdline", "fd", "cwd"];
 
     // With no lockdown it is all there to be found, and the file can be changed.
     let (open, before, after) = look("none");
@@ -980,13 +975,12 @@ fn be_the_first_process(secret: &str) {
     let mut held_by = Vec::new();
     for rule in rules() {
         let (run, before, after) = look(rule);
-        // The descriptor is there, so the filter alone would have let these through.
-        assert_eq!(run.line("held root:"), "held root: true");
+        assert_eq!(run.line("holds a directory:"), "holds a directory: false");
         // A path that is not there in a namespace, and one that Landlock refuses.
         let (name, error) = if run.log.contains("held by a mount namespace") {
             ("a mount namespace", libc::ENOENT)
         } else {
-            assert!(run.log.contains("held by Landlock"), "{}", run.log);
+            assert!(run.log.contains("held by Landlock)"), "{}", run.log);
             ("Landlock", libc::EACCES)
         };
         for place in PLACES {
@@ -1050,4 +1044,152 @@ fn be_the_first_process(secret: &str) {
         assert_eq!(held_by, ["a mount namespace", "Landlock"]);
     }
     println!("the first process has looked, under {held_by:?}");
+}
+
+/// The start line says whether Landlock holds signals and abstract sockets (issue #939).
+#[test]
+fn the_start_line_of_a_content_process_says_whether_signals_are_held() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    let need_both = std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_some();
+    if need_both {
+        assert!(version >= 6, "Landlock version {version}");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let mut namespace_works = false;
+    for rule in rules() {
+        let run = start(directory.path(), "/etc/passwd", false, false, rule, None);
+        namespace_works |= run.log.contains("held by a mount namespace");
+        let words = if version >= 6 {
+            "signals and abstract sockets are held by Landlock"
+        } else {
+            "signals and abstract sockets are NOT held by Landlock"
+        };
+        assert!(run.log.contains(words), "{rule:?}\n{}", run.log);
+    }
+    if need_both {
+        assert!(namespace_works, "this machine is to have a mount namespace");
+    }
+    // Without Landlock only a mount namespace starts the process.
+    if namespace_works {
+        let run = start(
+            directory.path(),
+            "/etc/passwd",
+            false,
+            false,
+            NO_LANDLOCK,
+            None,
+        );
+        assert!(
+            run.log.contains(
+                "signals and abstract sockets are NOT held by Landlock (there is no Landlock)"
+            ),
+            "{}",
+            run.log
+        );
+    }
+}
+
+/// The acceptance criterion of issue #939: with the system call filter left out, a signal to the
+/// first process fails under Landlock, whichever rule holds the paths. So does a connection to an
+/// abstract socket of the first process; in a namespace there is no such socket to begin with.
+#[test]
+fn without_the_filter_landlock_holds_signals_and_abstract_sockets() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    // As CI sets it for the media process's tests: this machine is to have all of it.
+    if std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_some() {
+        assert!(version >= 6, "Landlock version {version}");
+    }
+    let reached = |rule: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let standard_error = directory.path().join("standard-error");
+        let socket = format!("preck-lockdown-test-{}-{rule}", std::process::id());
+        let address = SocketAddr::from_abstract_name(&socket).unwrap();
+        // It listens until the child has reported.
+        let _listener = UnixListener::bind_addr(&address).unwrap();
+        let (reply, replies) = ipc::channel::<Vec<String>>().unwrap();
+        let tries = Tries {
+            reply,
+            path: String::new(),
+            program: String::new(),
+            look: None,
+            unlisted: false,
+            signals_blocked: false,
+            allow_list: false,
+            reach: Some(Reach {
+                first: std::process::id(),
+                socket,
+            }),
+        };
+        let mut process = Launcher::new()
+            .program(Some(PathBuf::from(CHILD)))
+            .lockdown(Some(Arc::new(ToFile {
+                standard_error: standard_error.clone(),
+                forbid_new_machine_code: false,
+                stacks: false,
+                rule: rule.to_owned(),
+            })))
+            .spawn(ChildKind::Content, Confinement::LockedDown, tries)
+            .expect("a child with the Linux lockdown starts");
+        let report = replies.recv().unwrap_or_else(|_| {
+            panic!(
+                "no report: {}",
+                std::fs::read_to_string(&standard_error).unwrap_or_default()
+            )
+        });
+        assert!(process.wait().unwrap().success());
+        report
+    };
+    let refused = |what: &str| format!("{what}: error PermissionDenied (os error 1)");
+
+    // The control: with nothing taken from the child, all of it works.
+    assert_eq!(
+        reached("none"),
+        ["kill: ok", "tgkill: ok", "kill itself: ok", "connect: ok"]
+    );
+    for rule in rules() {
+        let landlock = rule == "landlock";
+        let without_filter = format!("{WITHOUT_FILTER}{rule}");
+        let report = reached(&without_filter);
+        // A namespace may be refused here; then Landlock holds the paths under either name.
+        if version >= 6 {
+            assert_eq!(report[0], refused("kill"), "{rule:?} {report:?}");
+            assert_eq!(report[1], refused("tgkill"), "{rule:?} {report:?}");
+        } else {
+            assert_eq!(report[..2], ["kill: ok", "tgkill: ok"], "{rule:?}");
+        }
+        assert_eq!(report[2], "kill itself: ok", "{rule:?}");
+        if landlock {
+            let expected = if version >= 6 {
+                refused("connect")
+            } else {
+                "connect: ok".to_owned()
+            };
+            assert_eq!(report[3], expected, "{rule:?}");
+        } else {
+            // In another network namespace the name is not there. Where a namespace is refused,
+            // Landlock holds the paths, and the socket too.
+            assert!(
+                report[3].starts_with("connect: error ConnectionRefused") ||
+                    report[3] == refused("connect") ||
+                    version < 6,
+                "{report:?}"
+            );
+        }
+    }
 }

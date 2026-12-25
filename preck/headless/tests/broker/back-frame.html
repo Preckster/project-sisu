@@ -9,12 +9,12 @@
 <meta charset="utf-8">
 <title>A frame that history loads again</title>
 <!-- The frame of back-frames.html. It says when it has loaded, and answers each message. With
-     `?slow=`, an image holds its load event back by that many milliseconds. -->
+     `?slow`, an image holds its load event back until back-frames.html releases it. -->
 <script>
   const query = new URLSearchParams(location.search);
   const n = query.get("n");
   if (query.has("slow")) {
-    new Image().src = "back-frame.html?delay=" + query.get("slow");
+    new Image().src = "back-frame.html?gated";
   }
   addEventListener("message", () => top.postMessage({ n, kind: "answer" }, "*"));
   addEventListener("load", () => top.postMessage({ n, kind: "loaded" }, "*"));

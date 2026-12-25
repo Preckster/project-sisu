@@ -92,6 +92,29 @@ impl StructuredSerializedData {
         *T::destination(cloned) = Some(clones);
     }
 
+    /// Call `visit` with the length of each piece of shared memory in the data, also in the
+    /// messages that wait inside the ports that it carries. Each is a descriptor of the process
+    /// that holds the data.
+    pub fn for_each_shared_memory(&self, visit: &mut dyn FnMut(usize)) {
+        for bitmap in self
+            .image_bitmaps
+            .iter()
+            .chain(&self.transferred_image_bitmaps)
+            .flat_map(|bitmaps| bitmaps.values())
+        {
+            visit(bitmap.bitmap_data.memory_len());
+        }
+        let ports = self.ports.iter().flat_map(|ports| ports.values());
+        let streams = self
+            .transform_streams
+            .iter()
+            .flat_map(|streams| streams.values())
+            .flat_map(|stream| [&stream.readable.1, &stream.writable.1]);
+        for task in ports.chain(streams).flat_map(|port| port.buffered_tasks()) {
+            task.data.for_each_shared_memory(visit);
+        }
+    }
+
     /// Clone the serialized data for use with broadcast-channels.
     pub fn clone_for_broadcast(&self) -> StructuredSerializedData {
         for transferrable in Transferrable::iter() {

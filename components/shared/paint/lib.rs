@@ -24,6 +24,7 @@ use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
 
 pub mod display_list;
 pub mod rendering_context;
+pub mod scene_work;
 pub mod viewport_description;
 
 use std::sync::{Arc, Mutex};
@@ -128,10 +129,21 @@ pub enum PaintMessage {
         LayoutVector2D,
         ExternalScrollId,
     ),
-    /// Scroll the WebView's viewport by the given delta. This will also do panning
-    /// in the pinch zoom viewport if possible and the remaining delta will be used
-    /// to scroll the root layer.
-    ScrollViewportByDelta(WebViewId, LayoutVector2D),
+    /// A scrolling key moves a node by this much. `true` for a repeat of a held key.
+    ScrollNodeByKey(
+        WebViewId,
+        PipelineId,
+        ExternalScrollId,
+        LayoutVector2D,
+        bool,
+    ),
+    /// A script scrolls a node to this offset smoothly.
+    SmoothScrollNode(WebViewId, PipelineId, ExternalScrollId, LayoutVector2D),
+    /// A script scrolls a node, which may be gliding, to this offset at once.
+    StopScrollGlide(WebViewId, PipelineId, ExternalScrollId, LayoutVector2D),
+    /// A scrolling key moves the viewport of a `WebView` by this much, as
+    /// [`PaintMessage::ScrollNodeByKey`].
+    ScrollViewportByKey(WebViewId, LayoutVector2D, bool),
     /// Update the rendering epoch of the given `Pipeline`.
     UpdateEpoch {
         /// The [`WebViewId`] that this display list belongs to.
@@ -208,6 +220,14 @@ pub enum PaintMessage {
     ),
     /// Remove the given font resources from our WebRender instance.
     RemoveFonts(PainterId, Vec<FontKey>, Vec<FontInstanceKey>),
+    /// A content process has ended: it had these pages, and had not deleted these keys of this
+    /// window's (#1501). The first process sends it itself.
+    FontsOfEndedProcess(
+        PainterId,
+        Vec<PipelineId>,
+        Vec<FontKey>,
+        Vec<FontInstanceKey>,
+    ),
     /// Measure the current memory usage associated with `Paint`.
     /// The report must be sent on the provided channel once it's complete.
     CollectMemoryReport(ReportsChan),
@@ -271,7 +291,7 @@ impl CrossProcessPaintApi {
         waker: Box<dyn EventLoopWaker>,
         group: RouterGroup,
         mut rule: R,
-    ) -> Self
+    ) -> Result<Self, SendError>
     where
         R: FnMut(Result<PaintMessage, SendError>) -> Option<PaintMessage> + Send + 'static,
     {
@@ -286,9 +306,13 @@ impl CrossProcessPaintApi {
                 }
                 waker.wake();
             },
-        )
-        .expect("Failed to create callback");
-        CrossProcessPaintApi(callback)
+        )?;
+        Ok(CrossProcessPaintApi(callback))
+    }
+
+    /// An api that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> Self {
+        CrossProcessPaintApi(GenericCallback::dead())
     }
 
     /// Create a new [`CrossProcessPaintApi`] struct that does not have a listener on the other
@@ -343,16 +367,76 @@ impl CrossProcessPaintApi {
         }
     }
 
-    /// Scroll the WebView's viewport by the given delta. This will also do panning
-    /// in the pinch zoom viewport if possible and the remaining delta will be used
-    /// to scroll the root layer.
+    /// Move a node for a scrolling key: it glides there. `repeat` for a held key.
+    pub fn scroll_node_by_key(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::ScrollNodeByKey(
+            webview_id,
+            pipeline_id,
+            scroll_id,
+            delta,
+            repeat,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// Scroll a node smoothly to this offset, as far as it can go.
+    pub fn smooth_scroll_node(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::SmoothScrollNode(
+            webview_id,
+            pipeline_id,
+            scroll_id,
+            offset,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// Put a node that may be gliding at this offset, where it stays.
+    pub fn stop_scroll_glide(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::StopScrollGlide(
+            webview_id,
+            pipeline_id,
+            scroll_id,
+            offset,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// Move the WebView's viewport for a scrolling key. This will also do panning in the pinch
+    /// zoom viewport if possible and the remaining delta will be used to scroll the root layer.
     ///
     /// Note the value provided here is in `DeviceIndependentPixels` and will first be
     /// converted to `DevicePixels` by the renderer.
-    pub fn scroll_viewport_by_delta(&self, webview_id: WebViewId, delta: LayoutVector2D) {
+    pub fn scroll_viewport_by_key(
+        &self,
+        webview_id: WebViewId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
         if let Err(error) = self
             .0
-            .send(PaintMessage::ScrollViewportByDelta(webview_id, delta))
+            .send(PaintMessage::ScrollViewportByKey(webview_id, delta, repeat))
         {
             warn!("Error scroll viewport: {error}");
         }
@@ -833,24 +917,13 @@ pub enum ImageUpdate {
 }
 
 impl ImageUpdate {
-    /// The same update without shared memory: see [`GenericSharedMemory::to_heap`].
-    pub fn into_heap(self) -> Self {
-        let heap = |data| match data {
-            SerializableImageData::Raw(memory) => SerializableImageData::Raw(memory.to_heap()),
-            external => external,
-        };
+    /// The shared memory that the update carries, if it carries any.
+    pub fn memory_mut(&mut self) -> Option<&mut GenericSharedMemory> {
         match self {
-            Self::AddImage(key, descriptor, data, is_animated) => {
-                Self::AddImage(key, descriptor, heap(data), is_animated)
-            },
-            Self::UpdateImage(key, descriptor, data, epoch) => {
-                Self::UpdateImage(key, descriptor, heap(data), epoch)
-            },
-            Self::AddImages(mut bundle) => {
-                bundle.bytes = bundle.bytes.to_heap();
-                Self::AddImages(bundle)
-            },
-            other => other,
+            Self::AddImage(_, _, SerializableImageData::Raw(memory), _) |
+            Self::UpdateImage(_, _, SerializableImageData::Raw(memory), _) => Some(memory),
+            Self::AddImages(bundle) => Some(&mut bundle.bytes),
+            _ => None,
         }
     }
 }

@@ -47,6 +47,15 @@ const RED_ICON: &[u8] = &[
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+/// A picture of one blue pixel, the icon of the page on the other site.
+const BLUE_ICON: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x60, 0xf8, 0xff,
+    0x1f, 0x00, 0x03, 0x02, 0x01, 0xff, 0xe6, 0x77, 0x0b, 0xae, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
 fn serve(listener: TcpListener) {
     for stream in listener.incoming().flatten() {
         thread::spawn(move || answer(stream));
@@ -72,13 +81,22 @@ fn answer(mut stream: TcpStream) {
     }
     // The second page has a tracker on it, so that what the site button counts can be told to
     // belong to one tab.
-    if path == "/red.png" {
+    let icon = match path.as_str() {
+        "/red.png" => Some(RED_ICON),
+        "/blue.png" => {
+            // A slow icon: the page has loaded before it is there.
+            thread::sleep(Duration::from_secs(1));
+            Some(BLUE_ICON)
+        },
+        _ => None,
+    };
+    if let Some(icon) = icon {
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            RED_ICON.len()
+            icon.len()
         );
-        let _ = stream.write_all(RED_ICON);
+        let _ = stream.write_all(icon);
         return;
     }
     let (status, kind, body) = match path.as_str() {
@@ -93,6 +111,11 @@ fn answer(mut stream: TcpStream) {
             page("tab two", "<script src=\"/tracker.js\"></script>"),
         ),
         "/three" => ("200 OK", "text/html", page("tab three", "")),
+        "/blue" => (
+            "200 OK",
+            "text/html",
+            page("tab blue", "<link rel=\"icon\" href=\"/blue.png\">"),
+        ),
         "/tracker.js" => ("200 OK", "text/javascript", "void 0;".to_owned()),
         _ => ("404 Not Found", "text/plain", String::new()),
     };
@@ -217,6 +240,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         1.0,
         Url::parse(&address("one")).unwrap(),
         Some(hook),
+        None,
         false,
     )
     .expect("the engine starts");
@@ -310,6 +334,28 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &["tab one", "tab two", "tab three"],
     );
     assert_eq!(tabs.active_index(), 0, "the tab that was shown still is");
+
+    // The tab moves to another site (`localhost`, not `127.0.0.1`), whose icon is slow: that
+    // page has its own icon, and the old one still has its own after going back (issue #1627).
+    let blue = Some(vec![0, 0, 255, 255]);
+    engine.load(Url::parse(&format!("http://localhost:{port}/blue")).unwrap());
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab blue", "tab two", "tab three"],
+    );
+    assert_eq!(awaited_pixels(&engine, 0, &blue), blue);
+    engine.go_back();
+    load(
+        &engine,
+        0,
+        &mut site,
+        &mut parked,
+        &["tab one", "tab two", "tab three"],
+    );
+    assert_eq!(awaited_pixels(&engine, 0, &red), red);
 
     // A new page of the same site that names no icon does not keep the old one.
     engine.load(Url::parse(&address("three")).unwrap());

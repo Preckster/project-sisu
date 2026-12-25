@@ -10,8 +10,9 @@
 //! forwards to now, so that a navigation can change that while the proxy keeps its identity. It is the `this`
 //! and the `globalThis` of the window's realm, and every value that would be the global object of a `Window` is
 //! the proxy instead ([`outer_object`]; SpiderMonkey's `ToWindowProxyIfWindow`), also the `this` of a getter or
-//! setter that a name alone reaches (our fork's topic `global-accessor-this`), so that script holds no global
-//! object of a window.
+//! setter of script that a name alone reaches (our fork's topic `global-accessor-this`), so that script holds no
+//! global object of a window. The getters and setters of the DOM get the global object there (`dom::interface`),
+//! so that a page that was left reads its own window by a name alone.
 //!
 //! **It is the boundary between origins.** Every trap, and every generated member that is called on a window
 //! ([`check_window_access`]), first asks whether the realm that is current may reach the window: the realm of the
@@ -54,10 +55,7 @@
 //! **Known differences.** Every property that the proxy reports is `configurable: true`, also a `var` and a
 //! `[LegacyUnforgeable]` member of `Window` (ECMAScript's invariants allow no other answer about a property that
 //! the proxy's target does not have), and `Object.defineProperty` with `configurable: false` gives a `TypeError`.
-//! Numbers are not the names of child frames (`window[0]`). In a realm that was left (its browsing context has
-//! navigated), a DOM attribute that is read by a name alone (`window`, `document`, `name`) reaches the window that
-//! the proxy points at now, not the old one: a `SecurityError` for another origin, the new page for the same one
-//! (issue #912).
+//! Numbers are not the names of child frames (`window[0]`).
 //!
 //! A realm's `this` is made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own
 //! `this`. The `WindowProxy` of a browsing context whose page is in another script thread is an object of the same
@@ -736,10 +734,16 @@ pub fn is_window_proxy(object: *mut JSObject) -> bool {
 /// The global object of the `Window` that the window proxy `proxy` points at, or null if `proxy` is not a window
 /// proxy's object. SpiderMonkey's `GetProxyPrivate` of the proxy gives the target; so does this.
 pub fn window_proxy_target(proxy: HandleObject<'_>) -> *mut JSObject {
-    let Some(pointer) = std::ptr::NonNull::new(proxy.get()) else {
+    window_proxy_global(proxy.get())
+}
+
+/// [`window_proxy_target`] of an object that the caller holds and has no handle to: what reads which
+/// `WindowProxy` script gave. No realm is asked.
+pub fn window_proxy_global(proxy: *mut JSObject) -> *mut JSObject {
+    let Some(pointer) = std::ptr::NonNull::new(proxy) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: the handle holds a live object.
+    // SAFETY: the caller holds the object.
     let object = unsafe { object_from_raw(pointer) };
     window_data(&object)
         .and_then(|data| {

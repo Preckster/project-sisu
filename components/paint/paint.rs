@@ -489,9 +489,24 @@ impl Paint {
                     );
                 }
             },
-            PaintMessage::ScrollViewportByDelta(webview_id, delta) => {
+            PaintMessage::ScrollNodeByKey(webview_id, pipeline_id, scroll_id, delta, repeat) => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
-                    painter.scroll_viewport_by_delta(webview_id, delta);
+                    painter.scroll_node_by_key(webview_id, pipeline_id, scroll_id, delta, repeat);
+                }
+            },
+            PaintMessage::SmoothScrollNode(webview_id, pipeline_id, scroll_id, offset) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.smooth_scroll_node(webview_id, pipeline_id, scroll_id, offset);
+                }
+            },
+            PaintMessage::StopScrollGlide(webview_id, pipeline_id, scroll_id, offset) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.stop_scroll_glide(webview_id, pipeline_id, scroll_id, offset);
+                }
+            },
+            PaintMessage::ScrollViewportByKey(webview_id, delta, repeat) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.scroll_viewport_by_key(webview_id, delta, repeat);
                 }
             },
             PaintMessage::UpdateEpoch {
@@ -605,6 +620,11 @@ impl Paint {
                     painter.remove_fonts(keys, instance_keys);
                 }
             },
+            PaintMessage::FontsOfEndedProcess(painter_id, pipelines, keys, instance_keys) => {
+                if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
+                    painter.fonts_of_an_ended_process(pipelines, keys, instance_keys);
+                }
+            },
             PaintMessage::GenerateFontKeys(
                 number_of_font_keys,
                 number_of_font_instance_keys,
@@ -675,6 +695,12 @@ impl Paint {
             },
         ];
 
+        let font_key_numbers: usize = self
+            .painters
+            .iter()
+            .map(|painter| painter.borrow().font_key_numbers_held())
+            .sum();
+
         perform_memory_report(|ops| {
             let scroll_trees_memory_usage = self
                 .painters
@@ -685,6 +711,11 @@ impl Paint {
                 path: path!["paint", "scroll-tree"],
                 kind: ReportKind::ExplicitJemallocHeapSize,
                 size: scroll_trees_memory_usage,
+            });
+            reports.push(Report {
+                path: path!["paint", "font-keys"],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size: font_key_numbers * size_of::<u32>(),
             });
         });
 
@@ -1049,9 +1080,11 @@ impl Paint {
         result_sender: GenericSender<(Vec<FontKey>, Vec<FontInstanceKey>)>,
         painter_id: PainterId,
     ) {
-        let painter = self.maybe_painter(painter_id);
+        let mut painter = self.maybe_painter_mut(painter_id);
         let keys = new_font_keys(
-            painter.as_ref().map(|painter| &painter.webrender_api),
+            painter
+                .as_mut()
+                .map(|painter| painter.fonts_of_the_window()),
             painter_id,
             number_of_font_keys,
             number_of_font_instance_keys,

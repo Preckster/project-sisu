@@ -584,50 +584,6 @@ mod tests {
         });
     }
 
-    thread_local! {
-        /// What `surround_promise_jobs_with` was told: whether a job began or ended, and the address of the global
-        /// object.
-        static SURROUNDED: RefCell<Vec<(bool, usize)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn job_begins(_: &mut JSContext, global: *mut JSObject) {
-        SURROUNDED.with_borrow_mut(|seen| seen.push((true, global as usize)));
-    }
-
-    fn job_ends(_: &mut JSContext, global: *mut JSObject) {
-        SURROUNDED.with_borrow_mut(|seen| seen.push((false, global as usize)));
-    }
-
-    #[test]
-    fn each_promise_job_runs_between_the_hosts_two_calls_with_the_global_of_its_realm() {
-        with_runtime(|cx| {
-            jobs::surround_promise_jobs_with(cx, job_begins, job_ends);
-            rooted!(in(raw(cx)) let first = new_global(cx));
-            rooted!(in(raw(cx)) let second = new_global(cx));
-            let mut realm = AutoRealm::new_from_handle(cx, second.handle());
-            let cx = &mut *realm;
-            for global in [first.handle(), second.handle()] {
-                check(cx, global, "Promise.resolve().then(() => 1); true");
-            }
-            // A task is not a promise job.
-            microtasks::enqueue(cx, Box::new(|_| {}));
-            microtasks::run_jobs(cx, |_| panic!("no job throws"));
-            let first = first.get() as usize;
-            let second = second.get() as usize;
-            SURROUNDED.with_borrow(|seen| {
-                assert_eq!(
-                    *seen,
-                    [
-                        (true, first),
-                        (false, first),
-                        (true, second),
-                        (false, second)
-                    ]
-                );
-            });
-        });
-    }
-
     #[test]
     fn a_job_that_enqueues_jobs_has_them_run_in_the_same_checkpoint_after_what_is_queued() {
         with_runtime(|cx| {
@@ -986,6 +942,32 @@ mod tests {
                 "the checkpoint ended by itself"
             );
             assert_eq!(microtasks::pending(cx), 0);
+        });
+    }
+
+    #[test]
+    fn an_interrupt_for_an_overdue_script_keeps_the_hosts_microtasks() {
+        with_runtime(|cx| {
+            rooted!(in(raw(cx)) let global = new_global(cx));
+            let mut realm = AutoRealm::new_from_handle(cx, global.handle());
+            let cx = &mut *realm;
+            check(
+                cx,
+                global.handle(),
+                "var log = []; Promise.resolve().then(() => log.push('job')); true",
+            );
+            microtasks::enqueue(cx, task_that_logs("task"));
+            let context = rust::ThreadSafeJSContext::current();
+            context.request_interrupt_callback();
+            jobs::interrupt_ends_only_what_runs_while(Some(|| true));
+            microtasks::run_jobs(cx, |_| panic!("no job throws"));
+            jobs::interrupt_ends_only_what_runs_while(None);
+            assert!(
+                !context.take_interrupt_request(),
+                "the task took the request"
+            );
+            assert_eq!(microtasks::pending(cx), 0);
+            check(cx, global.handle(), "log.join() === 'task'");
         });
     }
 

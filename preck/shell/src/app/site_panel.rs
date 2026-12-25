@@ -14,7 +14,7 @@ impl App {
     pub(super) fn apply_blocking(&mut self) {
         if self.options.lists.is_some() {
             self.site.set_blocking_on(settings_window::blocking_on(
-                &self.loaded.profile,
+                &self.loaded.borrow().profile,
                 &self.context,
             ));
         }
@@ -63,6 +63,7 @@ impl App {
         }
         let address = self.page_address();
         let pressed = self.site.press(control, &address);
+        self.keep_off_sites();
         // Where the keyboard goes: into the list, to its "Back"; out of it, to "Show" (section
         // 9.1); and otherwise it stays where it was pressed.
         let focus = match control {

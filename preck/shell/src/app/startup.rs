@@ -45,7 +45,11 @@ impl App {
         let start = app.choose_start_page();
         let size = first_page_size(app.options.size, app.text_scale);
         limit::step("starting the engine");
-        let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
+        // The engine starts with the proxy of the settings, so that nothing leaves before it is
+        // told of them.
+        let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.borrow().profile);
+        let less_motion =
+            settings_window::asks_less_motion(&app.loaded.borrow().profile, &app.context);
         let storage = app
             .options
             .profile
@@ -64,11 +68,13 @@ impl App {
             app.text_scale,
             start,
             hook,
+            Some(&proxy),
             less_motion,
             storage,
         ) {
             Ok(engine) => {
                 limit::step("opening the window");
+                engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();
@@ -101,9 +107,14 @@ impl App {
             Content::Downloads => app.set_focus(Focus::Page),
             _ => Task::none(),
         };
+        // The address that waited for the first-run screen opens in front of the welcome page.
+        let given = match app.options.then_open.take() {
+            Some(address) if app.engine.is_some() => app.open_in_front(address),
+            _ => Task::none(),
+        };
         (
             app,
-            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+            Task::batch([focus, given, system::theme().map(Message::SystemMode)]),
         )
     }
 
@@ -111,25 +122,28 @@ impl App {
     /// content blocker. The tests of the window's wiring start here.
     pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
         limit::step("reading the profile");
-        let (hook, site, blocker_failed) = start_blocker(&options);
-        let context = settings_window::context();
-        let loaded = settings_window::load(
-            options.profile.as_deref(),
-            settings_window::fixed_file_beside_the_program().as_deref(),
-            site.off_sites(),
+        let (program, hook) = Program::open(&options);
+        (App::window(program, options, system), hook)
+    }
+
+    /// One more window over what the program holds: its own tabs, focus, panels and pages.
+    pub(super) fn window(program: Program, mut options: Options, system: look::System) -> App {
+        // Every window is of the profile that the program holds.
+        options.profile.clone_from(&program.folder);
+        program.open_window();
+        let context = program.context.clone();
+        let loaded = program.loaded.clone();
+        let text_scale = settings_window::text_scale(&loaded.borrow().profile, &context);
+        let bookmarks = BookmarkPage::over(
+            program.bookmarks.clone(),
+            program.bookmarks_unreadable.clone(),
         );
-        let text_scale = settings_window::text_scale(&loaded.profile, &context);
-        let downloads_folder = options
-            .downloads_folder
-            .clone()
-            .or_else(|| settings_window::downloads_folder(&loaded.profile, &context));
-        let downloads_ask = settings_window::asks_where_to_save(&loaded.profile, &context);
         let bookmarks_store = options.profile.as_deref().map(BookmarkStore::new);
-        let bookmarks = bookmarks::open(bookmarks_store.as_ref());
+        let mut history =
+            HistoryPage::over(program.history.clone(), program.history_unreadable.clone());
+        history.keeping = settings_window::keeps_history(&loaded.borrow().profile, &context);
         let history_store = options.profile.as_deref().map(HistoryStore::new);
-        let mut history = history::open(history_store.as_ref());
-        history.keeping = settings_window::keeps_history(&loaded.profile, &context);
-        let counts_blocked = settings_window::counts_blocked(&loaded.profile, &context);
+        let settings_seen = loaded.borrow().changes;
         let mut app = App {
             bookmarks,
             bookmarks_items: Vec::new(),
@@ -155,7 +169,7 @@ impl App {
             window_height: options.size.1 as f32,
             page_size: None,
             access: Access::default(),
-            site,
+            site: program.site.another(),
             notice: notice::State::default(),
             notice_shown: None,
             report_text: text_editor::Content::new(),
@@ -164,7 +178,7 @@ impl App {
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
             surfaces: Default::default(),
-            blocker_failed,
+            blocker_failed: program.blocker_failed.clone(),
             panel_closed_by_page: false,
             focus: Focus::default(),
             by_keyboard: false,
@@ -187,10 +201,11 @@ impl App {
             settings: None,
             settings_items: Vec::new(),
             loaded,
+            settings_seen,
             context,
             text_scale,
             licences: None,
-            permissions: Permissions::new(),
+            permissions: Permissions::over(&program.answers),
             held: Held::default(),
             notifications: Notifications::new(),
             new_document: false,
@@ -212,14 +227,9 @@ impl App {
             after_restart: None,
             remembered: SavedTabs::default(),
             find: find::FindState::default(),
-            zoom: zoom::ZoomState::open(options.profile.as_deref()),
-            blocked_days: BlockedDays::open(options.profile.as_deref(), counts_blocked),
-            downloads: Downloads::new(
-                options.profile.as_deref(),
-                downloads_folder,
-                downloads_ask,
-                Arc::new(wake),
-            ),
+            zoom: zoom::ZoomState::over(program.zoom.another(), options.profile.as_deref()),
+            blocked_days: program.blocked_days.clone(),
+            downloads: program.downloads.clone(),
             downloads_open: false,
             downloads_menu: None,
             downloads_search: String::new(),
@@ -231,12 +241,14 @@ impl App {
                 .as_ref()
                 .and_then(data_folder::Nothing::said),
             options,
+            program,
         };
         app.show_rings();
         app.apply_permission_settings();
+        app.apply_proxy();
         app.apply_blocking();
         app.restyle();
-        (app, hook)
+        app
     }
 
     /// Decides which page to open, and sets up the script if there is one.
@@ -411,9 +423,9 @@ impl App {
         if self.options.address.is_none() &&
             !self.options.welcome &&
             !self.options.check_start_pages &&
-            !self.loaded.restarts_with_tabs() &&
-            settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
-            let Some(store) = &self.loaded.store
+            !self.loaded.borrow().restarts_with_tabs() &&
+            settings_window::opens_last_tabs(&self.loaded.borrow().profile, &self.context) &&
+            let Some(store) = &self.loaded.borrow().store
         {
             let mut last = store.last_tabs();
             last.retain(|address| parse_address(address).is_ok());

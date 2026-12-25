@@ -11,6 +11,7 @@ use super::*;
 use crate::data_folder::Nothing;
 use crate::download_manager;
 use crate::settings::describe::Region;
+use crate::settings::proxy;
 use crate::sidebar::Stands;
 
 impl App {
@@ -24,7 +25,7 @@ impl App {
     /// The facts the page states, and the line that says that nothing is blocked where the
     /// window has no blocker (rule EE10: the switch must not say what the browser does not do).
     pub(super) fn settings_facts(&self) -> crate::settings::page::Facts {
-        let mut facts = self.loaded.facts();
+        let mut facts = self.loaded.borrow().facts();
         facts.contrast_theme =
             self.system.contrast.is_some() && self.variant() == look::Variant::HighContrast;
         facts.system_less_motion = self.less_motion;
@@ -48,10 +49,31 @@ impl App {
         SettingsPage::open(
             self.context.clone(),
             settings_window::keymap(),
-            self.loaded.profile.clone(),
+            self.loaded.borrow().profile.clone(),
             self.settings_facts(),
             at,
         )
+    }
+
+    /// Another window of the profile, or an answer to a site, may have changed the settings
+    /// since the page took them: it starts from what the profile holds now, so that it does
+    /// not write the old ones back.
+    pub(super) fn follow_profile(&mut self) {
+        let loaded = self.loaded.borrow();
+        if loaded.changes == self.settings_seen {
+            return;
+        }
+        self.settings_seen = loaded.changes;
+        let Some(page) = self.settings.as_mut() else {
+            return;
+        };
+        if page.profile == loaded.profile {
+            return;
+        }
+        page.profile = loaded.profile.clone();
+        page.revision += 1;
+        drop(loaded);
+        self.refresh_settings();
     }
 
     /// Shows the settings page in this tab (rule EL1).
@@ -202,8 +224,10 @@ impl App {
         };
         // A space in the search field, in the field of "Add a site" or in the field of the place
         // is a space.
-        let typing =
-            page.focus == SettingsStop::Search || page.adding.is_some() || page.placing.is_some();
+        let typing = page.focus == SettingsStop::Search ||
+            page.adding.is_some() ||
+            page.placing.is_some() ||
+            matches!(page.focus, SettingsStop::Field(_));
         if key == SettingsKey::Space && typing {
             return self.settings_text(" ");
         }
@@ -235,7 +259,11 @@ impl App {
                 let Some(page) = self.settings.as_mut() else {
                     return Task::none();
                 };
-                if let Some(field) = &page.adding {
+                if let SettingsStop::Field(field) = page.focus {
+                    let mut text = page.server_text(field);
+                    text.pop();
+                    page.type_server(&text);
+                } else if let Some(field) = &page.adding {
                     let mut text = field.text.clone();
                     text.pop();
                     page.type_site(&text);
@@ -262,7 +290,10 @@ impl App {
         if page.is_waiting_for_keys() {
             return Task::none();
         }
-        if let Some(field) = &page.adding {
+        if let SettingsStop::Field(field) = page.focus {
+            let text = format!("{}{typed}", page.server_text(field));
+            page.type_server(&text);
+        } else if let Some(field) = &page.adding {
             let text = format!("{}{typed}", field.text);
             page.type_site(&text);
         } else if let Some(field) = &page.placing {
@@ -287,7 +318,7 @@ impl App {
         let pressed = page.take_pressed();
         let profile = page.profile.clone();
         let text_scale = self.text_scale;
-        if profile != self.loaded.profile {
+        if profile != self.loaded.borrow().profile {
             self.apply_profile(&profile);
             let facts = self.settings_facts();
             if let Some(page) = self.settings.as_mut() {
@@ -388,20 +419,77 @@ impl App {
         self.text_scale = text_scale;
     }
 
+    /// What was typed in a field of the proxy server is taken when the keyboard leaves the page,
+    /// as it is when the keyboard goes to another stop of the page.
+    pub(super) fn take_settings_draft(&mut self) {
+        let Some(page) = self.settings.as_mut() else {
+            return;
+        };
+        if page.draft.is_none() {
+            return;
+        }
+        page.take_draft();
+        let profile = page.profile.clone();
+        if profile != self.loaded.borrow().profile {
+            self.apply_profile(&profile);
+        }
+        self.refresh_settings();
+    }
+
+    /// Tells the engine what the settings say of the proxy, and the page of a failed load which
+    /// words to use. The engine closes what is open when this changes (XP10).
+    pub(super) fn apply_proxy(&mut self) {
+        let loaded = self.loaded.borrow();
+        let profile = &loaded.profile;
+        let choice = profile.in_force(&self.context, proxy::CHOICE);
+        self.notice.set_proxy(match choice.as_str() {
+            proxy::SYSTEM => notice::ProxyChoice::System,
+            proxy::UNCHOSEN => notice::ProxyChoice::Unreadable,
+            _ => notice::ProxyChoice::Other,
+        });
+        if let Some(engine) = &self.engine {
+            engine.set_proxy(&proxy::preferences(&self.context, profile));
+        }
+    }
+
+    /// The switch of the site button changed the list of sites without blocking: the settings
+    /// take it, so that their next change does not put the old list back.
+    pub(super) fn keep_off_sites(&mut self) {
+        let sites: Vec<String> = self.site.off_sites().iter().cloned().collect();
+        {
+            let mut loaded = self.loaded.borrow_mut();
+            // This write does not go through `Loaded::keep`: it is counted here, so that the
+            // page of settings of another window follows.
+            loaded.changes += u64::from(loaded.profile.lists.off_sites != sites);
+            loaded.profile.lists.off_sites = sites;
+        }
+        self.settings_follow();
+    }
+
+    /// An open page of settings shows the lists that the window changes itself.
+    pub(super) fn settings_follow(&mut self) {
+        if let Some(page) = self.settings.as_mut() &&
+            page.take_window_lists(&self.loaded.borrow().profile.lists)
+        {
+            self.refresh_settings();
+        }
+    }
+
     /// Does what each setting says, with the window and the engine (rule EE5).
     pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
         let sites: std::collections::BTreeSet<String> =
             profile.lists.off_sites.iter().cloned().collect();
-        if &sites != self.site.off_sites() {
+        if sites != *self.site.off_sites() {
             self.site.set_off_sites(sites);
         }
-        self.loaded.keep(profile);
+        self.loaded.borrow_mut().keep(profile);
+        self.apply_proxy();
         // The colours are the profile's, and change at once.
         self.restyle();
         self.apply_permission_settings();
         // The tabs of last time are kept only while the setting asks for them.
         if !settings_window::opens_last_tabs(profile, &self.context) {
-            self.loaded.forget_tabs();
+            self.loaded.borrow().forget_tabs();
         } else {
             // Written again at the next change, now that the setting asks for them.
             self.remembered = SavedTabs::default();
@@ -409,8 +497,9 @@ impl App {
         let text_scale = settings_window::text_scale(profile, &self.context);
         self.rescale_window_width(text_scale);
         self.downloads
+            .borrow_mut()
             .set_ask(settings_window::asks_where_to_save(profile, &self.context));
-        self.downloads.set_folder(
+        self.downloads.borrow_mut().set_folder(
             self.options
                 .downloads_folder
                 .clone()
@@ -418,6 +507,7 @@ impl App {
         );
         self.apply_history_setting();
         self.blocked_days
+            .borrow_mut()
             .switch(settings_window::counts_blocked(profile, &self.context));
         self.apply_blocking();
         self.apply_zoom();
@@ -430,7 +520,7 @@ impl App {
     /// The setting `accessibility.motion_pages`: whether web pages are told that the person
     /// wants less motion.
     fn apply_less_motion(&mut self) {
-        let on = settings_window::asks_less_motion(&self.loaded.profile, &self.context);
+        let on = settings_window::asks_less_motion(&self.loaded.borrow().profile, &self.context);
         if let Some(engine) = &self.engine {
             engine.set_less_motion(on);
         }
@@ -440,5 +530,321 @@ impl App {
     /// set for it (`app/zoom.rs`).
     pub(super) fn apply_zoom(&mut self) {
         self.set_default_zoom();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::*;
+    use crate::settings::page::ServerField;
+
+    /// A window with two tabs on a profile folder: the first shows the settings, where a proxy
+    /// server has been typed and not yet taken.
+    fn typing_a_server(folder: &Path) -> App {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let options = Options {
+            profile: Some(folder.to_owned()),
+            ..Options::default()
+        };
+        let (mut app, _) = App::without_engine(options, system);
+        // A page of the web: showing it leaves the keyboard on the page.
+        app.tabs.open(Tab {
+            content: Content::Web,
+            address: "https://example.org/".to_owned(),
+            ..Tab::default()
+        });
+        let second = app.tabs.iter().nth(1).expect("a second tab").id;
+        app.permissions.open_tab(second);
+        let _ = app.open_settings(OpenAt::Proxy);
+        let page = app.settings.as_mut().expect("the page of settings");
+        page.choose(proxy::CHOICE, proxy::MANUAL);
+        page.focus_stop(SettingsStop::Field(ServerField::Host));
+        page.type_server("proxy.example");
+        assert!(page.draft.is_some());
+        assert!(!server_of(&app.loaded.borrow().profile).contains("proxy.example"));
+        app
+    }
+
+    fn server_of(profile: &crate::settings::profile::Profile) -> String {
+        profile.own.get(proxy::SERVER).cloned().unwrap_or_default()
+    }
+
+    fn server_on_disk(folder: &Path) -> String {
+        let loaded = crate::settings::window::load(Some(folder), None, &BTreeSet::new());
+        server_of(&loaded.profile)
+    }
+
+    const SITE: &str = "https://example.org/";
+
+    /// A window with a blocker on the profile in `folder`: the first tab is as it starts, the
+    /// second shows a page of [`SITE`] and is in front.
+    fn on_a_site(folder: &Path) -> App {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let options = Options {
+            profile: Some(folder.to_owned()),
+            ..Options::default()
+        };
+        let (mut app, _) = App::without_engine(options, system);
+        app.site.set_blocker(crate::switch::Blocker::On);
+        app.tabs.open(Tab {
+            content: Content::Web,
+            address: SITE.to_owned(),
+            page: crate::page::PageState {
+                url: Some(SITE.to_owned()),
+                ..Default::default()
+            },
+            ..Tab::default()
+        });
+        let second = app.tabs.iter().nth(1).expect("a second tab").id;
+        app.permissions.open_tab(second);
+        let _ = app.show_tab(1);
+        app
+    }
+
+    fn page(app: &mut App) -> &mut SettingsPage {
+        app.settings.as_mut().expect("the page of settings")
+    }
+
+    fn change_another_setting(app: &mut App) {
+        page(app).choose("appearance.theme", "dark");
+        let _ = app.settings_changed();
+        assert_eq!(app.loaded.borrow().profile.own["appearance.theme"], "dark");
+    }
+
+    /// The window, its settings page and a window started again all have `sites`.
+    fn sites_are(mut app: App, folder: &Path, sites: &[&str]) {
+        assert_eq!(app.loaded.borrow().profile.lists.off_sites, sites);
+        assert_eq!(page(&mut app).profile.lists.off_sites, sites);
+        assert!(app.site.off_sites().iter().eq(sites));
+        drop(app);
+        let again = on_a_site(folder);
+        assert!(again.site.off_sites().iter().eq(sites));
+        assert_eq!(again.loaded.borrow().profile.lists.off_sites, sites);
+    }
+
+    fn shown_in_the_list(app: &App) -> bool {
+        format!("{:?}", app.settings_items).contains("example.org")
+    }
+
+    fn press_the_switch(app: &mut App) {
+        let _ = app.panel_press(Control::Switch);
+    }
+
+    fn use_the_command(app: &mut App) {
+        let _ = app.run(Command::ToggleBlocking);
+    }
+
+    #[test]
+    fn a_switch_pressed_while_the_settings_are_open_stays_as_it_was_left() {
+        for switch in [press_the_switch, use_the_command] {
+            let folder = tempfile::tempdir().expect("a folder");
+            let mut app = on_a_site(folder.path());
+            let _ = app.show_tab(0);
+            let _ = app.open_settings(OpenAt::OpenSettings);
+            assert!(!shown_in_the_list(&app));
+            // Off for the site.
+            let _ = app.show_tab(1);
+            switch(&mut app);
+            assert!(shown_in_the_list(&app));
+            let _ = app.show_tab(0);
+            change_another_setting(&mut app);
+            sites_are(app, folder.path(), &["example.org"]);
+
+            // And on again, from the list that the start before left.
+            let mut app = on_a_site(folder.path());
+            let _ = app.show_tab(0);
+            let _ = app.open_settings(OpenAt::OpenSettings);
+            assert!(shown_in_the_list(&app));
+            let _ = app.show_tab(1);
+            switch(&mut app);
+            assert!(!shown_in_the_list(&app));
+            let _ = app.show_tab(0);
+            change_another_setting(&mut app);
+            sites_are(app, folder.path(), &[]);
+        }
+    }
+
+    /// The switch is pressed in one window while the settings are open in another: a change
+    /// made there does not put the old list back.
+    #[test]
+    fn a_switch_pressed_in_another_window_stays_as_it_was_left() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut a = on_a_site(folder.path());
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let mut b = App::window(a.program.clone(), Options::default(), system);
+        let _ = b.open_settings(OpenAt::OpenSettings);
+        assert!(!shown_in_the_list(&b));
+        press_the_switch(&mut a);
+        // What the next choice on the page starts with.
+        let _ = b.update(Message::Gone(0));
+        change_another_setting(&mut b);
+        sites_are(b, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn settings_opened_after_the_switch_have_its_list() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        press_the_switch(&mut app);
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::OpenSettings);
+        change_another_setting(&mut app);
+        sites_are(app, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn undo_of_put_all_back_does_not_turn_the_switch_back() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::Menu);
+        change_another_setting(&mut app);
+        page(&mut app).click(SettingsStop::PutAllBack);
+        page(&mut app).click(SettingsStop::Yes);
+        let _ = app.settings_changed();
+        let _ = app.show_tab(1);
+        press_the_switch(&mut app);
+        let _ = app.show_tab(0);
+        page(&mut app).click(SettingsStop::Undo);
+        let _ = app.settings_changed();
+        assert_eq!(app.loaded.borrow().profile.own["appearance.theme"], "dark");
+        sites_are(app, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn an_open_question_does_not_turn_the_switch_back() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::ChangeMode);
+        page(&mut app).choose("protection.mode", "privacy-first");
+        assert!(page(&mut app).question.is_some());
+        let _ = app.show_tab(1);
+        press_the_switch(&mut app);
+        let _ = app.show_tab(0);
+        page(&mut app).click(SettingsStop::Yes);
+        let _ = app.settings_changed();
+        assert_eq!(app.loaded.borrow().profile.mode.id(), "privacy-first");
+        sites_are(app, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn an_answer_removed_while_the_settings_are_open_stays_removed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        app.loaded
+            .borrow_mut()
+            .profile
+            .lists
+            .answers
+            .push(crate::settings::profile::Answer {
+                host: "example.org".to_owned(),
+                what: crate::permission::Kind::Location.row().to_owned(),
+                state: crate::permission::window::STATE_BLOCK.to_owned(),
+                last_use: None,
+                source: None,
+            });
+        app.apply_permission_settings();
+        app.permissions_step(Vec::new());
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::OpenSettings);
+        assert_eq!(page(&mut app).profile.lists.answers.len(), 1);
+        let _ = app.show_tab(1);
+        app.permissions_step(Vec::new());
+        let _ = app.panel_press(Control::Remove(crate::permission::Kind::Location));
+        assert!(page(&mut app).profile.lists.answers.is_empty());
+        let _ = app.show_tab(0);
+        change_another_setting(&mut app);
+        assert!(app.loaded.borrow().profile.lists.answers.is_empty());
+        drop(app);
+        assert!(
+            on_a_site(folder.path())
+                .loaded
+                .borrow()
+                .profile
+                .lists
+                .answers
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_another_tab_is_shown() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        let _ = app.show_tab(1);
+        assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_its_tab_is_closed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        let _ = app.close_tab(0);
+        assert!(app.settings.is_none());
+        assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    /// Leaves the settings for another page in the same tab, and expects the typed server to
+    /// have been taken.
+    fn taken_when_left_by(leave: impl FnOnce(&mut App)) {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        leave(&mut app);
+        assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_downloads_open_in_its_tab_and_back() {
+        taken_when_left_by(|app| {
+            let _ = app.open_downloads();
+            assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
+            let _ = app.close_downloads_page();
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_history_opens_in_its_tab() {
+        taken_when_left_by(|app| {
+            let _ = app.open_history();
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_bookmarks_open_in_its_tab() {
+        taken_when_left_by(|app| {
+            let _ = app.open_bookmarks(BookmarkOpenAt::Top);
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_on_back_out_of_the_settings() {
+        taken_when_left_by(|app| {
+            let _ = app.close_settings_page();
+            assert!(app.settings.is_none());
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_written_when_the_window_is_closed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let app = typing_a_server(folder.path());
+        drop(app);
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
     }
 }

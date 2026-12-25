@@ -116,7 +116,7 @@ impl MixedMessage {
                 ScriptThreadMessage::SetConnectionIsDirect(..) => None,
                 ScriptThreadMessage::PreferencesUpdated(..) => None,
                 ScriptThreadMessage::NoLongerWaitingOnAsychronousImageUpdates(_) => None,
-                ScriptThreadMessage::ForwardKeyboardScroll(id, _) => Some(*id),
+                ScriptThreadMessage::ForwardKeyboardScroll(id, ..) => Some(*id),
                 ScriptThreadMessage::RequestScreenshotReadiness(_, id) => Some(*id),
                 ScriptThreadMessage::EmbedderControlResponse(id, _) => Some(id.pipeline_id),
                 ScriptThreadMessage::SetUserContents(..) => None,
@@ -389,7 +389,7 @@ pub(crate) struct ScriptThreadSenders {
     /// A handle to the bluetooth thread.
     #[no_trace]
     #[cfg(feature = "bluetooth")]
-    pub(crate) bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub(crate) bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
 
     /// A [`Sender`] that sends messages to the `ScriptThread`.
     #[no_trace]

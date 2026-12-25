@@ -119,7 +119,7 @@ pub use crate::descriptors::{
     raise_own_limit, soft_limit,
 };
 pub use crate::environment::set_child_environment;
-pub use crate::error::StartError;
+pub use crate::error::{NO_PATH_RULE, StartError};
 pub use crate::kind::{ChildKind, Confinement};
 pub use crate::launcher::{CONTENT_PROCESS_ARGUMENT, LARGE_SEND_LIMIT, Launcher};
 #[cfg(target_os = "linux")]
@@ -130,6 +130,12 @@ pub use crate::lifetime::close_descriptors_one_by_one;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub use crate::linux::LinuxLockdown;
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[doc(hidden)]
+pub use crate::linux::hold_content_paths_only;
 pub use crate::lockdown::{Inherited, Lockdown, lockdown_for_this_system};
 #[cfg(all(
     debug_assertions,

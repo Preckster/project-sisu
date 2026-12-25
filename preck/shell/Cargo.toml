@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.4.1"
+version = "0.4.2"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -44,6 +44,7 @@ window = [
     "dep:rustls",
     "dep:servo",
     "dep:x11rb",
+    "dep:zbus",
     "preck-blocker/engine",
 ]
 
@@ -125,7 +126,6 @@ serde_json = { workspace = true }
 # it is built without crown: see docs/shell.md, "Building and running".
 servo = { workspace = true, optional = true, features = [
     "background_hang_monitor",
-    "bluetooth",
     "bundled",
     "default_tooling",
     "default_web_features",
@@ -167,6 +167,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # Keeping the screen on while a page holds a wake lock (`src/keep_awake.rs`, issue #1152).
+    "Win32_System_Power",
     # The graphics card that Windows' settings name for this program (`src/drawing.rs`).
     "Win32_System_Registry",
     "Win32_System_WinRT",
@@ -179,12 +181,25 @@ windows = { workspace = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", optional = true, features = ["randr"] }
 
+# The desktop's screen saver is asked over D-Bus to stay away while a page holds a screen wake
+# lock (`src/keep_awake.rs`, issue #1152). The engine already holds it, so the lock file gains
+# no new package.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+zbus = { workspace = true, optional = true }
+
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
 tempfile = { workspace = true }
 # The test of the check box (`tests/check_box.rs`) draws it into a picture in memory with Iced's
 # software renderer, which takes this version's types; the lock file gains no new package.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+# The page test of a system that cannot lock a content process down (`tests/no_lockdown_page.rs`)
+# takes the two kernel rules away from itself with a system call filter. The lockdown already
+# holds both packages, so the lock file gains none.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
+seccompiler = { workspace = true }
 
 [lints]
 workspace = true
@@ -216,6 +231,12 @@ required-features = ["window"]
 # shows that it crashed, the other goes on, and "reload" brings the page back.
 [[test]]
 name = "crash_page"
+required-features = ["window"]
+
+# The page test of `--sandbox` where the system has neither a user namespace nor Landlock: no
+# content process starts, nothing is asked of the site, and the window's page says why. Linux.
+[[test]]
+name = "no_lockdown_page"
 required-features = ["window"]
 
 # The page test of the site button (issue #278): the count of what was stopped, the switch that
@@ -312,6 +333,12 @@ required-features = ["window"]
 # the page before a button or another tab, and a hidden window is given no picture.
 [[test]]
 name = "pace_page"
+required-features = ["window"]
+
+# The test of what the window asks of a Linux desktop to keep the screen on (issue #1152), against
+# a screen saver that stands in.
+[[test]]
+name = "keep_awake"
 required-features = ["window"]
 
 # The page test of the question for the location (issue #375): a page asks for the position after a

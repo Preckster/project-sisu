@@ -48,6 +48,9 @@ impl App {
         // The menu of a row of downloads closes when the keyboard goes past it.
         let focus = self.leave_downloads_menu(focus);
         self.focus = focus;
+        if focus != Focus::Page {
+            self.take_settings_draft();
+        }
         // The menu of a tab is closed when the keyboard goes anywhere else.
         if !matches!(focus, Focus::TabMenu(_) | Focus::GroupMenu(_)) {
             self.tab_menu = None;
@@ -243,7 +246,11 @@ impl App {
         }
         // A command whose keys the person changed answers to the new ones, and not to its own.
         let command = Command::for_shortcut(shortcut).filter(|command| {
-            !settings_window::keys_left(&self.loaded.profile, *command, &shortcut.describe())
+            !settings_window::keys_left(
+                &self.loaded.borrow().profile,
+                *command,
+                &shortcut.describe(),
+            )
         });
         match command {
             None => Task::none(),
@@ -291,7 +298,8 @@ impl App {
             }
             return Task::none();
         }
-        match settings_window::command_for_keys(&self.loaded.profile, &chord) {
+        let command = settings_window::command_for_keys(&self.loaded.borrow().profile, &chord);
+        match command {
             // The keys that a command has of its own are read as shortcuts, which is where it is
             // run from.
             Some(command)
