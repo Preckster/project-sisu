@@ -3520,13 +3520,19 @@ where
         }
     }
 
-    /// Count an answer about a transfer from a router that was not sent the port's messages.
+    /// Say that an answer about a transfer is not taken: its router was not sent the port's
+    /// messages, as far as the port's record says.
     fn refuse_port_transfer_result(&self, source_pipeline_id: PipelineId, port_id: MessagePortId) {
-        let reason = format!("it answered for {port_id:?}, which it was not sent");
-        match self.event_loop_of_sender(source_pipeline_id) {
-            Some(event_loop) => event_loop.refuse("MessagePortTransferResult", reason),
-            None => warn!("MessagePortTransferResult: {reason}"),
+        #[cfg(feature = "multiprocess")]
+        if let Some(event_loop) = self.event_loop_of_sender(source_pipeline_id) &&
+            let Some(record) = event_loop.process_record()
+        {
+            return crate::port_transfer::refuse_answer(record, port_id);
         }
+        warn!(
+            "MessagePortTransferResult from {source_pipeline_id:?} not taken for {port_id:?}, \
+             which it was not sent"
+        );
     }
 
     #[servo_tracing::instrument(skip_all)]

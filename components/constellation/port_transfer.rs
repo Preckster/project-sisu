@@ -7,6 +7,10 @@
 //! Where a message port is on its way, and which global was last given what waited for it
 //! (docs/design/process-broker/1600-port-returns.md).
 
+#[cfg(feature = "multiprocess")]
+use preck_broker::ProcessRecord;
+#[cfg(feature = "multiprocess")]
+use servo_base::id::MessagePortId;
 use servo_base::id::MessagePortRouterId;
 
 use crate::port_backlog::PortBacklog;
@@ -33,6 +37,19 @@ pub(crate) enum TransferState {
     /// We are still buffering messages, and awaiting the return of the buffer from the global who failed.
     /// The first router is that of the global that asks, the second that of the one who failed.
     CompletionRequested(MessagePortRouterId, MessagePortRouterId, PortBacklog),
+}
+
+/// Refuse an answer about `port_id` that [`TransferState::may_answer`] does not take. It is
+/// counted, but it is not one of the refusals that end a process (check 50): messages that nothing
+/// holds to their sender yet (#1600) can change a port's record, so that an honest process's
+/// answer is refused through nothing that it did.
+#[cfg(feature = "multiprocess")]
+pub(crate) fn refuse_answer(record: &ProcessRecord, port_id: MessagePortId) {
+    record.refuse_asked(
+        preck_broker::constellation::CHANNEL,
+        "MessagePortTransferResult",
+        format!("it answered for {port_id:?}, which it was not sent"),
+    );
 }
 
 impl TransferState {
@@ -125,5 +142,26 @@ mod tests {
         state.shipped();
         assert!(state.may_answer(first));
         assert!(!state.may_answer(second));
+    }
+
+    #[cfg(feature = "multiprocess")]
+    #[test]
+    fn an_answer_for_a_record_that_others_changed_does_not_end_the_process() {
+        PipelineNamespace::install(PipelineNamespaceId(2));
+        let (asked, other) = (MessagePortRouterId::new(), MessagePortRouterId::new());
+        let port = MessagePortId::new();
+        let record = ProcessRecord::new("the one that was asked");
+
+        // `asked` was sent the messages, and the record has since come to name `other`,
+        // through no message of `asked`'s process.
+        let state = TransferState::CompletionInProgress(other);
+        assert!(!state.may_answer(asked));
+
+        // As many refusals as would end a process if they counted towards it.
+        for _ in 0..preck_broker::MOST_REFUSALS_IN_WINDOW {
+            refuse_answer(&record, port);
+        }
+        assert_eq!(record.refused(), preck_broker::MOST_REFUSALS_IN_WINDOW);
+        assert_eq!(record.why_to_end(std::time::Duration::ZERO), None);
     }
 }
