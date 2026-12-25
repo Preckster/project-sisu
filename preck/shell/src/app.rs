@@ -108,6 +108,8 @@ use crate::{
 mod address;
 mod autoscroll;
 mod bookmarks_page;
+#[cfg(test)]
+mod card_tests;
 mod chrome;
 mod command;
 mod downloads;
@@ -872,6 +874,9 @@ struct App {
     /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
     /// panel over the page until the next key.
     kept_said: Option<String>,
+    /// That the processor draws the pages now, since a lost graphics card (issue #1416): said
+    /// in the panel over the page until the next key.
+    card_said: Option<&'static str>,
 }
 
 /// Starts the content blocker if a lists file was given (issue #248). It reads the file in a
@@ -1261,6 +1266,7 @@ impl App {
                 self.panel_closed_by_page = false;
                 self.downloads_said = None;
                 self.kept_said = None;
+                self.card_said = None;
                 self.tabs_said = None;
                 self.key(shortcut)
             },

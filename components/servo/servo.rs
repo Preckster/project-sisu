@@ -521,6 +521,11 @@ impl ServoInner {
                 .borrow()
                 .notify_error(ServoError::DrawingStopped);
         }
+        if self.paint.borrow().take_moved_to_processor() {
+            self.delegate
+                .borrow()
+                .notify_error(ServoError::PagesDrawnByProcessor);
+        }
         self.run_pending_paint_callbacks();
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();

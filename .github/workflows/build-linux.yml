@@ -388,6 +388,9 @@ jobs:
           # The device is taken away under the window, which must go on with a new one.
           ICED_BACKEND=wgpu check --lose-card
           grep -q 'a new one draws the window' "$log"
+          # With the engine on the card, its device is taken away too.
+          ICED_BACKEND=wgpu check --lose-card --card-for-pages
+          grep -q 'a new graphics device draws the pages' "$log"
           # The engine on the system's adapter: Mesa's software renderer stands in.
           check --card-for-pages
           grep -q "pages are drawn on the system's graphics adapter" "$log"

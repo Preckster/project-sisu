@@ -122,7 +122,7 @@ Options:
   --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
                        them. A card that is lost is not yet survived by the pages.
   --lose-card          With --check: take the graphics device away under the window, which must
-                       go on with a new one.
+                       go on with a new one; with --card-for-pages the pages' device too.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
                        without it. The processes are locked down only with --sandbox.
   --sandbox            Lock the content processes down, as far as the lockdown is built for this

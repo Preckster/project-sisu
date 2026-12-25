@@ -104,7 +104,16 @@ pub trait RenderingContext {
     fn renew(&self) -> Result<(), Error> {
         Err(Error::UnsupportedOnThisPlatform)
     }
+    /// Like [`Self::renew`], with a device that draws on the processor in place of a card
+    /// that cannot be had or keeps being lost. Fails if this context draws on the processor
+    /// already, or cannot be made to.
+    fn renew_in_software(&self) -> Result<(), Error> {
+        Err(Error::UnsupportedOnThisPlatform)
+    }
 }
+
+/// Which of a connection's adapters a context takes its device from.
+type ChooseAdapter = fn(&Connection) -> Result<Adapter, Error>;
 
 /// A rendering context that uses the Surfman library to create and manage
 /// the OpenGL context and surface. This struct provides the default implementation
@@ -405,8 +414,8 @@ pub struct SoftwareRenderingContext {
     size: Cell<PhysicalSize<u32>>,
     /// Replaced as a whole when the device is lost.
     drawn: RefCell<DrawnWith>,
-    choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
-    software: bool,
+    choose_adapter: Cell<ChooseAdapter>,
+    software: Cell<bool>,
 }
 
 /// What of a [`SoftwareRenderingContext`] belongs to one graphics device.
@@ -419,7 +428,7 @@ impl DrawnWith {
     fn new(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
-        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        choose_adapter: ChooseAdapter,
         software: bool,
     ) -> Result<Self, Error> {
         let connection = Connection::new()?;
@@ -524,7 +533,7 @@ impl SoftwareRenderingContext {
     fn new_with_optional_refresh_driver(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
-        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        choose_adapter: ChooseAdapter,
         software: bool,
     ) -> Result<Self, Error> {
         if size.width == 0 || size.height == 0 {
@@ -542,9 +551,21 @@ impl SoftwareRenderingContext {
                 choose_adapter,
                 software,
             )?),
+            choose_adapter: Cell::new(choose_adapter),
+            software: Cell::new(software),
+        })
+    }
+
+    fn renew_with(&self, choose_adapter: ChooseAdapter, software: bool) -> Result<(), Error> {
+        let new = DrawnWith::new(
+            self.size.get(),
+            self.refresh_driver(),
             choose_adapter,
             software,
-        })
+        )?;
+        drop(self.drawn.replace(new));
+        // Taking the old context down can leave no context current.
+        self.make_current()
     }
 
     /// Makes the context answer as one whose device is lost, until it is renewed. The device
@@ -669,32 +690,21 @@ impl RenderingContext for SoftwareRenderingContext {
             .make_no_context_current()
     }
 
-    /// The same kind of device again. On Windows the processor is taken if the card cannot be
-    /// had; Mesa's choice of the card stays with the display, so there is no such way on Linux.
+    /// The same kind of device again.
     fn renew(&self) -> Result<(), Error> {
-        let size = self.size.get();
-        let refresh_driver = self.refresh_driver();
-        let new = DrawnWith::new(
-            size,
-            refresh_driver.clone(),
-            self.choose_adapter,
-            self.software,
-        )
-        .or_else(|error| {
-            if self.software || ON_MESA {
-                return Err(error);
-            }
-            warn!("No new device on the card ({error:?}): drawing in software");
-            DrawnWith::new(
-                size,
-                refresh_driver,
-                Connection::create_software_adapter,
-                true,
-            )
-        })?;
-        drop(self.drawn.replace(new));
-        // Taking the old context down can leave no context current.
-        self.make_current()
+        self.renew_with(self.choose_adapter.get(), self.software.get())
+    }
+
+    /// Windows only in effect: Mesa's choice of the card stays with the display, so there is
+    /// no such way on Linux.
+    fn renew_in_software(&self) -> Result<(), Error> {
+        if ON_MESA || self.software.get() {
+            return Err(Error::UnsupportedOnThisPlatform);
+        }
+        self.renew_with(Connection::create_software_adapter, true)?;
+        self.choose_adapter.set(Connection::create_software_adapter);
+        self.software.set(true);
+        Ok(())
     }
 }
 

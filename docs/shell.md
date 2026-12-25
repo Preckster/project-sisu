@@ -693,7 +693,16 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 
 **Where the card's driver runs.** In the first process, the one with the window and the profile (cookies, passwords, every site's data), also with `--multiprocess`, which moves only script and layout into content processes. So a fault of the driver that a page reaches is a fault of the whole browser: at the least every tab and the window end, and nothing stands between it and the profile. A card's driver is its maker's own large program, in part inside the system's kernel, and is updated apart from the browser.
 
-**Why it is not the default yet.** The engine does not yet survive a lost card: it makes its own drawing context anew, but nothing of the window does that for the card yet, and a page with WebGL ends the drawing ([device-loss.md](design/device-loss.md)); the window's own recovery covers only the window's device. None of that has been tried with a real loss.
+**A card that is lost** (a driver that is updated, fails or is reset, at times after sleep) takes the engine's device with it. The engine takes a new one and draws the same page on it ([device-loss.md](design/device-loss.md)):
+
+- **It tries three times**, a second apart.
+- **Then, on Windows, the processor draws the pages** for the rest of the run. The same happens at once after more than 6 losses in 2 minutes (a reset that several windows notice counts once). The window says once: "The graphics card stopped working. Pages are now drawn by the processor, which may be slower." The line goes at the next key.
+- **On Linux the processor cannot take over** in the same run ([below](#software-on-linux)): after the third try, or the seventh loss, the window says that pages can no longer be drawn and that the browser has to be started again. The same is said where the processor fails too.
+- **A page with WebGL** still ends the drawing at the first loss.
+
+`preck-shell --check --lose-card --card-for-pages` takes the pages' device away as well, after two pictures, and fails if no picture is taken from a new one. The device itself is left as it is: the engine is only told that it is lost.
+
+**Why it is not the default yet.** WebGL does not survive a lost card, and none of the above has been tried with a real loss.
 
 ### What times the pictures
 
