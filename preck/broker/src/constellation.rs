@@ -594,7 +594,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::PostRedirectedToGet |
         M::ResendForm |
         M::TopLevelHeadParsed |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -860,7 +860,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostRedirectedToGet |
         M::ResendForm |
         M::LogEntry(..) |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -1163,7 +1163,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::PostRedirectedToGet |
         M::ResendForm |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |

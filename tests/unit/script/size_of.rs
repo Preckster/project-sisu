@@ -54,9 +54,10 @@ sizeof_checker!(size_htmlimage, HTMLImageElement, 552, 616);
 // HTMLVideoElement has a 16-byte `planar_texture` under the `webgpu` feature. `./mach test-unit` builds with
 // it (1184 on SpiderMonkey); the Boa figure was measured with `--no-default-features --features boa`, without it
 // (with `webgpu` on Boa it would be 1248).
-// On Windows it is 8 bytes larger: the element's fetch controller holds the sending end of a channel, and our
-// fork of `ipc-channel` keeps with each end which child reads there (issue #772). Measured on SpiderMonkey only.
-const CHANNEL_END: usize = if cfg!(windows) { 8 } else { 0 };
+// On Windows it is 16 bytes larger: the element's fetch controller holds the sending end of a channel, and our
+// fork of `ipc-channel` keeps with each end which child reads there (issue #772), 8 bytes, and whether the
+// handle is an overlapped pipe, which `discard` needs (issue #1285), another 8. Measured on SpiderMonkey only.
+const CHANNEL_END: usize = if cfg!(windows) { 16 } else { 0 };
 sizeof_checker!(
     size_htmlvideo,
     HTMLVideoElement,

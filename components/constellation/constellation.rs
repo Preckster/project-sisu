@@ -2013,7 +2013,8 @@ where
                     cuts_ties,
                 );
                 if dropped {
-                    self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+                    // Should the load have started nothing, the page shown keeps its status.
+                    self.finish_webview_traversal_if_idle(webview_id);
                 }
             },
             // Create a new top level browsing context. Will use response_chan to return
@@ -2494,8 +2495,8 @@ where
             ScriptToConstellationMessage::PipelineExited => {
                 self.handle_pipeline_exited(source_pipeline_id, PipelineExitSource::Constellation);
             },
-            ScriptToConstellationMessage::DiscardDocument => {
-                self.handle_discard_document(webview_id, source_pipeline_id);
+            ScriptToConstellationMessage::DiscardDocument { left } => {
+                self.handle_discard_document(webview_id, source_pipeline_id, left);
             },
             ScriptToConstellationMessage::DiscardLeftPage => {
                 self.handle_discard_left_page(webview_id, source_pipeline_id);
@@ -10782,7 +10783,13 @@ where
 
     // Discard the pipeline for a given document, udpdate the joint session history.
     #[servo_tracing::instrument(skip_all)]
-    fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+    fn handle_discard_document(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        // The page says so because it was told to unload, not because it is destroyed.
+        left: bool,
+    ) {
         let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("{}: Discarding closed pipeline", pipeline_id);
         };
@@ -10798,10 +10805,59 @@ where
             },
         };
         self.keep_state_of_let_go(webview_id, pipeline_id);
+        // A page that was left and says so only now may be shown again: the history went back
+        // to it in the meantime. It is loaded again (issue #1619). It is not closed here, so
+        // that the tab does not stand on a closed page until the answer comes: the page that
+        // takes its place has it told to unload again, and it is closed then.
+        if left && let Some(browsing_context_id) = self.shown_in(pipeline_id) {
+            self.load_again_unless_on_its_way(webview_id, browsing_context_id, pipeline_id);
+            return;
+        }
         // A page that closes itself asks for this before it asks for its tab to be closed.
         // Frames that were told before are not told again.
         self.hide_frames(pipeline_id);
         self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// The browsing context that shows the page `pipeline_id`, if one does.
+    fn shown_in(&self, pipeline_id: PipelineId) -> Option<BrowsingContextId> {
+        let browsing_context_id = self.pipelines.get(&pipeline_id)?.browsing_context_id;
+        (self
+            .browsing_contexts
+            .get(&browsing_context_id)?
+            .pipeline_id ==
+            pipeline_id)
+            .then_some(browsing_context_id)
+    }
+
+    /// Loads the shown page `pipeline_id` again, as if it were gone back to now. Not where
+    /// another page is already on its way there: that one takes its place.
+    fn load_again_unless_on_its_way(
+        &mut self,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
+        pipeline_id: PipelineId,
+    ) {
+        let another_on_its_way = self.webviews.get(&webview_id).is_none_or(|webview| {
+            webview
+                .pending_changes
+                .iter()
+                .any(|change| change.browsing_context_id == browsing_context_id)
+        });
+        if another_on_its_way {
+            return;
+        }
+        if let Some(load_data) = self.load_data_to_load_again(pipeline_id) {
+            let history_state_id = self
+                .pipelines
+                .get(&pipeline_id)
+                .and_then(|pipeline| pipeline.history_state_id);
+            self.activate_history_entry_in_browsing_context(
+                browsing_context_id,
+                NeedsToReload::Yes(pipeline_id, load_data),
+                history_state_id,
+            );
+        }
     }
 
     /// Discards the top-level page above the frame `pipeline_id`, as `handle_discard_document`
@@ -10833,7 +10889,8 @@ where
             },
         );
         if let Some(top) = top {
-            self.handle_discard_document(webview_id, top);
+            // The page is away, so it is not shown again.
+            self.handle_discard_document(webview_id, top, false);
         }
     }
 
