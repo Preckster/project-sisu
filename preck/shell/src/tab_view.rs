@@ -609,6 +609,7 @@ mod tests {
             groups: &[],
             label_keyboard: None,
             hints: true,
+            marked: None,
         };
         let close: fn(usize) -> u32 = |_| 0;
         if !whole {
