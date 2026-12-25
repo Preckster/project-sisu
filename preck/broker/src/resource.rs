@@ -1861,6 +1861,16 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
             },
             _ => None,
         };
+        // The page of a navigation can be released before this gate reads the request, and the
+        // kept body goes with it. The stream that came with the request is then not asked: its
+        // chunks would be read as the asking process's. The request fails at the network.
+        if carried.is_none() &&
+            builder.mode == RequestMode::Navigate &&
+            !builder.retain_response_for_cache &&
+            let Some(body) = &builder.body
+        {
+            body.close_stream();
+        }
         builder.unreadable_report = match carried {
             Some(carried) => {
                 let report = carried.unreadable_report();

@@ -339,6 +339,30 @@ fn a_carried_body_is_asked_of_its_writer() {
             .is_some(),
         "the kept body was closed"
     );
+
+    // A request that is read after its page was released finds no kept body, and the stream
+    // that it came with is not asked in its place.
+    asking.name_navigation(TEST_PIPELINE_ID, &load);
+    asking.release_pipeline(TEST_PIPELINE_ID);
+    let (stream, _writers_end) = ipc::channel().expect("a channel");
+    let builder = RequestBuilder::new(
+        Some(TEST_WEBVIEW_ID),
+        UrlWithBlobClaim::for_url(page.clone()).expect("not a blob address"),
+        Referrer::NoReferrer,
+    )
+    .origin(page.origin())
+    .mode(RequestMode::Navigate)
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .redirect_mode(RedirectMode::Manual)
+    .body(Some(RequestBody::new(stream, BodySource::Object, None)));
+    let message = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+    let Some(CoreResourceMsg::Fetch(passed, _)) = resource::rule(&asking, message) else {
+        panic!("the late navigation passes: {:?}", asking.refusals());
+    };
+    assert!(
+        passed.body.expect("a body").clone_stream().lock().is_none(),
+        "a late navigation keeps the stream that it came with"
+    );
 }
 
 #[test]

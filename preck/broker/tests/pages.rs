@@ -2837,34 +2837,41 @@ fn is_closed_for_its_writer(writers_end: &IpcReceiver<BodyChunkRequest>) -> bool
 /// the process goes.
 #[test]
 fn a_kept_body_is_let_go_with_its_page_and_its_process() {
+    // A world takes the namespace of its thread, so each of the two cases has its own.
     for closes in [false, true] {
-        let world = world();
-        let (of_the_page, pages_writer) = load_with_a_stream(world.page);
-        let (for_an_iframe, iframes_writer) = load_with_a_stream(world.page);
-        world.record.name_navigation(world.page, &of_the_page);
-        assert!(
-            world
-                .record
-                .carry_body(world.page, context(OWN_NAMESPACE, 9), &for_an_iframe)
-        );
-        drop((of_the_page, for_an_iframe));
-        assert!(!is_closed_for_its_writer(&pages_writer), "not kept");
-        assert!(!is_closed_for_its_writer(&iframes_writer), "not kept");
-
-        if closes {
-            world.record.close();
-        } else {
-            world.record.release_pipeline(world.page);
-        }
-        assert!(
-            is_closed_for_its_writer(&pages_writer),
-            "the page's body is kept, closed: {closes}"
-        );
-        assert!(
-            is_closed_for_its_writer(&iframes_writer),
-            "the iframe's body is kept, closed: {closes}"
-        );
+        thread::spawn(move || a_kept_body_is_let_go(closes))
+            .join()
+            .expect("the case passes");
     }
+}
+
+fn a_kept_body_is_let_go(closes: bool) {
+    let world = world();
+    let (of_the_page, pages_writer) = load_with_a_stream(world.page);
+    let (for_an_iframe, iframes_writer) = load_with_a_stream(world.page);
+    world.record.name_navigation(world.page, &of_the_page);
+    assert!(
+        world
+            .record
+            .carry_body(world.page, context(OWN_NAMESPACE, 9), &for_an_iframe)
+    );
+    drop((of_the_page, for_an_iframe));
+    assert!(!is_closed_for_its_writer(&pages_writer), "not kept");
+    assert!(!is_closed_for_its_writer(&iframes_writer), "not kept");
+
+    if closes {
+        world.record.close();
+    } else {
+        world.record.release_pipeline(world.page);
+    }
+    assert!(
+        is_closed_for_its_writer(&pages_writer),
+        "the page's body is kept, closed: {closes}"
+    );
+    assert!(
+        is_closed_for_its_writer(&iframes_writer),
+        "the iframe's body is kept, closed: {closes}"
+    );
 }
 
 /// A process that does not send the bodies for its iframes back cannot make the first process keep
