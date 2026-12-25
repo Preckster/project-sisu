@@ -993,7 +993,11 @@ fn obtain_response_setup_router_callback(
     sink: BodySink,
     fetch_terminated: UnboundedSender<bool>,
 ) -> Result<(), NetworkError> {
-    let (body_chan, body_port) = ipc::channel().unwrap();
+    // This process may have no descriptor left (#532).
+    let (body_chan, body_port) = ipc::channel().map_err(|error| {
+        warn!("No channel for a request body: {error}");
+        request_body_stream_closed_error("make a channel for the request body")
+    })?;
 
     {
         let mut lock = chunk_requester.lock();
@@ -1257,7 +1261,17 @@ pub(crate) async fn http_fetch(
         // Step 4.5. If the TAO check for request and response returns failure,
         // then set request’s timing allow failed flag.
         if let Err(()) = tao_check(&fetch_params.request, &fetch_result) {
-            fetch_params.timing_info.inner().mark_timing_check_failed();
+            let request = &fetch_params.request;
+            let is_the_tabs_own_page = request.destination == Destination::Document &&
+                request
+                    .client
+                    .as_ref()
+                    .is_some_and(|client| !client.is_nested_browsing_context);
+            let mut timing = fetch_params.timing_info.inner();
+            timing.mark_timing_check_failed();
+            if !is_the_tabs_own_page {
+                timing.clear_secure_connection_start();
+            }
         }
         fetch_result.return_internal = false;
         response = Some(fetch_result);

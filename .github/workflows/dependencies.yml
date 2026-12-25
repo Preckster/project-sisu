@@ -89,6 +89,14 @@ jobs:
           python3 etc/ci/check_no_openprocess.py --self-test
           python3 etc/ci/check_no_openprocess.py
 
+      # Every crate that can bring C, C++ or assembly into a program is on a list (issue #1244,
+      # docs/design/rust-swaps.md). It asks Cargo which crates each program is built from.
+      - name: Check that no new C or C++ code comes in unseen
+        run: |
+          set -euo pipefail
+          python3 etc/ci/check_native_code.py --self-test
+          python3 etc/ci/check_native_code.py
+
       # The licence pages that are checked in (issue #189) are what cargo-about writes for the
       # current Cargo.lock. A pull request that changes a dependency and not the pages fails here,
       # and the message says how to write them again.

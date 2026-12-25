@@ -1004,12 +1004,17 @@ impl HTMLIFrameElement {
     ) {
         // TODO(#9592): assert that the load blocker is present at all times when we
         //              can guarantee that it's created for the case of iframe.reload().
+        // A page that was asked for and is given up has shown nothing, so it is not adopted:
+        // the `NotLoaded` update says what becomes of the question.
+        if aborted && self.asked_pipeline_id.get() == Some(loaded_pipeline) {
+            return;
+        }
         self.adopt_asked_load(cx, loaded_pipeline);
         // The page in the frame has asked for another: whether this one stays is not known yet.
         if self.asked_pipeline_id.get().is_some() {
-            // A load of this element's own is on its way, and another page has ended: the hold
-            // on `load` is that of the page to come.
-            if self.own_load_is_on_its_way() &&
+            // Another page has ended than the one to come, whose hold on `load` this is: a load
+            // of this element's own is on its way, or the page that has ended was given up.
+            if (aborted || self.own_load_is_on_its_way()) &&
                 Some(loaded_pipeline) != self.pending_pipeline_id.get() &&
                 Some(loaded_pipeline) != self.reloaded_pipeline_id.get()
             {

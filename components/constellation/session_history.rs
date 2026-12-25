@@ -2,8 +2,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::RefCell;
 use std::cmp::PartialEq;
 use std::fmt;
+use std::rc::Rc;
 
 use embedder_traits::ViewportDetails;
 use log::debug;
@@ -12,6 +14,7 @@ use servo_constellation_traits::LoadData;
 use servo_url::ServoUrl;
 
 use crate::browsingcontext::NewBrowsingContextInfo;
+use crate::constellation::BrowsingContextGroup;
 
 /// Represents the joint session history
 /// <https://html.spec.whatwg.org/multipage/#joint-session-history>
@@ -88,6 +91,29 @@ impl JointSessionHistory {
     pub fn replace_reloader(&mut self, old_reloader: NeedsToReload, new_reloader: NeedsToReload) {
         for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
             diff.replace_reloader(&old_reloader, &new_reloader);
+        }
+    }
+
+    /// Change what the discarded pages of `browsing_context_id` are loaded again from.
+    pub(crate) fn change_discarded_load_data(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        change: impl Fn(&mut LoadData),
+    ) {
+        for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
+            if let SessionHistoryDiff::BrowsingContext {
+                browsing_context_id: changed,
+                old_reloader,
+                new_reloader,
+            } = diff &&
+                *changed == browsing_context_id
+            {
+                for reloader in [old_reloader, new_reloader] {
+                    if let NeedsToReload::Yes(_, load_data) = reloader {
+                        change(load_data);
+                    }
+                }
+            }
         }
     }
 
@@ -222,6 +248,18 @@ pub struct SessionHistoryChange {
 
     /// Who asked for this change, which says what may replace it while it is pending.
     pub asked_by: LoadAskedBy,
+
+    /// Set if the person sent the tab to another site: the pages that the tab had a hold on, and
+    /// those with a hold on it, lose it when the new page is there.
+    pub(crate) cuts_ties: Option<TiesCut>,
+}
+
+/// See [`SessionHistoryChange::cuts_ties`].
+#[derive(Debug)]
+pub(crate) struct TiesCut {
+    /// The browsing context group that the new page was made in. The tab moves to it if it has
+    /// ties when the page is there.
+    pub(crate) group: Rc<RefCell<BrowsingContextGroup>>,
 }
 
 /// Who asks for a load.

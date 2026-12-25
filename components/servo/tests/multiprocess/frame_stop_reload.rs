@@ -49,6 +49,8 @@ tests![
     test_a_204_leaves_the_next_load_the_frame_asked_for_in_several_processes,
     test_an_unheard_page_ends_the_hold_of_the_page_before_in_one_process,
     test_an_unheard_page_ends_the_hold_of_the_page_before_in_several_processes,
+    test_a_204_after_the_page_has_loaded_gives_its_load_event_in_one_process,
+    test_a_204_after_the_page_has_loaded_gives_its_load_event_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -95,6 +97,12 @@ location.href = '/a';
 setTimeout(() => location.href = '/b', 500);
 </script>"#;
 
+/// A first page of the frame that asks for one answered with 204, and then loads while that
+/// question waits for its answer.
+const LOADS_WHILE_ASKING: &str = r#"<!DOCTYPE html><title>frame</title><img src='/short-image'><script>
+location.href = '/nothing';
+</script>"#;
+
 /// Answers a message of the page around it.
 const SIBLING: &str = "<script>onmessage = () => parent.postMessage('pong', '*')</script>";
 
@@ -106,6 +114,8 @@ const RELOAD: &str = "location.reload()";
 const IN_ITS_LOAD: &str = "in-its-load";
 /// Not a script: the frame's first page is `STILL_LOADING`.
 const WHILE_LOADING: &str = "while-loading";
+/// Not a script: the frame's first page is `LOADS_WHILE_ASKING`.
+const WHILE_ASKING: &str = "while-asking";
 
 fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (Server, Url, Asked) {
     let asked = Asked::default();
@@ -125,6 +135,11 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                     .replace("IMAGE", if image { "<img src='/image'>" } else { "" }),
                 "/frame" if before == 0 && then == IN_ITS_LOAD => RELOADS_IN_ITS_LOAD.to_owned(),
                 "/frame" if before == 0 && then == WHILE_LOADING => STILL_LOADING.to_owned(),
+                "/frame" if before == 0 && then == WHILE_ASKING => LOADS_WHILE_ASKING.to_owned(),
+                "/short-image" => {
+                    thread::sleep(Duration::from_millis(500));
+                    String::new()
+                },
                 "/a" => {
                     thread::sleep(Duration::from_millis(1500));
                     "<!DOCTYPE html><title>a</title>".to_owned()
@@ -464,6 +479,28 @@ fn test_a_204_lets_the_page_load(multiprocess: bool) {
 
     assert!(comes_true(&servo_test, &webview, "log.includes('window')"));
     assert_eq!(log(&servo_test, &webview), "first window");
+}
+
+/// Issue #1322: the frame's page loads while the page that it asked for is on its way, and
+/// that one is answered with 204. The `<iframe>` gets the `load` event of the page that stays,
+/// and then the page around it its own.
+fn test_a_204_after_the_page_has_loaded_gives_its_load_event(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    let (_server, page, asked) = server("", WHILE_ASKING, 0, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    assert!(comes_true(&servo_test, &webview, "log.includes('window')"));
+    spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
+    assert_eq!(log(&servo_test, &webview), "first window");
+    assert_eq!(times(&asked, "/nothing"), 1);
+}
+
+fn test_a_204_after_the_page_has_loaded_gives_its_load_event_in_one_process() {
+    test_a_204_after_the_page_has_loaded_gives_its_load_event(false);
+}
+
+fn test_a_204_after_the_page_has_loaded_gives_its_load_event_in_several_processes() {
+    test_a_204_after_the_page_has_loaded_gives_its_load_event(true);
 }
 
 /// Issue #1322: the frame asks for another page while one that will be answered with 204 is
