@@ -123,15 +123,20 @@ struct SurfmanRenderingContext {
     device_lost: Cell<bool>,
 }
 
+/// Call this before surfman destroys a surface of `context`: it deletes the framebuffer in
+/// whatever context is current, and another context gives out the same names, so a renewed one
+/// would lose its own. Leaves `context` current, or none if it cannot be.
+fn make_current_to_destroy(device: &Device, context: &Context) {
+    if device.make_context_current(context).is_err() {
+        let _ = device.make_no_context_current();
+    }
+}
+
 impl Drop for SurfmanRenderingContext {
     fn drop(&mut self) {
         let device = &mut self.device.borrow_mut();
         let context = &mut self.context.borrow_mut();
-        // surfman deletes the framebuffer of the bound surface in whatever context is current,
-        // and another context gives out the same names: a renewed one would lose its own.
-        if device.make_context_current(context).is_err() {
-            let _ = device.make_no_context_current();
-        }
+        make_current_to_destroy(device, context);
         let _ = device.destroy_context(context);
     }
 }
@@ -558,6 +563,8 @@ impl Drop for DrawnWith {
     fn drop(&mut self) {
         let device = &mut self.surfman_rendering_info.device.borrow_mut();
         let context = &mut self.surfman_rendering_info.context.borrow_mut();
+        // The swap chain destroys the surface that is bound to the context.
+        make_current_to_destroy(device, context);
         let _ = self.swap_chain.destroy(device, context);
     }
 }
@@ -1351,6 +1358,8 @@ mod test {
         let gl = context.gleam_gl_api();
         gl.clear_color(red, 0.0, 0.0, 1.0);
         gl.clear(gl::COLOR_BUFFER_BIT);
+        // A framebuffer that the context has lost can still give the right picture.
+        assert_eq!(gl.get_error(), gl::NO_ERROR);
         let image = context
             .read_to_image(DeviceIntRect::from_size(Size2D::new(4, 4)))
             .expect("a picture");
