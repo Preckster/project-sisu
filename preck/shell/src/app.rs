@@ -123,6 +123,7 @@ mod notices;
 mod page_area;
 mod page_input;
 mod permissions;
+mod places;
 mod pump;
 #[cfg(test)]
 mod question_tests;
