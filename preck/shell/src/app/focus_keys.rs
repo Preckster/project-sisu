@@ -45,6 +45,8 @@ impl App {
             self.leave_tab_menu();
             self.question_from = self.access_state().focus;
         }
+        // The menu of a row of downloads closes when the keyboard goes past it.
+        let focus = self.leave_downloads_menu(focus);
         self.focus = focus;
         // The menu of a tab is closed when the keyboard goes anywhere else.
         if !matches!(focus, Focus::TabMenu(_) | Focus::GroupMenu(_)) {
@@ -198,6 +200,14 @@ impl App {
             {
                 return task;
             }
+        }
+        // In the search field of the page of downloads Space is a character.
+        if !shortcut.ctrl &&
+            !shortcut.alt &&
+            shortcut.key == Key::Space &&
+            self.downloads_search_has_the_keyboard()
+        {
+            return self.downloads_input(SettingsInput::Text(" ".to_owned()));
         }
         // Down with the panel closed and text that was not sent opens it again (section 7.1).
         if self.suggestions.is_none() &&
