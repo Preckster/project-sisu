@@ -9,6 +9,7 @@
 //! from), and what a key or a click does is `settings/page.rs`'s: this file draws, and sends the
 //! act of the item that was pressed. Sizes and colours are the palette's (`look.rs`).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -19,6 +20,7 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Padding};
 
+use crate::animate::Switch;
 use crate::check_box::check_box;
 use crate::icons::{Icon, Picture};
 use crate::look::{Colours, Role, Scheme, System, Variant};
@@ -109,11 +111,16 @@ pub fn switch<'a, M: Clone + 'static>(
     word: String,
     keyboard: bool,
     press: M,
+    name: &str,
 ) -> Element<'a, M> {
     let drawn = toggler(on)
         .size(look::SWITCH_HEIGHT)
         .style(paint.switch())
         .on_toggle(move |_| press.clone());
+    // Which switch it is: another one at the same place shows its state at once.
+    let mut key = DefaultHasher::new();
+    name.hash(&mut key);
+    let drawn = Switch::new(drawn, on, paint, key.finish());
     row![text(word).size(look::TEXT), stop(paint, drawn, keyboard)]
         .spacing(look::GAP)
         .align_y(iced::Center)
@@ -258,11 +265,15 @@ fn item<'a, M: Clone + 'static>(
             };
             stop(
                 paint,
-                button(face)
-                    .height(look::TARGET)
-                    .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-                    .style(paint.button())
-                    .on_press(press(item.act.clone())),
+                crate::animate::button(
+                    paint,
+                    button(face)
+                        .height(look::TARGET)
+                        .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                        .on_press(press(item.act.clone())),
+                    paint.button(),
+                    true,
+                ),
                 keyboard,
             )
         },
@@ -295,35 +306,44 @@ fn item<'a, M: Clone + 'static>(
             item.value.clone(),
             keyboard,
             press(item.act.clone()),
+            &item.name,
         ),
         // While the list is open, the ring is on the value that the arrows are on.
         Kind::Choice { open } => stop(
             paint,
-            button(
-                row![
-                    text(item.label.clone()).size(look::TEXT).width(Fill),
-                    Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
-                ]
-                .spacing(look::GAP)
-                .align_y(iced::Center),
-            )
-            .width(look::CHOICE_WIDTH)
-            .height(look::TARGET)
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.button())
-            .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
+            crate::animate::button(
+                paint,
+                button(
+                    row![
+                        text(item.label.clone()).size(look::TEXT).width(Fill),
+                        Picture::new(Icon::OpensDown, look::ICON_FIELD, around.scale)
+                    ]
+                    .spacing(look::GAP)
+                    .align_y(iced::Center),
+                )
+                .width(look::CHOICE_WIDTH)
+                .height(look::TARGET)
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .on_press_maybe((!item.disabled).then(|| press(item.act.clone()))),
+                paint.button(),
+                !item.disabled,
+            ),
             keyboard && !open,
         ),
         Kind::Option { current, .. } => stop(
             paint,
-            button(text(item.name.clone()).size(look::TEXT).font(if current {
-                fonts::BOLD
-            } else {
-                fonts::REGULAR
-            }))
-            .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
-            .style(paint.button())
-            .on_press(press(item.act.clone())),
+            crate::animate::button(
+                paint,
+                button(text(item.name.clone()).size(look::TEXT).font(if current {
+                    fonts::BOLD
+                } else {
+                    fonts::REGULAR
+                }))
+                .padding([look::BUTTON_PADDING, look::BUTTON_SIDE])
+                .on_press(press(item.act.clone())),
+                paint.button(),
+                true,
+            ),
             keyboard,
         ),
         Kind::ModeGroup => text(item.name.clone())
