@@ -10,9 +10,9 @@
 # issue #614. Renders a page of this folder with a servoshell, and says whether the run is what it should be.
 # PAGE is the name of the file; without one it is build-check.html, the build-check page of docs/building.md.
 #
-#   check-page.sh plain SERVOSHELL OUT.png [PAGE]   one process: servoshell --headless --exit --output OUT.png PAGE
+#   check-page.sh plain SERVOSHELL OUT.png [PAGE]   one process: servoshell --temporary-storage --headless --exit --output OUT.png PAGE
 #   check-page.sh ban   SERVOSHELL OUT.png [PAGE]   content process under the test lockdown:
-#                                   servoshell --multiprocess --sandbox --headless --exit --output OUT.png PAGE
+#                  servoshell --multiprocess --sandbox --temporary-storage --headless --exit --output OUT.png PAGE
 #   check-page.sh processes SERVOSHELL OUT.png [PAGE]   the command of `ban`, with nothing required of the log:
 #                                   for Windows, where the lockdown writes no line (issue #633)
 #   check-page.sh same  A.png B.png                 the two files are the same bytes
@@ -69,7 +69,10 @@ serve() {
 
 render() {
     local mode="${1}" program="${2}" output="${3}" page="${4:-build-check.html}"
-    local options=(--headless --exit --output "${output}" "${@:5}")
+    # A storage of its own for each run (issue #1288). The port of an http: page can come again, and the origin with
+    # it, so a run would find what an earlier one stored. build-check-stubs.html waits for upgradeneeded, which a
+    # database that is already there does not send, so that run never ends.
+    local options=(--temporary-storage --headless --exit --output "${output}" "${@:5}")
     if [[ "${mode}" != plain ]]; then
         options=(--multiprocess --sandbox "${options[@]}")
     fi

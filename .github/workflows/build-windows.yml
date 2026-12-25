@@ -7,9 +7,8 @@
 # Windows build and test: a debug build of servoshell with Servo's own `mach`,
 # then the smoke test and the unit tests, and a build of servoshell on Boa that renders the
 # build-check pages. Windows is the first target platform.
-# The work is split into four parts that run at the same time (the job `parts`, one run for
-# each row of its matrix), and the job `windows`, which waits for the four and is the check
-# that the rulesets require. See docs/checks.md.
+# The work is split into four parts that run at the same time, each a job of its own, and the job
+# `windows`, which waits for the four. See docs/checks.md, "The required checks".
 
 name: Windows build and test
 
@@ -39,7 +38,8 @@ jobs:
   # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
   # job fails or is cancelled, the check that the rulesets require fails.
   changes:
-    name: Windows changed files
+    # A draft's short run reports under another name, so it never counts for the required check.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.base_ref == 'dev' && !contains(github.event.pull_request.labels.*.name, 'full-checks') && 'Windows changed files (draft)' || 'Windows changed files' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -67,29 +67,24 @@ jobs:
           SYSTEM: windows
         run: python3 etc/ci/builds_needed.py decide
 
-  # Four parts at the same time. Each runs the same set-up, store and report steps with its
-  # own row of the matrix, and each test step names the part that runs it in its `if:`. A new test
-  # step goes in the place its command takes in the alphabetical order (etc/ci/check_checks_doc.py)
-  # and names one part. `gstreamer` says whether the part installs GStreamer (the unit tests build
-  # the engine's GStreamer back end; the programs are built without it). Each part has a store of
-  # compiled crates of its own, which a push to dev uploads as an artifact (docs/checks.md, "The
-  # build cache").
-  parts:
-    name: Windows part ${{ matrix.title }}
+  # Four parts at the same time, each a job of its own, so that the rulesets can require each by its
+  # name (docs/checks.md, "The required checks"). All run the one list of steps (the anchor
+  # `part-steps`), and each test step names the part that runs it in its `if:` by the job's id. A new
+  # test step goes in the place its command takes in the alphabetical order
+  # (etc/ci/check_checks_doc.py) and names one part. Each part has a store of compiled crates of its
+  # own, which a push to dev uploads as an artifact (docs/checks.md, "The build cache"). A draft
+  # leaves parts out (etc/ci/builds_needed.py); a skipped job keeps its name and counts as passed.
+  build:
+    name: Windows part (build, smoke tests, crates)
     needs: [changes]
-    if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.parts != '[]' }}
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"build"') }}
     runs-on: windows-2022
     timeout-minutes: 150
     # To read the Boa part's store, an artifact of an earlier run. Nothing here can write.
-    permissions:
+    permissions: &part-permissions
       actions: read
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # The list is in etc/ci/builds_needed.py, which leaves parts out for a draft.
-        include: ${{ fromJSON(needs.changes.outputs.parts) }}
-    env:
+    env: &part-env
       # Each download is checked against a SHA-256 sum before it is unpacked.
       UV_VERSION: 0.11.16
       UV_SHA256: dd9d6d6554bfab265bfa98aa8e8a406c5c3a7b97582f93de1f4d48d9154a0395
@@ -111,15 +106,18 @@ jobs:
       # each start unless the seed is fixed.
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
+      # The runners have no graphics card. Asked for by name, wgpu draws with the system's
+      # stand-in for one, so that the window checks go on trying it (issue #1221).
+      ICED_BACKEND: wgpu
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
       # True only for a push to dev: then, and only then, the programs are offered for download.
       PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
-    defaults:
+    defaults: &part-defaults
       run:
         shell: pwsh
-    steps:
+    steps: &part-steps
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,7 +173,9 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '3500M' || matrix.group == 'build' && '2G' || '1800M' }}"
+          # The server would end after 10 minutes without a compile, and the report with it.
+          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_IDLE_TIMEOUT=0'
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev' || github.job == 'build') && '3500M' || '1800M' }}"
           & "$bin\sccache.exe" --version
 
       # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an
@@ -187,7 +187,7 @@ jobs:
         timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python etc/ci/build_store.py fetch windows-${{ matrix.group }}
+        run: python etc/ci/build_store.py fetch windows-${{ github.job }}
 
       # `.\mach bootstrap` would install CMake, LLVM and Ninja with winget,
       # which the runner does not have and does not need: it has all three.
@@ -217,7 +217,7 @@ jobs:
       # command that fails four times in a row still fails the job.
       - name: Fetch the crates and the Windows dependencies (.\mach fetch, bootstrap-gstreamer)
         env:
-          INSTALL_GSTREAMER: ${{ matrix.gstreamer }}
+          INSTALL_GSTREAMER: ${{ github.job == 'unit' }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -243,7 +243,7 @@ jobs:
 
       # Only the build part runs `.\mach build --use-crown`.
       - name: Install crown, Servo's own lints for its Rust code
-        if: ${{ matrix.group == 'build' }}
+        if: ${{ github.job == 'build' }}
         run: |
           cargo install --path support/crown --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo install crown failed' }
@@ -254,7 +254,7 @@ jobs:
       # `.\mach build` of this job has it.
       - name: Build (.\mach build --media-stack dummy)
         id: build
-        if: ${{ matrix.group == 'build' }}
+        if: ${{ github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -269,7 +269,7 @@ jobs:
       # Dependencies job reads Rust only. It does not cover the libraries that the program
       # loads; what they import is printed, and nothing is required of it.
       - name: Check that servoshell.exe does not import OpenProcess
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: |
           $word = '\b(Nt|Zw)?OpenProcess\b'
           $listing = @(llvm-objdump -p target\debug\servoshell.exe)
@@ -293,14 +293,14 @@ jobs:
           }
 
       - name: Smoke test (.\mach smoketest)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: |
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
 
       - name: Build the headless test program (.\mach build --media-stack dummy -p preck-headless)
         id: build-headless
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -321,7 +321,7 @@ jobs:
       # integrity level, the policies and the loaded libraries of each content process. The three
       # runs are side by side (issue #592); each one's output is printed as one block.
       - name: Headless smoke test, three runs side by side (preck-headless smoke)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 25
         run: |
           python etc/ci/smoke_runs.py target\debug\preck-headless.exe default single-process sandbox
@@ -338,7 +338,7 @@ jobs:
       # fails if the test fails, cannot be started, or has not ended after ten minutes: there
       # is no continue-on-error, and a red step here is a red job.
       - name: Headless smoke test as a user who is no administrator (preck-headless smoke --sandbox)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 15
         run: |
           $ErrorActionPreference = 'Stop'
@@ -418,7 +418,7 @@ jobs:
       # file next to the page: `canPlayType` gives "" for every type. The same script runs again
       # on the collected copy of the download, below.
       - name: Media probe (etc\ci\check-media-probe.ps1)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
         run: |
           .\etc\ci\check-media-probe.ps1 -Headless target\debug\preck-headless.exe
           if (-not $?) { throw 'The media probe failed' }
@@ -431,14 +431,14 @@ jobs:
       # after any build, to copy the DLLs that the programs need next to it. An empty file of that
       # name is enough for that (the part runs nothing but preck-shell and its checks).
       - name: A stand-in for servoshell.exe, which this part does not build
-        if: ${{ matrix.group == 'window' }}
+        if: ${{ github.job == 'window' }}
         run: |
           New-Item -ItemType Directory -Force target\debug | Out-Null
           New-Item -ItemType File -Force target\debug\servoshell.exe | Out-Null
 
       - name: Build the browser window (.\mach build --media-stack dummy -p preck-shell)
         id: build-shell
-        if: ${{ !cancelled() && (matrix.group == 'window' || (matrix.group == 'build' && env.PUBLISH == 'true' && steps.build.conclusion == 'success')) }}
+        if: ${{ !cancelled() && (github.job == 'window' || (github.job == 'build' && env.PUBLISH == 'true' && steps.build.conclusion == 'success')) }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -449,12 +449,12 @@ jobs:
       # stacks of each preck-shell that runs for more than 150 seconds are kept as text; where the
       # program has a time limit, it ends itself at 180. See docs/checks.md.
       - name: Watch for a preck-shell that hangs (etc\ci\hang_stacks.ps1)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         run: |
           Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$PWD\etc\ci\hang_stacks.ps1", '-Watch', '-Folder', "$env:RUNNER_TEMP\hang-stacks"
 
       - name: Self-check of the browser window (preck-shell --check)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check --screenshot "$env:RUNNER_TEMP\preck-shell-check.png" 2>&1 | Tee-Object -Variable said
@@ -462,11 +462,17 @@ jobs:
           # The runner has no graphics card: Direct3D 12's software adapter stands in (issue #1221).
           if (-not ($said -match 'the window is drawn with wgpu')) { throw 'the window was not drawn with wgpu' }
 
-      # No adapter of Metal exists on Windows, so the GPU renderer cannot start.
+      # Without a card and unasked, the window takes the processor. No adapter of Metal exists on
+      # Windows, so with it the GPU renderer cannot start.
       - name: The window falls back to the processor, and --software chooses it
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
+          Remove-Item Env:ICED_BACKEND
+          target\debug\preck-shell.exe --check 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed with only the stand-in' }
+          if (-not ($said -match 'drawn by the processor')) { throw 'the stand-in was not refused' }
+          if (-not ($said -match 'the only adapter is the system')) { throw 'the window did not say why' }
           $env:WGPU_BACKEND = 'metal'
           target\debug\preck-shell.exe --check 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed with no GPU renderer' }
@@ -476,16 +482,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --software failed' }
           if (-not ($said -match 'drawn by the processor')) { throw '--software did not choose the processor' }
           # The device is taken away under the window, which must go on with a new one.
+          $env:ICED_BACKEND = 'wgpu'
           target\debug\preck-shell.exe --check --lose-card 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
           if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
           if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
+          # The engine on the system's adapter: the runner's software adapter stands in.
+          target\debug\preck-shell.exe --check --card-for-pages 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --card-for-pages failed' }
+          if (-not ($said -match "pages are drawn on the system's graphics adapter")) { throw 'the pages were not drawn on the adapter' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
       # the window is dragged, maximised, restored, minimised and closed with the mouse.
       - name: The window's own title bar (check-title-bar.ps1)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 5
         env:
           RUSTFLAGS: -D warnings
@@ -499,7 +510,7 @@ jobs:
       # and a picture of it: the window must start on it, draw it and end. The picture is kept
       # with the others below.
       - name: A picture of the page of settings (preck-shell about:settings)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --profile "$env:RUNNER_TEMP\settings-picture-profile" about:settings --screenshot "$env:RUNNER_TEMP\preck-shell-check-settings.png"
@@ -511,7 +522,7 @@ jobs:
       # step below that takes two more (the page for a failed load and the line under the
       # toolbar, issue #291), and are not a check of their own.
       - name: Pictures of a page for a failed load and of the line (preck-shell --screenshot)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           # Port 25 is one that browsers do not connect to: the engine refuses the address by
@@ -527,7 +538,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell about:report --screenshot failed' }
 
       - name: Keep the pictures of the self-check (kept for 14 days)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preck-shell-check-pictures-${{ github.sha }}
@@ -537,7 +548,7 @@ jobs:
 
       # Issue #78: opening the window's own pages asks the engine for nothing (docs/shell.md).
       - name: Opening the window's own pages asks the engine for nothing (preck-shell --check-start-pages)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check-start-pages --screenshot "$env:RUNNER_TEMP\preck-shell-start-pages.png"
@@ -549,7 +560,7 @@ jobs:
       # again on the same profile folder, with "the tabs from last time" on, and must find all
       # three, in the order they were left. The pictures are kept by the step after this one.
       - name: Three tabs, switch, close, reopen, restart (preck-shell --check-tabs)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           $profile = Join-Path $env:RUNNER_TEMP 'preck-tabs-profile'
@@ -563,7 +574,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-tabs-restarted failed' }
 
       - name: Keep the pictures of the page test of the tabs (kept for 14 days)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preck-shell-tabs-pictures-${{ github.sha }}
@@ -577,7 +588,7 @@ jobs:
       # (a picture), Escape closes it, Ctrl+J opens the page (a picture), Tab reaches "Clear the
       # list", and Back leaves the page. The file must have the bytes the server sent.
       - name: A file is downloaded, listed and cleared (preck-shell --check-downloads)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           $profile = Join-Path $env:RUNNER_TEMP 'preck-downloads-profile'
@@ -587,7 +598,7 @@ jobs:
 
       # Issue #934: the same three checks with the pages in content processes.
       - name: The window with pages in content processes (preck-shell --multiprocess)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           function Test-Shell {
@@ -601,7 +612,7 @@ jobs:
           Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
 
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preck-shell-downloads-pictures-${{ github.sha }}
@@ -616,7 +627,7 @@ jobs:
       # position is switched on to show it) is never reached. It is also the run that shows that
       # the engine starts with no window on this system.
       - name: The location is told to a page (preck-shell --check-location)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check-location
@@ -633,7 +644,7 @@ jobs:
       # that is expected is a refusal or no position, and what the step shows is that the call is
       # made and understood. What Windows answers when the service is on cannot be seen here.
       - name: The system's location service is a choice (preck-shell --check-system-location)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           target\debug\preck-shell.exe --check-system-location
@@ -646,7 +657,7 @@ jobs:
       # profile, in its file and in the engine), the page, which Settings is in front of, is told
       # nothing meanwhile, and Back shows the page, which is then told the place.
       - name: The place is chosen in Settings and a page that watches is told (preck-shell --check-place)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
           $profile = Join-Path $env:RUNNER_TEMP 'preck-place-profile'
@@ -679,7 +690,7 @@ jobs:
       # this one find nothing running. There is no continue-on-error: a red step here is a red
       # job. See docs/checks.md.
       - name: Read the window through UI Automation (uia-dump)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         env:
           RUSTFLAGS: -D warnings
@@ -1011,7 +1022,7 @@ jobs:
           # takes as a download into a folder of its own. The button `Downloads` is then after the
           # address field; it is given the keyboard and opened through UI Automation, as a screen
           # reader's user does, and its panel is a window of the same name with a list that has
-          # a row for the file and three buttons, each named for what it does and to which file.
+          # a row for the file and three buttons, each named for the file.
           # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
           # is pressed through UI Automation and the row is gone. After the window has ended, the
           # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
@@ -1033,7 +1044,7 @@ jobs:
               'expect', 'ListItem', 'download-sample.bin',
               'expect', 'Button', 'Open: download-sample.bin',
               'expect', 'Button', 'Show in folder: download-sample.bin',
-              'expect', 'Button', 'Remove from the list: download-sample.bin',
+              'expect', 'Button', 'More for download-sample.bin',
               'expect', 'Button', 'Show all downloads',
               'expect', 'Button', 'Clear the list',
               'invoke', 'Show all downloads', 'sleep', '1500',
@@ -1063,9 +1074,7 @@ jobs:
           # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
           $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
           "the census page: $census"
-          # `--software`, for this window alone, until the mend of issue #1358: with wgpu drawing,
-          # a request to put the keyboard on the link is sometimes lost.
-          Read-Window 'page' @('--software', $census) @(
+          Read-Window 'page' @($census) @(
             'expect-heading', 'Census heading one',
             'expect', 'Hyperlink', 'Skip to the text',
             'expect-heading', 'Form fields',
@@ -1204,7 +1213,7 @@ jobs:
       # The picture of a notification, which the step above takes (issue #333). It is a step of
       # its own because the step above runs after the pictures of the self-check were kept.
       - name: Keep the picture of the notification (kept for 14 days)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && matrix.group == 'window' }}
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preck-shell-notification-picture-${{ github.sha }}
@@ -1213,7 +1222,7 @@ jobs:
           if-no-files-found: warn
 
       - name: The call stacks of a preck-shell that hung (issue 701)
-        if: ${{ always() && matrix.group == 'window' }}
+        if: ${{ always() && github.job == 'window' }}
         run: |
           $folder = "$env:RUNNER_TEMP\hang-stacks"
           if (-not (Test-Path "$folder\watching.log")) { 'The watcher was not started.'; return }
@@ -1229,7 +1238,7 @@ jobs:
       # not exist; it is in the runner's store for the unit tests only, and the step below takes
       # it out again. Takes about a second.
       - name: Install the test root (XP14)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         run: |
           $added = Import-Certificate -FilePath components\net\tests\certificates\root.crt -CertStoreLocation Cert:\LocalMachine\Root
           "PRECK_TEST_ROOT_THUMBPRINT=$($added.Thumbprint)" >> $env:GITHUB_ENV
@@ -1238,7 +1247,7 @@ jobs:
       # seconds, .config/nextest.toml). While the tests run, the call stacks of a test that has run for 12
       # seconds, and of its content processes, are read, and kept if it did not then end by itself.
       - name: Unit tests (.\mach test-unit)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         env:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 3
@@ -1254,7 +1263,7 @@ jobs:
           if ($code -ne 0) { throw 'mach test-unit failed' }
 
       - name: The call stacks of a unit test that stood still (issue 879)
-        if: ${{ always() && matrix.group == 'unit' }}
+        if: ${{ always() && github.job == 'unit' }}
         run: |
           $folder = "$env:RUNNER_TEMP\test-stacks"
           if (-not (Test-Path "$folder\watching.log")) { 'The watcher was not started.'; return }
@@ -1267,7 +1276,7 @@ jobs:
 
       # A retry keeps a run green, so the tests that needed one are named (issue #879).
       - name: Name the tests that passed only on a retry (etc\ci\flaky_tests.py)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         run: python etc/ci/flaky_tests.py target/nextest/ci/junit.xml
 
       - name: Remove the test root (XP14)
@@ -1284,7 +1293,7 @@ jobs:
       # Its warnings are not turned into errors.
       - name: Build servoshell on Boa (.\mach build --media-stack dummy --features boa)
         id: build-boa
-        if: ${{ !cancelled() && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && github.job == 'boa' }}
         run: |
           .\mach build --media-stack dummy --features boa --locked
           if ($LASTEXITCODE -ne 0) { throw 'mach build --features boa failed' }
@@ -1297,7 +1306,7 @@ jobs:
       # picture of a page with a script must be the one of the page that shows the expected text
       # without one.
       - name: The build-check pages on the Boa build (check-page.sh)
-        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
         shell: bash
         timeout-minutes: 20
         run: |
@@ -1319,7 +1328,7 @@ jobs:
           echo "The page loads on Boa took $((SECONDS - started)) s"
 
       - name: Keep the pictures of the Boa build (kept for 14 days)
-        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && matrix.group == 'boa' }}
+        if: ${{ !cancelled() && steps.build-boa.conclusion == 'success' && github.job == 'boa' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-check-boa-windows-${{ github.sha }}
@@ -1339,7 +1348,7 @@ jobs:
       # can be tested on Windows only. The checkout is beside this one and not inside it, because
       # Cargo takes a crate inside a workspace's directory for a member of the workspace.
       - name: Tests of the ipc-channel fork (cargo test, in a checkout of the pinned commit)
-        if: ${{ !cancelled() && matrix.group == 'unit' }}
+        if: ${{ !cancelled() && github.job == 'unit' }}
         run: |
           $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
           if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
@@ -1355,7 +1364,7 @@ jobs:
       # The content blocker (issue #248, docs/design/blocker-lists.md). The same tests as on
       # Linux: the crate has nothing that is particular to a system.
       - name: Unit tests of preck-blocker (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1366,7 +1375,7 @@ jobs:
       # docs/design/process-broker.md). Its tests start a real content process that asks for
       # what it was not given, so this is also a test of the transport on Windows.
       - name: Unit tests of preck-broker (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1380,7 +1389,7 @@ jobs:
       # probe of the Windows lockdown (issues #96 and #270), which requires of a child that is
       # started as `--sandbox` starts it an answer for each piece that only that piece gives.
       - name: Unit tests of preck-process (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1390,7 +1399,7 @@ jobs:
       # The shaping check of issue #53 (docs/design/shaping-harfrust.md). It needs HarfRust
       # only; it builds no HarfBuzz (the HarfBuzz side is outside the workspace).
       - name: Shaping check of preck-shaping-check (cargo test)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.group == 'build' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1400,7 +1409,7 @@ jobs:
       # The unit tests of the window itself (issue #848), behind the feature `window`; a few of them
       # are for Windows only.
       - name: Unit tests of preck-shell with the window (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'window' }}
+        if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1408,7 +1417,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell --lib failed' }
 
       - name: Unit tests of preck-shell (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'window' }}
+        if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1418,7 +1427,7 @@ jobs:
       # Issue #934: every page test of the window with the pages in content processes
       # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
       - name: The page tests of preck-shell with pages in content processes (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'window' }}
+        if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
           PRECK_SHELL_TEST_MULTIPROCESS: '1'
@@ -1441,7 +1450,7 @@ jobs:
       # ordinary code, and is tested as such: the file of expected controls is read, and a
       # control that lost its name or its type is named. It needs no window.
       - name: Unit tests of preck-uia-check (cargo test)
-        if: ${{ !cancelled() && matrix.group == 'window' }}
+        if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
         run: |
@@ -1457,7 +1466,7 @@ jobs:
       # beside servoshell's page load and the media probe. A pull request builds the same code and
       # uploads nothing.
       - name: Collect the programs and what they need to run
-        if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
+        if: ${{ success() && env.PUBLISH == 'true' && github.job == 'build' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
@@ -1505,7 +1514,7 @@ jobs:
       # holds only Windows' own, so that a file that is missing from the copy fails here and not
       # on a tester's machine.
       - name: Run both programs from the collected copy
-        if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
+        if: ${{ success() && env.PUBLISH == 'true' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1542,7 +1551,7 @@ jobs:
 
       # Issue #269: the same probe, with the engine of the collected copy and the same bare PATH.
       - name: Media probe on the collected copy (etc\ci\check-media-probe.ps1)
-        if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
+        if: ${{ success() && env.PUBLISH == 'true' && github.job == 'build' }}
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
@@ -1552,7 +1561,7 @@ jobs:
       # Not the download yet: a short-lived copy for the job `windows-publish`, which runs when all
       # the parts have passed. Nobody is pointed to it.
       - name: Hand the collected programs on to the job that offers them (kept for one day)
-        if: ${{ success() && env.PUBLISH == 'true' && matrix.group == 'build' }}
+        if: ${{ success() && env.PUBLISH == 'true' && github.job == 'build' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-programs-staged
@@ -1588,7 +1597,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sccache-store-windows-${{ matrix.group }}
+          name: sccache-store-windows-${{ github.job }}
           path: ${{ runner.temp }}\store.tar
           retention-days: 14
           compression-level: 0
@@ -1611,6 +1620,39 @@ jobs:
             Measure-Object -Minimum
           "Lowest memory available, MiB: $($low.Minimum) of $total in total"
 
+  window:
+    name: Windows part (browser window, UI Automation)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"window"') }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions: *part-permissions
+    env: *part-env
+    defaults: *part-defaults
+    steps: *part-steps
+
+  unit:
+    name: Windows part (unit tests)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"unit"') }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions: *part-permissions
+    env: *part-env
+    defaults: *part-defaults
+    steps: *part-steps
+
+  boa:
+    name: Windows part (servoshell on Boa)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.build != 'false' && contains(needs.changes.outputs.parts, '"group":"boa"') }}
+    runs-on: windows-2022
+    timeout-minutes: 150
+    permissions: *part-permissions
+    env: *part-env
+    defaults: *part-defaults
+    steps: *part-steps
+
   # The check that the rulesets of `dev` and `main` require, under the name it has always had.
   # It passes when all four parts passed, or when the first job said that the builds are not needed.
   # It runs (and fails) also when a job before it has failed or was cancelled, so that the check is
@@ -1618,7 +1660,7 @@ jobs:
   windows:
     # A draft's short run reports under another name, so it never counts for the required check.
     name: ${{ needs.changes.outputs.short == 'true' && 'Windows build and test (draft)' || 'Windows build and test' }}
-    needs: [changes, parts]
+    needs: [changes, build, window, unit, boa]
     # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
     # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
     # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
@@ -1635,15 +1677,22 @@ jobs:
           BUILD: ${{ needs.changes.outputs.build }}
           REASON: ${{ needs.changes.outputs.reason }}
           WANTED: ${{ needs.changes.outputs.parts }}
-          PARTS: ${{ needs.parts.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "The first job: $CHANGES, the builds needed: $BUILD. The result of the parts: $PARTS"
+          echo "The first job: $CHANGES, the builds needed: $BUILD"
           test "$CHANGES" = success
-          if [ "$PARTS" = skipped ] && { [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; }; then
+          failed=0 wanted=0
+          while read -r part result; do
+            if [ "$BUILD" != false ] && [[ "$WANTED" == *"\"group\":\"$part\""* ]]; then expected=success wanted=1; else expected=skipped; fi
+            echo "Part $part: $result, expected $expected"
+            if [ "$result" != "$expected" ]; then failed=1; fi
+          done < <(jq -r 'to_entries[] | select(.key != "changes") | "\(.key) \(.value.result)"' <<< "$NEEDS")
+          test "$failed" = 0
+          if [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; then
             echo "::notice title=Nothing was built::$REASON"
             echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
           else
-            test "$PARTS" = success
+            test "$wanted" = 1
           fi
 
   # Keeps only the newest store of each part (issue #592, docs/checks.md, "The build cache"). It runs only for a
@@ -1651,7 +1700,7 @@ jobs:
   # job, and no step that compiles, has the permission to delete.
   windows-store-prune:
     name: Windows stores, older ones deleted
-    needs: [parts, windows-publish]
+    needs: [build, window, unit, boa, windows-publish]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1683,7 +1732,7 @@ jobs:
   # window part (docs/checks.md, "The Windows download").
   windows-publish:
     name: Windows download
-    needs: [parts]
+    needs: [build, window, unit, boa]
     if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -414,7 +414,8 @@ impl FetchResponseListener for StylesheetContext {
             }
         }
 
-        if metadata.status != http::StatusCode::OK {
+        // A sheet that broke off is not used.
+        if metadata.status != http::StatusCode::OK || status.is_err() {
             let empty_stylesheet = self.empty_stylesheet(&document);
             self.do_post_parse_tasks(false, empty_stylesheet, cx);
             return;

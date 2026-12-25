@@ -44,8 +44,6 @@ ignore = [
     # The crate `zvariant_derive` is unmaintained. Wait for `atspi-common` to start
     # using `zbus`.
     "RUSTSEC-2026-0372",
-    # rusqlite can not be independently updated as sea-query-rusqlite needs update.
-    "RUSTSEC-2026-0459",
     # The crate `chrono` is unmaintained. This is used by `tracing-perfetto`
     "RUSTSEC-2026-0543",
     # The crate `cookie` 0.16 is used by `webdriver` 0.54.0,
@@ -125,6 +123,9 @@ allow = []
 # List of crates to deny:
 deny = [
     "num",
+    # zlib is the one in Rust (`libz-rs-sys`, issue #1251). `mozangle` builds ANGLE's two Windows
+    # DLLs with the C one, which cannot take a Rust crate (docs/licences-native.md).
+    { crate = "libz-sys", wrappers = ["mozangle"] },
 ]
 
 # List of crates to skip for the duplicate check:
@@ -142,6 +143,9 @@ skip = [
 
     # Duplicated by egui
     "foldhash",
+    "harfrust",
+    "read-fonts",
+    "skrifa",
 
     # Duplicated by winit.
     "windows-sys",

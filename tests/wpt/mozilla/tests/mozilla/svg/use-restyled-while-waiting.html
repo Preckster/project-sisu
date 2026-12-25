@@ -12,26 +12,26 @@
   body { margin: 0; }
   svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
   .sprite { position: absolute; width: 0; height: 0; margin: 0; }
-  rect { fill: red; }
+  rect { fill: var(--color, red); }
   /* Comes after two seconds. The green squares cover it in the end. */
   .waiting .icon { background-image: url("/images/red.png?pipe=trickle(d2)"); }
-  /* The classes are on the body, so nothing in an SVG changes but its style. */
-  .waiting .at-once rect, .later .later-on rect { fill: #00aa00; }
+  /* The classes are on the body, so nothing in an SVG changes but its style. What a use element
+     shows inherits the color from the SVG with that use element. */
+  .waiting .at-once, .later .later-on { --color: #00aa00; }
 </style>
 <svg class="sprite">
-  <symbol id="at-once" class="at-once" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
+  <symbol id="square" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
 </svg>
 <svg class="sprite">
-  <symbol id="later-on" class="later-on" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
-  <symbol id="through" viewBox="0 0 10 10"><use href="#later-on"/></symbol>
+  <symbol id="through" viewBox="0 0 10 10"><use href="#square"/></symbol>
 </svg>
 
 <!-- The style changes together with the background image: of a symbol, and of the SVG itself. -->
-<svg class="icon" viewBox="0 0 10 10"><use href="#at-once"/></svg>
+<svg class="icon at-once" viewBox="0 0 10 10"><use href="#square"/></svg>
 <svg class="icon at-once" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>
 <!-- The style changes during the wait. -->
-<svg class="icon" viewBox="0 0 10 10"><use href="#later-on"/></svg>
-<svg class="icon" viewBox="0 0 10 10"><use href="#through"/></svg>
+<svg class="icon later-on" viewBox="0 0 10 10"><use href="#square"/></svg>
+<svg class="icon later-on" viewBox="0 0 10 10"><use href="#through"/></svg>
 <svg class="icon later-on" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>
 <svg class="icon later-on" viewBox="0 0 10 10"><g><rect width="10" height="10"/></g></svg>
 <script>

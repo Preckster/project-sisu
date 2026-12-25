@@ -11,9 +11,10 @@
 <h1>A page that keeps making media elements</h1>
 <p id="out">waiting</p>
 <script>
-  // Issue #661: each media element with something to load holds a player, with its decoders. A
-  // page may hold 8 for video elements and 16 for audio elements. It takes them all, asks for one
-  // more, and checks that players are given back and that other sites have places of their own.
+  // Issue #661: a media element that plays holds a player, with its decoders. A page may hold 8
+  // for video elements and 16 for audio elements. It takes them all, asks for one more, and
+  // checks that players are given back and that other sites have places of their own. Players of
+  // elements that do not play are taken back (media-reclaim.html).
   var VIDEOS = 8;
   var AUDIOS = 16;
   var out = document.getElementById("out");
@@ -73,6 +74,14 @@
     return { element: element, answer: told };
   }
 
+  // One that plays on and on: its player cannot be taken back.
+  function play(kind) {
+    var made = make(kind);
+    made.element.loop = made.element.muted = true;
+    made.element.play().catch(function () {});
+    return made;
+  }
+
   function several(count, maker) {
     var made = [];
     for (var i = 0; i < count; i++) made.push(maker());
@@ -112,16 +121,16 @@
     expect("broken <source> children", await answers(children), all(VIDEOS, "source error"));
     failed = failed.concat(children);
 
-    kept = several(VIDEOS, function () { return make("video"); });
+    kept = several(VIDEOS, function () { return play("video"); });
     expect("the players up to the limit", await answers(kept), all(VIDEOS, "loaded"));
-    var extra = make("video");
+    var extra = play("video");
     expect("one more than the limit", await extra.answer, "error 4");
 
     expect("another site", await otherSite(), "loaded");
 
-    var audios = several(AUDIOS, function () { return make("audio"); });
+    var audios = several(AUDIOS, function () { return play("audio"); });
     expect("the audio elements", await answers(audios), all(AUDIOS, "loaded"));
-    expect("one audio element more", await make("audio").answer, "error 4");
+    expect("one audio element more", await play("audio").answer, "error 4");
 
     // A reset frees a place, and the element that was refused takes it when it is told to play.
     var reset = kept[0].element;
@@ -139,13 +148,26 @@
     extra.element.pause();
     kept.push(extra);
 
-    // Thrown away: the elements still hold their players until the garbage is collected.
+    // Thrown away: elements whose address is given up keep their players, and hold them until
+    // the garbage is collected.
+    kept.forEach(function (m) {
+      m.element.removeAttribute("src");
+      m.element.load();
+    });
+    var gone = silence();
+    kept = several(VIDEOS, function () { return make("video", gone); });
+    await Promise.all(kept.map(function (m) { return m.element.play(); }));
+    kept.forEach(function (m) { m.element.pause(); });
+    URL.revokeObjectURL(gone);
+    var ninth = play("video");
+    expect("eight that cannot be asked again", await ninth.answer, "error 4");
     kept = null;
     extra = null;
     again = null;
     reset = null;
+    ninth = null;
     await new Promise(function (resolve) { setTimeout(resolve, 500); });
-    expect("after the elements are thrown away", await make("video").answer, "loaded");
+    expect("after the elements are thrown away", await play("video").answer, "loaded");
   }
 
   if (location.hash === "#other-site") {

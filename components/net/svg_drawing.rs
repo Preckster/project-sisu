@@ -16,9 +16,11 @@
 //! in `docs/measurements/svg-image-limits.md`.
 
 use resvg::tiny_skia::{IntRect, Path, PathSegment, PathStroker, Point, Transform};
-use resvg::usvg::filter::{EdgeMode, Filter, Input, Kind};
+use resvg::usvg::filter::Filter;
+use resvg::usvg::filtra_types::{Primitive, TransferFunction};
 use resvg::usvg::{
-    BlendMode, ClipPath, Group, Image, ImageKind, Mask, Node, Paint, Pattern, Stroke, Tree,
+    BaseGradient, BlendMode, ClipPath, ColorInterpolation, Group, Image, ImageKind, Mask, Node,
+    Paint, Pattern, Stop, Stroke, Tree,
 };
 
 /// The largest amount of work that it may be to draw one SVG picture at one size.
@@ -38,6 +40,8 @@ const SLOW_LAYER_PIXEL: u64 = 190;
 const CLIP_PIXEL: u64 = 60;
 /// The same for a mask, which takes longer to make from the colours of its layer.
 const MASK_PIXEL: u64 = 200;
+/// What a pixel of a mask costs beside that if its colours are converted to linear ones.
+const LINEAR_MASK_PIXEL: u64 = 150;
 /// More for a clip path that has a clip path itself. Its layer is kept until the other one is
 /// drawn, so without this a long chain of them could take gigabytes.
 const HELD_PIXEL: u64 = 60;
@@ -102,48 +106,72 @@ const PATTERN: Shader = Shader {
 };
 /// The same for a gradient, beside its stops.
 const GRADIENT: Shader = Shader {
-    pixel: 90,
+    pixel: 120,
     run: 800,
 };
 /// `tiny_skia` goes through all the stops for each run, and for each eight pixels.
-const STOP: u64 = 10;
+const STOP: u64 = 50;
 /// What a stop costs once for each shape.
-const STOP_SETUP: u64 = 500;
+const STOP_SETUP: u64 = 600;
+/// A stop that `resvg` works out for a gradient between linear colours, here and when it draws.
+const LINEAR_STOP: u64 = 3_000;
+/// `resvg` halves the space between two stops at most this many times.
+const MAX_LINEAR_DEPTH: u32 = 8;
 
 /// A pixel of a filter: it is copied, and drawn on its layer at the end.
-const FILTER_PIXEL: u64 = 30;
+const FILTER_PIXEL: u64 = 60;
 /// What each part of a filter costs beside its pixels.
 const PRIMITIVE: u64 = 20_000;
-/// A pixel of each part of a filter: it is cut to its region. The results of all parts are kept
-/// until the end, so this is more than the time, for the memory.
-const PRIMITIVE_PIXEL: u64 = 120;
-/// A pixel of each input of a part: it is copied, and its colours are converted.
-const INPUT_PIXEL: u64 = 110;
-/// An earlier part that is looked at to find an input by its name.
-const NAME: u64 = 30;
-/// Two bytes of the name of a part, which is copied each time, and compared.
-const TWO_NAME_BYTES: u64 = 1;
-/// A blur of two pixels or more. A smaller one is made in another way, which takes longer.
-const BLUR_PIXEL: u64 = 1_300;
-const SMALL_BLUR_PIXEL: u64 = 3_300;
-const DROP_SHADOW_PIXEL: u64 = 400;
-const BLEND_PIXEL: u64 = 220;
-const TRANSFER_PIXEL: u64 = 1_300;
-const COLOR_MATRIX_PIXEL: u64 = 150;
-const DISPLACEMENT_PIXEL: u64 = 170;
-const LIGHTING_PIXEL: u64 = 800;
-const TILE_PIXEL: u64 = 60;
-/// A pixel of an input that `feOffset` or `feMerge` draws as it is.
-const DRAWN_INPUT_PIXEL: u64 = 60;
+/// A pixel of each part of a filter. Most parts take less time than this and `INPUT_PIXEL`. Those
+/// two are for the memory: `filtra` keeps the result of a part for as long as another one needs it.
+const PRIMITIVE_PIXEL: u64 = 60;
+/// A pixel of each input of a part. Its colours are converted, and `filtra` keeps that result too.
+const INPUT_PIXEL: u64 = 80;
+/// `filtra` works on this many pixels of a row at a time, also if the row is shorter.
+const FILTER_STEP: u64 = 8;
+/// An earlier part. Its buffer is looked at to find a free one for a new part.
+const EARLIER_PART: u64 = 30;
+/// An input, beside its pixels.
+const INPUT: u64 = 100;
+/// A number in the table of a function of `feComponentTransfer`, which is made each time, or in the
+/// matrix of `feConvolveMatrix`, which is copied.
+const TABLE_VALUE: u64 = 6;
+/// The 255 pieces that a function of the type `gamma` is made of.
+const GAMMA: u64 = 65_000;
+/// A blur beside its pixels: `filtra` works out the steps and the weights for its size.
+const BLUR: u64 = 80_000;
+const BLUR_PIXEL: u64 = 60;
+/// A row and a column of a blur, which reads beyond the edges of its region.
+const BLUR_ROW: u64 = 4_000;
+const BLUR_COLUMN: u64 = 500;
+/// More for the colour, the offset and the merge of `feDropShadow`.
+const DROP_SHADOW_PIXEL: u64 = 60;
+const BLEND_PIXEL: u64 = 60;
+const TRANSFER_PIXEL: u64 = 100;
+const COLOR_MATRIX_PIXEL: u64 = 30;
+const DISPLACEMENT_PIXEL: u64 = 120;
+const LIGHTING_PIXEL: u64 = 120;
+const TILE_PIXEL: u64 = 20;
+const OFFSET_PIXEL: u64 = 10;
+/// For each input of `feMerge`.
+const MERGE_PIXEL: u64 = 10;
 const FLOOD_PIXEL: u64 = 20;
 const MORPHOLOGY_PIXEL: u64 = 60;
-/// A pixel that `feMorphology` looks at for each pixel.
-const MORPHOLOGY_STEP: u64 = 6;
 /// A number of the matrix of `feConvolveMatrix`, for each pixel.
-const MATRIX_STEP: u64 = 75;
+const MATRIX_STEP: u64 = 4;
+/// A row of that matrix, for each pixel.
+const MATRIX_ROW: u64 = 12;
+/// `filtra` makes each row of pixels longer by the width of the matrix. This is one such pixel.
+const MATRIX_BORDER: u64 = 60;
+/// A pixel, 16 bytes, of the rows that `filtra` keeps: as many as the matrix has, each as long as a
+/// row of the region and one of the matrix together. This is for the memory. Without it, a matrix
+/// with very many rows could take gigabytes on a region of a single row.
+const MATRIX_CELL: u64 = 600;
 /// One octave of `feTurbulence` for each pixel, and its tables.
-const OCTAVE: u64 = 1_350;
-const TURBULENCE: u64 = 1_400_000;
+const OCTAVE: u64 = 140;
+/// The octaves beyond these are left out.
+const MAX_OCTAVES: u32 = 24;
+const TURBULENCE: u64 = 160_000;
 
 /// A pixel that such a picture is drawn on: a PNG, JPEG, GIF or WebP.
 const IMAGE_PIXEL: u64 = 500;
@@ -213,6 +241,25 @@ impl Canvas {
             self.width.checked_mul(5)?,
             self.height.checked_mul(5)?,
         )
+    }
+}
+
+/// Where a layer may be, seen from the layer or the picture that it is drawn on.
+#[derive(Clone, Copy)]
+struct Bounds {
+    /// For a layer with filters.
+    largest: IntRect,
+    /// For any other. What is outside is not seen.
+    needed: IntRect,
+}
+
+impl Bounds {
+    fn transform(self, transform: Transform) -> Option<Self> {
+        let map = |rect: IntRect| rect.to_rect().transform(transform)?.round_out();
+        Some(Bounds {
+            largest: map(self.largest)?,
+            needed: map(self.needed)?,
+        })
     }
 }
 
@@ -345,31 +392,34 @@ impl Work {
 
     fn tree(&mut self, tree: &Tree, transform: Transform, canvas: Canvas) -> Result<()> {
         // `resvg` takes a very large region if this one overflows. Such a picture does not exist.
-        let largest = canvas.largest_layer().ok_or(TooMuchWork)?;
-        self.nodes(tree.root(), largest, transform, canvas)
+        let bounds = Bounds {
+            largest: canvas.largest_layer().ok_or(TooMuchWork)?,
+            needed: canvas.rect().ok_or(TooMuchWork)?,
+        };
+        self.nodes(tree.root(), bounds, transform, canvas)
     }
 
     fn nodes(
         &mut self,
         parent: &Group,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
         canvas: Canvas,
     ) -> Result<()> {
         for node in parent.children() {
             self.take(1, NODE)?;
             match node {
-                Node::Group(group) => self.group(group, largest, transform, canvas)?,
-                Node::Text(text) => self.group(text.flattened(), largest, transform, canvas)?,
+                Node::Group(group) => self.group(group, bounds, transform, canvas)?,
+                Node::Text(text) => self.group(text.flattened(), bounds, transform, canvas)?,
                 Node::Path(path) if path.is_visible() => {
                     if let Some(fill) = path.fill() {
                         let opaque = fill.opacity().get() == 1.0;
-                        let shader = self.shader(fill.paint(), opaque, largest, transform)?;
+                        let shader = self.shader(fill.paint(), opaque, bounds, transform)?;
                         self.fill(path.data(), shader, None, transform, canvas)?;
                     }
                     if let Some(stroke) = path.stroke() {
                         let opaque = stroke.opacity().get() == 1.0;
-                        let shader = self.shader(stroke.paint(), opaque, largest, transform)?;
+                        let shader = self.shader(stroke.paint(), opaque, bounds, transform)?;
                         let smooth = path.rendering_mode().use_shape_antialiasing();
                         self.stroke(path.data(), stroke, smooth, shader, transform, canvas)?;
                     }
@@ -385,13 +435,13 @@ impl Work {
     fn group(
         &mut self,
         group: &Group,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
         canvas: Canvas,
     ) -> Result<()> {
         let transform = transform.pre_concat(group.transform());
         if !group.should_isolate() {
-            return self.nodes(group, largest, transform, canvas);
+            return self.nodes(group, bounds, transform, canvas);
         }
         self.take(1, LAYER)?;
 
@@ -411,31 +461,41 @@ impl Work {
         } else {
             Transform::identity()
         };
-        let Some((largest, transform, region)) = turn.invert().and_then(|back| {
-            let largest = largest.to_rect().transform(back)?.round_out()?;
+        let Some((bounds, transform, layer)) = turn.invert().and_then(|back| {
+            let bounds = bounds.transform(back)?;
             let transform = back.pre_concat(transform);
             let region = group.layer_bounding_box()?.transform(transform)?;
             let (x, y) = (region.x().floor() as i32, region.y().floor() as i32);
             let (width, height) = (region.width().ceil(), region.height().ceil());
             let region = if has_filters {
-                IntRect::from_xywh(x, y, width.max(1.0) as u32, height.max(1.0) as u32)?
+                let region =
+                    IntRect::from_xywh(x, y, width.max(1.0) as u32, height.max(1.0) as u32)?;
+                intersect(region, bounds.largest)?
             } else {
-                IntRect::from_xywh(
+                let region = IntRect::from_xywh(
                     x.checked_sub(2)?,
                     y.checked_sub(2)?,
                     (width as u32).checked_add(4)?,
                     (height as u32).checked_add(4)?,
-                )?
+                )?;
+                intersect(region, bounds.needed)?
             };
-            Some((largest, transform, intersect(region, largest)?))
+            let layer = Canvas {
+                width: region.width(),
+                height: region.height(),
+            };
+            // What is inside is seen from this layer.
+            let bounds = Bounds {
+                largest: bounds.largest.translate(-region.x(), -region.y())?,
+                needed: layer.rect()?,
+            };
+            let transform = Transform::from_translate(-region.x() as f32, -region.y() as f32)
+                .pre_concat(transform);
+            Some((bounds, transform, layer))
         }) else {
             return Ok(());
         };
 
-        let layer = Canvas {
-            width: region.width(),
-            height: region.height(),
-        };
         let is_fast = turn.is_identity() && is_fast_blend_mode(group.blend_mode());
         self.take(
             layer.pixels(),
@@ -445,9 +505,7 @@ impl Work {
                 SLOW_LAYER_PIXEL
             },
         )?;
-        let transform =
-            Transform::from_translate(-region.x() as f32, -region.y() as f32).pre_concat(transform);
-        self.nodes(group, largest, transform, layer)?;
+        self.nodes(group, bounds, transform, layer)?;
         for filter in group.filters() {
             self.filter(filter, transform, layer)?;
         }
@@ -455,7 +513,7 @@ impl Work {
             self.clip_path(clip_path, transform, layer)?;
         }
         if let Some(mask) = group.mask() {
-            self.mask(mask, largest, transform, layer)?;
+            self.mask(mask, bounds, transform, layer)?;
         }
         Ok(())
     }
@@ -507,15 +565,18 @@ impl Work {
     fn mask(
         &mut self,
         mask: &Mask,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
         canvas: Canvas,
     ) -> Result<()> {
         self.take(1, LAYER)?;
         self.take(canvas.pixels(), MASK_PIXEL)?;
-        self.nodes(mask.root(), largest, transform, canvas)?;
+        if mask.color_interpolation() == ColorInterpolation::LinearRGB {
+            self.take(canvas.pixels(), LINEAR_MASK_PIXEL)?;
+        }
+        self.nodes(mask.root(), bounds, transform, canvas)?;
         match mask.mask() {
-            Some(mask) => self.mask(mask, largest, transform, canvas),
+            Some(mask) => self.mask(mask, bounds, transform, canvas),
             None => Ok(()),
         }
     }
@@ -564,24 +625,34 @@ impl Work {
         &mut self,
         paint: &Paint,
         is_opaque: bool,
-        largest: IntRect,
+        bounds: Bounds,
         transform: Transform,
     ) -> Result<Shader> {
-        let stops = match paint {
+        let gradient: &BaseGradient = match paint {
             Paint::Color(_) if is_opaque => return Ok(OPAQUE),
             Paint::Color(_) => return Ok(TRANSLUCENT),
             Paint::Pattern(pattern) => {
-                self.pattern(pattern, largest, transform)?;
+                self.pattern(pattern, bounds, transform)?;
                 return Ok(PATTERN);
             },
-            Paint::LinearGradient(gradient) => gradient.stops().len(),
-            Paint::RadialGradient(gradient) => gradient.stops().len(),
+            Paint::LinearGradient(gradient) => gradient,
+            Paint::RadialGradient(gradient) => gradient,
         };
+        let mut stops = gradient.stops().len();
         self.take(stops as u64, STOP_SETUP)?;
+        if gradient.color_interpolation() == ColorInterpolation::LinearRGB {
+            // `resvg` puts more stops between them, until the colours are right.
+            for pair in gradient.stops().windows(2) {
+                self.take(1, LINEAR_STOP)?;
+                let added = stops_between(&pair[0], &pair[1]);
+                self.take(added as u64, LINEAR_STOP)?;
+                stops += added;
+            }
+        }
         Ok(GRADIENT.with_stops(stops))
     }
 
-    fn pattern(&mut self, pattern: &Pattern, largest: IntRect, transform: Transform) -> Result<()> {
+    fn pattern(&mut self, pattern: &Pattern, bounds: Bounds, transform: Transform) -> Result<()> {
         self.take(1, LAYER)?;
         let rect = pattern.rect();
         let (x, y) = transform.pre_concat(pattern.transform()).get_scale();
@@ -589,15 +660,16 @@ impl Work {
             width: (rect.width() * x).round() as u32,
             height: (rect.height() * y).round() as u32,
         };
-        if tile.pixels() == 0 {
+        let Some(needed) = tile.rect() else {
             return Ok(());
-        }
+        };
         self.take(tile.pixels(), PATTERN_PIXEL)?;
         let transform = Transform::from_scale(
             tile.width as f32 / rect.width(),
             tile.height as f32 / rect.height(),
         );
-        self.nodes(pattern.root(), largest, transform, tile)
+        let bounds = Bounds { needed, ..bounds };
+        self.nodes(pattern.root(), bounds, transform, tile)
     }
 
     /// Fill a shape. If it is the outline of a line, `line_width` is the width of the line.
@@ -871,149 +943,200 @@ impl Work {
         self.take(pixels, HAIRLINE_PIXEL + 2 * shader.run + shader.pixel)
     }
 
-    /// As `apply_inner` of the filters in `resvg`. Each part works on the whole region.
+    /// As `plan` and `execute` in `filtra`, which draws the filters for `resvg`. No part works on more
+    /// than the whole region. Those that nothing uses are left out there, but not here.
     fn filter(&mut self, filter: &Filter, transform: Transform, canvas: Canvas) -> Result<()> {
-        let Some(region) = filter
-            .rect()
-            .transform(transform)
-            .and_then(|rect| intersect(rect.to_int_rect(), canvas.rect()?))
-        else {
-            return Ok(());
-        };
-        let transform = transform.post_translate(-region.x() as f32, -region.y() as f32);
-        let region = Canvas {
-            width: region.width(),
-            height: region.height(),
-        };
+        // `filtra` goes through all the parts also if nothing of the region can be seen.
+        let (x, y, region) = filter_region(filter, transform, canvas).unwrap_or((
+            0,
+            0,
+            Canvas {
+                width: 0,
+                height: 0,
+            },
+        ));
+        let transform = transform.post_translate(-(x as f32), -(y as f32));
         let pixels = region.pixels();
+        self.take(canvas.pixels(), FLOOD_PIXEL)?;
         self.take(pixels, FILTER_PIXEL)?;
+        let (width, height) = (u64::from(region.width), u64::from(region.height));
+        let pixels = width.next_multiple_of(FILTER_STEP) * height;
         let (scale_x, scale_y) = transform.get_scale();
-        let blur_pixel = |x: f32, y: f32| {
-            if x * scale_x >= 2.0 || y * scale_y >= 2.0 {
-                BLUR_PIXEL
-            } else {
-                SMALL_BLUR_PIXEL
-            }
-        };
 
-        for (index, primitive) in filter.primitives().iter().enumerate() {
+        let places = filter.subregions();
+        for (index, (part, place)) in filter.nodes().iter().zip(places).enumerate() {
             self.take(1, PRIMITIVE)?;
-            self.take(primitive.result().len() as u64 / 2, TWO_NAME_BYTES)?;
+            self.take(index as u64, EARLIER_PART)?;
             self.take(pixels, PRIMITIVE_PIXEL)?;
-            let mut inputs: [Option<&Input>; 2] = [None; 2];
-            let weight = match primitive.kind() {
-                Kind::Blend(blend) => {
-                    inputs = [Some(blend.input1()), Some(blend.input2())];
-                    BLEND_PIXEL
-                },
-                Kind::Composite(composite) => {
-                    inputs = [Some(composite.input1()), Some(composite.input2())];
-                    BLEND_PIXEL
-                },
-                Kind::DisplacementMap(map) => {
-                    inputs = [Some(map.input1()), Some(map.input2())];
-                    DISPLACEMENT_PIXEL
-                },
-                Kind::ColorMatrix(matrix) => {
-                    inputs[0] = Some(matrix.input());
-                    COLOR_MATRIX_PIXEL
-                },
-                Kind::ComponentTransfer(transfer) => {
-                    inputs[0] = Some(transfer.input());
+            let inputs = part.inputs.len() as u64;
+            self.take(inputs, INPUT)?;
+            self.take(inputs.saturating_mul(pixels), INPUT_PIXEL)?;
+            let weight = match &part.primitive {
+                Primitive::Blend(_) | Primitive::Composite(_) => BLEND_PIXEL,
+                Primitive::DisplacementMap(_) => DISPLACEMENT_PIXEL,
+                Primitive::ColorMatrix(_) => COLOR_MATRIX_PIXEL,
+                Primitive::ComponentTransfer(transfer) => {
+                    for function in [
+                        &transfer.red,
+                        &transfer.green,
+                        &transfer.blue,
+                        &transfer.alpha,
+                    ] {
+                        match function {
+                            TransferFunction::Table(values) |
+                            TransferFunction::Discrete(values) => {
+                                self.take(values.len() as u64, TABLE_VALUE)?
+                            },
+                            TransferFunction::Gamma { .. } => self.take(1, GAMMA)?,
+                            TransferFunction::Identity | TransferFunction::Linear { .. } => {},
+                        }
+                    }
                     TRANSFER_PIXEL
                 },
-                Kind::ConvolveMatrix(convolve) => {
-                    inputs[0] = Some(convolve.input());
-                    let matrix = convolve.matrix();
-                    let numbers = u64::from(matrix.columns()) * u64::from(matrix.rows());
-                    // It goes round the picture one width or height at a time.
-                    let rounds = if convolve.edge_mode() == EdgeMode::Wrap {
-                        matrix.target_x() / region.width + matrix.target_y() / region.height
+                Primitive::ConvolveMatrix(convolve) => {
+                    // The matrix is copied, also if there is nothing to draw.
+                    let numbers = convolve.kernel.len() as u64;
+                    self.take(numbers, TABLE_VALUE)?;
+                    let (columns, rows) = match (convolve.order_x, convolve.order_y) {
+                        (0, _) | (_, 0) => (3, 3),
+                        (columns, rows) => (u64::from(columns), u64::from(rows)),
+                    };
+                    if columns.checked_mul(rows) != Some(numbers) {
+                        // The matrix is not valid, so the input is only copied.
+                        OFFSET_PIXEL
                     } else {
-                        0
-                    };
-                    numbers
-                        .saturating_mul(u64::from(rounds) + 1)
-                        .saturating_mul(MATRIX_STEP)
-                },
-                Kind::DiffuseLighting(lighting) => {
-                    inputs[0] = Some(lighting.input());
-                    LIGHTING_PIXEL
-                },
-                Kind::SpecularLighting(lighting) => {
-                    inputs[0] = Some(lighting.input());
-                    LIGHTING_PIXEL
-                },
-                Kind::DropShadow(shadow) => {
-                    inputs[0] = Some(shadow.input());
-                    blur_pixel(shadow.std_dev_x().get(), shadow.std_dev_y().get()) +
-                        DROP_SHADOW_PIXEL
-                },
-                Kind::GaussianBlur(blur) => {
-                    inputs[0] = Some(blur.input());
-                    blur_pixel(blur.std_dev_x().get(), blur.std_dev_y().get())
-                },
-                Kind::Morphology(morphology) => {
-                    inputs[0] = Some(morphology.input());
-                    let side = |radius: f32, scale: f32, length: u32| {
-                        (2.0 * f64::from(radius * scale).round() + 1.0).min(length.into())
-                    };
-                    let steps = side(morphology.radius_x().get(), scale_x, region.width) *
-                        side(morphology.radius_y().get(), scale_y, region.height);
-                    MORPHOLOGY_PIXEL + (steps as u64).saturating_mul(MORPHOLOGY_STEP)
-                },
-                Kind::Offset(offset) => {
-                    inputs[0] = Some(offset.input());
-                    DRAWN_INPUT_PIXEL
-                },
-                Kind::Tile(tile) => {
-                    inputs[0] = Some(tile.input());
-                    TILE_PIXEL
-                },
-                Kind::Merge(merge) => {
-                    for input in merge.inputs() {
-                        self.filter_input(input, index, pixels)?;
-                        self.take(pixels, DRAWN_INPUT_PIXEL)?;
+                        if pixels != 0 {
+                            let cells = rows.saturating_mul(width + columns + FILTER_STEP);
+                            self.take(cells, MATRIX_CELL)?;
+                            self.take(height.saturating_mul(columns), MATRIX_BORDER)?;
+                        }
+                        numbers
+                            .saturating_mul(MATRIX_STEP)
+                            .saturating_add(rows.saturating_mul(MATRIX_ROW))
                     }
-                    0
                 },
-                Kind::Turbulence(turbulence) => {
+                Primitive::DiffuseLighting(_) | Primitive::SpecularLighting(_) => LIGHTING_PIXEL,
+                // How far it goes does not matter for the work.
+                Primitive::DropShadow(_) | Primitive::GaussianBlur(_) => {
+                    self.take(1, BLUR)?;
+                    self.take(height, BLUR_ROW)?;
+                    self.take(width, BLUR_COLUMN)?;
+                    if matches!(part.primitive, Primitive::DropShadow(_)) {
+                        BLUR_PIXEL + DROP_SHADOW_PIXEL
+                    } else {
+                        BLUR_PIXEL
+                    }
+                },
+                // The radius does not matter for the work.
+                Primitive::Morphology(_) => MORPHOLOGY_PIXEL,
+                Primitive::Offset(_) => OFFSET_PIXEL,
+                Primitive::Tile(_) => TILE_PIXEL,
+                Primitive::Merge(_) => inputs.saturating_mul(MERGE_PIXEL),
+                Primitive::Turbulence(turbulence) => {
                     self.take(1, TURBULENCE)?;
-                    u64::from(turbulence.num_octaves()).saturating_mul(OCTAVE)
+                    let octaves = u32::try_from(turbulence.num_octaves).unwrap_or(1);
+                    u64::from(octaves.min(MAX_OCTAVES)) * OCTAVE
                 },
-                Kind::Image(image) => {
-                    // The position does not matter for the work, except for what lies outside.
-                    let place = primitive
-                        .rect()
-                        .transform(transform)
-                        .map_or((0.0, 0.0), |rect| (rect.x(), rect.y()));
-                    let transform =
-                        Transform::from_row(scale_x, 0.0, 0.0, scale_y, place.0, place.1);
-                    if let Some(largest) = region.rect() {
-                        self.nodes(image.root(), largest, transform, region)?;
+                Primitive::Image(root) => {
+                    // It is drawn on a layer as large as its place. The whole region is not smaller.
+                    if let Some(rect) = region.rect() {
+                        let bounds = Bounds {
+                            largest: rect,
+                            needed: rect,
+                        };
+                        let transform = Transform::from_row(
+                            scale_x,
+                            0.0,
+                            0.0,
+                            scale_y,
+                            place.x * scale_x + transform.tx,
+                            place.y * scale_y + transform.ty,
+                        );
+                        self.nodes(root, bounds, transform, region)?;
                     }
                     0
                 },
-                Kind::Flood(_) => FLOOD_PIXEL,
+                Primitive::Flood(_) => FLOOD_PIXEL,
             };
-            for input in inputs.into_iter().flatten() {
-                self.filter_input(input, index, pixels)?;
-            }
             self.take(pixels, weight)?;
         }
         Ok(())
     }
+}
 
-    fn filter_input(&mut self, input: &Input, parts_before: usize, pixels: u64) -> Result<()> {
-        if let Input::Reference(name) = input {
-            // The names are compared one by one, and they can be long.
-            self.take(
-                parts_before as u64,
-                NAME + name.len() as u64 / 2 * TWO_NAME_BYTES,
-            )?;
-        }
-        self.take(pixels, INPUT_PIXEL)
+/// The place and the size of the part of a filter's region that is on the canvas, as
+/// `covered_pixels` in `filtra` finds it.
+fn filter_region(
+    filter: &Filter,
+    transform: Transform,
+    canvas: Canvas,
+) -> Option<(u32, u32, Canvas)> {
+    let (scale_x, scale_y) = transform.get_scale();
+    let side = |start: f32, length: f32, scale: f32, shift: f32, limit: u32| {
+        let (start, end) = (start * scale + shift, (start + length) * scale + shift);
+        // A number that is too large becomes the largest one.
+        let (start, end) = (start.floor() as u32, (end.ceil() as u32).min(limit));
+        (start < end).then(|| (start, end - start))
+    };
+    let region = filter.region;
+    let (x, width) = side(region.x, region.width, scale_x, transform.tx, canvas.width)?;
+    let (y, height) = side(
+        region.y,
+        region.height,
+        scale_y,
+        transform.ty,
+        canvas.height,
+    )?;
+    Some((x, y, Canvas { width, height }))
+}
+
+/// How many stops `linear_rgb_stops` in `resvg` puts between two stops of a gradient. This has to do
+/// the same sums as that one.
+fn stops_between(first: &Stop, second: &Stop) -> usize {
+    if first.offset().get() >= second.offset().get() {
+        return 0;
     }
+    let channels = |stop: &Stop| {
+        let color = stop.color();
+        [color.red, color.green, color.blue].map(|channel| f32::from(channel) / 255.0)
+    };
+    let linear = |color: [f32; 3]| {
+        color.map(|channel| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    };
+    let (first, second) = (channels(first), channels(second));
+    let ends = [linear(first), linear(second)];
+    halve(&ends, (0.0, first), (1.0, second), 0)
+}
+
+/// As `split` in that function.
+fn halve(ends: &[[f32; 3]; 2], start: (f32, [f32; 3]), end: (f32, [f32; 3]), depth: u32) -> usize {
+    if depth == MAX_LINEAR_DEPTH {
+        return 0;
+    }
+    let position = (start.0 + end.0) / 2.0;
+    let exact = std::array::from_fn(|index| {
+        let linear = ends[0][index] + (ends[1][index] - ends[0][index]) * position;
+        if linear <= 0.0031308 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        }
+    });
+    let is_close = (0..3).all(|index| {
+        let between = start.1[index] + (end.1[index] - start.1[index]) * 0.5;
+        (exact[index] - between).abs() <= 0.5 / 255.0
+    });
+    if is_close {
+        return 0;
+    }
+    let middle = (position, exact);
+    1 + halve(ends, start, middle, depth + 1) + halve(ends, middle, end, depth + 1)
 }
 
 /// As `fit_to_rect` in `resvg`.
@@ -1134,15 +1257,16 @@ fn pieces_of_curve(points: &[Point], tolerance: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use resvg::tiny_skia::PathBuilder;
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::fontdb::Database;
+    use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
 
     use super::*;
 
     /// The pixels of the pictures of these tests, which are 100 x 100 large.
     const PIXELS: u64 = 100 * 100;
+    /// What a part of a filter on such a picture counts: its rows are filled up to 104.
+    const FILTERED: u64 = 104 * 100;
     const SHAPE_100: &str = r#"<rect width="100" height="100"/>"#;
 
     fn tree(defs: &str, content: &str) -> Tree {
@@ -1150,11 +1274,16 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
             width="100" height="100"><defs>{defs}</defs>{content}</svg>"#
         );
-        let mut options = Options::default();
-        options
-            .fontdb_mut()
-            .load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
-        Tree::from_str(&source, &options).unwrap()
+        let fonts = FontdbResolver::new(|| {
+            let mut fonts = Database::new();
+            fonts.load_font_data(include_bytes!("../../tests/wpt/tests/fonts/Ahem.ttf").to_vec());
+            fonts
+        });
+        let resolvers = Resolvers {
+            font: &fonts,
+            ..Resolvers::default()
+        };
+        Tree::from_str(&source, &Options::default(), &resolvers).unwrap()
     }
 
     fn count(tree: &Tree, side: u32, limit: u64) -> Result<u64> {
@@ -1219,12 +1348,32 @@ mod tests {
     }
 
     #[test]
-    fn test_layer_is_not_larger_than_five_pictures_each_way() {
+    fn test_layer_is_not_larger_than_the_picture() {
         let layer = r#"<g opacity="0.5"><rect x="-9000" y="-9000" width="19000" height="19000"/>
             <path d="M0 0h1v1z"/></g>"#;
         let work = each("", layer);
-        assert!(work >= 25 * PIXELS * LAYER_PIXEL);
-        assert!(work < 50 * PIXELS * LAYER_PIXEL);
+        assert!(work >= PIXELS * LAYER_PIXEL);
+        assert!(work < 2 * PIXELS * LAYER_PIXEL);
+    }
+
+    #[test]
+    fn test_layer_of_a_filter_is_not_larger_than_five_pictures_each_way() {
+        let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;
+        let far = r#"x="-9000" y="-9000" width="19000" height="19000""#;
+        let layer = |attributes: &str| format!(r#"<rect {far} {attributes}/>"#);
+        let work = each(filter, &layer(r#"filter="url(#f)""#));
+        assert!(work >= 25 * PIXELS * (LAYER_PIXEL + FILTER_PIXEL));
+        assert!(work < 50 * PIXELS * (LAYER_PIXEL + FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL));
+
+        // The five pictures are the same ones for a layer inside of another one, which begins at the
+        // right edge here. So only the 200 columns to the right of that are left.
+        let nested = format!(
+            r#"<g filter="url(#f)"><rect x="100" width="9" height="9"/>
+            <rect x="100" y="-9000" width="19000" height="19000" filter="url(#f)"/></g>"#
+        );
+        let work = each(filter, &nested);
+        assert!(work >= 2 * 10 * PIXELS * (LAYER_PIXEL + FILTER_PIXEL));
+        assert!(work < 2 * 15 * PIXELS * (LAYER_PIXEL + 2 * FILTER_PIXEL + PRIMITIVE_PIXEL));
     }
 
     #[test]
@@ -1280,6 +1429,8 @@ mod tests {
         assert!(one >= plain + PIXELS * MASK_PIXEL);
         assert!(mask(&SHAPE_100.repeat(5), "") >= one + 4 * SHAPE);
         assert!(mask(SHAPE_100, r#"mask="url(#a)""#) >= one + PIXELS * MASK_PIXEL);
+        let linear = mask(SHAPE_100, r#"color-interpolation="linearRGB""#);
+        assert_eq!(linear - one, PIXELS * LINEAR_MASK_PIXEL);
     }
 
     #[test]
@@ -1324,6 +1475,30 @@ mod tests {
                 80 * STOP_SETUP
             );
         }
+    }
+
+    #[test]
+    fn test_stops_between_linear_colours() {
+        let gradient = |colours: [&str; 2], space: &str| {
+            let defs = format!(
+                r#"<linearGradient id="c" color-interpolation="{space}">
+                <stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/>
+                </linearGradient>"#,
+                colours[0], colours[1]
+            );
+            each(&defs, &shape(r#"fill="url(#c)""#))
+        };
+        let plain = gradient(["black", "white"], "sRGB");
+        assert_eq!(gradient(["black", "black"], "sRGB"), plain);
+        // Between equal colours there is nothing to add.
+        assert_eq!(
+            gradient(["black", "black"], "linearRGB"),
+            plain + LINEAR_STOP
+        );
+        // `resvg` 0.51 adds more than ten stops here, and never more than 255.
+        let many = gradient(["black", "white"], "linearRGB") - plain;
+        assert!(many >= 10 * LINEAR_STOP + PIXELS * 10 * STOP / 8, "{many}");
+        assert!(many <= 256 * LINEAR_STOP + (PIXELS + 100 * 8) * 256 * STOP);
     }
 
     #[test]
@@ -1422,22 +1597,29 @@ mod tests {
 
     #[test]
     fn test_large_layers_are_drawn_in_tiles() {
-        let layer = |path: &str, shapes: usize| {
+        let layer = |attribute: &str, path: &str, shapes: usize| {
             format!(
-                r#"<g opacity="0.5"><path d="M-9000 0h19000v1h-19000z"/>{}</g>"#,
+                r#"<g {attribute}><path d="M-9000 0h19000v1h-19000z"/>{}</g>"#,
                 path.repeat(shapes)
             )
         };
-        let added = |path: &str, side: u32| {
-            let work = |shapes| count(&tree("", &layer(path, shapes)), side, u64::MAX).unwrap();
+        let added_to = |attribute: &str, path: &str, side: u32| {
+            let work = |shapes| {
+                let filter = r#"<filter id="f"><feFlood/></filter>"#;
+                let tree = tree(filter, &layer(attribute, path, shapes));
+                count(&tree, side, u64::MAX).unwrap()
+            };
             work(11) - work(1)
         };
+        let added = |path: &str, side: u32| added_to(r#"filter="url(#f)""#, path, side);
         // At 4,000 pixels the layer is 20,000 pixels wide, which are three tiles. This shape is far
         // smaller than a pixel, so no line of it is in a row.
         let tiny = r#"<path d="M0 0h.001v.001z"/>"#;
         assert!(added(tiny, 4000) >= 3 * 10 * SHAPE);
         assert!(added(tiny, 4000) < 4 * 10 * SHAPE);
         assert!(added(tiny, 100) < 2 * 10 * SHAPE);
+        // Without a filter the layer is not larger than the picture.
+        assert!(added_to(r#"opacity="0.5""#, tiny, 4000) < 2 * 10 * SHAPE);
         // Two lines cross the 160 rows of this one, and are looked at in each tile.
         let small = r#"<path d="M0 0h1v1z"/>"#;
         assert!(added(small, 4000) >= 10 * 320 * (3 * CROSSED_ROW + OPAQUE.run));
@@ -1696,7 +1878,38 @@ mod tests {
         );
         let matrix = tree(&matrix, &shape(r#"filter="url(#f)""#));
         let matrix = count(&matrix, 1000, u64::MAX).unwrap();
-        assert!(matrix >= enough(3_860), "{matrix}");
+        assert!(matrix >= enough(149), "{matrix}");
+
+        // One shape of 1,000 x 1,000 pixels.
+        let gradient = |stops: usize, space: &str| {
+            let stops: String = (0..stops)
+                .map(|stop| {
+                    let colour = ["black", "white"][stop % 2];
+                    let offset = stop as f32 / stops as f32;
+                    format!(r#"<stop offset="{offset}" stop-color="{colour}"/>"#)
+                })
+                .collect();
+            let defs = format!(
+                r#"<linearGradient id="c" color-interpolation="{space}">{stops}</linearGradient>"#
+            );
+            let shapes = |number: usize| {
+                let tree = tree(&defs, &shape(r#"fill="url(#c)""#).repeat(number));
+                count(&tree, 1000, u64::MAX).unwrap()
+            };
+            shapes(2) - shapes(1)
+        };
+        let plain = gradient(2, "sRGB");
+        assert!(plain >= 13 * 10_000_000, "{plain}");
+        let (few, many) = (gradient(2, "linearRGB"), gradient(100, "linearRGB"));
+        assert!(few >= enough(26), "{few}");
+        assert!(many >= enough(1_231), "{many}");
+        // A tiny shape with 1,000 stops took 62 microseconds.
+        let stops: String = (0..1000)
+            .map(|stop| format!(r#"<stop offset="{}"/>"#, stop as f32 / 1000.0))
+            .collect();
+        let stops = format!(r#"<linearGradient id="c">{stops}</linearGradient>"#);
+        let tiny = each(&stops, r#"<path fill="url(#c)" d="M0 0h1v1z"/>"#);
+        assert!(tiny >= 620_000, "{tiny}");
 
         // One of the three pictures of that case, which has 3,644,896 bytes.
         let picture = each("", &image("image/webp", &webp(2560, 1920))) + 3_644_896 * DECODED_BYTE;
@@ -1737,7 +1950,7 @@ mod tests {
         );
         assert!(
             filter("<feFlood/><feFlood/>") >=
-                flood + PRIMITIVE + PIXELS * (PRIMITIVE_PIXEL + FLOOD_PIXEL)
+                flood + PRIMITIVE + FILTERED * (PRIMITIVE_PIXEL + FLOOD_PIXEL)
         );
 
         let gamma =
@@ -1768,40 +1981,32 @@ mod tests {
             ),
             ("<feGaussianBlur stdDeviation='3'/>", one + BLUR_PIXEL),
             ("<feGaussianBlur stdDeviation='0 3'/>", one + BLUR_PIXEL),
-            ("<feGaussianBlur stdDeviation='1'/>", one + SMALL_BLUR_PIXEL),
-            ("<feOffset dx='3'/>", one + DRAWN_INPUT_PIXEL),
+            ("<feGaussianBlur stdDeviation='1'/>", one + BLUR_PIXEL),
+            ("<feOffset dx='3'/>", one + OFFSET_PIXEL),
             ("<feTile/>", one + TILE_PIXEL),
             (
                 "<feMerge><feMergeNode/><feMergeNode/><feMergeNode/></feMerge>",
-                3 * (one + DRAWN_INPUT_PIXEL),
+                3 * (one + MERGE_PIXEL),
             ),
         ] {
-            assert_eq!(
-                filter(part) - flood,
-                PIXELS * (weight - FLOOD_PIXEL),
-                "{part}"
+            // The tables, the inputs, and the rows of a blur count beside the pixels.
+            let work = filter(part) - flood;
+            let least = FILTERED * weight - FILTERED * FLOOD_PIXEL;
+            let blur = BLUR + 100 * (BLUR_ROW + BLUR_COLUMN);
+            assert!(
+                (least..=least + u64::max(GAMMA, blur) + 3 * INPUT).contains(&work),
+                "{part}: {work}, not {least}"
             );
         }
     }
 
     #[test]
     fn test_filters_whose_work_depends_on_their_values() {
-        let flood = filter("<feFlood/>") - PIXELS * FLOOD_PIXEL + PIXELS * INPUT_PIXEL;
-        let morphology =
-            |radius: &str| filter(&format!("<feMorphology radius='{radius}'/>")) - flood;
-        assert_eq!(
-            morphology("2"),
-            PIXELS * (MORPHOLOGY_PIXEL + 25 * MORPHOLOGY_STEP)
-        );
-        assert_eq!(
-            morphology("2 1"),
-            PIXELS * (MORPHOLOGY_PIXEL + 15 * MORPHOLOGY_STEP)
-        );
-        // It does not look beyond the region.
-        assert_eq!(
-            morphology("5000"),
-            PIXELS * (MORPHOLOGY_PIXEL + PIXELS * MORPHOLOGY_STEP)
-        );
+        let flood = filter("<feFlood/>") - FILTERED * FLOOD_PIXEL + FILTERED * INPUT_PIXEL + INPUT;
+        for radius in ["2", "2 1", "5000"] {
+            let morphology = filter(&format!("<feMorphology radius='{radius}'/>"));
+            assert_eq!(morphology - flood, FILTERED * MORPHOLOGY_PIXEL);
+        }
 
         let matrix = |attributes: &str, numbers: usize| {
             let numbers = "1 ".repeat(numbers);
@@ -1809,52 +2014,202 @@ mod tests {
                 "<feConvolveMatrix {attributes} kernelMatrix='{numbers}'/>"
             )) - flood
         };
-        assert_eq!(matrix("order='3'", 9), PIXELS * 9 * MATRIX_STEP);
-        assert_eq!(matrix("order='4 2'", 8), PIXELS * 8 * MATRIX_STEP);
-        let far = "order='250 1' targetX='249' edgeMode";
-        assert_eq!(
-            matrix(&format!("{far}='none'"), 250),
-            PIXELS * 250 * MATRIX_STEP
-        );
-        assert_eq!(
-            matrix(&format!("{far}='wrap'"), 250),
-            3 * PIXELS * 250 * MATRIX_STEP
-        );
+        let numbers = |columns: u64, rows: u64| {
+            let count = columns * rows;
+            FILTERED * (count * MATRIX_STEP + rows * MATRIX_ROW) +
+                rows * (100 + columns + 8) * MATRIX_CELL +
+                100 * columns * MATRIX_BORDER +
+                count * TABLE_VALUE
+        };
+        assert_eq!(matrix("order='3'", 9), numbers(3, 3));
+        assert_eq!(matrix("order='4 2'", 8), numbers(4, 2));
+        assert_eq!(matrix("order='2 4'", 8), numbers(2, 4));
+        // With the wrong number of values, the input is only copied.
+        for order in ["3", "1 1000000000"] {
+            assert_eq!(
+                matrix(&format!("order='{order}'"), 8),
+                FILTERED * OFFSET_PIXEL + 8 * TABLE_VALUE
+            );
+        }
+        for edge_mode in ["none", "wrap"] {
+            let far = format!("order='250 1' targetX='249' edgeMode='{edge_mode}'");
+            assert_eq!(matrix(&far, 250), numbers(250, 1));
+        }
 
-        let turbulence = |octaves: u32| {
+        let table = |numbers: usize| {
+            let numbers = "1 ".repeat(numbers);
+            filter(&format!(
+                "<feComponentTransfer><feFuncA type='discrete' tableValues='{numbers}'/>
+                </feComponentTransfer>"
+            ))
+        };
+        assert_eq!(table(1010) - table(10), 1000 * TABLE_VALUE);
+
+        let turbulence = |octaves: &str| {
             filter(&format!(
                 "<feTurbulence baseFrequency='0.1' numOctaves='{octaves}'/>"
             ))
         };
-        assert_eq!(turbulence(9) - turbulence(1), 8 * PIXELS * OCTAVE);
+        assert_eq!(turbulence("9") - turbulence("1"), 8 * FILTERED * OCTAVE);
         // It has no input.
         assert_eq!(
-            turbulence(1) + PIXELS * INPUT_PIXEL,
-            flood + TURBULENCE + PIXELS * OCTAVE
+            turbulence("1") + FILTERED * INPUT_PIXEL + INPUT,
+            flood + TURBULENCE + FILTERED * OCTAVE
         );
-        // This does not overflow.
-        assert!(turbulence(u32::MAX) > u64::from(u32::MAX) * PIXELS);
+        assert!(turbulence("0") >= TURBULENCE);
+        assert_eq!(turbulence("-5"), turbulence("1"));
+        assert_eq!(turbulence("4294967295"), turbulence("24"));
+    }
+
+    /// `PRIMITIVE_PIXEL` and `INPUT_PIXEL` come on top of these, and are more than most of them.
+    #[test]
+    fn test_pixels_of_filters_count_what_they_take() {
+        for (weight, measured) in [
+            (BLEND_PIXEL, 40),
+            (COLOR_MATRIX_PIXEL, 22),
+            (DISPLACEMENT_PIXEL, 118),
+            (FLOOD_PIXEL, 17),
+            (LIGHTING_PIXEL, 113),
+            (MERGE_PIXEL, 4),
+            (MORPHOLOGY_PIXEL, 33),
+            (OFFSET_PIXEL, 4),
+            (TILE_PIXEL, 4),
+            (TRANSFER_PIXEL, 99),
+        ] {
+            assert!(weight >= measured, "{weight} is less than {measured}");
+        }
+    }
+
+    /// What the parts of filters took when they were measured, in units for each pixel: see
+    /// `docs/measurements/svg-image-limits.md`. A small or narrow region takes far more for each.
+    #[test]
+    fn test_parts_of_filters_count_what_they_take() {
+        let matrix = |order: &str| {
+            let numbers = "1 ".repeat(400);
+            format!("<feConvolveMatrix order='{order}' edgeMode='wrap' kernelMatrix='{numbers}'/>")
+        };
+        let table = "1 ".repeat(100_000);
+        let table = ["R", "G", "B", "A"]
+            .map(|channel| format!("<feFunc{channel} type='table' tableValues='{table}'/>"))
+            .concat();
+        let gamma = ["R", "G", "B", "A"]
+            .map(|channel| format!("<feFunc{channel} type='gamma' exponent='0.9'/>"))
+            .concat();
+        // 1000 x 1000 pixels, 1 x 1000, 1000 x 1, and a single one.
+        let sizes = [(100.0, 100.0), (0.09, 100.0), (100.0, 0.09), (0.09, 0.09)];
+        for (part, measured) in [
+            (
+                "<feGaussianBlur stdDeviation='1'/>",
+                [177, 5_181, 713, 92_326],
+            ),
+            ("<feDropShadow stdDeviation='1'/>", [227, 404, 15, 10_684]),
+            ("<feTurbulence/>", [122, 753, 265, 161_130]),
+            (
+                "<feTurbulence numOctaves='9'/>",
+                [1_241, 1_855, 1_023, 161_604],
+            ),
+            (
+                &format!("<feComponentTransfer>{gamma}</feComponentTransfer>"),
+                [62, 944, 233, 247_190],
+            ),
+            (
+                &format!("<feComponentTransfer>{table}</feComponentTransfer>"),
+                [99, 3_214, 1_949, 2_039_743],
+            ),
+            (
+                "<feSpecularLighting><feSpotLight/></feSpecularLighting>",
+                [135, 1_371, 116, 4_230],
+            ),
+            (
+                "<feDisplacementMap scale='90' in2='SourceGraphic'/>",
+                [118, 603, 62, 3_809],
+            ),
+            ("<feMorphology radius='9'/>", [62, 656, 141, 3_963]),
+            (&matrix("20"), [1_560, 13_782, 1_314, 67_971]),
+            (&matrix("400 1"), [1_385, 36_269, 884, 59_451]),
+            (&matrix("1 400"), [6_080, 53_866, 12_260, 202_120]),
+        ] {
+            for ((width, height), measured) in sizes.into_iter().zip(measured) {
+                let filter = |parts: &str| {
+                    let defs = format!(
+                        r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0"
+                        width="{width}" height="{height}"><feOffset/>{parts}</filter>"#
+                    );
+                    let tree = tree(&defs, &shape(r#"filter="url(#f)""#));
+                    count(&tree, 1000, u64::MAX).unwrap()
+                };
+                let pixels = (width * 10.0_f64).ceil() as u64 * (height * 10.0_f64).ceil() as u64;
+                let work = filter(part) - filter("");
+                assert!(
+                    work >= measured * pixels,
+                    "{part} on {width} x {height}: {work}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn test_pictures_and_names_in_filters() {
+    fn test_matrix_with_many_rows_is_refused_for_its_memory() {
+        // `filtra` keeps 16 bytes for each of the 1,000 pixels, once for each row of the matrix.
+        let is_refused = |rows: usize| {
+            let defs = format!(
+                r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100"
+                height="0.09"><feConvolveMatrix order="1 {rows}" kernelMatrix="{}"/></filter>"#,
+                "1 ".repeat(rows)
+            );
+            let tree = tree(&defs, &shape(r#"filter="url(#f)""#));
+            count(&tree, 1000, MAX_SVG_DRAWING).is_err()
+        };
+        assert!(!is_refused(20_000));
+        // This one would take 1.3 GB.
+        assert!(is_refused(80_000));
+    }
+
+    #[test]
+    fn test_results_that_a_filter_keeps_are_bounded() {
+        // All the results are needed at the end, each with 100 MB.
+        let is_refused = |results: usize| {
+            let floods: String = (0..results)
+                .map(|index| format!(r#"<feFlood result="r{index}"/>"#))
+                .collect();
+            let nodes: String = (0..results)
+                .map(|index| format!(r#"<feMergeNode in="r{index}"/>"#))
+                .collect();
+            let defs = format!(
+                r#"<filter id="f" x="0" y="0" width="1" height="1">{floods}
+                <feMerge>{nodes}</feMerge></filter>"#
+            );
+            let tree = tree(&defs, &shape(r#"filter="url(#f)""#));
+            count(&tree, 5000, MAX_SVG_DRAWING).is_err()
+        };
+        assert!(!is_refused(5));
+        assert!(is_refused(11));
+    }
+
+    #[test]
+    fn test_pictures_and_many_parts_in_filters() {
         let image = filter(r##"<feImage xlink:href="#ten"/>"##);
         assert!(image >= filter("<feFlood/>") + 10 * (SHAPE + PIXELS * OPAQUE.pixel));
 
-        // Each part looks for the first one through all those before it.
-        let named = |parts: usize| {
-            let part = r#"<feOffset in="abcdef" dx="1" result="other"/>"#.repeat(parts);
-            filter(&format!(r#"<feFlood result="abcdef"/>{part}"#))
-        };
-        let (second, last) = (named(2) - named(1), named(11) - named(10));
-        assert_eq!(last - second, 9 * (NAME + 3 * TWO_NAME_BYTES));
+        // The place for the result of each part is looked for among those before it.
+        let parts = |parts: usize| filter(&r#"<feOffset dx="1"/>"#.repeat(parts));
+        let (second, last) = (parts(2) - parts(1), parts(11) - parts(10));
+        assert_eq!(last - second, 9 * EARLIER_PART);
+    }
 
-        // The name of each part is copied, also if nothing uses it.
-        let result = |length: usize| {
-            let name = "a".repeat(length);
-            filter(&format!(r#"<feFlood result="{name}"/>"#))
+    #[test]
+    fn test_filter_counts_also_if_nothing_of_it_can_be_seen() {
+        let work = |parts: usize| {
+            let parts = "<feTurbulence/>".repeat(parts);
+            // The second filter works on the layer of the first one, which its region is not on.
+            let defs = format!(
+                r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>
+                <filter id="g" filterUnits="userSpaceOnUse" x="900" y="900" width="9" height="9">
+                {parts}</filter>"#
+            );
+            each(&defs, &shape(r#"filter="url(#f) url(#g)""#))
         };
-        assert_eq!(result(1010) - result(10), 500 * TWO_NAME_BYTES);
+        assert!(work(11) - work(1) >= 10 * TURBULENCE);
     }
 
     #[test]
@@ -1875,7 +2230,7 @@ mod tests {
         };
         assert_eq!(
             with_second("a") - with_second("b"),
-            PIXELS / 2 * (FILTER_PIXEL + PRIMITIVE_PIXEL + FLOOD_PIXEL)
+            PIXELS / 2 * FILTER_PIXEL + (FILTERED - 56 * 100) * (PRIMITIVE_PIXEL + FLOOD_PIXEL)
         );
         // The layer of a filter that is turned is drawn slowly.
         let filter = r#"<filter id="f" x="0" y="0" width="1" height="1"><feFlood/></filter>"#;
@@ -1888,7 +2243,7 @@ mod tests {
 
     #[test]
     fn test_real_pictures_are_far_below_the_limit() {
-        let options = Arc::new(Options::default());
+        let options = Options::default();
         for (name, source) in [
             (
                 "a map",
@@ -1911,7 +2266,7 @@ mod tests {
             ),
             ("icons", icon_sheet().as_bytes()),
         ] {
-            let tree = Tree::from_data(source, &options).unwrap();
+            let tree = Tree::from_data(source, &options, &Resolvers::default()).unwrap();
             let size = tree.size();
             // In a small picture all the lines are close together.
             for side in [16.0, 200.0, 2000.0] {

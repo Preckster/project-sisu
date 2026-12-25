@@ -7,8 +7,10 @@
 //! A page that the history no longer has is loaded again with a plain `GET`, without the first
 //! request's headers, and the answer to a form only when the person asks (issue #1313): one
 //! that was trimmed, more than 20 entries back, and one that was discarded, each with and
-//! without a redirect.
+//! without a redirect. The same for a page that was ended because an address of another site
+//! cut the tab's ties (issue #871).
 
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
@@ -16,7 +18,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use http::{HeaderMap, HeaderValue};
-use servo::{LoadStatus, MouseButton, UrlRequest, WebView, WebViewBuilder};
+use servo::{
+    CreateNewWebViewRequest, LoadStatus, MouseButton, RenderingContext, UrlRequest, WebView,
+    WebViewBuilder, WebViewDelegate,
+};
 use servo_config::opts;
 use servo_config::prefs::Preferences;
 use url::Url;
@@ -32,6 +37,7 @@ tests![
     test_a_trimmed_answer_is_loaded_again,
     test_a_discarded_page_is_loaded_again,
     test_a_discarded_answer_is_loaded_again,
+    test_a_page_left_for_another_site_is_loaded_again,
 ];
 
 /// The title of the page that stands where the answer to a form was.
@@ -181,14 +187,21 @@ enum Gone {
     Trimmed,
     /// Its `unload` listener has it discarded when it is left.
     Discarded,
+    /// The tab has opened another, and the person asks for an address of another site.
+    Tied,
 }
 
 /// Leave the page that is shown, and go back to it.
 fn leave_and_go_back(servo_test: &ServoTest, webview: &WebView, url: &Url, gone: Gone) {
     let away = match gone {
         Gone::Trimmed => 21,
-        Gone::Discarded => 1,
+        Gone::Discarded | Gone::Tied => 1,
     };
+    let mut url = url.clone();
+    if gone == Gone::Tied {
+        // The same server under its other name is another site.
+        url.set_host(Some("localhost")).expect("A host");
+    }
     for number in 1..=away {
         let title = format!("away{number}");
         webview.load(url.join(&title).expect("An address"));
@@ -207,18 +220,63 @@ fn open(servo_test: &ServoTest, url: Url) -> (WebView, Rc<WebViewDelegateImpl>) 
     (webview, delegate)
 }
 
+/// The tabs that a page opened.
+#[derive(Default)]
+struct Opened(RefCell<Vec<WebView>>);
+
+/// Lets a page open a tab, which ties the two.
+struct Opens {
+    opened: Rc<Opened>,
+    rendering_context: Rc<dyn RenderingContext>,
+}
+
+impl WebViewDelegate for Opens {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+
+    fn request_create_new(&self, _parent: WebView, request: CreateNewWebViewRequest) {
+        let webview = request.builder(self.rendering_context.clone()).build();
+        self.opened.0.borrow_mut().push(webview);
+    }
+}
+
+/// A tab that can open others.
+fn open_with_tabs(servo_test: &ServoTest, url: Url) -> (WebView, Rc<Opened>) {
+    let opened = Rc::new(Opened::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(Opens {
+            opened: opened.clone(),
+            rendering_context: servo_test.rendering_context.clone(),
+        }))
+        .url(url)
+        .build();
+    (webview, opened)
+}
+
 /// The embedder asks for a page with a header of its own.
 fn a_page_is_loaded_again(gone: Gone) {
     let servo_test = servo_test();
     // The address asked for, and the page that comes of it.
     let cases = match gone {
-        Gone::Trimmed => [("kept", "kept"), ("moved", "kept")],
+        Gone::Trimmed | Gone::Tied => [("kept", "kept"), ("moved", "kept")],
         Gone::Discarded => [("unload", "unload"), ("gone", "unload")],
     };
     for (asked, page) in cases {
         let (url, requests) = server();
-        let (webview, _delegate) = open(&servo_test, url.join("start").expect("An address"));
+        let start = url.join("start").expect("An address");
+        let (webview, opened) = match gone {
+            Gone::Tied => open_with_tabs(&servo_test, start),
+            _ => (open(&servo_test, start).0, Rc::default()),
+        };
         wait_for_page(&servo_test, &webview, "start");
+        if gone == Gone::Tied {
+            let _ = evaluate_javascript(&servo_test, webview.clone(), "open(''); 1");
+            servo_test.spin_for(
+                || "the opened tab".to_owned(),
+                || opened.0.borrow().is_empty(),
+            );
+        }
         let mut headers = HeaderMap::new();
         headers.insert("x-first", HeaderValue::from_static("1"));
         let address = url.join(asked).expect("An address");
@@ -239,6 +297,8 @@ fn a_page_is_loaded_again(gone: Gone) {
             first: None,
         };
         assert!(got[1] == plain, "{asked}: {:?}", got[1]);
+        // The opened tab holds Servo, which must shut down before the program ends.
+        opened.0.borrow_mut().clear();
     }
 }
 
@@ -247,7 +307,7 @@ fn a_page_is_loaded_again(gone: Gone) {
 fn an_answer_is_loaded_again(gone: Gone) {
     let servo_test = servo_test();
     let (answer, moved) = match gone {
-        Gone::Trimmed => (("kept", "kept"), ("moved", "kept")),
+        Gone::Trimmed | Gone::Tied => (("kept", "kept"), ("moved", "kept")),
         Gone::Discarded => (("unload", "unload"), ("gone", "unload")),
     };
     for ((action, page), redirected) in [(answer, false), (moved, true)] {
@@ -308,4 +368,8 @@ fn test_a_discarded_page_is_loaded_again() {
 
 fn test_a_discarded_answer_is_loaded_again() {
     an_answer_is_loaded_again(Gone::Discarded);
+}
+
+fn test_a_page_left_for_another_site_is_loaded_again() {
+    a_page_is_loaded_again(Gone::Tied);
 }

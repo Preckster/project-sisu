@@ -344,6 +344,14 @@ fn test_hang_monitoring_exit_component() {
     assert!(!ending_signalled.load(Ordering::SeqCst));
     assert!(!again_signalled.load(Ordering::SeqCst));
 
+    // One that is still there is signalled again.
+    hanging_signalled.store(false, Ordering::SeqCst);
+    thread::sleep(Duration::from_secs(2));
+    assert!(
+        hanging_signalled.load(Ordering::SeqCst),
+        "signalled only once"
+    );
+
     for component in [hanging, late, again] {
         component.unregister();
     }

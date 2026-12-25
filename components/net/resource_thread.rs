@@ -733,6 +733,7 @@ impl ResourceChannelManager {
     }
 
     /// Returns false if the thread should exit.
+    /// <https://fetch.spec.whatwg.org/#concept-fetch>
     fn process_msg(
         &mut self,
         msg: CoreResourceMsg,
@@ -750,11 +751,13 @@ impl ResourceChannelManager {
                             self.create_backpressure_channel(request_builder.id, initial_bytes),
                         ),
                     };
-                    let target = ChannelFetchTaskTarget {
+                    let target = ChannelFetchTaskTarget::new(
                         sender,
-                        expect_backpressure: backpressure_listener.is_some(),
-                    };
+                        backpressure_listener.is_some(),
+                        request_builder.retain_response_for_cache,
+                    );
 
+                    // Step 17: Run main fetch given fetchParams.
                     self.resource_manager.fetch(
                         request_builder,
                         None,
@@ -826,6 +829,7 @@ impl ResourceChannelManager {
                     .unwrap()
                     .forget_page(pipeline_id);
                 self.page_is_gone(pipeline_id);
+                http_state.road().limits.page_gone(pipeline_id);
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
                 http_state
@@ -863,10 +867,11 @@ impl ResourceChannelManager {
                         Some(self.create_backpressure_channel(request_builder.id, initial_bytes))
                     },
                 };
-                let target = ChannelFetchTaskTarget {
+                let target = ChannelFetchTaskTarget::new(
                     sender,
-                    expect_backpressure: backpressure_listener.is_some(),
-                };
+                    backpressure_listener.is_some(),
+                    request_builder.retain_response_for_cache,
+                );
 
                 self.resource_manager.fetch(
                     request_builder,
@@ -1309,6 +1314,12 @@ impl CoreResourceManager {
                         &context,
                     )
                     .await;
+                    // A redirect that cannot be followed ends before main fetch, which is
+                    // what tells the target. Tell it here, or the load never ends.
+                    if !sender.answered() {
+                        sender.process_response(&fetch_params.request, &response);
+                        sender.process_response_eof(&fetch_params.request, &response);
+                    }
                     if transfers_request_body_stream_to_later_manual_redirect(
                         &fetch_params.request,
                         &response,

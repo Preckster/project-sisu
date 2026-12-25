@@ -274,6 +274,8 @@ pub(crate) struct ErrorInfo {
     pub(crate) lineno: c_uint,
     /// The column number.
     pub(crate) column: c_uint,
+    /// Whether this error should be muted.
+    pub(crate) muted: bool,
 }
 
 impl ErrorInfo {
@@ -292,6 +294,7 @@ impl ErrorInfo {
             message: info.message,
             lineno: info.line,
             column: info.col,
+            muted: false,
         })
     }
 
@@ -333,6 +336,7 @@ impl ErrorInfo {
                 message,
                 lineno,
                 column,
+                muted: false,
             })
         })
     }
@@ -345,6 +349,7 @@ impl ErrorInfo {
             filename: scripted_caller.filename,
             lineno: scripted_caller.line,
             column: scripted_caller.col + 1,
+            muted: false,
         })
     }
 
@@ -375,6 +380,7 @@ impl ErrorInfo {
                     filename: scripted_caller.filename,
                     lineno: scripted_caller.line,
                     column: scripted_caller.col + 1,
+                    muted: false,
                 }
             },
             _ => {
@@ -407,6 +413,7 @@ fn error_info_from_pending_exception(
         filename: error_info.filename,
         lineno: error_info.line,
         column: error_info.col,
+        muted: error_info.muted_errors,
     })
 }
 

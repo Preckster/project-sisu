@@ -202,6 +202,18 @@ pub fn rule(
     }
 }
 
+/// The first process cannot make the channel that the service answers into: the process has
+/// chosen when, so the request is refused and answered, and the gate goes on (#532).
+fn no_channel_for_a_key<T>(record: &ProcessRecord, message: SystemFontServiceMessage) -> Option<T> {
+    record.refuse_asked(
+        CHANNEL,
+        "a font key",
+        "the first process cannot make a channel for the key".to_owned(),
+    );
+    answer_refusal(message);
+    None
+}
+
 /// Ask `service` for what a `message` that [`rule`] passed asks for, if the answer is a key that
 /// painting's rule asks about (check 18): a key under which the process may then add a font or an
 /// instance (`GetFontKey`, `GetFontInstanceKey`, #1028), or the instance of a system font
@@ -221,7 +233,12 @@ pub(crate) fn note_given_key(
 ) -> Option<SystemFontServiceMessage> {
     match message {
         SystemFontServiceMessage::GetFontKey(painter, reply) => {
-            let (sender, receiver) = generic_channel::channel().expect("a channel for a font key");
+            let Some((sender, receiver)) = generic_channel::channel() else {
+                return no_channel_for_a_key(
+                    record,
+                    SystemFontServiceMessage::GetFontKey(painter, reply),
+                );
+            };
             service
                 .send(SystemFontServiceMessage::GetFontKey(painter, sender))
                 .ok()?;
@@ -231,8 +248,12 @@ pub(crate) fn note_given_key(
             let _ = reply.send(key);
         },
         SystemFontServiceMessage::GetFontInstanceKey(painter, reply) => {
-            let (sender, receiver) =
-                generic_channel::channel().expect("a channel for a font instance key");
+            let Some((sender, receiver)) = generic_channel::channel() else {
+                return no_channel_for_a_key(
+                    record,
+                    SystemFontServiceMessage::GetFontInstanceKey(painter, reply),
+                );
+            };
             service
                 .send(SystemFontServiceMessage::GetFontInstanceKey(
                     painter, sender,
@@ -251,8 +272,20 @@ pub(crate) fn note_given_key(
             variations,
             reply,
         ) => {
-            let (sender, receiver) =
-                generic_channel::channel().expect("a channel for a font instance");
+            let Some((sender, receiver)) = generic_channel::channel() else {
+                return no_channel_for_a_key(
+                    record,
+                    SystemFontServiceMessage::GetFontInstance(
+                        painter,
+                        identifier,
+                        size,
+                        options,
+                        platform_options,
+                        variations,
+                        reply,
+                    ),
+                );
+            };
             service
                 .send(SystemFontServiceMessage::GetFontInstance(
                     painter,

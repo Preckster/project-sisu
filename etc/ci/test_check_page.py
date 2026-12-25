@@ -25,9 +25,12 @@ STEP = "      - name: Build servoshell on Boa (./mach build --features boa), and
 # It writes the same PNG for every page, but another one for the runs whose outputs are named in FAKE_DIFFERS, and
 # writes one line for each run into FAKE_RUNS. It says the line that the `ban` mode wants of a content process.
 SERVOSHELL = r"""#!/usr/bin/env bash
+all="${*}"
 while [[ "${1}" != --output ]]; do shift; done
 output="${2}"
 echo "${output##*/}" >>"${FAKE_RUNS}"
+# No run may find what an earlier one stored (issue #1288).
+[[ " ${all} " == *" --temporary-storage "* ]] || { echo "a run with the storage of the user" >&2; exit 3; }
 echo "[content 7] preck-lockdown: content process 7: open, socket and exec are refused (a test), new machine code is banned"
 echo "log of the run that wrote ${output##*/}"
 printf '\x89PNG\r\n\x1a\n' >"${output}"

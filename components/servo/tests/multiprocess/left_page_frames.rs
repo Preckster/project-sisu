@@ -31,6 +31,8 @@ tests![
     test_a_frame_cannot_take_the_next_page_of_its_frame_in_several_processes,
     test_frames_of_a_left_page_are_told_in_one_process,
     test_frames_of_a_left_page_are_told_in_several_processes,
+    test_beforeunload_of_a_page_that_goes_on_in_one_process,
+    test_beforeunload_of_a_page_that_goes_on_in_several_processes,
     test_frames_in_a_frame_that_goes_on_are_told_in_one_process,
     test_frames_in_a_frame_that_goes_on_are_told_in_several_processes,
     test_frames_of_a_tab_closed_by_the_embedder_are_told_in_one_process,
@@ -52,10 +54,10 @@ const note = (what) => {
 addEventListener('pagehide', (event) => note(`pagehide-${event.persisted}`));
 document.addEventListener('visibilitychange', () => note(document.visibilityState));
 addEventListener('pageshow', (event) => note(`pageshow-${event.persisted}`));
-// A frame is told neither of these when the page around it is left or closed, so a beacon from
-// here is one too many. `a` is left out: it is itself unloaded when it goes on to another page.
+addEventListener('beforeunload', () => note('beforeunload'));
+// A frame is not told this when the page around it is left or closed, so a beacon from here is
+// one too many. `a` is left out: it is itself unloaded when it goes on to another page.
 if (who !== 'top' && who !== 'a') {
-  addEventListener('beforeunload', () => note('beforeunload'));
   addEventListener('unload', () => note('unload'));
 }
 // Ignored while a page is being left. If it were not, it would take the listeners with it.
@@ -199,10 +201,21 @@ struct FrameTest {
 /// What a document is told when its page is left or closed.
 const LEFT: [&str; 2] = ["pagehide-true", "hidden"];
 
+/// What a document is told when the page itself leaves it or closes: that, and `beforeunload`.
+/// A document that listens for `beforeunload` is not kept, so `persisted` is false.
+const CLOSED: [&str; 3] = ["beforeunload", "pagehide-false", "hidden"];
+
+/// The order of `beforeunload` in the documents of the page's own site.
+const PAGE_SITE_OUTER_FIRST: &str = "top-beforeunload a-beforeunload b-beforeunload";
+
 /// The order in which the documents of the page's own site are told when the page is left or
 /// closed.
 const PAGE_SITE_INNER_FIRST: &str =
     "b-pagehide-true b-hidden a-pagehide-true a-hidden top-pagehide-true top-hidden";
+
+/// [`PAGE_SITE_INNER_FIRST`] after `beforeunload`.
+const PAGE_SITE_INNER_FIRST_UNLOADED: &str =
+    "b-pagehide-false b-hidden a-pagehide-false a-hidden top-pagehide-false top-hidden";
 
 impl FrameTest {
     fn new(multiprocess: bool) -> Self {
@@ -245,6 +258,18 @@ impl FrameTest {
         order(&self.servo_test, &self.page, host, among)
     }
 
+    /// `beforeunload` in tree order, and after it the rest, the innermost first.
+    fn assert_unloaded_in_order(&self) {
+        assert_eq!(
+            self.order("localhost", &["top", "a", "b"]),
+            format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST_UNLOADED}")
+        );
+        assert_eq!(
+            self.order("127.0.0.1", &["c", "e"]),
+            "c-beforeunload e-beforeunload e-pagehide-false e-hidden c-pagehide-false c-hidden"
+        );
+    }
+
     /// The innermost first, also where a document of another site is between the two.
     fn assert_inner_first(&self) {
         assert_eq!(
@@ -275,6 +300,17 @@ fn test_frames_of_a_left_page_are_told(multiprocess: bool) {
     }
 }
 
+/// Issue #1140: a page that goes on to another gets `beforeunload` once, and so does each of its
+/// frames, of every site and on every level.
+fn test_beforeunload_of_a_page_that_goes_on(multiprocess: bool) {
+    let test = FrameTest::new(multiprocess);
+    let webview = test.open();
+    let script = format!("location.href = '{}'; 'run'", test.empty);
+    string(&test.servo_test, &webview, &script);
+    test.wait_for(&DOCUMENTS, &CLOSED);
+    test.assert_unloaded_in_order();
+}
+
 /// Issue #991: the frames in a frame that goes on to another page are told before it.
 fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
     let test = FrameTest::new(multiprocess);
@@ -284,10 +320,10 @@ fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
         &webview,
         "document.querySelector('iframe').contentWindow.location = '/empty'; 'run'",
     );
-    test.wait_for(&["a", "b"], &LEFT);
+    test.wait_for(&["a", "b"], &CLOSED);
     assert_eq!(
         test.order("localhost", &["top", "a", "b"]),
-        "b-pagehide-true b-hidden a-pagehide-true a-hidden"
+        "a-beforeunload b-beforeunload b-pagehide-false b-hidden a-pagehide-false a-hidden"
     );
 }
 
@@ -295,8 +331,8 @@ fn test_frames_in_a_frame_that_goes_on_are_told(multiprocess: bool) {
 fn test_frames_of_a_tab_closed_by_the_embedder_are_told(multiprocess: bool) {
     let test = FrameTest::new(multiprocess);
     drop(test.open());
-    test.wait_for(&DOCUMENTS, &LEFT);
-    test.assert_inner_first();
+    test.wait_for(&DOCUMENTS, &CLOSED);
+    test.assert_unloaded_in_order();
 }
 
 /// Issue #991: the frames of a page that closes itself are told so.
@@ -304,10 +340,10 @@ fn test_frames_of_a_tab_closed_by_the_page_are_told(multiprocess: bool) {
     let test = FrameTest::new(multiprocess);
     let webview = test.open();
     evaluate_javascript(&test.servo_test, webview.clone(), "window.close()").ok();
-    test.wait_for(&DOCUMENTS, &LEFT);
+    test.wait_for(&DOCUMENTS, &CLOSED);
     assert_eq!(
         test.order("localhost", &["top", "a", "b"]),
-        PAGE_SITE_INNER_FIRST
+        format!("{PAGE_SITE_OUTER_FIRST} {PAGE_SITE_INNER_FIRST_UNLOADED}")
     );
 }
 
@@ -390,6 +426,14 @@ fn test_frames_of_a_left_page_are_told_in_one_process() {
 
 fn test_frames_of_a_left_page_are_told_in_several_processes() {
     test_frames_of_a_left_page_are_told(true);
+}
+
+fn test_beforeunload_of_a_page_that_goes_on_in_one_process() {
+    test_beforeunload_of_a_page_that_goes_on(false);
+}
+
+fn test_beforeunload_of_a_page_that_goes_on_in_several_processes() {
+    test_beforeunload_of_a_page_that_goes_on(true);
 }
 
 fn test_frames_in_a_frame_that_goes_on_are_told_in_one_process() {

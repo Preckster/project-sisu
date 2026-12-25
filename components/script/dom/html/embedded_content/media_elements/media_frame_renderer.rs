@@ -82,6 +82,10 @@ pub(crate) struct MediaFrameRenderer {
     current_frame_holder: Option<FrameHolder>,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
+    /// A new player is catching up: the picture that is shown stays.
+    frozen: bool,
+    /// The latest picture that came while frozen.
+    pending_picture: Option<VideoFrame>,
 }
 
 impl MediaFrameRenderer {
@@ -101,6 +105,8 @@ impl MediaFrameRenderer {
             very_old_frame: None,
             current_frame_holder: None,
             poster_frame: None,
+            frozen: false,
+            pending_picture: None,
         }
     }
 
@@ -173,13 +179,61 @@ impl MediaFrameRenderer {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    fn forget_player(&mut self) {
         self.player_id = None;
+        self.frozen = false;
+        self.pending_picture = None;
 
         if let Some(glplayer_id) = self.glplayer_id.write().unwrap().take() {
             self.player_context
                 .send(GLPlayerMsg::UnregisterPlayer(glplayer_id));
         }
+    }
+
+    /// Whether the picture can stay when the player goes. A texture belongs to the player.
+    pub(crate) fn has_picture_to_keep(&self) -> bool {
+        self.current_frame_holder
+            .as_ref()
+            .is_some_and(|holder| !holder.get_frame().is_gl_texture())
+    }
+
+    /// The player goes, and the last picture stays.
+    pub(crate) fn detach(&mut self) {
+        if !self.has_picture_to_keep() {
+            self.reset();
+            return;
+        }
+        self.forget_player();
+        let updates: smallvec::SmallVec<[ImageUpdate; 1]> = self
+            .old_frame
+            .take()
+            .into_iter()
+            .chain(self.very_old_frame.take())
+            .map(ImageUpdate::DeleteImage)
+            .collect();
+        if !updates.is_empty() {
+            self.paint_api
+                .update_images(self.webview_id.into(), updates.into_iter().collect());
+        }
+    }
+
+    pub(crate) fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    pub(crate) fn drop_pending_picture(&mut self) {
+        self.pending_picture = None;
+    }
+
+    pub(crate) fn thaw(&mut self) {
+        self.frozen = false;
+        if let Some(frame) = self.pending_picture.take() {
+            self.render(frame);
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.forget_player();
 
         self.current_frame_holder = None;
 
@@ -226,6 +280,11 @@ impl VideoFrameRenderer for MediaFrameRenderer {
         if self.player_id.is_none() ||
             (frame.is_gl_texture() && self.glplayer_id.read().unwrap().is_none())
         {
+            return;
+        }
+
+        if self.frozen {
+            self.pending_picture = Some(frame);
             return;
         }
 

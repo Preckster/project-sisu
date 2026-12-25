@@ -121,6 +121,9 @@ pub(crate) struct WebViewInner {
     /// A counter for changes to the grafted accesskit tree for this webview.
     /// See [`Self::grafted_accesskit_tree_id`].
     grafted_accesskit_tree_epoch: Option<Epoch>,
+    /// Whether the embedder has been given an update of the tree that is grafted now. Until then
+    /// the focus of this [`WebView`]'s own tree cannot rest on the graft node.
+    grafted_accesskit_tree_sent: bool,
     /// Set when the paint layer applies a change to this [`WebView`]'s accessibility viewport
     /// geometry — its size, page or pinch zoom, or HiDPI scale — via
     /// [`WebViewTrait::notify_viewport_updated()`]. The root accessibility node is re-sent from
@@ -189,6 +192,7 @@ impl WebView {
             accesskit_tree_id: None,
             grafted_accesskit_tree_id: None,
             grafted_accesskit_tree_epoch: None,
+            grafted_accesskit_tree_sent: false,
             accessibility_viewport_changed: Cell::new(false),
             hidpi_scale_factor: builder.hidpi_scale_factor,
             load_status: LoadStatus::Started,
@@ -347,8 +351,8 @@ impl WebView {
         self.inner().load_status
     }
 
-    /// What a page says of its load. A page that was shown again repeats its status, which may
-    /// arrive after a reload of it has been asked for and must not end that (issue #1245).
+    /// What the engine says of the load of the page shown. The status of one that is shown again
+    /// may arrive after a reload of it has been asked for and must not end that (issue #1245).
     pub(crate) fn page_says_load_status(self, status: LoadStatus, shown_again: bool) {
         if shown_again && self.inner().reload_unanswered {
             return;
@@ -1085,6 +1089,7 @@ impl WebView {
         if old_grafted_tree_id == Some(grafted_tree_id) {
             return;
         }
+        self.inner_mut().grafted_accesskit_tree_sent = false;
         self.send_accessibility_root_node();
     }
 
@@ -1150,6 +1155,13 @@ impl WebView {
         let mut graft_node = AccesskitNode::new(Role::GenericContainer);
         graft_node.set_tree_id(grafted_tree_id);
         root_node.set_children(vec![graft_node_id]);
+        // A re-send for a new viewport must leave the focus where it is: on the graft node, once
+        // the document's tree is there.
+        let focus = if self.inner().grafted_accesskit_tree_sent {
+            graft_node_id
+        } else {
+            root_node_id
+        };
         self.delegate().notify_accessibility_tree_update(
             self.clone(),
             TreeUpdate {
@@ -1160,7 +1172,7 @@ impl WebView {
                     toolkit_version: None,
                 }),
                 tree_id: webview_accesskit_tree_id,
-                focus: root_node_id,
+                focus,
             },
         );
     }
@@ -1215,6 +1227,7 @@ impl WebView {
             self.delegate()
                 .notify_accessibility_tree_update(self.clone(), tree_update);
 
+            self.inner_mut().grafted_accesskit_tree_sent = true;
             self.move_accessibility_focus_to_graft_node();
             return;
         }

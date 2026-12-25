@@ -41,6 +41,11 @@ const LATE: &str = "/late";
 /// The path that the server answers at once, and ends the answer 5 milliseconds later.
 const QUICK: &str = "/quick";
 
+/// The path, with any query, that the server answers at once but ends only when [`RELEASE`] is
+/// asked for.
+const HELD: &str = "/held";
+const RELEASE: &str = "/release";
+
 type Files = &'static [(&'static str, &'static str)];
 
 /// A server of its own thread: the servers of `net::test_util` run on the engine's async runtime,
@@ -48,17 +53,27 @@ type Files = &'static [(&'static str, &'static str)];
 fn serve(files: Files, asked_for_never: Sender<()>, gave_up: Sender<()>) -> Url {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    let released = Arc::new(AtomicBool::new(false));
     thread::spawn(move || {
         for stream in listener.incoming() {
             let asked_for_never = asked_for_never.clone();
             let gave_up = gave_up.clone();
-            thread::spawn(move || answer(stream.unwrap(), files, asked_for_never, gave_up));
+            let released = released.clone();
+            thread::spawn(move || {
+                answer(stream.unwrap(), files, asked_for_never, gave_up, &released)
+            });
         }
     });
     Url::parse(&format!("http://localhost:{port}/")).unwrap()
 }
 
-fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave_up: Sender<()>) {
+fn answer(
+    mut stream: TcpStream,
+    files: Files,
+    asked_for_never: Sender<()>,
+    gave_up: Sender<()>,
+    released: &AtomicBool,
+) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request = String::new();
     if reader.read_line(&mut request).is_err() {
@@ -75,6 +90,24 @@ fn answer(mut stream: TcpStream, files: Files, asked_for_never: Sender<()>, gave
         let mut byte = [0];
         while reader.read(&mut byte).is_ok_and(|read| read > 0) {}
         let _ = gave_up.send(());
+        return;
+    }
+    if path == RELEASE {
+        released.store(true, Ordering::SeqCst);
+    }
+    if path.starts_with(HELD) {
+        // With no length given, the answer ends when the connection closes. The body is long, so
+        // that nothing on the way holds it back to look at its type.
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n\
+             Connection: close\r\n\r\n{}",
+            "held ".repeat(1000)
+        );
+        let _ = asked_for_never.send(());
+        while !released.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_micros(100));
+        }
         return;
     }
     if path == LATE {
@@ -798,6 +831,73 @@ fn test_terminate_workers_while_answers_are_on_their_way() {
 #[test]
 fn test_terminate_closed_workers_while_answers_are_on_their_way() {
     terminate_workers_that_poll("/closes-polls.js");
+}
+
+/// Workers that send a synchronous request for [`HELD`], whose handlers for the end of the answer
+/// say that they ran. The first handler takes the interrupt that `terminate()` asked for, in its
+/// loop, so only one that runs after it can say so.
+const HELD_WORKERS: Files = &[
+    (
+        "/waits.js",
+        "const channel = new BroadcastChannel('went-on'); const request = new XMLHttpRequest();\
+         request.open('GET', '/held?' + Math.random(), false);\
+         request.onreadystatechange = () => { for (let i = 0; i < 20; i++) {} };\
+         request.onload = () => channel.postMessage('a handler ran'); request.send();",
+    ),
+    (
+        "/closes-waits.js",
+        "close(); const channel = new BroadcastChannel('went-on');\
+         const request = new XMLHttpRequest();\
+         request.open('GET', '/held?' + Math.random(), false);\
+         request.onreadystatechange = () => { for (let i = 0; i < 20; i++) {} };\
+         request.onload = () => channel.postMessage('a handler ran'); request.send();",
+    ),
+];
+
+/// The end of an answer arrives just after `terminate()`: no handler may be started for it.
+///
+/// A worker that waits looks every 10 milliseconds whether it was ended, so the end has to arrive
+/// sooner than that for the worker to receive it at all. The page that ends the workers releases
+/// the answers itself, and there are several workers.
+fn terminate_workers_as_their_answers_end(worker: &str) {
+    const WORKER_COUNT: usize = 4;
+    let browser = Browser::new(HELD_WORKERS, 20);
+    browser.run(
+        &browser.webview,
+        &format!(
+            "new BroadcastChannel('went-on').onmessage = event => document.title = event.data;\
+             window.workers = Array.from({{length: {WORKER_COUNT}}}, () => new Worker('{worker}'));\
+             'started'"
+        ),
+    );
+    for _ in 0..WORKER_COUNT {
+        browser.wait_until_a_worker_asks();
+    }
+    // What has arrived of the answers so far is taken in by now; only their ends are to come.
+    thread::sleep(Duration::from_millis(300));
+    browser.run(
+        &browser.webview,
+        "for (const worker of workers) worker.terminate(); fetch('/release'); 'ended'",
+    );
+    let ended = Instant::now();
+    while ended.elapsed() < Duration::from_secs(1) {
+        assert_eq!(
+            browser.run(&browser.webview, "document.title"),
+            JSValue::String("page".into()),
+            "a handler was started for a worker that was told to end"
+        );
+    }
+    browser.shut_down();
+}
+
+#[test]
+fn test_no_handler_starts_for_a_terminated_worker() {
+    terminate_workers_as_their_answers_end("/waits.js");
+}
+
+#[test]
+fn test_no_handler_starts_for_a_terminated_closed_worker() {
+    terminate_workers_as_their_answers_end("/closes-waits.js");
 }
 
 /// The wait for a worker's synchronous request still ends at its timeout.

@@ -388,6 +388,14 @@ pub trait Layout {
     /// not exist in the tree.
     fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D>;
 
+    /// The offset that the scroll node would have after a script asked it to go to `to`, or
+    /// `None` if it does not exist in the tree. Nothing is moved.
+    fn reachable_scroll_offset(
+        &self,
+        id: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Option<LayoutVector2D>;
+
     /// Returns true if this layout needs to produce a new display list for rendering updates.
     fn needs_new_display_list(&self) -> bool;
 
@@ -444,6 +452,17 @@ pub trait Layout {
         animations: DocumentAnimationSet,
         animation_timeline_value: f64,
     ) -> String;
+    /// The styles of the SVG elements of a tree that is in no document, as if its root were a child
+    /// of an element with `parent_style`. Selectors see nothing outside of the tree. There is an
+    /// entry for each node in tree order. It is `None` for a node that is no SVG element or that is
+    /// inside of another kind of element.
+    fn query_styles_of_detached_tree(
+        &self,
+        root: TrustedNodeAddress,
+        parent_style: ServoArc<ComputedValues>,
+        animations: DocumentAnimationSet,
+        animation_timeline_value: f64,
+    ) -> Vec<Option<ServoArc<ComputedValues>>>;
 
     fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
 

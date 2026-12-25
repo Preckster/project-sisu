@@ -8,7 +8,7 @@ use crate::settings::{self, Settings};
 use crate::{Engine, Held, Renderer};
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The loss of the graphics device, for the program that draws: what it can ask about it and,
@@ -47,6 +47,13 @@ pub mod loss {
             COUNTDOWN.store(left - 1, Ordering::Relaxed);
         }
     }
+}
+
+static ADAPTER: Mutex<Option<wgpu::AdapterInfo>> = Mutex::new(None);
+
+/// What the adapter is that the latest device was taken from, for the program that draws.
+pub fn adapter_info() -> Option<wgpu::AdapterInfo> {
+    ADAPTER.lock().ok()?.clone()
 }
 
 /// Takes the device away. Direct3D 12 removes it, as when its driver fails, and `wgpu` is told
@@ -145,6 +152,10 @@ pub enum Error {
     /// No device request succeeded.
     #[error("no device request succeeded: {0:?}")]
     RequestDeviceFailed(Vec<(wgpu::Limits, wgpu::RequestDeviceError)>),
+    /// The only adapter is the system's stand-in for a graphics card, and `wgpu` was not
+    /// asked for by name.
+    #[error("the only adapter runs on the processor: {0}")]
+    StandInOnly(String),
 }
 
 impl From<Error> for graphics::Error {
@@ -164,6 +175,17 @@ impl Compositor {
         settings: Settings,
         compatible_window: Option<W>,
         shell: Shell,
+    ) -> Result<Self, Error> {
+        Self::request_from(settings, compatible_window, shell, true).await
+    }
+
+    /// As [`Compositor::request`]; without `stand_in`, an adapter that runs on the processor is
+    /// an error, so that Iced takes its own renderer for the processor, which is faster.
+    async fn request_from<W: compositor::Window>(
+        settings: Settings,
+        compatible_window: Option<W>,
+        shell: Shell,
+        stand_in: bool,
     ) -> Result<Self, Error> {
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
@@ -207,6 +229,18 @@ impl Compositor {
             )?;
 
         log::info!("Selected: {:#?}", adapter.get_info());
+
+        // The adapter is the last of these only where there is no other: `wgpu` sorts those
+        // that run on the processor behind every card.
+        let info = adapter.get_info();
+        if !stand_in && info.device_type == wgpu::DeviceType::Cpu {
+            eprintln!(
+                "iced_wgpu: the only adapter is the system's stand-in for a graphics card \
+                 ({}); ICED_BACKEND=wgpu draws with it",
+                info.name
+            );
+            return Err(Error::StandInOnly(info.name));
+        }
 
         let (format, alpha_mode) = compatible_surface
             .as_ref()
@@ -314,6 +348,11 @@ impl Compositor {
                         shell.clone(),
                     );
                     engine.lost = lost.clone();
+
+                    // Also after a loss: the new adapter replaces the old one.
+                    if let Ok(mut latest) = ADAPTER.lock() {
+                        *latest = Some(adapter.get_info());
+                    }
 
                     return Ok(Compositor {
                         instance,
@@ -445,7 +484,15 @@ impl graphics::Compositor for Compositor {
                     settings.present_mode = present_mode;
                 }
 
-                Ok(new(settings, compatible_window, shell).await?)
+                // Asked for by name, `wgpu` also takes the system's stand-in. After a lost
+                // device it does too (`start_again`): the renderer cannot be changed then.
+                Ok(Compositor::request_from(
+                    settings,
+                    Some(compatible_window),
+                    shell,
+                    backend.is_some(),
+                )
+                .await?)
             }
             Some(backend) => Err(graphics::Error::GraphicsAdapterNotFound {
                 backend: "wgpu",

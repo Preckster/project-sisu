@@ -30,7 +30,7 @@ use style::computed_values::position::T as Position;
 use style::computed_values::visibility::T as Visibility;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapseValue;
 use style::context::{QuirksMode, SharedStyleContext, StyleContext, ThreadLocalStyleContext};
-use style::dom::{NodeInfo, OpaqueNode};
+use style::dom::{NodeInfo, OpaqueNode, TElement, TNode};
 use style::logical_geometry::WritingMode;
 use style::properties::style_structs::Font;
 use style::properties::{
@@ -39,6 +39,7 @@ use style::properties::{
 };
 use style::selector_parser::PseudoElement;
 use style::shared_lock::SharedRwLock;
+use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
 use style::stylesheets::{CssRuleType, Origin, UrlExtraData};
 use style::stylist::RuleInclusion;
 use style::traversal::resolve_style;
@@ -677,6 +678,57 @@ pub fn process_resolved_style_request_for_unstyled_node(
         // subtree, use the computed value.
         _ => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
     }
+}
+
+/// The styles of the SVG elements of a tree that is in no document. See
+/// `Layout::query_styles_of_detached_tree`.
+#[expect(unsafe_code)]
+pub(crate) fn process_styles_of_detached_tree_query(
+    context: &SharedStyleContext,
+    root: ServoLayoutNode<'_>,
+    parent_style: ServoArc<ComputedValues>,
+) -> Vec<Option<ServoArc<ComputedValues>>> {
+    let mut thread_local = ThreadLocalStyleContext::new();
+    let mut context = StyleContext {
+        shared: context,
+        thread_local: &mut thread_local,
+    };
+
+    let mut styles = Vec::new();
+    // The styles of the elements around the current node, the one of the outside first.
+    let mut styles_around = vec![parent_style];
+    let mut pending = vec![(unsafe { root.dangerous_style_node() }, Some(0))];
+    while let Some((node, depth)) = pending.pop() {
+        let element = node.as_element().filter(|element| element.is_svg_element());
+        let first_child = pending.len();
+        let Some((element, depth)) = element.zip(depth) else {
+            styles.push(None);
+            pending.extend(node.dom_children().map(|child| (child, None)));
+            pending[first_child..].reverse();
+            continue;
+        };
+        styles_around.truncate(depth + 1);
+        let parent_style: &ComputedValues = &styles_around[depth];
+
+        let bloom_filter = &mut context.thread_local.bloom_filter;
+        bloom_filter.insert_parents_recovering(element, depth);
+        context.thread_local.current_dom_depth = bloom_filter.matching_depth();
+        let style = StyleResolverForElement::new(
+            element,
+            &mut context,
+            RuleInclusion::All,
+            PseudoElementResolution::IfApplicable,
+        )
+        .resolve_primary_style(Some(parent_style), Some(parent_style))
+        .style
+        .0;
+
+        styles_around.push(style.clone());
+        styles.push(Some(style));
+        pending.extend(node.dom_children().map(|child| (child, Some(depth + 1))));
+        pending[first_child..].reverse();
+    }
+    styles
 }
 
 fn shorthand_to_css_string(

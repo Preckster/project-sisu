@@ -35,13 +35,14 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 | `ShowSimpleDialog` | the page is the process's, in that tab (26) | the tab shows **that page** | dropped: "cancel" ("OK" for an alert) |
 | `ShowEmbedderControl` | the same (26) | the tab shows that page | dropped, and **not answered**: nothing comes back for a control that was not shown. By reading this does no harm, because the next one that the page opens has a new number |
 | `RequestPermission` | the document that asks is the process's (11) | the tab shows that page | dropped: "not now"; it takes no place among the open questions |
-| `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up |
-| `ChangePageTitle`, `SetFavicon`, `NotifyLoadStatusChanged` | the page at the top is the process's **now** (26) | as before; see "Back" below | dropped (#695), and later too |
+| `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up; the window is told nothing, nor of a refused read (#1061) |
+| `ChangePageTitle`, `SetFavicon` | the page at the top is the process's **now** (26) | as before; see "Back" below | dropped (#695), and later too |
 | `AccessibilityTreeUpdate` | the active page, its tree and its epoch (26) | as before | refused |
 | `SelectFiles` (the file picker) | the page is the process's, in that tab (25) | the tab shows that page | dropped: no file chosen |
 | `SendDisplayList` | the page is the process's, in that tab (18) | the tab shows that page. Asked when the message comes, of any page of the process, and again when the data is there, of the page that it names | dropped |
 | `UpdateEpoch`, `DelayNewFrameForCanvas`, `ScrollNodeByDelta` | the same (18) | the tab shows that page | dropped |
-| `ScrollViewportByDelta` | a page of the tab (18) | the tab shows a page of the process | dropped |
+| `ScrollNodeByKey`, `SmoothScrollNode`, `StopScrollGlide` | the same (18) | the tab shows that page | dropped |
+| `ScrollViewportByKey` | a page of the tab (18) | the **top** page is the process's. A frame is refused: Servo sends it for the top page only | dropped |
 | `Viewport` (the zoom of the tab) | a page of the tab (18) | the **top** page is the process's. A frame is refused: Servo sends it for the top page only | dropped |
 | `GenerateFrame` | a page of each window that it names (18) | a tab of the window shows a page of the process. One message is for all windows in which a script thread drew something, so each is asked about | the window is **taken out**, and the others get their frame; dropped if none is left |
 | `LoadUrl` of a page at the top | the page is the process's (13) | the tab shows that page. The constellation drops such a load, but only after the window was asked, and the window shows an address that it cannot open. A frame's load goes into the frame, and is not asked about | dropped |
@@ -67,7 +68,9 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 - `ShowNotification`, `RequestGeolocationPosition`, `StartGeolocationWatch`: they follow an "allow" that was given (29), and show nothing in the tab. **A page in the session history can still be told where the person is, if the tab allowed it.** The same for `SetClipboardText`, `ClearClipboard` and a paste, which need an act of the person in the last 5 seconds (5, 28).
 - `PushHistoryState`, `ReplaceHistoryState`, `NavigatedToFragment`: they change the page's own entries. **The first and the last add one to the tab's list, also for a page that was left.** The address that the window shows is the shown page's.
 
-**What is drawn and dropped is drawn again.** On Back a page marks all of itself as changed, so it sends a new list. One thing had to change in the page for that: it waits, before it draws again, until painting says that the pictures of its canvases are there, and nobody says so if `DelayNewFrameForCanvas` was dropped. It no longer waits for that after Back (`Document::set_activity`).
+**What is drawn and dropped is drawn again.** On Back a page marks all of itself as changed, so it sends a new list. One thing had to change in the page for that: it waits, before it draws again, until painting says that the pictures of its canvases are there, and nobody says so if `DelayNewFrameForCanvas` was dropped. It no longer waits for that after Back (`Document::set_activity`). Nor does it wait any more for the answer to a stop of a smooth scroll that it sent while it was left, without which it would take in no offset of that box again.
+
+**A screenshot does not wait for what is dropped** (#1395). Painting takes one once it has, from each page, the epoch that the page said it was ready at. A frame that navigates after it said so has its `UpdateEpoch` dropped here, and painting waited for it for good. Now painting remembers which pipelines its frame tree has dropped or are closing, and if one of those is behind, it asks the pages of the web view again (`components/paint/screenshot.rs`).
 
 A frame without an address has its document at once, and its process makes it as fully active. If a page makes such a frame while it is left (in `pagehide`), the constellation has already told the page that it is not active, and until #802 nobody told the frame. So Back was no change for it, and it did not draw again what had been dropped. Now the constellation tells it when it hears of the frame (`handle_script_new_iframe`).
 

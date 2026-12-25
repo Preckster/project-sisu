@@ -33,6 +33,8 @@ pub struct Paint {
     colours: Colours,
     /// Whether the ring of the keyboard is drawn (`focus::led_by_keyboard`).
     rings: bool,
+    /// Whether the window's parts move (`docs/design/ux/motion.md`).
+    motion: bool,
 }
 
 impl Paint {
@@ -40,7 +42,25 @@ impl Paint {
         Paint {
             colours,
             rings: true,
+            motion: true,
         }
+    }
+
+    /// The same colours, with movement or with none (less motion).
+    #[must_use]
+    pub fn with_motion(self, motion: bool) -> Paint {
+        Paint { motion, ..self }
+    }
+
+    /// Whether things slide.
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
+    /// Whether colours fade under the pointer: not in high contrast, where the two colours of
+    /// a change can be turned round and a mix of them hard to read.
+    pub fn fades(&self) -> bool {
+        self.motion && !self.colours.high_contrast()
     }
 
     /// The same colours, with the ring of the keyboard drawn or not.
@@ -151,6 +171,15 @@ impl Paint {
                 style.border.width = look::RING_WIDTH;
             }
             style
+        }
+    }
+
+    /// The window's own ground, under what slides over the page.
+    pub fn ground(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            ..container::Style::default()
         }
     }
 
@@ -691,6 +720,28 @@ impl Paint {
         }
     }
 
+    /// What has arrived of a download, on its row's bar.
+    pub fn arrived(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| self.bar_part(Some(Role::Ring))
+    }
+
+    /// The whole length of a row's bar, under what has arrived. In high contrast it is not
+    /// drawn: the line that divides has there the colour of what has arrived.
+    pub fn not_arrived(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| self.bar_part((!self.colours.high_contrast()).then_some(Role::Edge))
+    }
+
+    fn bar_part(self, colour: Option<Role>) -> container::Style {
+        container::Style {
+            background: colour.map(|colour| Background::Color(self.colour(colour))),
+            border: Border {
+                radius: look::DOWNLOADS_BAR_RADIUS.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        }
+    }
+
     /// A choice of a group (the report page): a ring with a dot in it when it is the one chosen.
     pub fn radio(self) -> impl Fn(&Theme, radio::Status) -> radio::Style {
         move |_, status| {
@@ -814,6 +865,23 @@ mod tests {
         let hovered =
             light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
         assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn what_has_arrived_of_a_download_can_be_told_from_the_rest_in_every_look() {
+        for scheme in Scheme::ALL {
+            for variant in Variant::ALL {
+                let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+                let theme = paint.theme();
+                let under = Some(Background::Color(paint.colour(Role::Panel)));
+                let arrived = paint.arrived()(&theme).background;
+                // Where the rest is not drawn, what lies under it is seen.
+                let rest = paint.not_arrived()(&theme).background.or(under);
+                assert!(arrived.is_some(), "{scheme:?} {variant:?}");
+                assert_ne!(arrived, rest, "{scheme:?} {variant:?}");
+                assert_ne!(arrived, under, "{scheme:?} {variant:?}");
+            }
+        }
     }
 
     #[test]

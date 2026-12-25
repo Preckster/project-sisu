@@ -724,8 +724,8 @@ fn end_process(pid: u32) {
 #[cfg(not(any(unix, windows)))]
 fn end_process(_pid: u32) {}
 
-/// The pieces of the Windows lockdown that `--sandbox` puts on a content process when the
-/// environment names nothing else (`docs/design/process-lockdown-windows.md`, section 5.15).
+/// The pieces of the Windows lockdown that `--sandbox` puts on a content process
+/// (`docs/design/process-lockdown-windows.md`, section 5.15).
 ///
 /// This is this program's own copy of `preck_process::WindowsLockdown::TURNED_ON`. The smoke
 /// test is no part of the engine, and says for itself what it expects to find on a content
@@ -739,14 +739,6 @@ pub const WINDOWS_PIECES_TURNED_ON: &str = if cfg!(feature = "engine-makes-no-ma
 } else {
     "lockdown,untrusted,job,job-ui,policies,no-win32k,system-fonts,no-child,strict-handles,desktop"
 };
-
-/// The pieces under which a content process can do the most: what a page drawn under the
-/// lockdown is compared with.
-pub const WINDOWS_PLAINEST_PIECES: &str = "low";
-
-/// The environment variable that names other pieces for `--sandbox` on Windows. servoshell
-/// inherits it from this program, so what the smoke test expects follows it.
-pub const WINDOWS_PIECES_VARIABLE: &str = "PRECK_WINDOWS_LOCKDOWN";
 
 /// The integrity level of a content process under the pieces at low integrity, which are all
 /// but `untrusted`. Medium, a user's programs, is `0x2000`, and high, an administrator's, is
@@ -1253,26 +1245,28 @@ mod tests {
     }
 
     /// What `smoke --sandbox` expects Windows to report for a content process follows the
-    /// pieces: those that are turned on, or the ones that the environment names.
+    /// pieces that are named.
     #[test]
     fn the_level_and_the_policies_follow_the_pieces() {
         assert_eq!(
             windows_level_under(WINDOWS_PIECES_TURNED_ON),
             UNTRUSTED_INTEGRITY
         );
-        assert_eq!(
-            windows_policies_under(WINDOWS_PIECES_TURNED_ON),
-            [
-                "images are always moved",
-                "no extension points",
-                "no images from other machines",
-                "no images with a low label",
-                "no Win32k calls",
-                "system fonts only",
-                "no child processes",
-                "strict handle checks",
-            ]
-        );
+        let mut expected = vec![
+            "images are always moved",
+            "no extension points",
+            "no images from other machines",
+            "no images with a low label",
+            "no Win32k calls",
+            "system fonts only",
+            "no child processes",
+            "strict handle checks",
+        ];
+        // The ban on new machine code is asked for exactly where the engine writes none.
+        if cfg!(feature = "engine-makes-no-machine-code") {
+            expected.insert(4, "no new machine code");
+        }
+        assert_eq!(windows_policies_under(WINDOWS_PIECES_TURNED_ON), expected);
         // A piece that is not named asks for nothing, and `job-ui` is not `job`.
         assert_eq!(windows_level_under("low"), LOW_INTEGRITY);
         assert!(windows_policies_under("low,job,job-ui").is_empty());

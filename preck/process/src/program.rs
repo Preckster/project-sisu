@@ -42,6 +42,7 @@ pub fn start_program_with_line(program: &Path, arguments: &OsStr) -> io::Result<
 /// theirs.
 #[cfg(not(windows))]
 pub fn start_program(program: &Path, arguments: &[&OsStr]) -> io::Result<StartedProgram> {
+    crate::child_signal::take_back();
     std::process::Command::new(program)
         .args(arguments)
         .spawn()

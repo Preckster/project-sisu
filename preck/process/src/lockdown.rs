@@ -162,10 +162,8 @@ impl Inherited {
 /// * **Windows:** the pieces of the Windows lockdown that are turned on
 ///   ([`WindowsLockdown::TURNED_ON`](crate::WindowsLockdown::TURNED_ON), issue #945): the shape
 ///   that `docs/design/process-lockdown-windows.md` proposes, in which a child can open nothing
-///   by name and cannot call into the window system. It has not been audited. The
-///   environment variable `PRECK_WINDOWS_LOCKDOWN` names other pieces of
-///   [`WindowsLockdown`](crate::WindowsLockdown), to be tried; a value that names no such piece
-///   starts nothing. Until issue #270 this was the test token of issue #91
+///   by name and cannot call into the window system. It has not been audited. No
+///   environment variable changes it. Until issue #270 this was the test token of issue #91
 ///   ([`WindowsTestToken`](crate::WindowsTestToken)), which is kept for its tests.
 /// * **Elsewhere:** none yet, so a child that is asked to be locked down is not started, with a
 ///   message that says so.

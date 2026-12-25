@@ -49,6 +49,7 @@ use preck_process::{
 };
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, MSGFLT_ALLOW, WS_OVERLAPPED,
@@ -842,13 +843,6 @@ fn microseconds_for_a_channel_of_this_process() -> u128 {
 /// The probe. It prints what every child found, and requires what the design relies on.
 #[test]
 fn what_a_child_can_still_do_under_each_piece() {
-    // One child is started as `--sandbox` starts it. With pieces named in the environment that
-    // would be those pieces, and what is required below would be required of something else.
-    assert!(
-        std::env::var_os(WindowsLockdown::VARIABLE).is_none(),
-        "the probe is to be run without {} in the environment",
-        WindowsLockdown::VARIABLE
-    );
     let stage = Stage::new();
     print(
         "the first process",
@@ -936,6 +930,7 @@ fn what_a_child_can_still_do_under_each_piece() {
         &all,
         &without_the_token,
     ));
+    wrong.extend(not_as_required_of_a_held_clipboard(stage.window));
     for line in &wrong {
         println!("probe-requirement|{line}");
     }
@@ -944,6 +939,58 @@ fn what_a_child_can_still_do_under_each_piece() {
         "{} answers are not as required: {wrong:#?}",
         wrong.len()
     );
+}
+
+/// What is not as required of a child that opens the clipboard while this process has it open
+/// (issue #1426), in words; nothing, if everything is. A clipboard that is let go after a moment
+/// is opened, and one that is held until the child has ended is refused. This process holds it
+/// with `window`, and changes nothing in it. The probe runs this itself, after its children, so
+/// that no two tests want the clipboard at once.
+fn not_as_required_of_a_held_clipboard(window: usize) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (held, for_a_moment, required) in [
+        ("for a moment", true, "works"),
+        ("until the child has ended", false, "refused (error 5)"),
+    ] {
+        let deadline = Instant::now() + PATIENCE;
+        // SAFETY: the window is one of this process.
+        #[allow(unsafe_code)]
+        while unsafe { OpenClipboard(window as _) } == 0 {
+            assert!(Instant::now() < deadline, "the clipboard stays taken");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut child = Command::new(CHILD)
+            .arg("--open-the-clipboard")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a child starts");
+        let mut said = BufReader::new(child.stdout.take().expect("its output")).lines();
+        let trying = said.next().and_then(Result::ok);
+        let mut answer = None;
+        if for_a_moment {
+            // Much less than the child's patience, and enough for its first try.
+            thread::sleep(Duration::from_millis(100));
+        } else {
+            answer = said.next().and_then(Result::ok);
+        }
+        // SAFETY: a plain call; this thread has the clipboard open.
+        #[allow(unsafe_code)]
+        let closed = unsafe { CloseClipboard() };
+        assert_ne!(closed, 0, "{}", io::Error::last_os_error());
+        if for_a_moment {
+            answer = said.next().and_then(Result::ok);
+        }
+        let _ = child.wait();
+        println!("probe|the first process||a clipboard held {held}|{answer:?}");
+        if trying.as_deref() != Some("trying") || answer.as_deref() != Some(required) {
+            wrong.push(format!(
+                "a held clipboard|held {held}|the child said {trying:?} and {answer:?}, and \
+                 not {required:?}"
+            ));
+        }
+    }
+    wrong
 }
 
 /// What is not as required of the plainest piece, of the job by itself and of the two shapes
@@ -1022,6 +1069,17 @@ fn not_as_required_of_the_pieces_and_the_shapes(all: &[(&str, Findings, Findings
             }
             the_job.require(findings, how, description, "start a program", a_program);
             the_job.require(findings, how, description, "make a desktop", a_desktop);
+            // The child tries for a while to open the clipboard (issue #1426): the job's
+            // refusal stays one.
+            if *description == "low,job,job-ui" {
+                the_job.require(
+                    findings,
+                    how,
+                    description,
+                    "open the clipboard and ask for its text",
+                    refused,
+                );
+            }
         }
     }
 
@@ -1867,30 +1925,25 @@ fn not_as_required_as_sandbox(
     wrong
 }
 
-/// `--sandbox` with pieces named in the environment: a name that is no piece starts nothing,
-/// and says which name. Without the variable it is the pieces that are turned on (issue #270).
+/// `--sandbox` is the pieces that are turned on, whatever the environment of the first process
+/// says (issue #945): a variable that names less, or nothing that is a piece, changes nothing.
 #[test]
-fn a_name_that_is_no_piece_starts_nothing() {
-    let ask = |value: Option<&str>| {
+fn the_environment_does_not_change_what_sandbox_asks_for() {
+    for value in [None, Some("low"), Some("low,sandbox")] {
         let mut command = Command::new(CHILD);
-        command.arg("--what-the-environment-names");
+        command.arg("--what-sandbox-asks-for");
         match value {
             Some(value) => command.env(WindowsLockdown::VARIABLE, value),
             None => command.env_remove(WindowsLockdown::VARIABLE),
         };
         let output = command.output().expect("the child runs");
-        (
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        )
-    };
-
-    let (started, said) = ask(Some("low,sandbox"));
-    assert!(!started, "{said}");
-    assert!(
-        said.contains("\"sandbox\" is no piece of the Windows lockdown"),
-        "{said}"
-    );
-    assert_eq!(ask(Some("low,job,policies")), (true, "ok".to_owned()));
-    assert_eq!(ask(None), (true, "ok".to_owned()));
+        assert_eq!(
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).trim()
+            ),
+            (true, WindowsLockdown::TURNED_ON),
+            "with {value:?}"
+        );
+    }
 }

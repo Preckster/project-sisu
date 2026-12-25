@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use dom_struct::dom_struct;
-use embedder_traits::LoadStatus;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::JSContext;
 use js::rust::HandleObject;
+use servo_constellation_traits::ScriptToConstellationMessage;
 use style::attr::AttrValue;
 use style::color::AbsoluteColor;
 
@@ -130,8 +130,10 @@ impl VirtualMethods for HTMLBodyElement {
 
         let window = self.owner_window();
         window.prevent_layout_until_load_event();
-        self.owner_document()
-            .report_load_status(LoadStatus::HeadParsed);
+
+        if window.is_top_level() {
+            window.send_to_constellation(ScriptToConstellationMessage::TopLevelHeadParsed);
+        }
     }
 
     fn parse_plain_attribute(&self, name: &LocalName, value: DOMString) -> AttrValue {

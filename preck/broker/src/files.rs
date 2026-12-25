@@ -20,12 +20,14 @@ use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
 };
 use net_traits::{BlobTokenRefreshRequest, BlobTokenRevocationRequest, CoreResourceMsg};
+use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_url::ImmutableOrigin;
 use uuid::Uuid;
 
 use crate::Refused;
-use crate::gate::gate_late;
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
+use crate::gate::try_gate_direct_then;
 use crate::record::{ProcessRecord, Shown, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
@@ -147,7 +149,8 @@ fn picker_of_a_page_of_the_process(
                  not put in it",
                 control.pipeline_id, control.webview_id
             ),
-        ));
+        )
+        .asked_by_a_page_if(record.has_gone(control.pipeline_id)));
     }
     // Check 44: the picker comes up in the window, which may show another site by now.
     if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
@@ -180,7 +183,7 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::SelectFiles(control, request, _) => {
             picker_of_a_page_of_the_process(record, control, request)
         },
-        FileManagerThreadMsg::ReadFile(_, _, origin) => {
+        FileManagerThreadMsg::ReadFile(_, _, _, origin) => {
             blob_of_a_held_origin(record, "ReadFile", origin)
         },
         FileManagerThreadMsg::PromoteMemory(_, _, _, origin) => {
@@ -262,29 +265,29 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
 
 /// The gates for revoking and refreshing the tokens of this process's files. They are made when the
 /// first token is given, for the two channels that the file manager's reply names, and live as
-/// long as the process's record keeps them.
+/// long as the process's record keeps them. An error if the first process cannot make them.
 fn token_gates(
     record: &Arc<ProcessRecord>,
     revoke: GenericSender<CoreResourceMsg>,
     refresh: GenericSender<CoreResourceMsg>,
-) -> TokenGates {
-    record.token_gates_or_make(|| TokenGates {
-        revoke: gate_late(
+) -> Result<TokenGates, String> {
+    let make = |target| {
+        try_gate_direct_then(
             record,
             TOKEN_CHANNEL,
-            revoke.clone(),
+            target,
             token_rule,
-            late_token,
-        ),
-        refresh: gate_late(
-            record,
-            TOKEN_CHANNEL,
-            refresh.clone(),
-            token_rule,
-            late_token,
-        ),
-        network_revoke: revoke,
-        network_refresh: refresh,
+            |_, _| {},
+            Some(Box::new(late_token)),
+        )
+    };
+    record.token_gates_or_make(|| {
+        Ok(TokenGates {
+            revoke: make(revoke.clone())?,
+            refresh: make(refresh.clone())?,
+            network_revoke: revoke,
+            network_refresh: refresh,
+        })
     })
 }
 
@@ -322,8 +325,16 @@ pub fn hand_over_claim(
             );
             return false;
         };
+        // Without gates of its own the manager gets no claim (#532), and the page keeps it.
+        let gates = match token_gates(manager, gates.network_revoke, gates.network_refresh) {
+            Ok(gates) => gates,
+            Err(reason) => {
+                page.grant_token(claim.file_id, claim.token);
+                manager.refuse_asked(TOKEN_CHANNEL, "ConnectSharedWorker", reason);
+                return false;
+            },
+        };
         manager.grant_token(claim.file_id, claim.token);
-        let gates = token_gates(manager, gates.network_revoke, gates.network_refresh);
         claim.set_channels(gates.revoke, gates.refresh);
         true
     })
@@ -342,26 +353,77 @@ pub(crate) fn interpose(
     record: &Arc<ProcessRecord>,
     blob: Uuid,
     reply: GenericSender<GetTokenForFileReply>,
-) -> GenericSender<GetTokenForFileReply> {
-    let (sender, receiver) = generic_channel::channel::<GetTokenForFileReply>()
-        .expect("a channel for the answer about a file token");
-    let record = Arc::clone(record);
-    thread::Builder::new()
-        .name("Gate:file-token".to_owned())
-        .spawn(move || {
-            let Ok(mut answer) = receiver.recv() else {
-                return;
+) -> Result<GenericSender<GetTokenForFileReply>, Refused> {
+    let thread_record = Arc::clone(record);
+    interpose_answer(
+        record,
+        "GetTokenForFile",
+        move |mut answer: GetTokenForFileReply| {
+            let record = thread_record;
+            // Without its gates the process gets nothing: never the file manager's own senders.
+            let file_manager = answer.revoke_sender.clone();
+            let gates = match token_gates(&record, answer.revoke_sender, answer.refresh_sender) {
+                Ok(gates) => gates,
+                Err(reason) => {
+                    // Nobody else would revoke the token, and the blob would stay in memory.
+                    if let Some(token) = answer.token {
+                        let request = BlobTokenRevocationRequest {
+                            token,
+                            blob_id: blob,
+                        };
+                        let _ = file_manager.send(CoreResourceMsg::RevokeTokenForFile(request));
+                    }
+                    record.refuse_asked(TOKEN_CHANNEL, "GetTokenForFile", reason);
+                    return;
+                },
             };
             if let Some(token) = answer.token {
                 record.grant_token(blob, token);
             }
-            let gates = token_gates(&record, answer.revoke_sender, answer.refresh_sender);
             answer.revoke_sender = gates.revoke;
             answer.refresh_sender = gates.refresh;
             let _ = reply.send(answer);
+        },
+    )
+}
+
+/// A channel of the first process whose one answer is given to `answered`, on a thread of its
+/// own. Its descriptors are in the budget until the thread ends (#532). A first process that has
+/// no descriptor or thread left refuses: the process chooses when this is called.
+fn interpose_answer<T, F>(
+    record: &Arc<ProcessRecord>,
+    message: &'static str,
+    answered: F,
+) -> Result<GenericSender<T>, Refused>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    F: FnOnce(T) + Send + 'static,
+{
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
+        .map_err(|reason| Refused::asked_by_a_page(message, reason))?;
+    let Some((sender, receiver)) = generic_channel::channel::<T>() else {
+        return Err(Refused::asked_by_a_page(
+            message,
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
+    };
+    thread::Builder::new()
+        .name("Gate:file-token".to_owned())
+        .spawn(move || {
+            let _descriptors = descriptors;
+            if let Ok(answer) = receiver.recv() {
+                answered(answer);
+            }
         })
-        .expect("a thread for the answer about a file token");
-    sender
+        .map_err(|error| {
+            Refused::asked_by_a_page(
+                message,
+                format!("the first process could not start a thread for it: {error}"),
+            )
+        })?;
+    Ok(sender)
 }
 
 /// Make the answer to a request to refresh a token go through the first process once more, so
@@ -370,20 +432,12 @@ fn interpose_refresh(
     record: &Arc<ProcessRecord>,
     blob: Uuid,
     reply: GenericSender<Uuid>,
-) -> GenericSender<Uuid> {
-    let (sender, receiver) =
-        generic_channel::channel::<Uuid>().expect("a channel for the answer about a new token");
-    let record = Arc::clone(record);
-    thread::Builder::new()
-        .name("Gate:file-token".to_owned())
-        .spawn(move || {
-            if let Ok(token) = receiver.recv() {
-                record.grant_token(blob, token);
-                let _ = reply.send(token);
-            }
-        })
-        .expect("a thread for the answer about a new token");
-    sender
+) -> Result<GenericSender<Uuid>, Refused> {
+    let thread_record = Arc::clone(record);
+    interpose_answer(record, "RefreshTokenForFile", move |token: Uuid| {
+        thread_record.grant_token(blob, token);
+        let _ = reply.send(token);
+    })
 }
 
 /// The rule of the gates of file tokens, and what the process's main channel does with the same
@@ -426,7 +480,7 @@ pub(crate) fn pass_token_message(
             new_token_sender,
         }) => CoreResourceMsg::RefreshTokenForFile(BlobTokenRefreshRequest {
             blob_id,
-            new_token_sender: interpose_refresh(record, blob_id, new_token_sender),
+            new_token_sender: interpose_refresh(record, blob_id, new_token_sender)?,
         }),
         other => other,
     })

@@ -13,7 +13,7 @@
 **In short.**
 
 - **The benchmark is frozen:** the scripts of the 99 heaviest of the 190 sites that were recorded on 23 December 2026. One command runs it (section 1). A first visit to all of them takes 306.4 s of processor time, so the goal is 3.1 s. (Steps 1 and 2 were measured on a first recording, which is lost; section 2.)
-- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. **The browser has nearly all of it since that evening:** its pinned Boa (`dd43ee7f`, pull request 1228) parses functions at their first call and has `lean-calls`; `plain-get` and `plain-add` follow with pull request 1299. Each saves about 1% of the instructions of nine of the 99 sites. The browser itself was not measured.
+- **Now: 5.2 times on a first visit, 5.1 on a later one and 2.7 on hot loops, all measured on 24 December 2026.** So 19, 20 and 38 times are missing. That is the fork with everything that was finished that day, built with the settings of the release. **The browser has all of it since that evening:** its pinned Boa parses functions at their first call and has `lean-calls` (pull request 1228), `plain-get` and `plain-add` (pull request 1299). Each of the last two saves about 1% of the instructions of nine of the 99 sites. The browser itself was not measured. **The figures are with the allocator jemalloc, which the published browser does not have** (section 1, "The allocator").
 - **Step 3, a function is checked and parsed only when it is called, brought 1.85 times** on top of the first two (section 8). The check of all scripts of the recording takes a tenth of the time that the parser needs for them.
 - **Parsing a script, with its check, is 27% of a first visit in that build**, and was 56% in the baseline of the same run. The rest is compiling and running, with what is parsed at a first call in it. So the next steps are the build settings and the interpreter (steps 4 and 5 of the plan). Both are begun: section 5 has what the build settings, the collector and cheaper calls gave, and a newer profile in which running is a little over half.
 - **No known way reaches 100 times on a first visit, nor do all of them together** (section 4). Even with parsing and compiling at zero, the running part alone (29% of what was left after step 1, about 50 s on the first recording) is 15 times too slow for the goal. Section 7 holds what goes round these limits, with the experiments that proved or killed each.
@@ -62,9 +62,105 @@ python3 docs/measurements/boa-speed/bench.py report results/NAME.tsv results/bas
 
 These rules were settled before the first baseline was taken.
 
-### The allocator: a correction to the older figures
+### The allocator: not the one of the published browser
 
-The browser allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** The browser had that speed all along, so it went into the program before the baseline was taken. On Windows the browser uses the system's allocator; that is not measured here.
+**`preck-js-measure` allocates with jemalloc, and the published browser does not.** Of our programs only `servoshell` and `preck-js-measure` switch jemalloc on. `preck-shell`, the program that people get, has the system's allocator ([`licences-native.md`](../licences-native.md), section 2.2), and it is published for Windows only, where jemalloc is not built. The next paragraph, from 22 December, took `servoshell` for the browser.
+
+What that means for the figures: two builds are compared fairly, because both have the same allocator. The times are not those of `preck-shell`, and a change that allocates less may bring more there than here. Measured on 24 December 2026 on Linux, the same program with jemalloc and with the C library's allocator in turns, first visit, all 99 sites, three runs, on a machine that did other work:
+
+| | jemalloc | The C library's |
+| --- | ---: | ---: |
+| Processor time in milliseconds, median (smallest to largest) | 60,082 (56,699 to 64,125) | 67,153 (62,488 to 70,011) |
+| Sum of the sites' peaks of memory (median of each site) | 9,786 MiB | 9,054 MiB |
+
+So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the single runs) and 7% less memory. In instructions, on nine heavy sites, it is only 1.7% more. The files are `allocator-times.tsv`, `allocator-peaks.tsv` and `allocator-counted.tsv`.
+
+**On Windows the system's heap costs Boa about a quarter of its time.** Measured on 24 December 2026 on one of GitHub's machines with Windows, with a small program that has Boa (the fork at `5676058b`) and nothing of the browser: eleven public packages (React, lodash, d3, Babel, TypeScript and others) are parsed and run, then a loop makes 300,000 small objects. Nine runs in turns; the sum of a run in milliseconds on the clock (not processor time, as in the table above), median (smallest to largest):
+
+| Allocator | All | How many times faster than the system's |
+| --- | ---: | ---: |
+| The system's heap | 3,703 (3,618 to 4,039) | 1 |
+| The system's newer heap (segment heap) | 3,858 (3,681 to 4,083) | 0.96 |
+| Free lists for each thread, 60 lines of Rust in front of the system's heap | 2,884 (2,742 to 2,955) | **1.28** |
+| mimalloc (C, only to compare) | 2,692 (2,589 to 2,755) | 1.38 |
+
+Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system. The times are in `allocator-windows.tsv`. The number and the sizes of the blocks come from one more run of the same program, whose output is not in the repository. The program itself is not there either, so this table cannot be repeated from the repository alone.
+
+**Who asks for the blocks.** Counted on 24 December 2026 in the profiles of a first visit to all 99 sites (the fork with `plain-define`): 210 million blocks, a `realloc` counted as one. The profiles and the list made from them are not in the repository.
+
+| Asked for by | Of all blocks | Mean of the sites |
+| --- | ---: | ---: |
+| The list of the arguments of a call to a built-in function | 19.8% | 12.8% |
+| The collector, for objects and all else that it owns | 11.5% | 10.0% |
+| Texts | 4.1% | 4.3% |
+| All else: lists of properties and elements, the syntax tree, the compiler, scopes | 64.6% | 72.9% |
+
+- **Free lists only for the collector and the texts reach 16% of the blocks**, and they keep little of the gain (next table).
+- **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is merged there together with `fewer-blocks` (less copying in the parser and the compiler). Counted on the 99 sites, first visit, against `borrowed-keys`: 0.06% fewer instructions in the mean of the sites for the first alone, 0.61% for both (0.52% of the sum). The file is `step5-fewer-blocks-counted.tsv`.
+
+**Lists only for the collector and the texts are not enough.** Measured in a second run on 24 December 2026 on another of GitHub's machines with Windows, with the same program and a newer state of the fork (`05b291ee`), nine runs in turns, milliseconds on the clock, median (smallest to largest):
+
+| Free lists for | Eleven packages | The loop | All | How many times faster than without lists | Peak of memory after the packages | Peak after the loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| nothing (the system's heap) | 1,744 (1,708 to 1,995) | 1,979 (1,952 to 2,203) | 3,715 (3,661 to 4,198) | 1 | 341 MiB | 341 MiB |
+| the collector and the texts | 1,711 (1,694 to 1,762) | 1,717 (1,711 to 1,806) | 3,436 (3,404 to 3,559) | 1.08 | 340 MiB | 340 MiB |
+| the whole program | 1,438 (1,408 to 1,498) | 1,615 (1,596 to 1,672) | 3,048 (3,004 to 3,170) | **1.22** | 331 MiB | 389 MiB |
+
+- On the packages, which are closer to a page than the loop is, the collector's own lists bring 1.02 times and lists for the whole program 1.21 times.
+- Lists for the whole program take 3% less memory after the packages and 14% more after the loop. The probe gives nothing back, so a long visit can take more than this shows.
+- The first run gave 1.28 times for the whole program and this one 1.22. It was another machine and another state of the fork, so the difference says nothing about the lists.
+
+The times and peaks are in `allocator-windows-lists.tsv`.
+
+**The proposal for Windows, in this order.** The first two were done by 25 December 2026, the third was tried and dropped (next section).
+
+1. **Ask for fewer blocks**, beginning with `few-arguments`. No unsafe code, nothing changes for the collector or the heap, and it should help on every system.
+2. **Then measure again**, on Windows, what the system's heap still costs.
+3. **Only if free lists would still save 5% or more of the time of the same program: free lists for the whole program**, with a second review for memory safety first. They weaken a protection: the system's heap makes it hard to foresee which freed block is given out next, and simple lists give the last one back at once. That makes a fault of the kind "used after it was freed" easier to exploit, in all code of the process and not only in Boa. At the least the links of the lists must not lie in the freed blocks, and the lists need an upper limit of memory.
+
+**From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
+
+### Free lists for the whole program on Windows: tried and dropped
+
+**Lists that are safe enough for the browser save no time, so they are not built.** The system's heap stays, and with it its protection. The simple lists would still save about a sixth of the time of this program, but they may not go into the browser.
+
+**Fewer blocks did not make the lists needless.** Measured in a third run on 25 December 2026 on one of GitHub's machines with Windows: the same program, nine runs in turns, milliseconds on the clock, median (smallest to largest). "Before" is the fork with `borrowed-keys`, the lists are the simple ones of the first two runs:
+
+| | Eleven packages | The loop | All | How many times faster than the first row | Peak of memory after the packages | Peak after the loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 1,481 (1,440 to 1,647) | 1,602 (1,574 to 1,668) | 3,097 (3,030 to 3,221) | 1 | 340 MiB | 340 MiB |
+| Before, with lists | 1,199 (1,177 to 1,224) | 1,178 (1,150 to 1,256) | 2,377 (2,345 to 2,453) | 1.30 | 331 MiB | 390 MiB |
+| `few-arguments` | 1,453 (1,440 to 1,499) | 1,577 (1,565 to 1,601) | 3,033 (3,005 to 3,100) | 1.02 | 340 MiB | 340 MiB |
+| `few-arguments`, with lists | 1,192 (1,180 to 1,234) | 1,181 (1,172 to 1,254) | 2,379 (2,353 to 2,445) | 1.30 | 331 MiB | 390 MiB |
+
+With `few-arguments` the lists still make the program 1.27 times faster, far more than the 5% that the proposal set as its limit. The file is `allocator-windows-few.tsv`.
+
+**So bounded lists were tried,** a probe that gives up what makes the simple ones dangerous:
+
+- Every block is one of the system's heap, and nothing is cut out of larger pieces. `HeapSize` and `HeapValidate`, which the memory report calls for each block (`usable_size` in `components/allocator`), stay right, and a block can go back to the system at any time.
+- Nothing is written into a freed block. The addresses are in a table beside the blocks. Simple lists put the link to the next block into the freed one, where a write after the free can change it and so choose the next address that is given out.
+- One of the kept blocks of a size is given out by chance. Simple lists give back the block that was freed a moment ago, which is what an attack on a use after free needs.
+- A thread keeps at most 256 or 4,096 blocks of each size (steps of 16 bytes up to 1 KiB). When a size is full, half of it goes back to the system.
+
+It was still weaker than a design for the browser would have to be: it gives out a block also when it is the only one kept, its chance starts from an address, and a thread that ends gives nothing back.
+
+A fourth run on 25 December 2026, on another of these machines, in the same way. All rows but the first have `few-arguments` and `fewer-blocks`:
+
+| | Eleven packages | The loop | All | How many times faster than `fewer-blocks` | Peak of memory after the packages | Peak after the loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `few-arguments` | 2,015 (2,000 to 2,103) | 2,163 (2,151 to 2,180) | 4,181 (4,164 to 4,268) | 0.99 | 340 MiB | 340 MiB |
+| `fewer-blocks` | 1,979 (1,965 to 1,992) | 2,143 (2,126 to 2,235) | 4,121 (4,091 to 4,220) | 1 | 340 MiB | 340 MiB |
+| with simple lists | 1,676 (1,659 to 1,699) | 1,793 (1,777 to 1,814) | 3,469 (3,436 to 3,503) | **1.19** | 330 MiB | 389 MiB |
+| with bounded lists, 256 of a size | 1,930 (1,902 to 1,941) | 2,232 (2,220 to 2,278) | 4,156 (4,128 to 4,219) | **0.99** | 353 MiB | 353 MiB |
+| with bounded lists, 4,096 of a size | 1,936 (1,916 to 1,952) | 2,222 (2,191 to 2,360) | 4,159 (4,127 to 4,296) | **0.99** | 354 MiB | 354 MiB |
+
+- **On the packages the bounded lists save 2%, on the loop they lose 4%,** and they take 13 MiB more. The limit was 5% of the whole.
+- **More room does not help:** 4,096 blocks of a size are no better than 256.
+- **Not measured: which of the rules costs the gain.** The simple lists differ in all four, and they also get new blocks without asking the system each time. A likely reason is that this, and giving back the block that is still in the processor's cache, is most of what they save. Both are what the browser cannot have.
+
+The file is `allocator-windows-bounded.tsv`. The program is not in the repository.
+
+**What is left for Windows:** asking for fewer blocks where a profile shows many of them. That needs no unsafe code, but the two topics so far brought only 1 to 2% each on the packages and the loop together.
 
 ## 2. The baseline
 
@@ -606,6 +702,35 @@ The file is `step5-reading-counted.tsv`. Its column `config` says `dev`, `rechec
 
 Position 171 takes 1.3% more with `lean-calls` than without; why was not looked into. Test262 gives the same with both topics together, with step 3 on and off; one test of `Atomics.notify` fails now and then with and without it. `lean-calls` was merged on 24 December 2026, and `plain-get` was still in review that day. The file is `step5-reads-counted.tsv`.
 
+### Less copying while a script is loaded
+
+**`less-copying`** was chosen by a count over all 99 sites (the profile of 24 December below). The largest waste that was left was not in running but in copying and growing while a script is read:
+
+- The interner keeps the engine's text of a name. The compiler had made it new at every use of a name, 14 million times.
+- ASCII is changed between UTF-8 and UTF-16 in blocks, and the lexer takes the memory for a source text once.
+- The check of the syntax finds a name of one letter by the letter. That is four of ten names.
+- Nobody looks through a finished tree for a `{ a = 1 }` that is no pattern if the parser has not met one.
+
+Instructions of a first visit, all 99 sites, one counted run with the settings of the release: 358,955 million before (`preck-0.22` with `plain-get` and `plain-add`) and 348,046 million after, **3.0% fewer**. The mean of the sites is 3.7%, from 0.6% to 15.2%; no site takes more. Test262 gives the same but for one test of `Atomics.notify` that fails now and then. The file is `step5-copies-counted.tsv`.
+
+### New properties, `push`, and reads and writes with a computed key
+
+Two topics of the fork, both in review on 24 December 2026. The second stands on the first:
+
+- **`plain-define`:** a new property of an object literal or of a class goes into the object at once, when nothing can refuse it. `push` and `unshift` put all values in together. Before, each such property was first described and then checked against that description.
+- **`borrowed-keys`:** `o[k]`, `o[k] = v` and a read of `o.name` that the inline cache answers use the object and the key where they are. Before, each was counted up and down again two to four times: about 80 of the 144 instructions of a read with a computed key.
+
+Instructions of a first visit, all 99 sites, one counted run each, with the settings of the release:
+
+| Topic | Before, millions | After, millions | Sum | Mean of the sites | Best and worst site |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `plain-define` | 350,549 | 346,454 | 1.17% fewer | 1.14% | 14.2% fewer, 1.6% more |
+| `borrowed-keys` | 346,823 | 337,436 | 2.71% fewer | 1.66% | 11.1% fewer, 0.4% more |
+
+- **The expectation was 1.5% and 4%**, so both brought less than expected.
+- **Position 076 takes 1.6% more with `plain-define`:** the compiler no longer puts three small functions into the one that calls them, and that site writes 4.4 million elements. With `borrowed-keys` it takes 5.9% fewer than with `plain-define` alone.
+- Test262 gives the same but for the test of `Atomics.notify` that fails now and then. The files are `step5-define-counted.tsv` and `step5-borrowed-counted.tsv`.
+
 ### A step back that the counts did not show: the stack of a worker
 
 The fork's topic `stack-depth` lets the parser go deep without a crash. For that it looks at the stack that is left before it parses a text, compiles a function late or drops a syntax tree, and asks for 2 MiB in a release build. A thread that has only 2 MiB can never give that, so each time a piece of 8 MiB is mapped and unmapped.
@@ -671,7 +796,7 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
 
 - **"Baseline" and "Steps 1 to 3" are the same two programs as on 23 December**, not built again. They gave 3.4, 3.3 and 2.3 times then, and 3.4, 3.4 and 2.3 now.
 - **"Now"** is the fork's `preck-0.22` at `8a98813e` with `lean-calls` (merged later that day), the switch of step 3 and `plain-get` (both still in review that day), built with fat link-time optimisation and one codegen unit. The other two were built without those settings. So 1.5 times came on a first visit since step 3, from the settings and from step 5 together; this run does not tell them apart.
-- **The browser did not have the build "now" when it was measured:** its pinned Boa was `9f980488`, with step 3 switched off and without `lean-calls` and `plain-get`. Since pull request 1228, merged later that day, it is `dd43ee7f`, which has the first two and not `plain-get`. The browser itself was not measured.
+- **The browser did not have the build "now" when it was measured:** its pinned Boa was `9f980488`, with step 3 switched off and without `lean-calls` and `plain-get`. Pull request 1228, merged later that day, moved it to `dd43ee7f`, which has the first two and not `plain-get`. Pull request 1299 moved it on to `233e3995` in the evening of the same day, with `plain-get` and `plain-add`. The browser itself was not measured.
 - **The machine did other work at the same time.** All three builds took longer than on a quiet machine (the baseline's first visit was 306 s in section 2). So read the ratios and not the times. The hot loops spread most: in the single runs they are 2.7 to 3.7 times faster.
 - **From site to site it is very different:** 1.4 to 20 times on a first visit, half of the sites 5.8 times or more, ten of the 99 at least 10 times.
 - **In instructions, which the load of the machine does not change:** 1,805,451 million for the baseline, 578,735 million after steps 1 to 3 and 364,096 million now, on a first visit to all 99 sites, one counted run each. That is 3.1 and 5.0 times fewer.
@@ -689,6 +814,8 @@ Measured on 24 December 2026: all 99 sites and the hot loops, three runs, the th
   | 2 | 1.08 (1.00 to 1.19) | 0.95 (0.93 to 1.09) | 0.96 (0.92 to 1.11) |
 
   The rule was set before: with 8 cores shorter by more than the runs differ, and with 2 cores not longer. The runs without it took 51 to 84 s with 8 cores, so 5% is far inside that, and with 2 cores the first paint is later. It is no better with only scripts from 50,000 bytes on. The run began with 24 sites; position 009 gave no times and is left out. The pages do not have the elements of the real ones, the machine did other work, and two runs without it were not compared with each other. Not tried: only `async` and `defer` scripts. The branch `topic/check-elsewhere` of the fork keeps it (fork pull request 101), but only the half of the engine. The other half, in the browser, is not in the repository. It had a fault when a page is stopped (`window.stop()`, `document.open()`) while a script is checked: the task that ends the check must be cancelled with the load, or it takes a script from an empty list. The mend, with the task on the networking task source, was written and never tested. The files are `check-elsewhere-clock.tsv` and `clock.py`.
+- **`fewer-passes`: 0.4% fewer instructions.** The search for a direct `eval` takes what blocks, loops and arrow functions know already, and private names are looked for only if one was read. Counted on all 99 sites on top of `plain-define`: 0.37% in the sum and 0.47% in the mean. The limit, set before, was a mean of 0.5%. The branch `topic/fewer-passes` of the fork keeps it; its tests and Test262 are clean.
+- **A shorter `realloc` in jemalloc: 1.2% fewer instructions on the 99 sites, dropped.** jemalloc's own takes 530 instructions for a small block, and vectors that grow call it 19 million times; a new block, a copy and a free take about 130. These counts come from profiles that are not in the repository. But the published browser does not have jemalloc (section 1), so nobody would have gained by it.
 - **mimalloc in place of jemalloc: not a result.** The first table had it 2 times faster than the C library's allocator. That was wrong: four of the ten sites had stopped early (why is not known: the first three scripts of one of them run to their end under the benchmark's cap on address space), and a program that stops early looks fast. Over the six sites that finished, it takes about 1.2 times less than the C library's allocator, which is what jemalloc brings there too. `bench.py` now leaves a site that one build does not finish out of every row and says so.
 
 ## 6. The plan

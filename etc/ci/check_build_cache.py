@@ -25,7 +25,7 @@ the file and the step, when one is broken:
    `github.ref == 'refs/heads/dev'`.
 6. The stores. Each part of each build workflow (etc/ci/builds_needed.py, `PARTS`) has one in `etc/ci/build_store.py`,
    and the workflow fetches it, with no `if:`, and uploads it under that name; the steps that pack and upload it
-   do not name `matrix.` in their `if:`. A store is uploaded (an artifact
+   do not name the part (`github.job`, `matrix.`) in their `if:`. A store is uploaded (an artifact
    `sccache-store-...`) only by a step whose `if:` holds the two tests of rule 5 and nothing else that could let
    a pull request through, never by `job.yml`. No workflow takes an artifact of another run itself;
    `etc/ci/build_store.py` does, and it chooses only a run of the build workflow for a push to `dev` of this
@@ -132,16 +132,16 @@ def check_parts(source: str, parts_source: str, files: dict[str, str]) -> list[s
             if script["STORES"].get(f"{system}-{row['group']}") != name:
                 problems.append(f"{STORE_SCRIPT}: the part `{row['group']}` of {name} has no store")
         steps = [step for _, step in steps_of(files.get(name, ""))]
-        fetch = f"etc/ci/build_store.py fetch {system}-${{{{ matrix.group }}}}"
+        fetch = f"etc/ci/build_store.py fetch {system}-${{{{ github.job }}}}"
         if not any(fetch in step and not re.search(r"^\s+if:", step, re.M) for step in steps):
             problems.append(f"{name}: no step, without an `if:`, fetches the part's own store")
-        upload = f"name: sccache-store-{system}-${{{{ matrix.group }}}}\n"
+        upload = f"name: sccache-store-{system}-${{{{ github.job }}}}\n"
         if not any(upload in step + "\n" and "actions/upload-artifact@" in step for step in steps):
             problems.append(f"{name}: no step uploads the part's own store")
         for step in steps:
             packs = re.search(r"^\s+id:\s*pack\s*$", step, re.M) or "name: sccache-store-" in step
-            if packs and re.search(r"^\s+if:.*\bmatrix\.", step, re.M):
-                problems.append(f"{name}: a store is packed and uploaded by every part (no `matrix.` in the `if:`)")
+            if packs and re.search(r"^\s+if:.*\b(?:matrix\.|github\.job)", step, re.M):
+                problems.append(f"{name}: a store is packed and uploaded by every part (its `if:` names no part)")
     return problems
 
 
@@ -351,18 +351,18 @@ def self_test(files: dict[str, str]) -> list[str]:
             "a store fetched only by one part",
             "build-linux.yml",
             "(etc/ci/build_store.py)\n",
-            "(etc/ci/build_store.py)\n        if: ${{ matrix.group == 'boa' }}\n",
+            "(etc/ci/build_store.py)\n        if: ${{ github.job == 'boa' }}\n",
         ),
         (
             "a store packed only by one part",
             "build-linux.yml",
             "id: pack\n        if: ${{ ",
-            "id: pack\n        if: ${{ matrix.group == 'boa' && ",
+            "id: pack\n        if: ${{ github.job == 'boa' && ",
         ),
         (
             "a store under one name for all",
             "build-linux.yml",
-            "sccache-store-linux-${{ matrix.group }}",
+            "sccache-store-linux-${{ github.job }}",
             "sccache-store-linux-boa",
         ),
     ):

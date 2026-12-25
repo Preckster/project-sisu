@@ -45,16 +45,16 @@ pub fn buttons<'a, M: Clone + 'a>(
             WindowButton::Maximise => (Icon::Maximise, look::ICON_MAXIMISE),
             WindowButton::Close => (Icon::CloseTab, look::ICON_CLOSE_WINDOW),
         };
-        container(
+        container(crate::animate::button_pointed(
+            paint,
             button(center(Picture::new(icon, side, state.scale)))
                 .width(look::WINDOW_BUTTON)
                 .height(look::WINDOW_BUTTON)
                 .padding(0)
-                .style(
-                    paint.window_button(state.hover == Some(which), state.keyboard == Some(which)),
-                )
                 .on_press(press(which)),
-        )
+            paint.window_button(false, state.keyboard == Some(which)),
+            state.hover == Some(which),
+        ))
         .id(id(which))
         .into()
     }))

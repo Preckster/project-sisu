@@ -315,6 +315,8 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         for rings in [true, false] {
             let tabs = tab_view::Tabs {
                 labels: &labels,
+                ids: &[1],
+                room: 600.0,
                 shown: 0,
                 keyboard,
                 button_keyboard,
@@ -324,6 +326,7 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
                 hints: true,
                 groups: &groups,
                 label_keyboard,
+                marked: None,
             };
             let count = lit(|| {
                 drop(tab_view::tab_row(paint(rings), &tabs, &strip, &handlers));
@@ -334,6 +337,29 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
                 "{keyboard:?}, {label_keyboard:?}, {rings}"
             );
         }
+    }
+    // What a dragged tab is held on is marked by the pointer, so without the keyboard's rings
+    // too (rule GR5 of `tab-groups.md`).
+    for marked in [group_row::Hit::Tab(0), group_row::Hit::Label(1)] {
+        let tabs = tab_view::Tabs {
+            labels: &labels,
+            ids: &[1],
+            room: 600.0,
+            shown: 0,
+            keyboard: None,
+            button_keyboard: false,
+            scale: 1.0,
+            marks: &marks,
+            pointed: None,
+            hints: true,
+            groups: &groups,
+            label_keyboard: None,
+            marked: Some(marked),
+        };
+        let count = lit(|| {
+            drop(tab_view::tab_row(paint(false), &tabs, &strip, &handlers));
+        });
+        assert_eq!(count, 1, "{marked:?}");
     }
 }
 

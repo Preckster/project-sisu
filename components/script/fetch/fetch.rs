@@ -34,6 +34,7 @@ use script_bindings::root::Dom;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::TryReceiveError;
 use servo_base::id::WebViewId;
+use servo_config::pref;
 use servo_url::ServoUrl;
 use timers::TimerEventRequest;
 use uuid::Uuid;
@@ -392,6 +393,8 @@ pub(crate) fn Fetch(
     // NOTE:   We already get the global object as an argument
     let mut request_builder =
         request_init_from_request(request).client(global.request_client(None));
+    request_builder.retain_response_for_cache = pref!(dom_serviceworker_enabled) &&
+        (global.is_secure_context() || global.origin().immutable().is_potentially_trustworthy());
 
     // Step 6. If globalObject is a ServiceWorkerGlobalScope object, then set request’s
     //         service-workers mode to "none".
@@ -652,6 +655,7 @@ impl FetchCallState {
         );
     }
 
+    /// <https://fetch.spec.whatwg.org/#dom-global-fetch>
     pub(crate) fn process_response(
         &self,
         cx: &mut JSContext,
@@ -678,25 +682,33 @@ impl FetchCallState {
             // given response, "immutable", and relevantRealm.
             Ok(metadata) => match metadata {
                 FetchMetadata::Unfiltered(m) => {
+                    if m.cache_response.is_some() {
+                        self.response.set_network_metadata(m.clone());
+                    }
                     fill_headers_with_metadata(cx, &self.response, m.into());
                     self.response.set_type(cx, DOMResponseType::Default);
                 },
-                FetchMetadata::Filtered { filtered, .. } => match filtered {
-                    FilteredMetadata::Basic(m) => {
-                        fill_headers_with_metadata(cx, &self.response, m);
-                        self.response.set_type(cx, DOMResponseType::Basic);
-                    },
-                    FilteredMetadata::Cors(m) => {
-                        fill_headers_with_metadata(cx, &self.response, m);
-                        self.response.set_type(cx, DOMResponseType::Cors);
-                    },
-                    FilteredMetadata::Opaque => {
-                        self.response.set_type(cx, DOMResponseType::Opaque);
-                    },
-                    FilteredMetadata::OpaqueRedirect(url) => {
-                        self.response.set_type(cx, DOMResponseType::Opaqueredirect);
-                        self.response.set_final_url(url);
-                    },
+                FetchMetadata::Filtered { filtered, unsafe_ } => {
+                    if unsafe_.cache_response.is_some() {
+                        self.response.set_network_metadata(unsafe_);
+                    }
+                    match filtered {
+                        FilteredMetadata::Basic(m) => {
+                            fill_headers_with_metadata(cx, &self.response, m);
+                            self.response.set_type(cx, DOMResponseType::Basic);
+                        },
+                        FilteredMetadata::Cors(m) => {
+                            fill_headers_with_metadata(cx, &self.response, m);
+                            self.response.set_type(cx, DOMResponseType::Cors);
+                        },
+                        FilteredMetadata::Opaque => {
+                            self.response.set_type(cx, DOMResponseType::Opaque);
+                        },
+                        FilteredMetadata::OpaqueRedirect(url) => {
+                            self.response.set_type(cx, DOMResponseType::Opaqueredirect);
+                            self.response.set_final_url(url);
+                        },
+                    }
                 },
             },
         }
@@ -716,7 +728,7 @@ impl FetchCallState {
     ) {
         let mut realm = enter_auto_realm(cx, &*self.response);
         let cx = &mut realm.current_realm();
-        if let Err(NetworkError::DecompressionError) = response {
+        if let Err(NetworkError::DecompressionError | NetworkError::BrokenOff) = response {
             self.response
                 .error_stream(cx, Error::Type(c"Network error occurred".to_owned()));
         }
@@ -886,7 +898,7 @@ pub(crate) fn load_whole_resource(
 ) -> Result<(Metadata, Vec<u8>, bool), NetworkError> {
     let url = request.url.url();
     let request_id = request.id;
-    let action_receiver = send_blocking_fetch(core_resource_thread, request)?;
+    let (action_receiver, _turn) = send_blocking_fetch(core_resource_thread, request)?;
 
     let mut buf = vec![];
     let mut metadata = None;
@@ -903,7 +915,7 @@ pub(crate) fn load_whole_resource(
             Err(TryReceiveError::ReceiveError(_)) => return Err(NetworkError::ConnectionFailure),
         };
         match response {
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessResponse(_, Ok(m)) => {
                 muted_errors = m.cors_status() == CorsStatus::Unsafe;
                 metadata = Some(m.into());

@@ -26,7 +26,6 @@ use stylo_atoms::Atom;
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
 
-use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -42,11 +41,14 @@ use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
 use crate::dom::svg::inline_svg_pictures::{UsedElement, UsedId, UsedIds, svgs_around};
-use crate::dom::svg::picture_style::{PictureRoot, PictureStyle};
+use crate::dom::svg::picture_style::PictureStyle;
 use crate::dom::svg::svg_file::FileDefinitions;
 use crate::dom::svg::svgdefselement::SVGDefsElement;
+use crate::dom::svg::svggelement::SVGGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svgsymbolelement::SVGSymbolElement;
 use crate::dom::svg::svguseelement::{SVGUseElement, UseReference};
+use crate::dom::svg::used_copies::{CopyIds, PictureStyles, ShownCopy, UsedCopies};
 
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
@@ -63,10 +65,10 @@ pub(crate) struct SVGSVGElement {
     /// change of style does not leave a gap.
     #[no_trace]
     previous_serialized_data_url: AtomicRefCell<Option<ServoUrl>>,
-    /// The page's styles that the cached source was made with: those of this element's subtree,
-    /// followed by those of each tree that a `<use>` brings in from elsewhere.
+    /// The page's styles that the cached source was made with, and the copies in it that `<use>`
+    /// elements show.
     #[no_trace]
-    serialized_styles: DomRefCell<Vec<PictureStyle>>,
+    serialized_styles: DomRefCell<PictureStyles>,
     /// The state of the page's elements that the cached source was made from.
     #[no_trace]
     serialized_content: DomRefCell<PictureContent>,
@@ -93,26 +95,47 @@ impl PictureContent {
     }
 }
 
-/// Give each `<use>` in the copy of a tree the id that what it refers to has in the picture. Returns
-/// what has to come from other files.
-fn name_used_elements(cx: &mut JSContext, root: &Node) -> FileDefinitions {
-    let mut definitions = FileDefinitions::default();
-    for node in root.traverse_preorder(ShadowIncluding::No) {
-        let Some(use_element) = node.downcast::<SVGUseElement>() else {
+/// Have each `<use>` in a tree of the picture refer to the copy that it shows, or to nothing.
+fn link_uses(cx: &mut JSContext, nodes: &[DomRoot<Node>], uses: &[ShownCopy]) {
+    for shown in uses {
+        let Some(element) = nodes[shown.use_index].downcast::<Element>() else {
             continue;
         };
-        let id = match use_element.reference() {
-            Some(UseReference::InPage(id)) => id.to_string(),
-            Some(UseReference::InFile(reference)) => definitions.name(reference),
-            None => continue,
-        };
-        use_element.upcast::<Element>().set_attribute(
-            cx,
-            &local_name!("href"),
-            AttrValue::String(format!("#{id}")),
-        );
+        for namespace in [ns!(), ns!(xlink)] {
+            element.remove_attribute(cx, &namespace, &local_name!("href"));
+        }
+        if let Some(copy) = shown.copy {
+            let href = AttrValue::String(format!("#{}", CopyIds::name(copy)));
+            element.set_attribute(cx, &local_name!("href"), href);
+        }
     }
-    definitions
+}
+
+/// Put `node`, a copy that a `<use>` shows, into a group, so that the `<use>` can refer to it by
+/// `name`. The rules of a `<style>` in the picture may ask for the id that the original has. If the
+/// `<use>` has to find the node itself, the group gets that id.
+fn name_copy(
+    cx: &mut JSContext,
+    document: &Document,
+    node: &Node,
+    name: String,
+    is_for_clip_path: bool,
+) -> DomRoot<Node> {
+    let group = SVGGElement::new(cx, local_name!("g"), None, document, None);
+    let mut named = group.upcast::<Element>();
+    // The size of the `<use>` counts for a symbol and an SVG, and a `<use>` in a `<clipPath>` cannot
+    // show a group.
+    let is_found_itself =
+        is_for_clip_path || node.is::<SVGSymbolElement>() || node.is::<SVGSVGElement>();
+    if is_found_itself && let Some(element) = node.downcast::<Element>() {
+        if let Some(id) = element.get_id() {
+            named.set_atomic_attribute(cx, &local_name!("id"), DOMString::from(&*id));
+        }
+        named = element;
+    }
+    named.set_atomic_attribute(cx, &local_name!("id"), DOMString::from(name));
+    let _ = group.upcast::<Node>().AppendChild(cx, node);
+    DomRoot::upcast(group)
 }
 
 /// Of the attributes of one element that have the same name in different namespaces, keep the one
@@ -186,8 +209,13 @@ impl SVGSVGElement {
 
     /// Serialize the subtree if that was not done yet, or if the page has changed it, what it uses
     /// from elsewhere, or the styles of these since. Returns whether there is a new source. This is
-    /// called after a reflow, when the styles are up to date.
-    pub(crate) fn update_serialized_subtree(&self, cx: &mut js::context::JSContext) -> bool {
+    /// called after a reflow, when the styles are up to date. `used_copies` are for all the pictures
+    /// that are updated after the same reflow.
+    pub(crate) fn update_serialized_subtree(
+        &self,
+        cx: &mut js::context::JSContext,
+        used_copies: &UsedCopies,
+    ) -> bool {
         let is_serialized = self.cached_serialized_data_url.borrow().is_some();
         // One picture at a time: with a new one for each frame of a transition, none would ever
         // be ready. A background image can keep this element waiting as well, and it is not always
@@ -201,21 +229,14 @@ impl SVGSVGElement {
         }
         self.is_update_put_off.set(false);
 
-        let (content, used_elements) = self.collect_content(cx.no_gc());
-        let styles: Vec<_> =
-            std::iter::once(PictureStyle::collect(self.upcast(), PictureRoot::Yes))
-                .chain(
-                    used_elements
-                        .iter()
-                        .map(|element| PictureStyle::collect(element.upcast(), PictureRoot::No)),
-                )
-                .collect();
+        let content = self.collect_content(cx.no_gc());
+        let styles = PictureStyles::collect(cx, self, used_copies);
 
         let is_same = is_serialized &&
             *self.serialized_content.borrow() == content &&
             *self.serialized_styles.borrow() == styles;
         if !is_same {
-            let source = self.serialize_subtree(cx, &used_elements, &styles);
+            let source = self.serialize_subtree(cx, used_copies, &styles);
             self.unregister_picture();
             *self.serialized_content.borrow_mut() = content;
             *self.serialized_styles.borrow_mut() = styles;
@@ -261,9 +282,12 @@ impl SVGSVGElement {
 
     /// Whether the page has changed something that the current picture was made from. Of the styles
     /// only those of used elements in an inline SVG that the last reflow has styled anew are taken
-    /// into account, and not if this element `is_restyled` itself: then it was already compared
-    /// with them. A second update would let go of the old picture before the new one is ready. An
-    /// element whose update was put off counts as outdated.
+    /// into account, because their animations show here, and not if this element `is_restyled`
+    /// itself: then it was already compared with them. A second update would let go of the old
+    /// picture before the new one is ready. An element whose update was put off counts as outdated.
+    ///
+    /// A new rule can match a copy and no element of the page. That needs nothing here: with other
+    /// style sheets the engine styles the whole page anew, and so each inline SVG.
     pub(crate) fn has_outdated_picture(
         &self,
         no_gc: &NoGC,
@@ -292,8 +316,8 @@ impl SVGSVGElement {
     fn serialize_subtree(
         &self,
         cx: &mut js::context::JSContext,
-        used_elements: &[DomRoot<Element>],
-        styles: &[PictureStyle],
+        used_copies: &UsedCopies,
+        styles: &PictureStyles,
     ) -> Result<ServoUrl, ()> {
         // The copies are made in a document that is not shown and runs no scripts, like the content
         // of a `<template>`. Otherwise an `<img onload>` in a `<foreignObject>` would call the page
@@ -301,46 +325,56 @@ impl SVGSVGElement {
         let inert_document = self
             .owner_document()
             .appropriate_template_contents_owner_document(cx);
-        let document_fragment = inert_document.CreateDocumentFragment(cx);
-        let cloned_node = Node::clone(
-            cx,
-            self.upcast(),
-            Some(&inert_document),
-            CloneChildrenFlag::CloneChildren,
-            None,
-        );
-        if document_fragment
-            .upcast::<Node>()
-            .AppendChild(cx, &cloned_node)
-            .is_err()
-        {
-            error!("Unable to clone SVG tree");
-            return Err(());
-        }
-
-        let (own_style, used_styles) = styles
-            .split_first()
-            .expect("The style of this element is always there");
-        own_style.apply(cx, &cloned_node);
-        if !used_elements.is_empty() {
-            // These are shown where they are used and not where they are written.
-            let definitions =
-                SVGDefsElement::new(cx, local_name!("defs"), None, &inert_document, None);
-            for (element, style) in used_elements.iter().zip(used_styles) {
-                let used_node = Node::clone(
+        let copy_into_picture =
+            |cx: &mut JSContext, node: &Node, style: &PictureStyle, uses: &[ShownCopy]| {
+                let copy = Node::clone(
                     cx,
-                    element.upcast(),
+                    node,
                     Some(&inert_document),
                     CloneChildrenFlag::CloneChildren,
                     None,
                 );
-                style.apply(cx, &used_node);
-                let _ = definitions.upcast::<Node>().AppendChild(cx, &used_node);
+                let nodes: Vec<_> = copy.traverse_preorder(ShadowIncluding::No).collect();
+                style.apply(cx, &nodes);
+                link_uses(cx, &nodes, uses);
+                nodes
+            };
+
+        let nodes = copy_into_picture(cx, self.upcast(), &styles.own, &styles.uses);
+        let cloned_node = &nodes[0];
+        let mut definitions_from_files = FileDefinitions::default();
+        if !styles.copies.is_empty() {
+            // These are shown where they are used and not where they are written.
+            let definitions =
+                SVGDefsElement::new(cx, local_name!("defs"), None, &inert_document, None);
+            let mut ids = CopyIds::default();
+            for (index, copy) in styles.copies.iter().enumerate() {
+                let Some(used_copy) = used_copies.get(&copy.source) else {
+                    continue;
+                };
+                let nodes = copy_into_picture(cx, used_copy.root(), &copy.style, &copy.uses);
+                let is_first = ids.is_first(&copy.source);
+                for (index, node) in nodes.iter().enumerate() {
+                    let Some(element) = node.downcast::<Element>() else {
+                        continue;
+                    };
+                    if let Some(file) = used_copy.file() {
+                        definitions_from_files.rename_references(cx, file, element);
+                    }
+                    if index > 0 && !is_first {
+                        element.remove_attribute(cx, &ns!(), &local_name!("id"));
+                    }
+                }
+                let name = CopyIds::name(index);
+                let group = name_copy(cx, &inert_document, &nodes[0], name, copy.is_for_clip_path);
+                let _ = definitions.upcast::<Node>().AppendChild(cx, &group);
             }
-            let _ = cloned_node.AppendChild(cx, definitions.upcast());
+            // Where an id is there twice, the parser takes the last element for `url(#id)`. That
+            // has to be the one of the `<svg>` itself.
+            let first_child = cloned_node.GetFirstChild();
+            let _ = cloned_node.InsertBefore(cx, definitions.upcast(), first_child.as_deref());
         }
-        let definitions_from_files = name_used_elements(cx, &cloned_node);
-        remove_doubled_attributes(cx, &cloned_node);
+        remove_doubled_attributes(cx, cloned_node);
 
         let mut xml_source: String = cloned_node
             .xml_serialize(TraversalScope::IncludeNode)
@@ -359,10 +393,10 @@ impl SVGSVGElement {
             .map_err(|error| error!("Unable to parse serialized SVG data url: {error}"))
     }
 
-    /// What the picture is made from now, and the elements outside of this `<svg>` that it needs:
-    /// those that a `<use>` in it refers to, and those that a `<use>` in one of these refers to.
-    /// Each is there once, so symbols that use each other come to an end.
-    fn collect_content(&self, no_gc: &NoGC) -> (PictureContent, Vec<DomRoot<Element>>) {
+    /// What the picture is made from now. What a `<use>` in it refers to counts, and what a `<use>`
+    /// in one of these elements refers to. Each is there once, so symbols that use each other come
+    /// to an end.
+    fn collect_content(&self, no_gc: &NoGC) -> PictureContent {
         let mut ids = FxHashSet::default();
         let mut used = Vec::new();
         let mut files = Vec::new();
@@ -396,12 +430,11 @@ impl SVGSVGElement {
                 .map(|element| DomRoot::from_ref(element.upcast()));
             next += 1;
         }
-        let content = PictureContent {
+        PictureContent {
             own_version: self.content_version(no_gc),
             used,
             files: self.owner_document().svg_files_behind(files),
-        };
-        (content, used_elements)
+        }
     }
 
     /// The version of everything inside of this element. A change of the element itself is left
@@ -415,7 +448,25 @@ impl SVGSVGElement {
             .unwrap_or_default()
     }
 
-    /// The element with this id, if a picture of this `<svg>` has to bring it in.
+    /// The element with this id that a `<use>` in a picture of this `<svg>` shows. It has to be in
+    /// an `<svg>`. In a shadow tree, what is in this `<svg>` itself comes first.
+    pub(crate) fn used_element(&self, no_gc: &NoGC, id: &Atom) -> Option<DomRoot<Element>> {
+        let node = self.upcast::<Node>();
+        if node.is_in_a_shadow_tree() {
+            let own = node
+                .traverse_preorder(ShadowIncluding::No)
+                .filter_map(DomRoot::downcast::<Element>)
+                .find(|element| element.get_id().as_ref() == Some(id));
+            if own.is_some() {
+                return own;
+            }
+        }
+        node.owner_doc()
+            .get_element_by_id(no_gc, id)
+            .filter(|element| !svgs_around(no_gc, element).is_empty())
+    }
+
+    /// The element with this id, if it is in another `<svg>` and not in this one.
     fn element_from_elsewhere(&self, no_gc: &NoGC, id: &Atom) -> Option<DomRoot<Element>> {
         let document = self.upcast::<Node>().owner_doc();
         let referenced_element = document.get_element_by_id(no_gc, id)?;
