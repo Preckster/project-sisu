@@ -7,13 +7,15 @@
 //! Tests for a page that moves to another rendering context, as to another window (issue #602).
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dpi::PhysicalSize;
+use embedder_traits::RefreshDriver;
+use euclid::default::Size2D;
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
@@ -24,6 +26,7 @@ use servo::{
     DeviceIntRect, DeviceIntSize, InputEvent, JSValue, Key, KeyState, KeyboardEvent, WebView,
     WebViewBuilder,
 };
+use surfman::{Adapter, Connection, Error, Surface, SurfaceTexture};
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
@@ -402,6 +405,132 @@ fn test_a_page_moves_into_a_window_with_tabs() {
     moves.hide();
     stays.show();
     assert!(dark_in_first_line(&painted(&test, &stays)) > 100, "stays");
+}
+
+/// A context whose window has gone to another graphics adapter when `moved` says so. Only
+/// Windows names adapters, so this stands in for that everywhere.
+struct OnAnotherAdapter {
+    context: SoftwareRenderingContext,
+    moved: Cell<bool>,
+    renewals: Cell<usize>,
+}
+
+impl RenderingContext for OnAnotherAdapter {
+    fn prepare_for_rendering(&self) {
+        self.context.prepare_for_rendering();
+    }
+    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+        self.context.read_to_image(source_rectangle)
+    }
+    fn size(&self) -> PhysicalSize<u32> {
+        self.context.size()
+    }
+    fn resize(&self, size: PhysicalSize<u32>) {
+        self.context.resize(size);
+    }
+    fn present(&self) {
+        self.context.present();
+    }
+    fn make_current(&self) -> Result<(), Error> {
+        self.context.make_current()
+    }
+    fn gleam_gl_api(&self) -> Rc<dyn gleam::gl::Gl> {
+        self.context.gleam_gl_api()
+    }
+    fn glow_gl_api(&self) -> Arc<glow::Context> {
+        self.context.glow_gl_api()
+    }
+    fn create_texture(&self, surface: Surface) -> Option<(SurfaceTexture, u32, Size2D<i32>)> {
+        self.context.create_texture(surface)
+    }
+    fn destroy_texture(&self, surface_texture: SurfaceTexture) -> Option<Surface> {
+        self.context.destroy_texture(surface_texture)
+    }
+    fn connection(&self) -> Option<Connection> {
+        self.context.connection()
+    }
+    fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
+        self.context.refresh_driver()
+    }
+    fn adapter(&self) -> Option<Adapter> {
+        self.context.adapter()
+    }
+    fn is_device_lost(&self) -> bool {
+        self.context.is_device_lost()
+    }
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.context.make_no_context_current()
+    }
+    fn adapter_changed(&self) -> bool {
+        self.moved.get()
+    }
+    fn renew(&self) -> Result<(), Error> {
+        self.moved.set(false);
+        self.renewals.set(self.renewals.get() + 1);
+        self.context.renew()
+    }
+}
+
+/// The painters of one context follow its window to another adapter together: it is renewed
+/// once. One that draws with GL holds all of them, as none could be drawn without the others.
+#[test]
+fn test_two_painters_follow_an_adapter_together_or_not_at_all() {
+    let test = ServoTest::new();
+    test.set_deadline(Duration::from_secs(90));
+    let first = test.rendering_context.clone();
+    let window = Rc::new(OnAnotherAdapter {
+        context: SoftwareRenderingContext::new(PhysicalSize::new(500, 500))
+            .expect("a rendering context"),
+        moved: Cell::new(false),
+        renewals: Cell::new(0),
+    });
+    let second: Rc<dyn RenderingContext> = window.clone();
+
+    let moves = open(&test, &first, plain_page("yellow", "This one moves"));
+    let own = open(&test, &second, plain_page("aqua", "Own tab"));
+    let own_before = painted(&test, &own);
+    own.hide();
+    moves.move_to_rendering_context(second.clone());
+    let moves_before = painted(&test, &moves);
+
+    window.moved.set(true);
+    test.spin_for(
+        || "the context to be renewed".to_owned(),
+        || window.moved.get(),
+    );
+    assert!(
+        painted(&test, &moves) == moves_before,
+        "moved page followed"
+    );
+    moves.hide();
+    own.show();
+    assert!(painted(&test, &own) == own_before, "own tab followed");
+    assert_eq!(window.renewals.get(), 1);
+    own.hide();
+
+    let webgl = open(
+        &test,
+        &second,
+        url::Url::parse(
+            "data:text/html,<body style='margin:0'><canvas id=c></canvas><script>\
+             let g = c.getContext('webgl'); g.clearColor(0, 1, 0, 1); \
+             g.clear(g.COLOR_BUFFER_BIT);</script>",
+        )
+        .expect("an address"),
+    );
+    assert_eq!(colour_at(&painted(&test, &webgl), 50, 50), [0, 255, 0, 255]);
+    window.moved.set(true);
+    run(
+        &test,
+        &webgl,
+        "g.clearColor(0, 0, 1, 1); g.clear(g.COLOR_BUFFER_BIT)",
+    );
+    assert_eq!(colour_at(&painted(&test, &webgl), 50, 50), [0, 0, 255, 255]);
+    webgl.hide();
+    moves.show();
+    assert!(painted(&test, &moves) == moves_before, "moved page stays");
+    assert!(window.moved.get());
+    assert_eq!(window.renewals.get(), 1);
 }
 
 fn dark_in_first_line(image: &RgbaImage) -> usize {
