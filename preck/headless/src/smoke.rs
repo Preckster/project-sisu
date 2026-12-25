@@ -221,6 +221,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &server,
             &options.load,
         ));
+        report(check_service_worker_font_channel_is_a_gate(
+            &server,
+            &options.load,
+        ));
         report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
@@ -853,6 +857,62 @@ fn check_shared_worker_forgets_a_closed_page(
     if released != 1 {
         result.problems.push(format!(
             "expected the shared worker's manager to let go of the one page that connected (the frame) when it was closed, and the log says it {released} time(s): the constellation does not release a closed page from the managers' records (the manager's lines were {passes:?})"
+        ));
+    }
+    result
+}
+
+/// The font channel of a service worker manager's process is its own gate of the first process
+/// (issue #1307). Service workers are off by default, so the run switches them on. The worker
+/// loads a system font by its name. Without the gate nothing is refused either, so the line that
+/// the first process writes under the manager's name when the first request passes is what this
+/// check looks for.
+fn check_service_worker_font_channel_is_a_gate(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a service worker manager's font channel is a gate of its own".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut options = options.clone();
+    options.shell.preferences.extend([
+        "dom_serviceworker_enabled=true".to_owned(),
+        "dom_fontface_enabled=true".to_owned(),
+    ]);
+    let url = server.url("/service-worker.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(&options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("worker: registered") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not register its worker: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    let passes = take_broker_passes();
+    if !passes.iter().any(|line| {
+        line.starts_with("preck-broker: content process ServiceWorkerManager(http://127.0.0.1:") &&
+            line.ends_with(": first message passed on fonts")
+    }) {
+        result.problems.push(format!(
+            "no message passed on the fonts channel of the service worker's manager: it is not its own gate (the channel lines were {passes:?})"
         ));
     }
     result

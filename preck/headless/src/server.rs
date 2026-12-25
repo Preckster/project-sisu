@@ -44,6 +44,10 @@ const SHARED_WORKER_FRAME_PAGE: &str = include_str!("../tests/broker/shared-work
 const SHARED_WORKER_FRAME_INNER: &str =
     include_str!("../tests/broker/shared-worker-frame-inner.html");
 const SHARED_WORKER_QUIET_SCRIPT: &str = include_str!("../tests/broker/shared-worker-quiet.js");
+/// The page and the script of the check that the font channel of a service worker's manager is a
+/// gate of the first process (issue #1307).
+const SERVICE_WORKER_PAGE: &str = include_str!("../tests/broker/service-worker.html");
+const SERVICE_WORKER_SCRIPT: &str = include_str!("../tests/broker/service-worker.js");
 /// The page of the check that a page's WebXR registry is a gate of the first process (issue #400,
 /// check 38).
 const WEBXR_PAGE: &str = include_str!("../tests/broker/webxr.html");
@@ -596,6 +600,20 @@ fn serve(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             WEBXR_PAGE.as_bytes(),
+        ),
+        "/service-worker.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SERVICE_WORKER_PAGE.as_bytes(),
+        ),
+        "/service-worker.js" => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            SERVICE_WORKER_SCRIPT.as_bytes(),
         ),
         "/shared-worker-quiet.js" => respond(
             &mut stream,
