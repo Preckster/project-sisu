@@ -4,12 +4,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Issue #1617: an answer of more than 32 MiB reaches its page, and what the first process keeps
-//! for a process that does not read stays bounded.
+//! Issue #1617: an answer of more than 32 MiB reaches its page, one that cannot be kept ends its
+//! fetch in an error, and what the first process keeps for a process that does not read stays
+//! bounded.
 //!
 //! The network is a stand-in that answers a fetch with the three messages that the network sends
-//! for a `data:` address. The process reads **only after all three are queued**, which is the
-//! worst that an honest process can be late.
+//! for a `data:` address. As a content process does, the test has **one** sender for all its
+//! fetches, and it reads **only after all is queued**, which is the worst that an honest process
+//! can be late.
 
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
@@ -17,15 +19,16 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::request::{Referrer, RequestBuilder, RequestId};
 use net_traits::{
-    CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata, ResourceFetchTiming,
-    ResourceTimingType,
+    CoreResourceMsg, FetchChannels, FetchMetadata, FetchResponseMsg, Metadata, NetworkError,
+    ResourceFetchTiming, ResourceTimingType,
 };
-use preck_broker::{ProcessRecord, gate_answering, resource};
+use preck_broker::{
+    MOST_LARGE_UNSENT_BYTES, MOST_UNSENT_BYTES, ProcessRecord, gate_answering, resource,
+};
 use servo_base::generic_channel::{
-    GenericCallback, GenericReceiver, GenericSender, ReceiveError, TryReceiveError, channel,
-    use_ipc,
+    GenericCallback, GenericReceiver, GenericSender, TryReceiveError, channel, use_ipc,
 };
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
@@ -35,7 +38,7 @@ use servo_url::ServoUrl;
 
 const MIB: usize = 1 << 20;
 
-/// Both tests hold hundreds of MiB, so they run one at a time.
+/// The tests hold hundreds of MiB, so they run one at a time.
 fn ipc() -> MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     static ONCE: Once = Once::new();
@@ -90,23 +93,30 @@ fn page(label: &str) -> Page {
 }
 
 impl Page {
-    /// Fetch a `data:` address whose body has `size` bytes, and have the network answer it. The
-    /// receiver is what the page holds; nothing has been read from it.
-    fn fetch(&self, size: usize) -> GenericReceiver<FetchResponseMsg> {
+    /// Fetch a `data:` address whose body has `size` bytes, answered on `callback`, and have the
+    /// network answer it. `queued` is how many messages and drops to wait for, so that the next
+    /// fetch is answered after this one.
+    fn fetch(
+        &self,
+        callback: &GenericCallback<FetchResponseMsg>,
+        size: usize,
+        queued: usize,
+    ) -> RequestId {
         let address =
             ServoUrl::parse(&format!("data:text/plain,{}", "x".repeat(size))).expect("an address");
-        let (callback, answers) =
-            GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
         let builder = RequestBuilder::new(
             Some(TEST_WEBVIEW_ID),
             UrlWithBlobClaim::for_url(address).expect("not a blob address"),
             Referrer::NoReferrer,
         )
         .origin(self.own.origin());
+        let answers = self.record.answers();
+        let count = || answers.written() + answers.unsent() + answers.dropped();
+        let before = count();
         self.to_network
             .send(CoreResourceMsg::Fetch(
                 builder,
-                FetchChannels::ResponseMsg(callback),
+                FetchChannels::ResponseMsg(callback.clone()),
             ))
             .expect("the gate takes it");
         let CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)) =
@@ -127,8 +137,21 @@ impl Page {
         ] {
             callback.send(message).expect("the network answers");
         }
-        answers
+        wait_until("the answer to be queued or dropped", || {
+            count() >= before + queued
+        });
+        // What ends a stream is queued right after the drop.
+        thread::sleep(Duration::from_millis(100));
+        builder.id
     }
+}
+
+/// The one channel on which a content process is answered all its fetches, and what reads it.
+fn answer_channel() -> (
+    GenericCallback<FetchResponseMsg>,
+    GenericReceiver<FetchResponseMsg>,
+) {
+    GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback")
 }
 
 fn next(answers: &GenericReceiver<FetchResponseMsg>) -> FetchResponseMsg {
@@ -141,34 +164,70 @@ fn next(answers: &GenericReceiver<FetchResponseMsg>) -> FetchResponseMsg {
     }
 }
 
-/// The page gets the response, the whole body and the end.
-fn assert_arrives(page: &Page, size: usize) {
+/// How a fetch ended for the process.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Outcome {
+    /// `Some(true)` for a response, `Some(false)` for an error in its place.
+    response: Option<bool>,
+    body: usize,
+    /// The same for the end.
+    end: Option<bool>,
+}
+
+fn whole(size: usize) -> Outcome {
+    Outcome {
+        response: Some(true),
+        body: size,
+        end: Some(true),
+    }
+}
+
+/// Read until each of the fetches `ids` has ended.
+fn outcomes(answers: &GenericReceiver<FetchResponseMsg>, ids: &[RequestId]) -> Vec<Outcome> {
+    let mut outcomes = vec![Outcome::default(); ids.len()];
+    while outcomes.iter().any(|outcome| outcome.end.is_none()) {
+        let message = next(answers);
+        let at = ids
+            .iter()
+            .position(|id| *id == message.request_id())
+            .expect("a fetch of this test");
+        let outcome = &mut outcomes[at];
+        assert_eq!(outcome.end, None, "a message after the end");
+        match message {
+            FetchResponseMsg::ProcessResponse(_, response) => {
+                assert_eq!(outcome.response, None, "two responses");
+                outcome.response = Some(response.is_ok());
+            },
+            FetchResponseMsg::ProcessResponseChunk(_, body) => {
+                assert!(body.iter().all(|byte| *byte == b'x'));
+                outcome.body += body.len();
+            },
+            FetchResponseMsg::ProcessResponseEOF(_, end, _) => {
+                // Any other error leaves a `fetch` with what arrived as if it were whole.
+                assert!(matches!(end, Ok(()) | Err(NetworkError::BrokenOff)));
+                outcome.end = Some(end.is_ok());
+            },
+            _ => panic!("a message that the network did not send"),
+        }
+    }
+    outcomes
+}
+
+/// Fetch `sizes` one after another, and read only when all are queued. Every one arrives whole.
+fn assert_all_arrive(page: &Page, sizes: &[usize]) {
+    let (callback, received) = answer_channel();
+    let ids: Vec<_> = sizes
+        .iter()
+        .map(|size| page.fetch(&callback, *size, 3))
+        .collect();
     let answers = page.record.answers();
-    let before = answers.written() + answers.unsent();
-    let received = page.fetch(size);
-    wait_until("the three messages to be queued or dropped", || {
-        answers.written() + answers.unsent() + answers.dropped() >= before + 3
-    });
     assert_eq!(
         answers.dropped(),
         0,
         "a part of an honest answer was dropped"
     );
-    match next(&received) {
-        FetchResponseMsg::ProcessResponse(_, Ok(_)) => {},
-        _ => panic!("the response comes first"),
-    }
-    match next(&received) {
-        FetchResponseMsg::ProcessResponseChunk(_, body) => {
-            assert_eq!(body.len(), size);
-            assert!(body.iter().all(|byte| *byte == b'x'));
-        },
-        _ => panic!("the body comes second"),
-    }
-    assert!(matches!(
-        next(&received),
-        FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _)
-    ));
+    let wanted: Vec<_> = sizes.iter().map(|size| whole(*size)).collect();
+    assert_eq!(outcomes(&received, &ids), wanted);
     wait_until("the writer to be done", || answers.unsent() == 0);
 }
 
@@ -176,33 +235,71 @@ fn assert_arrives(page: &Page, size: usize) {
 fn check_1617_a_data_address_of_32_mib_and_of_100_mib_reaches_its_page() {
     let _one = ipc();
     let page = page("large");
-    assert_arrives(&page, 32 * MIB);
-    assert_arrives(&page, 100 * MIB);
-    // Again: the places for large answers are free once their answers are written.
-    assert_arrives(&page, 32 * MIB);
+    assert_all_arrive(&page, &[32 * MIB]);
+    assert_all_arrive(&page, &[100 * MIB]);
+    // Again: the room for large answers is free once they are written.
+    assert_all_arrive(&page, &[100 * MIB]);
+}
+
+#[test]
+fn check_1617_two_data_addresses_of_33_mib_at_once_both_arrive() {
+    let _one = ipc();
+    assert_all_arrive(&page("two"), &[33 * MIB, 33 * MIB]);
+}
+
+#[test]
+fn check_1617_small_answers_that_wait_do_not_stop_a_large_one() {
+    let _one = ipc();
+    let mut sizes = vec![5 * MIB; 8];
+    sizes.push(33 * MIB);
+    assert_all_arrive(&page("small-first"), &sizes);
+}
+
+/// A content process has one sender for all its fetches, so it does not see the channel close when
+/// an answer is dropped: each fetch that loses one ends in an error.
+#[test]
+fn check_1617_a_fetch_whose_answer_is_dropped_ends_in_an_error() {
+    let _one = ipc();
+    let page = page("dropped");
+    let (callback, received) = answer_channel();
+    let ids = [
+        // 200 MiB of the 256 of the large answers.
+        page.fetch(&callback, 100 * MIB, 3),
+        // The response fits, the body does not.
+        page.fetch(&callback, 40 * MIB, 2),
+        // Not even the response fits.
+        page.fetch(&callback, 100 * MIB, 1),
+        page.fetch(&callback, 100 * MIB, 1),
+    ];
+    assert_eq!(page.record.answers().dropped(), 3);
+    let cut = Outcome {
+        response: Some(false),
+        body: 0,
+        end: Some(false),
+    };
+    let without_its_body = Outcome {
+        response: Some(true),
+        ..cut
+    };
+    assert_eq!(
+        outcomes(&received, &ids),
+        [whole(100 * MIB), without_its_body, cut, cut]
+    );
 }
 
 #[test]
 fn check_1617_a_process_that_does_not_read_makes_the_first_process_keep_no_more() {
     let _one = ipc();
     let page = page("does-not-read");
-    let size = 32 * MIB;
-    let unread: Vec<_> = (0..6).map(|_| page.fetch(size)).collect();
+    let (callback, _unread) = answer_channel();
+    for number in 0..6 {
+        page.fetch(&callback, 100 * MIB, if number == 0 { 3 } else { 1 });
+    }
     let answers = page.record.answers();
-    // Each of the six senders is closed at its first dropped answer.
-    wait_until("answers to be dropped", || answers.dropped() >= 5);
-    thread::sleep(Duration::from_millis(500));
-    // Two large answers (each a little more than 32 MiB) and the bound.
-    let most = 2 * (size + MIB) + answers.bounds().unsent_bytes;
+    let most = MOST_UNSENT_BYTES + MOST_LARGE_UNSENT_BYTES + 2 * MIB;
     assert!(
         answers.unsent_bytes() <= most,
         "{} MiB wait for a process that reads nothing",
         answers.unsent_bytes() / MIB
     );
-    // The last fetch got nothing, and sees its channel close: no answer with a piece missing.
-    let last = unread.last().expect("six fetches");
-    assert!(matches!(
-        last.try_recv_timeout(Duration::from_secs(60)),
-        Err(TryReceiveError::ReceiveError(ReceiveError::Disconnected))
-    ));
 }

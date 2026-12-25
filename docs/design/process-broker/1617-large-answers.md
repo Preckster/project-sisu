@@ -13,20 +13,28 @@ Part of [the checks of the first process](../process-broker.md); this changes th
 the address) and the body. The body was made while the response was still being written, did not
 fit, and was dropped.
 
-**Now** `MOST_LARGE_ANSWERS` (two) answers of more than an eighth of the bound (4 MiB) wait besides
-`MOST_UNSENT_BYTES`, whatever their size. All other answers are under the bound as before. A place
-is free again when its answer has been written. The same holds for the queue of each port. The messages of message ports in the queue of the answers
-([#728](728-messages-for-a-port.md)) are counted apart, under their own bound, and take none of the two.
+**Now** an answer that does not fit under `MOST_UNSENT_BYTES` (32 MiB) waits under a second bound,
+`MOST_LARGE_UNSENT_BYTES` (256 MiB). One answer that comes to an empty queue is taken whatever its
+size, as before. A `data:` address of 100 MiB gets through, and so do two of 33 MiB at once. The
+queue of each port keeps the first bound only, and the messages of message ports
+([#728](728-messages-for-a-port.md)) are counted apart, under their own.
 
-**What a process that does not read can make the first process keep** for one queue: 32 MiB and two
-large answers. Before, it was 32 MiB or one large answer. The queue counts them
+**What a process that does not read can make the first process keep** in the queue of its answers:
+32 MiB and 256 MiB, or one larger answer that came to an empty queue, and the ends of the streams
+that were cut (below), at most one for each sender. The queue counts them
 (`Answers::unsent_bytes`).
 
-**What this does not do.** A third large answer that is made while two still wait, and that does not
-fit under the bound, is dropped as before and its channel closes. A process reads its answers on a
-thread that does nothing else, so this takes several very large loads at once.
+**A fetch that loses an answer ends in a network error.** A content process has one sender for all
+its fetches, so it does not see the channel close when the first process drops its own copy. An
+answer that is dropped, or whose write fails, is followed by the response (if the process was not
+given one) and the end of its request, both as errors (`EndOfStream`).
+
+**What this does not do.** What is over the bounds is still lost: a `data:` address of 100 MiB that
+is loaded while another waits can fail. A refusal of a request (too many senders) that finds the
+queue full is not queued.
 
 **Tests:** `preck/broker/tests/large_fetch_answers.rs` (`data:` addresses of 32 MiB and 100 MiB,
-read only after all is queued; a process that does not read) and
-`components/servo/tests/multiprocess/large_data_address.rs` (a page fetches a `data:` address of
-33 MiB).
+two of 33 MiB at once, a large one behind small ones, the fetches that end in an error, a process
+that does not read), `tests/large_answers.rs` (Windows: a write that is given up),
+`tests/send_queue.rs` (a port) and `components/servo/tests/multiprocess/large_data_address.rs` (a
+page fetches a `data:` address of 33 MiB; not on Windows, three of 100 MiB, each of which ends).

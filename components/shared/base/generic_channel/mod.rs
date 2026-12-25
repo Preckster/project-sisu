@@ -28,8 +28,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
-    LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream, measure_answer,
-    note_held_region, note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
+    EndOfStream, LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream,
+    measure_answer, note_held_region, note_port_message, proxy_ipc_sender, proxy_ipc_stream,
+    read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;
