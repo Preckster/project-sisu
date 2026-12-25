@@ -11,17 +11,22 @@ OUT="${JOB_RESULTS:-${OUT:-}}"
 f=components/constellation/constellation.rs
 run() {
     echo "=== $1"
-    timeout 2400 ./mach test-unit -p servo -- -E 'binary(multiprocess) & (test(redirect) | test(traversal))' --no-fail-fast 2>&1 |
-        grep -E '^\s*(PASS|FAIL|TIMEOUT|SIGSEGV|Summary|error)|panicked|deadline|^error' | head -60
+    timeout 2400 ./mach test-unit -p servo -- -E 'binary(multiprocess) & (test(redirect) | test(traversal))' >"$OUT/$1.log" 2>&1
+    echo "exit $?"
+    grep -E '^\s*(PASS|FAIL|TIMEOUT|SIGSEGV|Summary)|panicked|deadline|^error' "$OUT/$1.log" | head -60
+}
+mutant() {
+    cp "$OUT/fixed.rs" $f
+    sed -i "$2" $f
+    if cmp -s "$OUT/fixed.rs" $f; then
+        echo "=== $1 DID NOT APPLY"
+    else
+        run "$1"
+    fi
 }
 cp $f "$OUT/fixed.rs"
 run fixed
-sed -i 's/return self.give_up_redirected_page(webview_id, browsing_context_id, pipeline_id);/return;/' $f
-run mutant-redirect-only-dropped
-cp "$OUT/fixed.rs" $f
-sed -i '/self.give_up_redirected_page(webview_id, browsing_context_id, redirected_id);/s/.*/let _ = redirected_id;/' $f
-run mutant-replaced-question-ignored
-cp "$OUT/fixed.rs" $f
-sed -i '/fn give_up_redirected_page/,/handle_abort_load_url_msg/s/self.end_replaced_traversal(webview_id, browsing_context_id);$/Vec::new();/' $f
-run mutant-traversal-not-ended
+mutant mutant-redirect-only-dropped 's/return self.give_up_redirected_page(webview_id, browsing_context_id, pipeline_id);/return;/'
+mutant mutant-replaced-question-ignored 's/_replaced.and_then(|asked| asked.redirected)/_replaced.and_then(|asked| asked.redirected).filter(|_| false)/'
+mutant mutant-traversal-not-ended '/fn give_up_redirected_page/,/handle_abort_load_url_msg/s/self.end_replaced_traversal(webview_id, browsing_context_id);$/Vec::new();/'
 cp "$OUT/fixed.rs" $f
