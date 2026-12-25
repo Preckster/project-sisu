@@ -29,8 +29,8 @@ split and the lockdown are off by default; the figures are for deciding when tha
 
 - **The web platform tests show no fault that speaks against the split or the lockdown as such.** 66,879 of 67,193
   tests ended the same in the three modes at once. What the split loses for certain is mostly what the first process
-  refuses on purpose, or belongs to features that are switched off. Six points are left to look at
-  ([below](#web-platform-tests)); the first and the third should be settled before the split becomes the default.
+  refuses on purpose, or belongs to features that are switched off. Seven points are left to look at
+  ([below](#web-platform-tests)); the first three should be settled before the split becomes the default.
 
 ## How it was measured
 
@@ -236,6 +236,7 @@ turns on features that our browser keeps off (WebXR, service workers), as Servo'
 | Subtests passed | 2,096,720 | 2,095,928 | 2,095,925 |
 | Tests that ended with TIMEOUT | 1,363 | 1,417 | 1,421 |
 | Tests that ended with CRASH | 29 | 28 | 28 |
+| Tests that did not run (SKIP, by Servo's settings) | 2,095 | 2,095 | 2,095 |
 
 **314 tests differed** (0.5 %). All six results of each are in
 [`wpt-differing.tsv`](process-split/wpt-differing.tsv). After the second run:
@@ -248,8 +249,10 @@ turns on features that our browser keeps off (WebXR, service workers), as Servo'
 | The split and the lockdown differ from each other, the same in both runs | 7 | 0 |
 | Results that changed between the two runs | 41 | 0 |
 
-**The lockdown adds almost nothing to what the split does.** Four tests were worse with it than with the split in
-both runs: two of IndexedDB, one of a service worker's update and one picture of a flex box. Two runs are too few to
+**The lockdown adds almost nothing to what the split does.** Four tests gave the same result in both runs of
+each mode and were worse with the lockdown than in both other modes: two of IndexedDB, one of a service worker's update
+and one picture of a flex box. For one of them, `parallel-cursors-upgrade.any.worker`, the log names the cause: the
+bound of point 1 below, which the split meets without the lockdown too. For the other three, two runs are too few to
 say that the lockdown is the cause.
 
 **The 133 that are worse:**
@@ -257,29 +260,43 @@ say that the lockdown is the cause.
 | Tests | What | Cause |
 | ---: | --- | --- |
 | 68 | WebXR | Off in our browser. The first process refuses a session that no person asked for. |
-| 34 | Service workers | Off in our browser. They time out. For the cookie store the log says why: the worker's process registers a cookie listener with a number that the first process does not take for its own. For the others the cause is not known. |
+| 34 | Service workers | Off in our browser. They time out. For the cookie store the log says why: the worker's process registers a cookie listener with a number that the first process does not take for its own. For `parallel-cursors-upgrade` it is the bound of point 1 below. For the others the cause is not known. |
 | 22 | Answers of other sites | Check 12 of [the broker](../design/process-broker.md) (opaque response blocking), on purpose. Eight set a cookie with a `no-cors` request first, whose answer is refused. Scripts with a general type are #949. For the two of `prefetch` the cause is inferred from the subtests. |
 | 4 | WebGL | One is slow and does not hang ([known](../design/process-split/wpt-multiprocess/multiprocess-only/webgl.md)). Three ask for more pixels than one process may have (134,217,728), with a very large canvas or with many. For two of these three that is read from the code, not from the log. |
 | 5 | Others | Below. |
 
 20 of the 44 that are better have nothing to do with WebXR. 15 of them test what check 12 does, which one process does
-not have.
+not have. **Two of the 44 are better only in how the test ended, and pass fewer subtests.**
+`known-mime-type.sub.any.html` ends with OK and not with ERROR, but passes 25 of 39 subtests and not 29: check 12 also
+blocks valid scripts that are served as JSON. The WebXR test `ar_hittest_subscription_states_regular` ends with OK and
+not with TIMEOUT, but passes none of its 6 subtests and not 4.
+
+**Two of the 41 whose results changed are worse all the same.** The WebGL tests `occlusion-query` and
+`sync-webgl-specific` timed out in all four runs with content processes and in neither without; only the number of
+subtests changed. They are slow and do not hang
+([known](../design/process-split/wpt-multiprocess/multiprocess-only/webgl.md)).
 
 **Left to look at.** None is known to break a site that we aim at:
 
-1. **A single answer of more than 32 MiB is dropped** (`MOST_UNSENT_BYTES`). `fecomponenttransfer-tablevalues-crash`
+1. **IndexedDB: a process with more than 768 requests under way has the next ones refused** (`MOST_ANSWER_CHANNELS`, of
+   which one gate may have three quarters). The log says `the indexed-db gate already has 768 senders`, and the test
+   then waits until its time is over. It depends on how fast the first process answers.
+   `parallel-cursors-upgrade`, which opens 2,000 cursors at once, met it in a service worker in all four runs with
+   content processes, and in a worker in both with the lockdown. `idbdatabase_createObjectStore`, which makes 1,000
+   object stores, met it once in a shared worker with the split and once in an ordinary page with the lockdown.
+2. **A single answer of more than 32 MiB is dropped** (`MOST_UNSENT_BYTES`). `fecomponenttransfer-tablevalues-crash`
    has an SVG attribute of 32 MB. It passed in 2 s in one process; with the split the log says that the answer was
    dropped, and the runner gave up after 22 s. On 18 December it still passed with the split. That a large `data:`
    address meets the same limit is likely and has not been tried (#1617).
-2. **A style sheet of another site with a wrong type gives `load` and not `error`** (four tests). Check 12 empties the
-   answer and takes its type away, and an empty sheet without a type counts as loaded. No content gets through.
 3. **`window-open-popup`:** after Back in a window that the page opened, reading its `location` is a SecurityError,
    though both are of the same site (#1618).
-4. **`before-after-pseudo-element-scrolling`:** the picture differs from the expected one, in all four runs with
+4. **A style sheet of another site with a wrong type gives `load` and not `error`** (four tests). Check 12 empties the
+   answer and takes its type away, and an empty sheet without a type counts as loaded. No content gets through.
+5. **`before-after-pseudo-element-scrolling`:** the picture differs from the expected one, in all four runs with
    content processes and in neither without.
-5. **`css-images` (fetch metadata):** 20 of 100 subtests pass in one process, and 0 or 1 with the split. The test asks
+6. **`css-images` (fetch metadata):** 20 of 100 subtests pass in one process, and 0 or 1 with the split. The test asks
    for each picture right after its frame's `load`. The results changed a little, so it is not among the 133.
-6. **Two that depend on the moment:** `activeelement-after-focusing-different-site-iframe-contentwindow`, where the
+7. **Two that depend on the moment:** `activeelement-after-focusing-different-site-iframe-contentwindow`, where the
    focus reaches a frame of another site later, and `intersection-observer/v2/animated-opacity`. Causes not looked for.
 
 ## What the figures do not say
