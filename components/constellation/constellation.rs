@@ -4073,13 +4073,26 @@ where
                     None => constellation_sender,
                 };
 
+                // Its channel to the font service is its own as well, as a content process's is
+                // (check 32): it asks under its own number, and ends no process.
+                #[cfg(feature = "multiprocess")]
+                let system_font_service_sender = match &manager_record {
+                    Some(record) => preck_broker::admit_font_service(
+                        record,
+                        &self.system_font_service.to_sender(),
+                    ),
+                    None => self.system_font_service.to_sender(),
+                };
+                #[cfg(not(feature = "multiprocess"))]
+                let system_font_service_sender = self.system_font_service.to_sender();
+
                 let sw_senders = SWManagerSenders {
                     constellation_sender,
                     resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
-                    system_font_service_sender: self.system_font_service.to_sender(),
+                    system_font_service_sender,
                     namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
                 // What a manager that is a process writes for painting and for namespaces is read
@@ -7059,6 +7072,9 @@ where
             },
         };
 
+        // Set where the load is the constellation's own stored load of an `about:srcdoc` page.
+        let mut loads_srcdoc_again = false;
+
         // A reload of the page shown for a crash (its button, or the embedder's) brings back the
         // page that crashed. What the crash page's own document says about it is not used.
         if load_data.reload_navigation &&
@@ -7068,6 +7084,7 @@ where
                 .and_then(|pipeline| load_after_crash(&pipeline.load_data))
         {
             load_data = restored_after_crash(before_crash, &load_data);
+            loads_srcdoc_again = load_data.url.as_str() == "about:srcdoc";
             // The window's popup flags are added below, as for every load.
             target_snapshot_params = TargetSnapshotParams::default();
         }
@@ -7084,6 +7101,20 @@ where
             // Still a reload: the page's other entries stay with what takes its place.
             load_data.reload_navigation = true;
             load_data.turn_into_resubmission_notice();
+        }
+
+        // A reload of a `srcdoc` frame's page is made of the load that made it: the page that
+        // asks has neither the text nor what says that the `srcdoc` attribute made it (issue
+        // #1347). Nothing of what the asking process says about the load is used.
+        if load_data.reload_navigation &&
+            load_data.crash.is_none() &&
+            let Some(shown) = self.refresh_load_data(source_id) &&
+            shown.crash.is_none() &&
+            shown.url.as_str() == "about:srcdoc"
+        {
+            load_data = shown;
+            load_data.reload_navigation = true;
+            loads_srcdoc_again = true;
         }
 
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
@@ -7115,9 +7146,11 @@ where
                 // As for a tab below: a page that the frame has left cannot take the frame back.
                 // Its process may still be there, and send this late or after it was taken over.
                 // Only the `srcdoc` attribute in the parent's page makes an `about:srcdoc` page.
+                // So does a reload of such a page, whose load is the constellation's own.
                 let never_asked_for = load_data.url.scheme() == "javascript" ||
                     (load_data.url.as_str() == "about:srcdoc" &&
-                        load_data.js_eval_result.is_none());
+                        load_data.js_eval_result.is_none() &&
+                        !loads_srcdoc_again);
                 let what = route_frame_load(
                     source.event_loop.id() == parent_loop.id(),
                     self.get_activity(source_id),
@@ -10242,11 +10275,15 @@ where
     }
 
     /// Returns the [LoadData] associated with the given pipeline if it exists,
-    /// containing the most recent URL associated with the given pipeline.
+    /// containing the most recent URL associated with the given pipeline. A `srcdoc` frame's
+    /// page keeps the address it was made at when only a fragment was added to it: at any
+    /// other address than `about:srcdoc` itself, its text is not parsed.
     fn refresh_load_data(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.pipelines.get(&pipeline_id).map(|pipeline| {
             let mut load_data = pipeline.load_data.clone();
-            load_data.url = pipeline.url().clone();
+            if load_data.url.as_str() != "about:srcdoc" || !pipeline.url().matches_about_srcdoc() {
+                load_data.url = pipeline.url().clone();
+            }
             load_data
         })
     }

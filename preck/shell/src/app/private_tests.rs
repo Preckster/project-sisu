@@ -416,6 +416,7 @@ fn one_run() {
         "stopped",
     );
     assert_eq!(app.blocked_days.borrow().total(blocked_days::today()), 0);
+    assert!(times(&asked, "/tracker.js").is_empty());
     // The switch turned off for the site in the private window (rule SW6).
     assert!(app.site.turn(&private("blocked")));
     open(&mut app, WindowKind::Private, &private("blocked"), "ran");
@@ -426,7 +427,14 @@ fn one_run() {
         &ordinary("blocked"),
         "stopped",
     );
-    assert_eq!(times(&asked, "/tracker.js").len(), 1);
+    // Only the private page asked for the script. The count is not one: the engine may ask ahead
+    // of the parser as well.
+    let requests = times(&asked, "/tracker.js");
+    assert!(!requests.is_empty());
+    assert!(
+        requests.iter().all(|(cookie, _)| cookie == "c=private"),
+        "{requests:?}"
+    );
 
     // Zoom set in a private window is not written.
     open(&mut app, WindowKind::Private, &private("read"), "read ");

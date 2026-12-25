@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use app_units::Au;
 use bitflags::bitflags;
@@ -64,6 +64,10 @@ pub(crate) struct BaseFragment {
 
     /// A [`FragmentStatus`] used to track fragment reuse when collecting reflow statistics.
     pub status: AtomicU8,
+
+    /// Whether `-webkit-line-clamp` hides this fragment and all that is in it. It keeps its
+    /// place for scripts, but is not painted and cannot be hit.
+    hidden_by_line_clamp: AtomicBool,
 }
 
 impl std::fmt::Debug for BaseFragment {
@@ -90,6 +94,7 @@ impl BaseFragment {
             flags: base_fragment_info.flags,
             rect: SyncPhysicalRectAu::new(PhysicalRect::new(origin, size)),
             status: AtomicU8::new(FragmentStatus::New as u8),
+            hidden_by_line_clamp: AtomicBool::new(false),
         }
     }
 
@@ -105,6 +110,14 @@ impl BaseFragment {
 
     pub(crate) fn is_anonymous(&self) -> bool {
         self.tag.is_none()
+    }
+
+    pub(crate) fn is_hidden_by_line_clamp(&self) -> bool {
+        self.hidden_by_line_clamp.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_hidden_by_line_clamp(&self, hidden: bool) {
+        self.hidden_by_line_clamp.store(hidden, Ordering::Relaxed);
     }
 
     pub(crate) fn status(&self) -> FragmentStatus {
