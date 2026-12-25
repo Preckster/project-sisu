@@ -612,6 +612,8 @@ enum Message {
     DownloadsPanelPressed(usize),
     /// A button of the page of downloads was pressed, by its number among the page's stops.
     DownloadsPagePressed(usize),
+    /// A press outside the open menu of a row of downloads.
+    DownloadsMenuClose,
     /// A click outside the downloads panel, which closes it and does nothing else.
     CloseDownloads,
     /// The menu button was pressed with the pointer: the menu opens, or closes.
@@ -837,6 +839,10 @@ struct App {
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
+    /// The row of downloads whose menu is open.
+    downloads_menu: Option<u64>,
+    /// What the search field of the page of downloads holds.
+    downloads_search: String,
     /// Whether the menu is open, and the line about an update (`app/menu.rs`).
     menu: menu::MenuState,
     /// The menu of a tab, while it is open (`app/tab_menu.rs`).
@@ -1186,10 +1192,8 @@ impl App {
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),
             Message::DownloadsPanelPressed(index) => self.downloads_panel_press(index),
-            Message::DownloadsPagePressed(index) => {
-                let moved = self.set_focus(Focus::Stop(index));
-                Task::batch([moved, self.downloads_page_press(index)])
-            },
+            Message::DownloadsPagePressed(index) => self.downloads_page_press(index),
+            Message::DownloadsMenuClose => self.close_downloads_menu(),
             Message::CloseDownloads => self.close_downloads_panel(),
             Message::MenuButton => self.toggle_menu(false),
             Message::MenuPressed(stop) => self.menu_press(stop),

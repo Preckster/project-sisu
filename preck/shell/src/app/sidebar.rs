@@ -72,14 +72,12 @@ impl App {
         }
     }
 
-    /// The row of the sidebar that the keyboard has come to is brought into view, and in a
-    /// narrow window so is a stop of the page of downloads, which the rows push down.
+    /// The row of the sidebar that the keyboard has come to is brought into view, and so is a
+    /// stop of the page of downloads.
     pub(super) fn side_focus_task(&self, focus: Focus) -> Option<Task<Message>> {
         let (stands, id) = match focus {
             Focus::Side(entry) => (Stands::Column, sidebar_view::entry_id(entry)),
-            Focus::Stop(index)
-                if self.is_narrow() && self.tabs.active().content == Content::Downloads =>
-            {
+            Focus::Stop(index) if self.tabs.active().content == Content::Downloads => {
                 (Stands::Main, download_view::page_stop_id(index))
             },
             _ => return None,
