@@ -243,6 +243,15 @@ impl Tab {
         });
     }
 
+    /// Wait until the `<iframe>` has had its `load` event for the notice. The notice has an
+    /// origin of its own, so the page around it reads no document then. The event comes only if
+    /// that page was told which document its frame has now.
+    fn wait_for_notice_in_frame(&self) {
+        spin_for(&self.servo_test, "the notice in the frame", || {
+            self.run("window.loaded") == Some(JSValue::Null)
+        });
+    }
+
     /// The notice is shown, and the server has had the form once.
     fn assert_notice(&self, what: &str) {
         spin_for(&self.servo_test, what, || {
@@ -592,11 +601,7 @@ fn test_going_back_in_a_frame_does_not_send_the_form_again() {
     tab.wait_for_frame("away");
 
     tab.webview.go_back(1);
-    // The notice has an origin of its own, which the page around it cannot read.
-    spin_for(&tab.servo_test, "the notice in the frame", || {
-        tab.run("try { frames[0].document.title; false } catch (e) { true }") ==
-            Some(JSValue::Boolean(true))
-    });
+    tab.wait_for_notice_in_frame();
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY]);
 
@@ -613,10 +618,7 @@ fn test_reload_of_an_answer_in_a_frame_does_not_send_the_form_again() {
     tab.run("frames[0].document.forms[0].submit()");
     tab.wait_for_frame("answer");
     tab.run("frames[0].location.reload()");
-    spin_for(&tab.servo_test, "the notice in the frame", || {
-        tab.run("try { frames[0].document.title; false } catch (e) { true }") ==
-            Some(JSValue::Boolean(true))
-    });
+    tab.wait_for_notice_in_frame();
     spin_a_while(&tab.servo_test);
     assert_eq!(tab.sent(), [BODY]);
 
