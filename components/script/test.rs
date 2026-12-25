@@ -259,6 +259,12 @@ pub mod srcset {
     pub use crate::dom::srcset::{Descriptor, ImageSource, parse_a_srcset_attribute};
 }
 
+pub mod media_players {
+    pub use crate::dom::html::htmlmediaelement::{
+        HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
+    };
+}
+
 pub mod timeranges {
     pub use crate::dom::timeranges::TimeRangesContainer;
 }
