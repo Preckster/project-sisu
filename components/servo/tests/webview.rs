@@ -25,7 +25,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use image::RgbaImage;
 use itertools::Itertools;
-use net::test_util::{Server, make_body, make_server, replace_host_table};
+use net::test_util::{Server, make_body, make_never_ending_body, make_server, replace_host_table};
 use servo::JSValue::Boolean;
 use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
@@ -234,6 +234,66 @@ fn test_create_webview_http_custom_host() {
     let url = webview.url();
     assert!(url.is_some());
     assert_eq!(url.unwrap(), custom_url.into_url());
+}
+
+#[test]
+fn test_stop_navigation_in_webview() {
+    let servo_test = ServoTest::new();
+
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            if request.uri().path() == "/hang.js" {
+                *response.body_mut() = make_never_ending_body();
+                return;
+            }
+
+            response.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html"),
+            );
+            *response.body_mut() = make_body(
+                b"<!DOCTYPE html> \
+                    <div id=\"expected\">expected</div> \
+                    <script src=\"hang.js\"></script> \
+                    <div id=\"unexpected\">expected</div> \
+                "
+                .to_vec(),
+            );
+        };
+    let (server, url) = make_server(handler);
+
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.as_url().clone())
+        .build();
+
+    servo_test.spin(|| webview.load_status() != LoadStatus::HeadParsed);
+    webview.stop();
+    servo_test.spin(|| webview.load_status() != LoadStatus::Stopped);
+
+    // The content of the page up to the `<script>` tag should be processed.
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('expected') != undefined"
+        ),
+        Ok(JSValue::Boolean(true))
+    );
+
+    // The content of the page after the `<script>` tag should not be processed.
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('unexpected') == undefined"
+        ),
+        Ok(JSValue::Boolean(true))
+    );
+
+    let _ = server.close();
 }
 
 #[test]
@@ -2255,6 +2315,34 @@ fn test_stop_ends_a_reload() {
     assert_eq!(webview.load_status(), LoadStatus::Stopped);
 }
 
+/// The page that follows a stopped one is reported as started, although the stopped one never got
+/// further than that.
+#[test]
+fn test_a_page_loaded_after_a_stop_is_reported_as_started() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let body = "<!DOCTYPE html><title>a page</title>";
+    let webview = web_view_loading(&servo_test, slow.url("/a"));
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer_headers("/a", body.len());
+    spin_for(&servo_test, "the first address", || {
+        webview.url() == Some(slow.url("/a"))
+    });
+
+    webview.stop();
+    webview.load(slow.url("/b"));
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", body.len());
+    spin_for(&servo_test, "the second address", || {
+        webview.url() == Some(slow.url("/b"))
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    slow.send_body("/b", body);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+}
+
 /// Holds each navigation for the test to answer.
 #[derive(Default)]
 struct NavigationHeld(RefCell<Vec<NavigationRequest>>);
@@ -4134,6 +4222,46 @@ fn test_back_to_a_page_left_by_a_link_before_it_had_loaded() {
     });
     assert_eq!(slow.requests_for("/top"), 1);
     server.close();
+}
+
+/// A link that is followed while the page loads, and whose navigation the embedder refuses: the
+/// page says that its load has ended only once the embedder has answered.
+#[test]
+fn test_a_refused_link_ends_the_load_when_the_embedder_answers() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let top = slow.url("/top");
+    let delegate = Rc::new(HeldNavigation {
+        path: "/c",
+        held: Default::default(),
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(top.clone())
+        .build();
+    slow.wait_for_requests(&servo_test, "/top", 1);
+    slow.answer("/top", "<!DOCTYPE html><iframe src='/f'></iframe>");
+    slow.wait_for_requests(&servo_test, "/f", 1);
+    spin_for(&servo_test, "the page that waits for its frame", || {
+        webview.load_status() == LoadStatus::HeadParsed
+    });
+
+    run_script_while_loading(
+        &webview,
+        "const a = document.createElement('a'); a.href = '/c'; \
+         document.body.appendChild(a); a.click()",
+    );
+    spin_for(&servo_test, "the question to the embedder", || {
+        !delegate.held.borrow().is_empty()
+    });
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::HeadParsed);
+
+    delegate.held.take().remove(0).deny();
+    spin_for(&servo_test, "the end of the load", || {
+        webview.load_status() == LoadStatus::Stopped
+    });
+    assert_eq!(webview.url(), Some(top));
 }
 
 /// Back in a frame, while the body of the frame's next page is held back.
