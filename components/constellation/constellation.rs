@@ -4148,6 +4148,10 @@ where
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
                             record.router_group(),
+                            {
+                                let writer = record.unreadable_report();
+                                move || writer.end_at_panic()
+                            },
                             |message| match message {
                                 Ok(message) => Some(message),
                                 Err(error) => {
@@ -7321,19 +7325,18 @@ where
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
                 let load_data = load_for_parent(load_data);
-                if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
-                    warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
-                    return None;
-                }
-                let msg = ScriptThreadMessage::NavigateIframe(
+                match parent_loop.navigate_iframe(
                     parent_pipeline_id,
                     browsing_context_id,
                     load_data,
                     history_handling,
                     frame_request,
-                );
-                if let Err(e) = parent_loop.send(msg) {
-                    self.handle_send_error(parent_pipeline_id, e);
+                ) {
+                    Ok(true) => {},
+                    Ok(false) => {
+                        warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
+                    },
+                    Err(e) => self.handle_send_error(parent_pipeline_id, e),
                 }
 
                 None

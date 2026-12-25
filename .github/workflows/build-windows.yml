@@ -108,6 +108,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      # A panic in a callback of an IPC router ends the process, so that no test passes over it
+      # (docs/design/process-broker/917-router-panic.md).
+      PRECK_IPC_ROUTER_PANIC: abort
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
