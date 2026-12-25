@@ -14,6 +14,8 @@ use crate::canvas::CanvasId;
 
 pub mod canvas;
 #[cfg(feature = "shader-translation")]
+pub mod shader_macros;
+#[cfg(feature = "shader-translation")]
 pub mod shader_translation;
 #[macro_use]
 pub mod webgl;

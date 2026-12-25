@@ -19,7 +19,28 @@ Before, the script did this in the content process and sent the translation. The
 * **What the sender says:** the source, and which of the three extensions of WebGL 1 that add words to the language are enabled. A false answer gives the shader words that WebGL has, and no way round ANGLE.
 * **A refused source** is not compiled. The script is not told: it sends a source only after it has found it valid.
 * **The check of the lines with a `#` is gone.** ANGLE refuses every other version and every unknown extension itself, and the text that it writes needs no check.
+* **The work of the translation has a limit for macros** (`components/shared/canvas/shader_macros.rs`, below). It holds in the script and in the thread, because it is part of the one translation.
 * **The stack of the thread** is as large as the script's (8 MiB, not 2 MiB). ANGLE calls itself for the parts of a shader. The script translates a page's shader first, so one that is too deep fails there and not in the thread that all pages share.
+
+## The limit for macros
+
+A shader can define macros, and macros can be made of other macros. ANGLE limits how deep they nest and how many tokens it holds at one time, but not how many they make in all. A short source can ask for more than any computer can do, and ANGLE has no option against it. So both sides look at the macros before ANGLE gets the source, and refuse a source that makes too much: the page reads "the macros of this shader make too much" in the log of the shader, and a line goes to the log of the browser.
+
+* **The look expands nothing.** It computes a number that is never lower than the work of ANGLE's preprocessor. Each macro is counted once, for itself and for each token of its arguments. All branches of `#if` count, and of several definitions the largest.
+* **Where there is no telling, the source is refused.** A call can begin in one macro and end behind it, or get its name from an argument. What such a call repeats cannot be seen in the source. It is taken only if no macro with arguments in the source repeats or expands anything, as in a conformance test that has such a call. No other known shader has one.
+* **The numbers.** One token counts as 2, because ANGLE looks at some tokens two times.
+
+| | The limit | The largest known one |
+| --- | --- | --- |
+| A whole source | 400,000 | 3,314 (three.js) |
+| One use of a macro, if there are macros with arguments | 20,000 | 542 (a conformance test), 146 (three.js) |
+
+* **The second limit is ANGLE's own.** It gives up at 10,000 tokens that it holds at one time, and goes on with half an expansion, for which the number would not hold.
+* **The known shaders:** the 8,590 sources that the conformance pages below translate, 1,479 shader files of the conformance tests, 461 of other web platform tests, 128 of three.js as it runs and 303 in its modules, and 12 of web sites. None is refused.
+* **At the limit** the translation took 0.03 to 0.26 seconds, depending on what the macros make.
+* **What the look costs:** 0.4 ms on average for a shader of three.js, 1.4 ms at most.
+* **It has limits for itself:** how deep macros are made of others (256), how many parameters one has (1,000), and how many tokens it reads.
+* **It was compared with ANGLE's preprocessor**, built alone with a counter: four million random sources with macros of every kind. The number was never lower than the count. Names that ANGLE itself defines (`__LINE__`, `GL_ES`) are left out of the count: each gives one token, so they multiply nothing.
 
 ## The choice
 
@@ -54,6 +75,7 @@ Measured with an optimised build on a machine with 32 cores, with other work bes
 ## Tests
 
 * `components/webgl/shaders.rs`: both languages, for every kind of driver; sources of other versions and with other words, which are refused; the protections in the translation; the three extensions; a source of the wrong kind; shaders that are gone.
+  * For macros: chains and calls that make too much, written in many ways; sources just below each limit and just above it; odd sources that are valid.
 * `components/webgl/webgl_thread.rs` (Mesa's software renderer, Linux): sources that the driver would take and the thread refuses; the driver gets the translation of the thread.
 * `components/servo/tests/webgl.rs`: a page draws with shaders of both languages, and with each of the three extensions.
 
@@ -63,6 +85,8 @@ Taken out once, and a test failed each time:
 * **What the shader is translated for:** version 4.30 instead of 3.30; 3.30 for a driver that has less; the kind of the shader; each of the three extensions.
 * **The thread:** the sender's text goes to the driver; shaders that are gone are kept, or all are forgotten.
 * **The script:** it sends its translation instead of the source; it does not say which extensions are enabled.
+
+* **The limit for macros:** nobody looks, or an unclear source is taken; each of the two limits; each way in which a call can be unclear; a macro that is not defined where it is used, or that is in its own expansion; long names, continued lines, comments, line ends and numbers that are read in another way than ANGLE reads them; `#elif` and `#line`; the limits of the look itself.
 
 ## Conformance tests
 

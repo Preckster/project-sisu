@@ -15,8 +15,10 @@
 use std::os::raw::c_int;
 use std::sync::Once;
 
+use log::warn;
 use mozangle::shaders::{BuiltInResources, CompileOptions, Output, ShaderValidator, initialize};
 
+use crate::shader_macros::MacroWork;
 use crate::webgl::{GLLimits, GlType, ShaderExtensions, WebGLSLVersion, WebGLVersion};
 
 static INITIALIZATION: Once = Once::new();
@@ -44,6 +46,14 @@ impl ShaderTarget<'_> {
     /// Translate the page's own `source` of a shader of this `kind` (`VERTEX_SHADER` or
     /// `FRAGMENT_SHADER`).
     pub fn translate(&self, kind: u32, source: &str, extensions: ShaderExtensions) -> Translation {
+        if MacroWork::of(source).is_none_or(|work| work.is_too_much()) {
+            // ANGLE has no limit for this, and could be at it for ever.
+            warn!("A shader is refused: its macros make too much");
+            return Translation {
+                source: None,
+                info_log: "ERROR: the macros of this shader make too much".into(),
+            };
+        }
         INITIALIZATION.call_once(|| initialize().expect("ANGLE starts"));
         let resources = self.resources(extensions);
         let validator = match self.webgl_version {

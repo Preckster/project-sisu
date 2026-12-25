@@ -101,6 +101,8 @@ impl Shaders {
 mod tests {
     use std::num::NonZeroU32;
 
+    use servo_canvas_traits::shader_macros::MacroWork;
+
     use super::*;
 
     type Context = (WebGLVersion, GlType, WebGLSLVersion);
@@ -332,6 +334,221 @@ mod tests {
             assert!(shaders.kinds.contains_key(&shader));
             assert!(shaders.kinds.contains_key(&first));
             assert!(shaders.kinds.len() <= LEAST_KEPT);
+        }
+    }
+
+    /// `translate`, but a translation that does not end fails the test.
+    fn translate_in_time(source: String) -> Option<String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let begins: String = source.chars().take(300).collect();
+        std::thread::spawn(move || {
+            let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+            let _ = sender.send(translate(context, VERTEX, &source, NONE));
+        });
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("no end, or a panic: {begins}"))
+    }
+
+    /// Macros of which each one names the one before twice.
+    fn doubled(levels: usize, first: &str) -> String {
+        let mut source = format!("#define A0 {first}\n");
+        for level in 1..=levels {
+            let before = level - 1;
+            source += &format!("#define A{level} A{before} A{before}\n");
+        }
+        source
+    }
+
+    /// ANGLE has no limit of its own for how much macros make in all.
+    #[test]
+    fn check_34_macros_that_make_too_much_are_refused() {
+        let main = "void main() { gl_Position = vec4(1.0); }\n";
+        let chain = doubled(60, "+ 1");
+        let in_directive = format!("{chain}#if A60\n#endif\n{main}");
+        let in_text = format!("{}void main() {{ A60 }}\n", doubled(60, ";"));
+        let empty = format!("{}#if 1 A60\n#endif\n{main}", doubled(60, ""));
+
+        let mut with_argument = String::from("#define A0(x) x\n");
+        for level in 1..=60 {
+            let before = level - 1;
+            with_argument += &format!("#define A{level}(x) A{before}(x x)\n");
+        }
+        let with_argument = format!("{with_argument}#if A60(+ 1)\n#endif\n{main}");
+
+        let twice = "#define T(x) x x\n";
+        let nested = format!("{}+ 1{}", "T(".repeat(20), ")".repeat(20));
+        let nested = format!("{twice}#if {nested}\n#endif\n{main}");
+        // `Q` alone makes more than `Q` in the expansion of `P`.
+        let each_other = format!(
+            "{}#define P Q A10\n#define Q P\n#if 1 P\n#endif\n{}{main}",
+            doubled(10, "+ 1"),
+            "#if 1 Q\n#endif\n".repeat(60)
+        );
+        // Without its definition `N` leaves its argument where it is.
+        let not_defined = format!(
+            "#define T(x) N(x) N(x)\n#if {}+ 1{}\n#endif\n#define N(x)\n{main}",
+            "T(".repeat(60),
+            ")".repeat(60)
+        );
+        // ANGLE reads only the first part of a long name.
+        let long = "x".repeat(1024);
+        let long_names = format!("{chain}#define {long}1 A60\n#if {long}2\n#endif\n{main}");
+        // The same macros, written so that a reader could miss them.
+        let disguised = [
+            in_directive.replace("#define", "#def\\\nine"),
+            in_directive.replace("#define", "#def\\\r\nine"),
+            in_directive.replace("#define", "/* a\n */ # /* b\n */ define/**/"),
+            in_directive.replace(" A", " /* \n */ A"),
+            in_directive.replace('\n', "\r"),
+            in_directive.replace('\n', "\r\n"),
+            in_directive
+                .replace(" A", " 1e+5A")
+                .replace("define 1e+5A", "define A"),
+            in_directive
+                .replace('A', "1e+A")
+                .replace("define 1e+A", "define A"),
+            in_directive.replace("#if A60", "#if 0\n#elif A60"),
+            in_directive.replace("#if A60\n#endif", "#line A60"),
+        ];
+        let sources = [
+            in_directive,
+            in_text,
+            empty,
+            with_argument,
+            nested,
+            each_other,
+            not_defined,
+            long_names,
+        ];
+        for source in sources.into_iter().chain(disguised) {
+            assert_eq!(translate_in_time(source.clone()), None, "{source}");
+            // Not by an error of ANGLE.
+            let work = MacroWork::of(&source);
+            assert!(
+                work.is_none_or(|work| work.is_too_much()),
+                "{work:?}: {source}"
+            );
+        }
+    }
+
+    /// Calls that do not begin and end in one text. What they repeat is not seen in the source.
+    #[test]
+    fn check_34_macros_with_unclear_calls_are_refused() {
+        let twice = "#define T(x) x x\n";
+        let nested = |begin: &str, end: &str| {
+            let (begin, end) = (begin.repeat(20), end.repeat(20));
+            format!("#if {begin}+ 1{end}\n#endif\n")
+        };
+        let mut parentheses = String::from("#define P0 (+ 1)\n");
+        for level in 1..=20 {
+            parentheses += &format!("#define P{level} (W(T P{}))\n", level - 1);
+        }
+        for source in [
+            // It begins in a macro and ends behind it.
+            format!("#define O T(\n{}", nested("O ", ")")),
+            // Its name comes from an argument, or from the end of a macro.
+            format!("#define C(f, x) f(x)\n{}", nested("C(T, ", ")")),
+            format!("#define C(x, f) f(x)\n{}", nested("C(", ", T)")),
+            format!("#define E T\n{}", nested("E(", ")")),
+            // Its parentheses come from a macro or from an argument.
+            format!("#define W(x) x\n{parentheses}#if W(T P20)\n#endif\n"),
+            format!("#define V(x) T x\n{}", nested("V((", "))")),
+            format!(
+                "#define L (\n#define H(x) T(x + 1)\n{}",
+                nested("H(L) ", ")")
+            ),
+            // Which lines are there is not known before the translation.
+            format!(
+                "{} T\n#if 0\n0\n#endif\n(;){}",
+                "T(".repeat(20),
+                ")".repeat(20)
+            ),
+            String::from("T\n#if 0\n0\n#endif\n(;)"),
+            String::from("T(;\n#if 0\n0\n#endif\n)"),
+        ] {
+            let source = format!("{twice}{source}void main() {{ gl_Position = vec4(1.0); }}\n");
+            assert_eq!(MacroWork::of(&source), None, "{source}");
+            assert_eq!(translate_in_time(source.clone()), None, "{source}");
+        }
+    }
+
+    /// Just below the limit and just above it.
+    #[test]
+    fn check_34_the_limit_for_macros() {
+        let main = "void main() { gl_Position = vec4(1.0); }\n";
+        let ten = doubled(10, "+ 1");
+        let twelve = doubled(12, "+ 1");
+        for (source, is_translated) in [
+            // Many uses.
+            (
+                format!("{ten}{}{main}", "#if 1 A10\n#endif\n".repeat(48)),
+                true,
+            ),
+            (
+                format!("{ten}{}{main}", "#if 1 A10\n#endif\n".repeat(50)),
+                false,
+            ),
+            // One use, without and with a macro that has arguments.
+            (format!("{twelve}#if 1 A12\n#endif\n{main}"), true),
+            (
+                format!("#define T(x) x\n{twelve}#if 1 A12\n#endif\n{main}"),
+                false,
+            ),
+        ] {
+            let work = MacroWork::of(&source);
+            let translated = translate_in_time(source);
+            assert_eq!(translated.is_some(), is_translated, "{work:?}");
+        }
+    }
+
+    /// The look at the macros has an end itself, whatever they are.
+    #[test]
+    fn check_34_the_look_at_macros_ends() {
+        let mut deep = String::from("#define A0 1\n");
+        for level in 1..=100_000 {
+            deep += &format!("#define A{level} A{}\n", level - 1);
+        }
+        deep += "#if A100000\n#endif\n";
+        let names: String = (0..30).map(|name| format!(" M{name}")).collect();
+        let mut knotted = String::new();
+        for name in 0..30 {
+            knotted += &format!("#define M{name}{names}\n");
+        }
+        knotted += "#if M0\n#endif\n";
+        let parameters: Vec<String> = (0..=1_000).map(|name| format!("p{name}")).collect();
+        let wide = format!("#define M({})\n", parameters.join(","));
+        for source in [deep, knotted, wide] {
+            let source = format!("{source}void main() {{ gl_Position = vec4(1.0); }}\n");
+            assert_eq!(translate_in_time(source.clone()), None);
+            assert_eq!(MacroWork::of(&source), None);
+        }
+    }
+
+    /// Each of these is a source as pages have them, or odd but valid.
+    #[test]
+    fn check_34_other_macros_are_translated() {
+        let main = "void main() { gl_Position = vec4(1.0); }\n";
+        let long = "x".repeat(300);
+        let nested = format!("{}1.0{}", "U(".repeat(12), ", 2.0)".repeat(12));
+        for source in [
+            format!("{}void main() {{ A10 }}\n", doubled(10, ";")),
+            format!("{}#if 1 A10\n#endif\n{main}", doubled(10, "+ 1")),
+            format!("#define U(a, b) min(a, b)\nvoid main() {{ gl_Position.x = {nested}; }}\n"),
+            // Two names for each other, but never at one time.
+            format!("#if 1\n#define p q\n#else\n#define q p\n#endif\nuniform float p;\n{main}"),
+            // A macro in its own body.
+            format!("#define q q\n#define f(x) f(x)\nfloat f(float q) {{ return q; }}\n{main}"),
+            // A name of a macro with arguments that is not called.
+            format!(
+                "#define f(x) x\n#if defined(f) && defined f\n#endif\nuniform float f;\n{main}"
+            ),
+            // A call that begins in a macro and ends behind it.
+            format!("#define m(a)\n#define a m((a)\na)\n{main}"),
+            format!("#define m\\\n(a, /* b\n */ b) a\nuniform float m(c, );\n{main}"),
+            format!("#version 300 es\n#define c 1\nuniform float {long};\n{main}"),
+        ] {
+            assert!(translate_in_time(source.clone()).is_some(), "{source}");
         }
     }
 
