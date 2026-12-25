@@ -761,7 +761,7 @@ impl ResourceThreads {
             profile_generic_callback::GenericCallback::new_blocking(time_profiler)
                 .map_err(|_| ())?;
         let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
-            FileManagerThreadMsg::ReadFile(callback, id, origin),
+            FileManagerThreadMsg::ReadFile(callback, id, RelativePos::full_range(), origin),
         ));
         let mut bytes = Vec::new();
         loop {
