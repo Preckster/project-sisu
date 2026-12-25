@@ -5,8 +5,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Going back and forward within a page to a `history.state` that holds more than plain data
-//! (issue #1675). The stored state does not keep such a value yet (issue #1454), so it is not
-//! there after a traversal, and the page's script goes on.
+//! (issue #1675). The stored state does not keep such a value yet (issue #1454): after a
+//! traversal the plain members are there, the value is missing or `null`, and the page's
+//! script goes on.
 
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{make_body, make_server};
-use servo::{JSValue, LoadStatus, WebView, WebViewBuilder};
+use servo::{JSValue, JavaScriptEvaluationError, LoadStatus, WebView, WebViewBuilder};
 use servo_config::opts;
 
 use crate::common::{ServoTest, evaluate_javascript};
@@ -42,8 +43,9 @@ const KINDS: &[&str] = &[
 ];
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
-// A state as text: 'none' if there is none.
-window.shown = state => state == null ? 'none' : JSON.stringify(state);
+// A state as text, without the members that are `null`: 'none' if there is none.
+window.shown = state => state == null ? 'none' :
+    JSON.stringify(state, (name, member) => member === null ? undefined : member);
 window.popped = '';
 onpopstate = event => popped = shown(event.state);
 
@@ -78,21 +80,27 @@ function push(kind) {
 }
 </script>"#;
 
-/// Run `script` until it gives `wanted`, and fail if it does not.
-fn wait_for(servo_test: &ServoTest, webview: &WebView, script: &str, wanted: &str) {
-    let wanted = Ok(JSValue::String(wanted.to_owned()));
+/// Run `script` until `done` takes what it gives, or for some seconds. Returns the last result.
+fn run_until(
+    servo_test: &ServoTest,
+    webview: &WebView,
+    script: &str,
+    done: impl Fn(&Result<JSValue, JavaScriptEvaluationError>) -> bool,
+) -> Result<JSValue, JavaScriptEvaluationError> {
     let mut last = evaluate_javascript(servo_test, webview.clone(), script);
     for _ in 0..1000 {
-        if last == wanted {
-            return;
+        if done(&last) {
+            break;
         }
         spin_for_at_most(servo_test, Duration::from_millis(10), || true);
         last = evaluate_javascript(servo_test, webview.clone(), script);
     }
-    panic!("{script}: wanted {wanted:?}, got {last:?}");
+    last
 }
 
-fn check(servo_test: &ServoTest, url: url::Url, window: &str) {
+/// Go through the entries of the page at `url`. Returns the traversals that did not show what
+/// they should.
+fn check(servo_test: &ServoTest, url: url::Url, window: &str) -> Vec<String> {
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(url)
         .build();
@@ -110,7 +118,9 @@ fn check(servo_test: &ServoTest, url: url::Url, window: &str) {
     };
     let wait = |script: &str, wanted: &str| {
         let script = format!("(() => {{ const w = {window}; return {script}; }})()");
-        wait_for(servo_test, &webview, &script, wanted);
+        let wanted = Ok(JSValue::String(wanted.to_owned()));
+        let last = run_until(servo_test, &webview, &script, |last| *last == wanted);
+        assert_eq!(last, wanted, "{script}");
     };
     wait("typeof w.push", "function");
 
@@ -123,15 +133,27 @@ fn check(servo_test: &ServoTest, url: url::Url, window: &str) {
         wait("String(w.said)", "pushed");
     }
 
-    let plain = r#"{"kind":"plain","value":"plain"}"#;
     // What the page shows on an entry: its path, its state and the state of `popstate`.
-    let arrives = |step: &str, kind: &str| {
-        let state = if kind == "plain" { plain } else { "none" };
+    // Each traversal is noted and they are compared at the end, so that one run tells of all.
+    let mut wrong = Vec::new();
+    let mut arrives = |step: &str, kind: &str| {
+        let state = if kind == "plain" {
+            r#"{"kind":"plain","value":"plain"}"#.to_owned()
+        } else {
+            format!(r#"{{"kind":"{kind}"}}"#)
+        };
+        let wanted = Ok(JSValue::String(format!("/{kind} {state} {state}")));
         run(format!("w.popped = ''; w.history.{step}()"));
-        wait(
-            "[w.location.pathname, w.shown(w.history.state), w.popped].join(' ')",
-            &format!("/{kind} {state} {state}"),
+        let script = format!(
+            "(() => {{ const w = {window}; \
+             return [w.location.pathname, w.shown(w.history.state), w.popped].join(' '); }})()"
         );
+        let last = run_until(servo_test, &webview, &script, |last| *last == wanted);
+        let line = format!("{window}: {step} to /{kind}: {last:?}");
+        eprintln!("{line}");
+        if last != wanted {
+            wrong.push(line);
+        }
     };
     // Back to the first entry and forward again, which reads each stored state twice.
     for kind in entries[..entries.len() - 1].iter().rev() {
@@ -140,6 +162,7 @@ fn check(servo_test: &ServoTest, url: url::Url, window: &str) {
     for kind in &entries[1..] {
         arrives("forward", kind);
     }
+    wrong
 }
 
 fn test_structured_history_state(multiprocess: bool) {
@@ -166,12 +189,13 @@ fn test_structured_history_state(multiprocess: bool) {
     );
     let url = url.url().into_url();
 
-    check(&servo_test, url.join("page").unwrap(), "window");
-    check(
+    let mut wrong = check(&servo_test, url.join("page").unwrap(), "window");
+    wrong.extend(check(
         &servo_test,
         url.join("with-frame").unwrap(),
         "document.querySelector('iframe').contentWindow",
-    );
+    ));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn test_structured_history_state_in_one_process() {
