@@ -151,6 +151,7 @@ pub mod page_tree;
 pub mod panel;
 pub mod panics;
 pub mod permission;
+pub mod private_parts;
 pub mod report_page;
 pub mod resting;
 pub mod scroll;

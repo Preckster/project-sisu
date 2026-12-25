@@ -22,6 +22,7 @@ use crate::download::{
 use crate::download_list::{List, PRIVATE_IDS};
 use crate::download_transfer::{Job, Outcome, Transfer};
 use crate::engine::{Engine, Offered, PrivateSession, Source};
+use crate::private_parts::{self, PrivateParts};
 use crate::strings::downloads as words;
 use crate::window_kind::WindowKind;
 
@@ -39,6 +40,9 @@ pub struct Manager {
     /// The private session that each private row began in: it is asked for again with that
     /// session's cookies, and with no other (rule PV5).
     sessions: HashMap<u64, PrivateSession>,
+    /// Where the unfinished file of each private row is: not `name.part` (rule PV7).
+    parts: HashMap<u64, PathBuf>,
+    private_parts: PrivateParts,
     folder: PathBuf,
     ask: bool,
     transfers: HashMap<u64, Transfer>,
@@ -56,6 +60,9 @@ impl Manager {
     /// `profile` is the profile folder, whose `downloads.json` keeps the list (rule DL13); with
     /// none, the list is in memory only.
     pub fn new(profile: Option<&Path>, folder: Option<PathBuf>, ask: bool, wake: Wake) -> Self {
+        let folder = folder.unwrap_or_else(default_folder);
+        // What a run that was killed left of its private downloads (rule PV4).
+        private_parts::sweep(&folder);
         Manager {
             list: match profile {
                 Some(folder) => List::open(folder),
@@ -63,7 +70,9 @@ impl Manager {
             },
             private: List::private(),
             sessions: HashMap::new(),
-            folder: folder.unwrap_or_else(default_folder),
+            parts: HashMap::new(),
+            private_parts: PrivateParts::default(),
+            folder,
             ask,
             transfers: HashMap::new(),
             began: HashMap::new(),
@@ -118,6 +127,8 @@ impl Manager {
         self.delete_parts(&rows);
         self.private = List::private();
         self.sessions.clear();
+        self.parts.clear();
+        self.private_parts.empty();
         self.began.retain(|id, _| *id < PRIVATE_IDS);
         self.said.retain(|(kind, _)| !kind.is_private());
         self.changed = true;
@@ -148,8 +159,18 @@ impl Manager {
             if stopping.iter().any(|(id, _)| *id == row.id) ||
                 !matches!(row.state, State::Finished | State::Cancelled)
             {
-                let _ = std::fs::remove_file(row.part_path());
+                let _ = std::fs::remove_file(self.part_of(row));
             }
+        }
+    }
+
+    /// Where the bytes of the row arrive until the file is whole. Empty, which no file is, for
+    /// a private row that has not started.
+    fn part_of(&self, entry: &Entry) -> PathBuf {
+        if Self::kind_of(entry.id).is_private() {
+            self.parts.get(&entry.id).cloned().unwrap_or_default()
+        } else {
+            entry.part_path()
         }
     }
 
@@ -171,6 +192,7 @@ impl Manager {
     /// Changes the folder for the downloads that start from now on.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
         self.folder = folder.unwrap_or_else(default_folder);
+        private_parts::sweep(&self.folder);
     }
 
     /// Changes whether each new download waits for the person (rule DL3).
@@ -251,10 +273,22 @@ impl Manager {
         id
     }
 
-    fn job_for(&self, id: u64, start_at: u64, expect_answer: bool, partial: bool) -> Job {
-        let entry = self.get(id).expect("the row of a download that starts");
+    fn job_for(&mut self, id: u64, start_at: u64, expect_answer: bool, partial: bool) -> Job {
+        let entry = self
+            .get(id)
+            .expect("the row of a download that starts")
+            .clone();
+        if Self::kind_of(id).is_private() {
+            // With nowhere to put it the path stays empty, and the transfer fails: never
+            // `name.part`, which would outlive a killed program.
+            let part = self
+                .private_parts
+                .place(Path::new(&entry.folder), id)
+                .unwrap_or_default();
+            self.parts.insert(id, part);
+        }
         Job {
-            part: entry.part_path(),
+            part: self.part_of(&entry),
             path: entry.path(),
             start_at,
             // The mark of a private file names no address (rule PV6).
@@ -297,7 +331,7 @@ impl Manager {
                 self.fetch(engine, id, 0);
             },
             Action::Resume => {
-                let from = std::fs::metadata(entry.part_path())
+                let from = std::fs::metadata(self.part_of(&entry))
                     .map(|meta| meta.len())
                     .unwrap_or(0)
                     .min(entry.received);
@@ -306,7 +340,7 @@ impl Manager {
             Action::Retry => {
                 // Again from the start: what the earlier try left is taken away first, so that
                 // the name is the same.
-                let _ = std::fs::remove_file(entry.part_path());
+                let _ = std::fs::remove_file(self.part_of(&entry));
                 if let Some(row) = self.get_mut(id) {
                     row.received = 0;
                 }
@@ -324,7 +358,7 @@ impl Manager {
                 if let Some(transfer) = self.transfers.get(&id) {
                     transfer.stop();
                 } else {
-                    let _ = std::fs::remove_file(entry.part_path());
+                    let _ = std::fs::remove_file(self.part_of(&entry));
                 }
                 self.set_state(id, State::Cancelled);
                 if let Some(row) = self.get_mut(id) {
@@ -352,6 +386,7 @@ impl Manager {
             self.list.remove(id);
         }
         self.sessions.remove(&id);
+        self.parts.remove(&id);
         self.changed = true;
     }
 
@@ -526,7 +561,12 @@ impl Manager {
                 // file that was cancelled is taken away now that the thread has let go of it.
                 (_, State::Cancelled) => {
                     entry.received = 0;
-                    let _ = std::fs::remove_file(part_path(&entry.path()));
+                    // Not `self.part_of`: `entry` is borrowed from the list.
+                    let part = match kind {
+                        WindowKind::Ordinary => part_path(&entry.path()),
+                        WindowKind::Private => self.parts.get(&id).cloned().unwrap_or_default(),
+                    };
+                    let _ = std::fs::remove_file(part);
                 },
                 _ => {},
             }
@@ -632,10 +672,13 @@ fn start(program: &Path, arguments: &[&OsStr]) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::process::Command as Process;
+    use std::time::{Duration, Instant};
 
     use super::{Manager, PRIVATE_IDS, for_explorer, seconds_left};
     use crate::download::{Head, State};
+    use crate::download_transfer::{Incoming, Poll};
     use crate::window_kind::WindowKind;
 
     /// A private row in this state with a `.part` file, in `folder`.
@@ -646,7 +689,7 @@ mod tests {
         };
         let id = manager.add_row(WindowKind::Private, &head, state);
         assert!(id >= PRIVATE_IDS);
-        let part = manager.get(id).expect("the row").part_path();
+        let part = manager.job_for(id, 0, false, false).part;
         std::fs::write(&part, b"sesame").expect("written");
         (id, part)
     }
@@ -687,6 +730,99 @@ mod tests {
         manager.set_state(id, State::Cancelled);
         manager.clear(WindowKind::Private);
         gone(&part);
+    }
+
+    fn manager(folder: &Path) -> Manager {
+        Manager::new(
+            None,
+            Some(folder.to_owned()),
+            false,
+            std::sync::Arc::new(|| {}),
+        )
+    }
+
+    /// The unfinished files under `folder`, hidden folders included, that have bytes.
+    fn unfinished(folder: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).expect("read").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(unfinished(&path));
+            } else if path.extension().is_some_and(|end| end == "part") &&
+                entry.metadata().is_ok_and(|file| file.len() > 0)
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// The folder for downloads of the run that is to be killed.
+    const KILLED: &str = "PRECK_TEST_KILLED_PRIVATE_DOWNLOAD";
+
+    #[test]
+    fn a_killed_private_download_is_gone_at_the_next_start() {
+        if let Some(folder) = std::env::var_os(KILLED) {
+            // A private download of a file that never ends.
+            let mut manager = manager(Path::new(&folder));
+            let (id, part) = row(&mut manager, State::Running);
+            std::fs::remove_file(part).expect("removed");
+            let job = manager.job_for(id, 0, false, false);
+            let mut sent = false;
+            let source = move |wait| {
+                if std::mem::replace(&mut sent, true) {
+                    std::thread::sleep(wait);
+                    Poll::Idle
+                } else {
+                    Poll::Event(Incoming::Data(b"sesame".to_vec()))
+                }
+            };
+            let _transfer = crate::download_transfer::Transfer::spawn(job, source, || {});
+            std::thread::sleep(Duration::from_secs(120));
+            return;
+        }
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut child = Process::new(std::env::current_exe().expect("this program"))
+            .args([
+                "--exact",
+                "download_manager::tests::a_killed_private_download_is_gone_at_the_next_start",
+            ])
+            .env(KILLED, folder.path())
+            .spawn()
+            .expect("started");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while unfinished(folder.path()).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.kill().expect("killed");
+        child.wait().expect("ended");
+
+        assert_eq!(
+            unfinished(folder.path()).len(),
+            1,
+            "what the killed run left"
+        );
+        let _next = manager(folder.path());
+        assert_eq!(std::fs::read_dir(folder.path()).expect("read").count(), 0);
+    }
+
+    #[test]
+    fn a_private_part_of_a_run_that_goes_is_left_alone() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut first = manager(folder.path());
+        let (_, part) = row(&mut first, State::Paused);
+        // Its name says nothing of the file.
+        assert!(
+            !part.to_string_lossy().contains("a.bin"),
+            "{}",
+            part.display()
+        );
+        assert!(!folder.path().join("a.bin.part").exists());
+
+        let _second = manager(folder.path());
+        assert!(part.is_file());
+        first.end_private();
+        assert_eq!(std::fs::read_dir(folder.path()).expect("read").count(), 0);
     }
 
     #[test]
