@@ -381,7 +381,9 @@ fn refuse_to_keep(msg: CoreResourceMsg) -> Option<CoreResourceMsg> {
         CoreResourceMsg::SetHistoryState(..) |
         CoreResourceMsg::NetworkMediator(..) |
         CoreResourceMsg::ToFileManager(
-            FileManagerThreadMsg::PromoteMemory(..) | FileManagerThreadMsg::SelectFiles(..),
+            FileManagerThreadMsg::PromoteMemory(..) |
+            FileManagerThreadMsg::SetBlobURLPolicy(..) |
+            FileManagerThreadMsg::SelectFiles(..),
         ) => None,
         // The request is cancelled before it starts, but its preload would still be noted.
         CoreResourceMsg::Fetch(mut request_builder, channels) => {
@@ -778,7 +780,7 @@ impl ResourceChannelManager {
                         sender,
                         backpressure_listener.is_some(),
                         request_builder.retain_response_for_cache,
-                        request_builder.unreadable_report.group(),
+                        request_builder.unreadable_report,
                     );
 
                     // Step 17: Run main fetch given fetchParams.
@@ -890,7 +892,7 @@ impl ResourceChannelManager {
                     sender,
                     backpressure_listener.is_some(),
                     request_builder.retain_response_for_cache,
-                    request_builder.unreadable_report.group(),
+                    request_builder.unreadable_report,
                 );
 
                 self.resource_manager.fetch(

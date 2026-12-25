@@ -135,7 +135,7 @@
     results.push("moved: " + await go(-1));
 
     // A frame that was redirected to another site is in that site's process from the start: it
-    // saves its state there, and has it again if that process still runs when it is loaded again.
+    // saves its state there, and has it again when it is loaded again.
     makeFrame(location.origin + "/history-elsewhere");
     await until(() => said("loaded"));
     await after(() => tell("push", "one"), "pushed");
@@ -145,8 +145,8 @@
     results.push(await open("k"));
 
     // The frame is the only one of its site, so with several processes that site's process ends
-    // when the frame goes on to a page of the tab's site, and Back starts another one. The
-    // states that the first process saved are not named to it.
+    // when the frame goes on to a page of the tab's site, and Back starts another one. That one
+    // is sent the states.
     makeFrame("http://localhost:" + location.port + "/history-frame.html?n=m");
     await until(() => said("loaded"));
     await after(() => tell("push", "one"), "pushed");
@@ -154,8 +154,8 @@
     await after(() => (frame.src = location.origin + "/history-frame.html?n=p"), "loaded");
     await sleep(1000);
     results.push("another process: " + await go(-1));
-    // The entry before holds a state of the first process's page too: it is not named to the
-    // new one, neither on the way back to it nor when history drops the entry after it.
+    // The entries before hold states of the first process's page too, and the new one is sent
+    // them as history comes to them.
     results.push("back: " + await go(-1, "popped"));
     results.push("forward: " + await go(1, "popped"));
     results.push("back: " + await go(-1, "popped"));

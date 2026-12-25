@@ -565,6 +565,20 @@ impl WebView {
         self.inner().hidpi_scale_factor
     }
 
+    /// Mute or unmute the sound of this [`WebView`], and of no other.
+    ///
+    /// The first process discards the sound itself, so a page cannot undo it. So far this
+    /// reaches only sound that is played by a media process (the `media_process_enabled`
+    /// preference, with several locked-down processes on Linux).
+    pub fn set_muted(&self, muted: bool) {
+        self.servo()
+            .constellation_proxy()
+            .send(EmbedderToConstellationMessage::SetWebViewMuted(
+                self.id(),
+                muted,
+            ));
+    }
+
     /// Set the HiDPI scale factor for this [`WebView`].
     ///
     /// This scale factor determines how device-independent pixels map to physical device pixels

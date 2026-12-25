@@ -75,7 +75,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
 use net_traits::pub_domains::is_same_site;
-use net_traits::request::{RequestId, UpgradeInsecureNavigations};
+use net_traits::request::{InsecureRequestsPolicy, RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
@@ -92,7 +92,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, InitialScriptState,
-    LeftPage, NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
+    LeftPage, NewPipelineInfo, Painter, RestoredHistoryState, ScriptThreadMessage,
+    UpdatePipelineIdReason, WebViewState,
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -2359,8 +2360,8 @@ impl ScriptThread {
                 new_pipeline_id,
                 reason,
             ),
-            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url) => {
-                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url)
+            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, sent) => {
+                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url, sent)
             },
             ScriptThreadMessage::RemoveHistoryStates(pipeline_id, history_states) => {
                 self.handle_remove_history_states(cx, pipeline_id, history_states)
@@ -3735,11 +3736,14 @@ impl ScriptThread {
         pipeline_id: PipelineId,
         history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
+        sent: Option<RestoredHistoryState>,
     ) {
         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
             return warn!("update history state after pipeline {pipeline_id} closed.",);
         };
-        window.History(cx).activate_state(cx, history_state_id, url);
+        window
+            .History(cx)
+            .activate_state(cx, history_state_id, url, sent);
     }
 
     fn handle_remove_history_states(
@@ -4337,6 +4341,19 @@ impl ScriptThread {
 
         self.post_create_realm(cx, incomplete.pipeline_id, &window);
 
+        // A `blob:` page upgrades what its maker upgrades, in a tab too: the maker's page may
+        // have it from the page around it, so its CSP list does not always say so.
+        let blob_policy = metadata.blob_url_policy.as_deref();
+        if let Some(blob_policy) = blob_policy {
+            window
+                .as_global_scope()
+                .upgrade_insecure_navigations_set_mut()
+                .extend(blob_policy.upgrade_insecure_navigations_set.iter().cloned());
+        }
+        let blob_insecure_requests_policy = blob_policy
+            .map(|blob_policy| blob_policy.insecure_requests_policy)
+            .filter(|policy| *policy == InsecureRequestsPolicy::Upgrade);
+
         let mut realm = enter_auto_realm(cx, &*window);
         let cx = &mut realm;
 
@@ -4421,10 +4438,12 @@ impl ScriptThread {
             // Only a nested document takes the policy over. A tab's page decides for itself,
             // whatever the page that led to it upgrades.
             // <https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting>
-            incomplete
-                .load_data
-                .inherited_insecure_requests_policy
-                .filter(|_| incomplete.parent_info.is_some()),
+            blob_insecure_requests_policy.or_else(|| {
+                incomplete
+                    .load_data
+                    .inherited_insecure_requests_policy
+                    .filter(|_| incomplete.parent_info.is_some())
+            }),
             incomplete.load_data.has_trustworthy_ancestor_origin,
             self.custom_element_reaction_stack.clone(),
             incomplete.load_data.creation_sandboxing_flag_set,
@@ -4450,19 +4469,19 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+        // The state of the history entry is there before the first script runs. A redirect
+        // makes another document of the entry, which the state is not for.
+        if let Some(state) = incomplete.history_state.take() &&
+            final_url.as_url()[..Position::AfterQuery] ==
+                incomplete.load_data.url.as_url()[..Position::AfterQuery]
+        {
+            window.History(cx).restore_loaded_state(cx, state);
+        }
         // A frame below this page may ask for its origin before the list is set, and for good
         // where nothing is parsed (an initial `about:blank`).
         document.tell_constellation_origin_details();
         if is_resubmission_notice {
             document.set_resubmission_notice();
-        }
-
-        // A frame that history loads again. Not after a redirect: the state is not for the page
-        // at the other address.
-        if let Some(state) = incomplete.load_data.history_state &&
-            final_url[..Position::AfterQuery] == incomplete.load_data.url[..Position::AfterQuery]
-        {
-            window.History(cx).restore_state(cx, state.id);
         }
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
@@ -4525,6 +4544,25 @@ impl ScriptThread {
                 ScriptToConstellationMessage::ActivateDocument,
             ))
             .unwrap();
+
+        // Where a tab or frame goes is upgraded by the hosts that the constellation keeps for
+        // it, so it needs the maker's too. After the activation: before it, a new tab or frame
+        // has nothing to keep them in.
+        for tuple in blob_policy
+            .iter()
+            .flat_map(|blob_policy| &blob_policy.upgrade_insecure_navigations_set)
+        {
+            self.senders
+                .pipeline_to_constellation_sender
+                .send((
+                    webview_id,
+                    incomplete.pipeline_id,
+                    ScriptToConstellationMessage::AddTupleToUpgradeInsecureNavigationsSet(
+                        tuple.clone(),
+                    ),
+                ))
+                .unwrap();
+        }
 
         // Notify devtools that a new script global exists.
         #[cfg(feature = "devtools")]

@@ -3,11 +3,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use script_bindings::reflector::reflect_dom_object;
-use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::WebGLError::*;
 use servo_canvas_traits::webgl::{WebGLCommand, WebGLQueryId, webgl_channel};
 
@@ -16,34 +16,25 @@ use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::webgl::webglobject::WebGLObject;
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
-use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
 
 #[derive(JSTraceable, MallocSizeOf)]
 struct DroppableWebGLQuery {
-    context: WeakRef<WebGLRenderingContext>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared by the objects of the context"]
+    sender: Rc<WebGLObjectSender>,
     #[no_trace]
     gl_id: WebGLQueryId,
     marked_for_deletion: Cell<bool>,
 }
 
 impl DroppableWebGLQuery {
-    fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
-        if let Some(root) = self.context.root() {
-            let result = root.sender().send(command, capture_webgl_backtrace());
-            if matches!(fallibility, Operation::Infallible) {
-                result.expect("Operation failed");
-            }
-        }
-    }
-
     fn delete(&self, operation_fallibility: Operation) {
         if !self.marked_for_deletion.get() {
             self.marked_for_deletion.set(true);
-            self.send_with_fallibility(
-                WebGLCommand::DeleteQuery(self.gl_id),
-                operation_fallibility,
-            );
+            self.sender
+                .send(WebGLCommand::DeleteQuery(self.gl_id), operation_fallibility);
         }
     }
 }
@@ -71,7 +62,7 @@ impl WebGLQuery {
             query_result_available: Cell::new(None),
             query_result: Cell::new(0),
             droppable: DroppableWebGLQuery {
-                context: WeakRef::new(context),
+                sender: context.object_sender(),
                 gl_id: id,
                 marked_for_deletion: Cell::new(false),
             },

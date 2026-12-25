@@ -296,6 +296,12 @@ fn guarded_global(object: &JsObject) -> Option<JsObject> {
     window_of_wrapper(&held)
 }
 
+/// Whether `object` is one that `guarded_global` has a window for: a window proxy or a `Location`. `realm_of`
+/// does not follow a chain of prototypes past one.
+pub(crate) fn is_window_guarded(object: &JsObject) -> bool {
+    guarded_global(object).is_some()
+}
+
 /// The global object that the window proxy with the data `data` points at.
 fn target_of(data: &WindowProxyData) -> Option<JsObject> {
     data.target.borrow().clone()

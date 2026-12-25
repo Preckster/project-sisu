@@ -38,7 +38,7 @@ use servo_base::id::{
 };
 use servo_constellation_traits::{
     HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
-    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior, SavedHistoryState,
+    KeyboardScroll, LoadData, LoadOrigin, NavigationHistoryBehavior,
     ScriptToConstellationMessage as M, SessionHistoryTraversalRequest, TraversalDirection,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -3005,99 +3005,6 @@ fn passed_body(world: &World, message: M) -> RequestBody {
     load.data.expect("a body")
 }
 
-/// A history state that a process says a page is to start with.
-fn saved_state() -> SavedHistoryState {
-    SavedHistoryState {
-        id: HistoryStateId::new(),
-        content_process: None,
-    }
-}
-
-/// Issue #832: the history state that a page starts with is not the process's to choose, in no
-/// message that carries a load, and a new or replaced history entry names a number that is free.
-#[test]
-fn check_54_a_process_cannot_say_which_history_state_a_page_starts_with() {
-    let world = world();
-    let (sender, _receiver) = channel().expect("a channel");
-    let forged = || {
-        let mut load = load_of(own(), Some(world.page));
-        load.history_state = Some(saved_state());
-        load
-    };
-    let mut new_iframe = iframe_load(
-        world.page,
-        world.webview,
-        PipelineId::new(),
-        BrowsingContextId::new(),
-        url("about:blank"),
-    );
-    new_iframe.load_data.history_state = Some(saved_state());
-    let mut loaded_iframe = iframe_load(
-        world.page,
-        world.webview,
-        PipelineId::new(),
-        context(OWN_NAMESPACE, 9),
-        own(),
-    );
-    loaded_iframe.load_data.history_state = Some(saved_state());
-
-    let messages = [
-        M::LoadUrl(
-            forged(),
-            NavigationHistoryBehavior::Push,
-            Default::default(),
-        ),
-        M::ScriptNewIFrame(new_iframe),
-        M::ScriptLoadedURLInIFrame(loaded_iframe),
-        M::CreateAuxiliaryWebView(
-            servo_constellation_traits::AuxiliaryWebViewCreationRequest {
-                load_data: forged(),
-                opener_webview_id: world.webview,
-                opener_pipeline_id: world.page,
-                response_sender: sender,
-            },
-        ),
-    ];
-    for message in messages {
-        let passed = constellation::rule(&world.record, (world.webview, world.page, message));
-        let load = match passed {
-            Some((_, _, M::LoadUrl(load, ..))) => load,
-            Some((_, _, M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load))) => {
-                load.load_data
-            },
-            Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
-            _ => panic!("the load was refused: {:?}", world.record.refusals()),
-        };
-        assert_eq!(load.history_state, None);
-    }
-
-    // Numbers that no other test of this program claims.
-    let number = |namespace, index| HistoryStateId {
-        namespace_id: PipelineNamespaceId(namespace),
-        index: servo_base::id::Index::new(index).expect("an index"),
-    };
-    let victim = ProcessRecord::quiet("victim");
-    let victims = number(OWN_NAMESPACE, 4901);
-    assert!(victim.claim_history_state(victims));
-    let foreign = number(4902, 1);
-    let next = number(OWN_NAMESPACE, 4903);
-    let set = number(OWN_NAMESPACE, 4904);
-    assert!(world.record.claim_history_state(set));
-    for (id, allowed) in [
-        (victims, false),
-        (foreign, false),
-        (next, true),
-        (set, true),
-    ] {
-        for message in [
-            M::PushHistoryState(id, own(), own()),
-            M::ReplaceHistoryState(id, own()),
-        ] {
-            assert_eq!(says(&world, message).is_ok(), allowed, "{id:?}");
-        }
-    }
-}
-
 /// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
 /// carries a load.
 #[test]
@@ -3352,6 +3259,32 @@ fn check_50_a_page_that_is_being_closed_makes_no_new_page() {
     assert!(!passes(traversal()));
     assert_eq!(world.record.refused(), 0);
     assert!(world.record.why_to_end(Duration::ZERO).is_some());
+}
+
+#[test]
+fn check_21_a_history_entry_names_no_state_of_another_process() {
+    // `constellation::check`: the constellation reads the state that an entry names.
+    let world = world();
+    // A number that no other test of this file makes: the states are one list for all of them.
+    let taken = HistoryStateId {
+        namespace_id: PipelineNamespaceId(OWN_NAMESPACE),
+        index: servo_base::id::Index::new(4_000_000).expect("an index"),
+    };
+    assert!(ProcessRecord::quiet("holder").claim_history_state(taken));
+    let elsewhere = HistoryStateId {
+        namespace_id: PipelineNamespaceId(OWN_NAMESPACE + 1),
+        index: servo_base::id::Index::new(4_000_001).expect("an index"),
+    };
+    for state in [taken, elsewhere] {
+        for message in [
+            M::PushHistoryState(state, own(), own()),
+            M::ReplaceHistoryState(state, own()),
+        ] {
+            assert!(says(&world, message).is_err(), "{state:?}");
+        }
+    }
+    let new = HistoryStateId::new();
+    assert_eq!(says(&world, M::PushHistoryState(new, own(), own())), Ok(()));
 }
 
 #[test]

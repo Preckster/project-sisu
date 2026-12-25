@@ -224,23 +224,10 @@ pub struct LoadData {
     pub is_initial_about_blank: bool,
     /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
     pub has_transient_activation: bool,
-    /// Set if history loads the document of a frame again: the state that the document had,
-    /// for `history.state`.
-    pub history_state: Option<SavedHistoryState>,
     /// Whether the person made this navigation with the browser itself (a typed address, a
     /// bookmark, a link from another program, a tab's first page): `Sec-Fetch-Site: none`. Only
     /// the constellation sets it, so it stays with the load through a reload from the history.
     pub user_navigation: bool,
-}
-
-/// A history state of an entry, and who can read it.
-#[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
-pub struct SavedHistoryState {
-    /// The number that the document saved it under.
-    pub id: HistoryStateId,
-    /// The event loop of the content process that the document was in: only that process can
-    /// read the state. `None` if it was in the first process, whose documents read all states.
-    pub content_process: Option<ScriptEventLoopId>,
 }
 
 impl LoadData {
@@ -287,7 +274,6 @@ impl LoadData {
             container_document_encoding: None,
             is_initial_about_blank: false,
             has_transient_activation: false,
-            history_state: None,
             user_navigation: false,
         }
     }
@@ -839,8 +825,8 @@ pub enum ScriptToConstellationMessage {
     CompleteMessagePortTransfer(MessagePortRouterId, Vec<MessagePortId>),
     /// The results of attempting to complete the transfer of a batch of ports.
     MessagePortTransferResult(
-        /* The router whose transfer of ports succeeded, if any */
-        Option<MessagePortRouterId>,
+        /* The router that the ports were sent to */
+        MessagePortRouterId,
         /* The ids of ports transferred successfully */
         Vec<MessagePortId>,
         /* The ids, and buffers, of ports whose transfer failed */

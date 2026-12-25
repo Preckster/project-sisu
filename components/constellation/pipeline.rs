@@ -14,10 +14,10 @@ use script_traits::{
     DiscardBrowsingContext, DocumentActivity, NewPipelineInfo, ScriptThreadMessage,
 };
 use servo_base::generic_channel::SendError;
-use servo_base::id::{BrowsingContextId, PipelineId, WebViewId, WorkerId};
+use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
 #[cfg(feature = "multiprocess")]
 use servo_constellation_traits::TargetSnapshotParams;
-use servo_constellation_traits::{LoadData, SavedHistoryState, ServiceWorkerManagerFactory};
+use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
 use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 
 use crate::Constellation;
@@ -118,7 +118,11 @@ pub struct Pipeline {
     pub document_origin_details: Option<(OriginSnapshot, Vec<ImmutableOrigin>)>,
 
     /// The active history state for this pipeline.
-    pub history_state: Option<SavedHistoryState>,
+    pub history_state_id: Option<HistoryStateId>,
+
+    /// For a page that history loaded again: the history states that the document before
+    /// stored. This one cannot read them itself, so it is sent their data.
+    pub inherited_history_states: FxHashSet<HistoryStateId>,
 
     /// The sandbox flags that the constellation knows this page to be limited by: those it was
     /// made with. A window or nested frame that it makes gets no fewer (`sandbox_limits.rs`).
@@ -265,7 +269,8 @@ impl Pipeline {
             last_callbacks_active_sent_to_paint: false,
             load_data,
             document_origin_details: None,
-            history_state: None,
+            history_state_id: None,
+            inherited_history_states: Default::default(),
             sandboxing_flags,
             completely_loaded: false,
             load_finished: false,
@@ -298,7 +303,7 @@ impl Pipeline {
     /// address that the document could not have is refused, and the answer is `false`.
     pub(crate) fn move_to_entry(
         &mut self,
-        history_state: Option<SavedHistoryState>,
+        history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) -> bool {
         if !self.url.can_be_rewritten_to(&url) {
@@ -308,7 +313,7 @@ impl Pipeline {
             );
             return false;
         }
-        self.history_state = history_state;
+        self.history_state_id = history_state_id;
         self.set_url(url);
         true
     }

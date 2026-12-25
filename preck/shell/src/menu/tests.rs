@@ -42,7 +42,7 @@ fn mn2_and_mn4_only_the_built_entries_are_there_in_their_groups_and_order() {
     assert_eq!(
         groups,
         [
-            vec!["Open a new tab"],
+            vec!["Open a new tab", "New window"],
             vec!["Bookmarks", "History", "Downloads"],
             vec!["Zoom", "Find in page"],
             vec!["Settings", "About"],
@@ -110,6 +110,7 @@ fn mn3_an_entry_sends_its_command_and_shows_that_commands_first_key() {
         shown,
         [
             (Entry::NewTab, Some(Command::NewTab), Some("Ctrl+T")),
+            (Entry::NewWindow, Some(Command::NewWindow), Some("Ctrl+N")),
             (
                 Entry::Bookmarks,
                 Some(Command::ShowBookmarks),
@@ -271,13 +272,14 @@ fn mn10_down_and_up_go_through_the_entries_and_round_and_home_and_end_to_the_end
     let mut here = menu.first();
     assert_eq!(here, Some(new_tab));
     let mut seen = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..9 {
         here = menu.step(here, Move::Down);
         seen.push(here.unwrap());
     }
     assert_eq!(
         seen,
         [
+            Stop::Entry(Entry::NewWindow),
             Stop::Entry(Entry::Bookmarks),
             Stop::Entry(Entry::History),
             Stop::Entry(Entry::Downloads),
@@ -312,7 +314,7 @@ fn mn10_tab_goes_through_every_control_and_left_and_right_the_zoom_row() {
     let waiting = update(UpdateKind::Waiting, 0);
     let menu = menu_of(Some(&waiting), true, Some(100));
     let order = menu.stops();
-    assert_eq!(order.len(), 11);
+    assert_eq!(order.len(), 12);
     let mut here = None;
     for expected in order.iter().chain(&order[..1]) {
         here = menu.step(here, Move::Tab);

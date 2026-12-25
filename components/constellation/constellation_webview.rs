@@ -14,10 +14,9 @@ use paint_api::{PaintMessage, PaintProxy};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
-use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
+use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::{
-    HistoryTraversalSource, LoadData, SavedHistoryState, ScreenshotReadinessResponse,
-    SessionHistoryTraversalRequest,
+    HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
 use servo_url::ServoUrl;
 
@@ -25,6 +24,7 @@ use crate::browsingcontext::{
     BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
 };
 use crate::constellation::BrowsingContextGroup;
+use crate::kept_history_states::KeptHistoryStates;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
 use crate::session_history::{
@@ -96,6 +96,9 @@ pub(crate) struct ConstellationWebView {
     /// holds them at the state they had before; they are told when it comes to them again.
     pub not_put_back: FxHashSet<PipelineId>,
 
+    /// What a page that history loads again is sent of the history states.
+    pub kept_history_states: KeptHistoryStates,
+
     /// The currently running session history traversal. This will be completed once all
     /// `Pipeline`s in a traversal become active or their load fails for some other reason.
     pub ongoing_history_traversal_request: Option<OngoingHistoryTraversalRequest>,
@@ -154,6 +157,8 @@ pub(crate) struct ConstellationWebView {
 pub(crate) struct LostPage {
     /// Its pipeline, which is gone.
     pub pipeline_id: PipelineId,
+    /// What had opened it, which an address of the same site keeps.
+    pub opener: Option<BrowsingContextId>,
     /// What loads it again.
     pub load_data: LoadData,
     /// What stands for it in the history entry that is shown. If the page had added entries of
@@ -187,6 +192,7 @@ impl ConstellationWebView {
             traversals_wait_for_frame: None,
             frames_left_ahead: Default::default(),
             not_put_back: Default::default(),
+            kept_history_states: Default::default(),
             pending_viewport_details: Default::default(),
             theme: Theme::Light,
             hidden: false,
@@ -419,7 +425,7 @@ impl ConstellationWebView {
     pub(crate) fn replace_history_entry(
         &mut self,
         pipeline_id: PipelineId,
-        history_state: Option<SavedHistoryState>,
+        history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) {
         // Only a document that is held was not told that the history went back: its entry is
@@ -430,7 +436,7 @@ impl ConstellationWebView {
             0
         };
         self.session_history
-            .replace_history_state(pipeline_id, history_state, url, behind);
+            .replace_history_state(pipeline_id, history_state_id, url, behind);
     }
 
     /// True once the new page of the frame that the queued traversals wait for has arrived, or

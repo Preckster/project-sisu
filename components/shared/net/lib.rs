@@ -31,7 +31,7 @@ use profile_traits::{
     generic_callback as profile_generic_callback, generic_channel as profile_generic_channel,
 };
 use rand::{Rng, rng};
-use request::RequestId;
+use request::{RequestId, UnreadableReport};
 use rustc_hash::FxHashMap;
 use rustls::{CipherSuite, NamedGroup, ProtocolVersion};
 use rustls_pki_types::CertificateDer;
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{FromInto, serde_as};
 use servo_base::generic_channel::{
     self, CallbackSetter, GenericCallback, GenericOneshotSender, GenericReceiver, GenericSend,
-    GenericSender, RouterGroup, SendResult,
+    GenericSender, SendResult,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -416,8 +416,8 @@ pub struct ChannelFetchTaskTarget {
     pub expect_backpressure: bool,
     retain_response_for_cache: bool,
     opaque_body: Option<OpaqueResponseBodySender>,
-    /// The group of the router of the process that asked (issue #1450).
-    group: RouterGroup,
+    /// The process that asked (issue #1450).
+    writer: UnreadableReport,
 }
 
 impl ChannelFetchTaskTarget {
@@ -426,14 +426,14 @@ impl ChannelFetchTaskTarget {
         sender: GenericCallback<FetchResponseMsg>,
         expect_backpressure: bool,
         retain_response_for_cache: bool,
-        group: RouterGroup,
+        writer: UnreadableReport,
     ) -> Self {
         Self {
             sender,
             expect_backpressure,
             retain_response_for_cache,
             opaque_body: None,
-            group,
+            writer,
         }
     }
 }
@@ -470,7 +470,7 @@ impl FetchTaskTarget for ChannelFetchTaskTarget {
                         FilteredMetadata::Opaque | FilteredMetadata::OpaqueRedirect(_)
                     ) {
                         let (body, completion) =
-                            opaque_response_body(self.group).map_err(|error| {
+                            opaque_response_body(self.writer).map_err(|error| {
                                 NetworkError::ResourceLoadError(format!(
                                     "Could not create opaque response body channel: {error:?}"
                                 ))
@@ -1629,6 +1629,8 @@ pub struct Metadata {
     pub tls_security_info: Option<TlsSecurityInfo>,
     /// Redirect taint of response
     pub redirect_taint: RedirectTaint,
+    /// The policies of the maker of a `blob:` URL, see [`policy_container::BlobUrlPolicy`].
+    pub blob_url_policy: Option<Box<policy_container::BlobUrlPolicy>>,
 }
 
 impl Metadata {
@@ -1648,6 +1650,7 @@ impl Metadata {
             redirected: false,
             tls_security_info: None,
             redirect_taint: Default::default(),
+            blob_url_policy: None,
         }
     }
 

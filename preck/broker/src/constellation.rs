@@ -41,8 +41,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
-use crate::resource::history_state_that_is_free;
-use crate::{Refused, canvas};
+use crate::{Refused, canvas, resource};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "script-to-constellation";
@@ -54,6 +53,18 @@ pub type Message = (WebViewId, PipelineId, ScriptToConstellationMessage);
 /// The name of a message's variant, for the log. The names are those of the enum.
 pub fn variant_name(message: &ScriptToConstellationMessage) -> &'static str {
     message.into()
+}
+
+/// **Check 62.** The preference is the first process's own, whatever a content process says of
+/// it: no honest page asks for a service worker while it is off (`Navigator.webidl`).
+fn service_workers_are_on(message: &'static str) -> Result<(), Refused> {
+    if servo_config::pref!(dom_serviceworker_enabled) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        "service workers are switched off".to_owned(),
+    ))
 }
 
 fn own_pipeline(
@@ -475,7 +486,7 @@ fn its_own_port_numbers(
         M::NewMessagePortRouter(router, _) |
         M::RemoveMessagePortRouter(router) |
         M::CompleteMessagePortTransfer(router, _) |
-        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::MessagePortTransferResult(router, ..) => (router.namespace_id, None),
         M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
         M::NewBroadcastChannelRouter(router, ..) |
         M::RemoveBroadcastChannelRouter(router, _) |
@@ -560,7 +571,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         // Nothing but the sender is in it, or what is in it is the constellation's to check
         // against what it holds (a port, a worker, a router, an evaluation).
         M::ConnectSharedWorker(_) | // check 10, by the constellation (`may_start_worker_of`)
-        M::ServiceWorkerAlgorithm(_) |
         M::CompleteMessagePortTransfer(..) |
         M::MessagePortTransferResult(..) |
         M::NewMessagePort(..) |
@@ -623,6 +633,10 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         // A log line or the report of a panic: the constellation takes a panic's event loop for
         // the one that has crashed.
         M::LogEntry(named, ..) => own_event_loop(record, "LogEntry", *named),
+
+        // Check 62: no service worker is registered or started while they are switched off.
+        // Every one of these algorithms would start the manager of the origin's workers.
+        M::ServiceWorkerAlgorithm(_) => service_workers_are_on("ServiceWorkerAlgorithm"),
 
         // The sender's own pipeline.
         M::ServiceWorkerStateUpdateDone(_, named) => {
@@ -699,15 +713,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 ),
             ))
         },
-        // The number of the state must be free, as when it is set (check 54): the constellation
-        // names it in what it later tells documents. Not `owns_history_state`: the state is set
-        // through another gate, which may not have got to it yet.
         M::PushHistoryState(state, url, _) => {
-            history_state_that_is_free(record, "PushHistoryState", state)?;
+            resource::history_state_that_is_free(record, "PushHistoryState", state)?;
             history_address(record, "PushHistoryState", pipeline, url)
         },
         M::ReplaceHistoryState(state, url) => {
-            history_state_that_is_free(record, "ReplaceHistoryState", state)?;
+            resource::history_state_that_is_free(record, "ReplaceHistoryState", state)?;
             history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {
@@ -1223,20 +1234,6 @@ fn stamp_bodies(
     }
 }
 
-/// Which history state a page starts with is the constellation's to say (check 54): what a
-/// process puts into a load is cleared, or the page could be given a state that another of its
-/// site's processes saved.
-fn clear_history_states(message: &mut ScriptToConstellationMessage) {
-    use ScriptToConstellationMessage as M;
-    let load = match message {
-        M::LoadUrl(load, ..) => load,
-        M::ScriptLoadedURLInIFrame(load) | M::ScriptNewIFrame(load) => &mut load.load_data,
-        M::CreateAuxiliaryWebView(request) => &mut request.load_data,
-        _ => return,
-    };
-    load.history_state = None;
-}
-
 /// Whether `message` would make a new page for one that the constellation is closing. A new page
 /// takes back that the process was told to end (check 50), so a process whose pages are all
 /// closing could keep itself. An honest page may do this while it unloads: the message is dropped
@@ -1280,11 +1277,8 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
-            // The worker goes on to speak for the page after it has closed (check 50). With
-            // service workers off, no honest engine registers one.
-            if servo_config::pref!(dom_serviceworker_enabled) &&
-                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
-                    &message.2
+            // The worker goes on to speak for the page after it has closed (check 50).
+            if let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) = &message.2
             {
                 record.note_service_worker_registration(message.1, message.0);
             }
@@ -1332,7 +1326,6 @@ fn rule_as(
             // so that the canvas is the process's and its sender is the process's gate (check 33).
             let (webview, pipeline, mut content) = message;
             stamp_bodies(record, &mut content);
-            clear_history_states(&mut content);
             let content = match content {
                 M::CreateCanvasPaintThread(size, reply) => {
                     match canvas::interpose_creation(

@@ -53,6 +53,15 @@
 //!   message to its end (every descriptor in it is taken out), and then refuses it
 //!   ([`ChannelAnswers::refuse_whole`]); a message that is owed an answer (a fetch) is answered
 //!   with the refusal, through the queue, never by the gate's own thread.
+//! * **An IndexedDB request is never left without an answer** (#1628). A page may have any number
+//!   of them under way: from three quarters of the gate's bound a request is answered with an
+//!   error (`QuotaExceededError`), and the rest of the gate is for commits, aborts and the like.
+//!   That rest is no guarantee: a refused request keeps its place until its error is written,
+//!   so a burst of them can fill it for a moment, and a commit or abort that comes then is
+//!   turned away, with the same error. An answer owed for a message turned away keeps only the
+//!   sender and what is written into it, is counted in the queue's bytes, and its descriptor is
+//!   taken from the budget ([`DescriptorBudget`]). A process whose share of the budget is used
+//!   up gets no such answer: the message is dropped.
 //!
 //! Windows: a send into a pipe whose buffer is full waits as one into a socket does, and the gates
 //! read and replace in the same way (since #510). The handles of a message that no gate has read
@@ -686,6 +695,15 @@ impl ChannelAnswers {
         read_answers_through(&scope)
     }
 
+    /// Whether the senders that the first process answers into for this gate, the one of the
+    /// message in hand with them, leave less than a quarter of [`AnswerBounds::per_channel`] free.
+    /// A rule then answers a request with an error, so that the messages that end what the
+    /// requests belong to (a commit, an abort) still find room.
+    pub(crate) fn nearly_full(&self) -> bool {
+        let most = self.0.answers.bounds.per_channel;
+        self.0.count.load(Ordering::Relaxed) > most - most / 4
+    }
+
     /// The process's answers, for what a rule answers (a refusal).
     pub fn answers(&self) -> &Arc<Answers> {
         &self.0.answers
@@ -705,15 +723,12 @@ impl ChannelAnswers {
         record: &crate::record::ProcessRecord,
         message: &'static str,
         why: &str,
-        answer: Option<AnswerJob>,
+        answer: Option<(AnswerJob, usize)>,
     ) {
-        if let Some(answer) = answer {
-            // The answer is small; if the queue is full the process is not reading, and gets
-            // nothing: its channel closes when the message is dropped.
-            let _ = self
-                .0
-                .answers
-                .submit(answer, servo_base::generic_channel::ANSWER_OVERHEAD);
+        if let Some((answer, bytes)) = answer {
+            // If the queue is full the process is not reading, and gets nothing: its channel
+            // closes when the job is dropped.
+            let _ = self.0.answers.submit(answer, bytes);
         }
         record.refuse_asked(self.0.channel, message, why.to_owned());
     }

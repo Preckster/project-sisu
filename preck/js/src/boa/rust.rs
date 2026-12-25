@@ -368,9 +368,8 @@ fn parse_error(error: JsError, padded: &str, filename: &str, first_line: u32) ->
 /// caller wants it. If the script throws, or was not parsed, the error is the pending exception of the context and
 /// the result is `Err(())`.
 ///
-/// Boa gives the value of the last statement, as SpiderMonkey does. A symbol or a big integer that is wanted is a
-/// `TypeError` (the stand-in has no `JSVal` for them). `rval` must be a rooted slot, as the result of
-/// `rooted!` is.
+/// Boa gives the value of the last statement, as SpiderMonkey does. `rval` must be a rooted slot, as the
+/// result of `rooted!` is.
 // The error is the pending exception of the context, as with `evaluate_script`.
 #[allow(clippy::result_unit_err)]
 pub fn execute_script(
@@ -642,9 +641,6 @@ fn for_of_failed<OtherError>(
 /// Two differences from `mozjs`. A `Symbol.iterator` that is `null` counts as none
 /// (`ValueIsNotIterable`), as the standard's `GetMethod` has it; SpiderMonkey throws a `TypeError`. And the
 /// context is a `&mut JSContext`, not any type that can give one.
-///
-/// A value that is a symbol or a big integer ends the loop with a `TypeError`: the stand-in has no `JSVal`
-/// for one.
 pub fn for_of<Callback, OtherError>(
     cx: &mut JSContext,
     iterable: HandleValue<'_>,
@@ -783,7 +779,7 @@ pub mod wrappers2 {
         MutableHandleIdVector, OnNewGlobalHookOption, PromiseState, PropertyDescriptor,
         RealmOptions, Value, jsid,
     };
-    use super::super::jsval::{Int32Value, StringValue, UndefinedValue};
+    use super::super::jsval::{Int32Value, StringValue, SymbolValue, UndefinedValue};
     use super::super::object::{ClassData, id_to_key, key_to_id, object_to_raw, register_realm};
     use super::super::roots;
     // The names that the scripting crates need, one module for each issue of milestone 4 (`script/`, decision D4).
@@ -1111,8 +1107,7 @@ pub mod wrappers2 {
     }
 
     /// The own property `id` of `obj`, in `desc`; `*isNone` says whether there is none (`desc` is then the
-    /// empty descriptor). Returns false, with an exception pending, if asking fails (a proxy's trap), or if
-    /// the value of the property is a symbol or a big integer, which the stand-in has no `JSVal` for.
+    /// empty descriptor). Returns false, with an exception pending, if asking fails (a proxy's trap).
     ///
     /// # Safety
     /// `obj` and `id` must hold a live object and a live key, `desc` must be the handle of a rooted slot, and
@@ -1231,24 +1226,20 @@ pub mod wrappers2 {
         }
     }
 
-    /// The value for a key: the integer, the string, or `undefined` for the key that is nothing. A key that
-    /// is a symbol gives false with a `TypeError` pending, where SpiderMonkey gives the symbol: the stand-in
-    /// has no `JSVal` for one.
+    /// The value for a key: the integer, the string, the symbol, or `undefined` for the key that is nothing.
+    /// It does not fail.
     ///
     /// # Safety
     /// A string or a symbol in `id` must be alive, and `vp` must be the handle of a rooted slot.
-    pub unsafe fn JS_IdToValue(cx: &mut JSContext, id: jsid, mut vp: MutableHandleValue) -> bool {
+    pub unsafe fn JS_IdToValue(_cx: &mut JSContext, id: jsid, mut vp: MutableHandleValue) -> bool {
         if id.is_int() {
             vp.set(Int32Value(id.to_int()));
         } else if id.is_string() {
             // SAFETY: the caller promises that the string is alive, and `set` takes a counted handle.
             vp.set(StringValue(unsafe { &*id.to_string() }));
         } else if id.is_symbol() {
-            set_pending_type_error(
-                cx,
-                "this slice of the stand-in has no value for symbols and big integers",
-            );
-            return false;
+            // `set` takes a counted handle, as for a string.
+            vp.set(SymbolValue(id.to_symbol()));
         } else {
             vp.set(UndefinedValue());
         }
@@ -1391,8 +1382,6 @@ pub mod wrappers2 {
                 vp.set(raw);
                 true
             },
-            // A symbol or a big integer that was thrown: the stand-in has no value for it, and the
-            // conversion has replaced the pending exception by its `TypeError`.
             None => false,
         }
     }

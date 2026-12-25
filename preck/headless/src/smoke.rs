@@ -1733,22 +1733,14 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         problems: Vec::new(),
     };
     let url = server.url(&format!("/frame-history.html?where={frame}"));
-    // With several processes a frame whose site's process has ended is loaded again in another
-    // one, which cannot read the state. Its earlier entries have no state for it either, but a
-    // traversal between them still fires `popstate`.
-    let another_process = if options.shell.multiprocess {
-        concat!(
-            "m loaded null null#two, 1 load; back: m popped null#one, 0 load; ",
-            "forward: m popped null#two, 0 load; back: m popped null#one, 0 load",
-        )
-    } else {
-        concat!(
-            r##"m loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
-            r##"back: m popped {"v":"one"}#one, 0 load; "##,
-            r##"forward: m popped {"v":"two"}#two, 0 load; "##,
-            r##"back: m popped {"v":"one"}#one, 0 load"##,
-        )
-    };
+    // Also a frame whose site's process has ended, which is loaded again in another one, has
+    // the states of its entries: the first process sends them (issue #1454).
+    let another_process = concat!(
+        r##"m loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        r##"back: m popped {"v":"one"}#one, 0 load; "##,
+        r##"forward: m popped {"v":"two"}#two, 0 load; "##,
+        r##"back: m popped {"v":"one"}#one, 0 load"##,
+    );
     let before = concat!(
         "frame history: b loaded null null, 1 load; length +3; ",
         r##"back: a loaded {"v":"two"} {"v":"two"}#two, 1 load; typed ""; "##,
@@ -1764,17 +1756,10 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         "after 204: g still shown; ",
         "moved: moved loaded null null#one, 1 load; ",
     );
-    // With several processes, the `same` frame is the only one of the other site: that site's
-    // process ends when the frame goes on to `j`, and the state is not named to the next one.
-    // The `other` frame goes on to a page of the same site, so the process stays.
-    let elsewhere = if options.shell.multiprocess && frame == "same" {
-        "i loaded null null#two, 1 load; k loaded null null, 1 load"
-    } else {
-        concat!(
-            r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
-            "k loaded null null, 1 load",
-        )
-    };
+    let elsewhere = concat!(
+        r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        "k loaded null null, 1 load",
+    );
     let wanted = format!(
         "{before}elsewhere: {elsewhere}; another process: {another_process}; \
          q loaded null null, 1 load."
