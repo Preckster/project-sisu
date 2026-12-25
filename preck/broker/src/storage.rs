@@ -12,10 +12,12 @@
 use std::sync::Arc;
 use std::thread;
 
-use servo_base::generic_channel::{self, GenericSender};
+use servo_base::generic_channel::{self, GenericCallback, GenericSender, SendError};
 use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
-use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::cache_storage::{
+    CacheOperation, CacheStorageThreadMessage, CacheStorageThreadResponse,
+};
 use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
 };
@@ -420,7 +422,8 @@ pub fn client_storage_rule(
 /// router thread that all processes share. The handle reaches that one cache and no other, but no
 /// process gets one while the Cache API is off: the page's `caches` follows the same preference
 /// (`CacheStorage.webidl`), so a page that is not taken over never asks. Before the preference is
-/// switched on, the handle needs a gate of its own.
+/// switched on, the handle needs a gate of its own. What a process gets is a handle of its own in
+/// its group of the router ([`own_cache_handle`]), not the one that all who open the cache share.
 fn cache_api_is_on(message: &'static str) -> Result<(), Refused> {
     if servo_config::pref!(dom_serviceworker_enabled) {
         return Ok(());
@@ -457,12 +460,61 @@ pub fn check_cache_storage(
     }
 }
 
+/// The `callback` of an `OpenCache` of the process that `record` stands for, with the handle in
+/// the answer replaced by one of the process's own: what the process writes into it is read in its
+/// group of the router, and passed on to the cache's (#1450).
+pub fn own_cache_handle(
+    record: &Arc<ProcessRecord>,
+    callback: GenericCallback<CacheStorageThreadResponse>,
+) -> Result<GenericCallback<CacheStorageThreadResponse>, SendError> {
+    let group = record.router_group();
+    // Only the first process's cache thread writes into this one.
+    GenericCallback::new(move |response: Result<CacheStorageThreadResponse, SendError>| {
+        let Ok(mut response) = response else {
+            return;
+        };
+        if let CacheStorageThreadResponse::OpenCacheResult(Ok(cache)) = response {
+            let own = GenericCallback::new_in_group(
+                group,
+                move |operation: Result<CacheOperation, SendError>| {
+                    if let Ok(operation) = operation {
+                        let _ = cache.send(operation);
+                    }
+                },
+            );
+            response = CacheStorageThreadResponse::OpenCacheResult(
+                own.map_err(|error| format!("no channel for the cache: {error}")),
+            );
+        }
+        let _ = callback.send(response);
+    })
+}
+
 pub fn cache_storage_rule(
     record: &Arc<ProcessRecord>,
     message: CacheStorageThreadMessage,
 ) -> Option<CacheStorageThreadMessage> {
     match check_cache_storage(record, &message) {
-        Ok(()) => Some(message),
+        Ok(()) => match message {
+            CacheStorageThreadMessage::OpenCache {
+                cache_name,
+                callback,
+                proxy,
+                origin,
+            } => match own_cache_handle(record, callback) {
+                Ok(callback) => Some(CacheStorageThreadMessage::OpenCache {
+                    cache_name,
+                    callback,
+                    proxy,
+                    origin,
+                }),
+                Err(error) => {
+                    log::warn!("preck-broker: no channel for an answer about a cache: {error}");
+                    None
+                },
+            },
+            message => Some(message),
+        },
         Err(refused) => {
             record.refuse(CACHE_STORAGE, refused.message, refused.reason);
             None

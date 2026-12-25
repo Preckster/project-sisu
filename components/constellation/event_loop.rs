@@ -240,13 +240,23 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let webxr_registry = constellation.webxr_registry.clone();
 
+        // The developer tools' channel is one for all threads of this process; a content process
+        // gets one of its own (#1450).
+        #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+        let devtools_server_sender = match &process_record {
+            Some(record) => constellation.process_to_devtools_callback(record),
+            None => constellation.script_to_devtools_callback(),
+        };
+        #[cfg(all(feature = "devtools", not(feature = "multiprocess")))]
+        let devtools_server_sender = constellation.script_to_devtools_callback();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             script_to_constellation_sender,
             script_to_embedder_sender,
             namespace_request_sender,
             #[cfg(feature = "devtools")]
-            devtools_server_sender: constellation.script_to_devtools_callback(),
+            devtools_server_sender,
             #[cfg(feature = "bluetooth")]
             bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
             system_font_service,
