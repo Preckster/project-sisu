@@ -673,6 +673,17 @@ const READ_WHAT_WAS_KEPT: &str = r#"
 })()
 "#;
 
+/// Draws a white square over the green one, in the corner that the scissor box still cuts out. The
+/// page does not choose a draw buffer again.
+const DRAW_OVER_THE_CORNER: &str = r#"
+(() => {
+  const gl = window.gl;
+  gl.clearColor(1, 1, 1, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  return gl.getError();
+})()
+"#;
+
 /// Sets the title to the colours of `toDataURL()`, in the middle and in the lower left corner.
 const READ_THE_DATA_URL: &str = r#"
 (() => {
@@ -694,6 +705,7 @@ fn assert_the_drawing_is_kept(context: &str) {
     const RED: [u8; 4] = [255, 0, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
     const GREEN: [u8; 4] = [0, 255, 0, 255];
+    const WHITE: [u8; 4] = [255, 255, 255, 255];
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
@@ -745,6 +757,11 @@ fn assert_the_drawing_is_kept(context: &str) {
         Ok(JSValue::String(String::new())),
     );
     assert_eq!(picture(), [BLUE, GREEN]);
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), DRAW_OVER_THE_CORNER),
+        Ok(JSValue::Number(0.0)),
+    );
+    assert_eq!(picture(), [BLUE, WHITE]);
 
     assert_eq!(
         evaluate_javascript(&servo_test, webview.clone(), READ_THE_DATA_URL),
@@ -754,7 +771,7 @@ fn assert_the_drawing_is_kept(context: &str) {
     servo_test.spin(move || observed.page_title().is_none_or(|title| title.is_empty()));
     assert_eq!(
         webview.page_title().as_deref(),
-        Some("0,0,255,255 0,255,0,255"),
+        Some("0,0,255,255 255,255,255,255"),
     );
 }
 

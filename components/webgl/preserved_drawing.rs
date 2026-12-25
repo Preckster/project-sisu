@@ -13,6 +13,9 @@
 //! surface of ANGLE (Windows) has none, so there it copies framebuffer 0 onto itself, which GL
 //! refuses.
 //!
+//! The page's `readBuffer` and `drawBuffers` are state of a surface's framebuffer. The new surface
+//! may be one that was used before, with an older choice, so the page's is carried over too.
+//!
 //! A copy that fails is logged, and the drawing of that canvas is lost. Nothing here may panic:
 //! the thread serves every page.
 
@@ -29,6 +32,9 @@ pub(crate) struct HeldDrawing {
     color: gl::Renderbuffer,
     depth_stencil: gl::Renderbuffer,
     size: Size2D<i32>,
+    /// The page's `readBuffer` and `drawBuffers` of the surface that was held.
+    read_buffer: u32,
+    draw_buffer: u32,
 }
 
 impl HeldDrawing {
@@ -49,18 +55,36 @@ impl HeldDrawing {
         let Some(held) = held else {
             return false;
         };
-        with_surface_color(gl, gl::READ_FRAMEBUFFER, surface, || unsafe {
-            gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, Some(held.framebuffer));
-            copy(gl, size)
-        })
+        let (copied, read_buffer) =
+            with_surface_color(gl, gl::READ_FRAMEBUFFER, surface, None, || unsafe {
+                gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, Some(held.framebuffer));
+                copy(gl, size)
+            });
+        held.read_buffer = read_buffer;
+        unsafe {
+            gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, surface);
+            held.draw_buffer = gl.get_parameter_i32(gl::DRAW_BUFFER0) as u32;
+        }
+        copied
     }
 
-    /// Copy the held drawing into `surface`, the framebuffer of the context's new surface.
+    /// Copy the held drawing into `surface`, the framebuffer of the context's new surface, and
+    /// give it the page's `readBuffer` and `drawBuffers`.
     pub(crate) fn put_back(&self, gl: &Gl, surface: Option<gl::Framebuffer>) {
-        with_surface_color(gl, gl::DRAW_FRAMEBUFFER, surface, || unsafe {
-            gl.bind_framebuffer(gl::READ_FRAMEBUFFER, Some(self.framebuffer));
-            copy(gl, self.size)
-        });
+        with_surface_color(
+            gl,
+            gl::DRAW_FRAMEBUFFER,
+            surface,
+            Some(self.draw_buffer),
+            || unsafe {
+                gl.bind_framebuffer(gl::READ_FRAMEBUFFER, Some(self.framebuffer));
+                copy(gl, self.size)
+            },
+        );
+        unsafe {
+            gl.bind_framebuffer(gl::READ_FRAMEBUFFER, surface);
+            gl.read_buffer(self.read_buffer);
+        }
     }
 
     /// The buffers have the formats of a surface's: the context of every surface is made with
@@ -72,6 +96,8 @@ impl HeldDrawing {
                 color: gl.create_renderbuffer().ok()?,
                 depth_stencil: gl.create_renderbuffer().ok()?,
                 size,
+                read_buffer: gl::NONE,
+                draw_buffer: gl::NONE,
             };
             gl.bind_framebuffer(gl::FRAMEBUFFER, Some(held.framebuffer));
             for (renderbuffer, format, attachment) in [
@@ -112,13 +138,15 @@ impl HeldDrawing {
 }
 
 /// Bind `surface` to `target` and run `copy` with the surface's colour buffer chosen: a page may
-/// have set `readBuffer` or `drawBuffers` to `NONE`, which is put back afterwards.
+/// have set `readBuffer` or `drawBuffers` to `NONE`. Afterwards the choice is `after`, or what it
+/// was before. Returns what `copy` returned and what the choice was before.
 fn with_surface_color<T>(
     gl: &Gl,
     target: u32,
     surface: Option<gl::Framebuffer>,
+    after: Option<u32>,
     copy: impl FnOnce() -> T,
-) -> T {
+) -> (T, u32) {
     let color = match surface {
         Some(_) => gl::COLOR_ATTACHMENT0,
         None => gl::BACK,
@@ -141,8 +169,8 @@ fn with_surface_color<T>(
         choose(color);
         let result = copy();
         gl.bind_framebuffer(target, surface);
-        choose(chosen);
-        result
+        choose(after.unwrap_or(chosen));
+        (result, chosen)
     }
 }
 
