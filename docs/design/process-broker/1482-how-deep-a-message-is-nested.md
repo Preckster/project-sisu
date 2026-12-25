@@ -18,7 +18,7 @@ A message between processes is read whole before a gate looks at it. Some types 
 | --- | --- |
 | `CanvasCommand` (a batch of commands) | No longer possible: the variant is gone. A canvas message is a list of commands (`CanvasMsg`). |
 | `JSValue` (the result of a script) | The script gives at most 100 arrays and objects inside one another (`MOST_CLONED_INSIDE_ONE_ANOTHER`); more is a serialization error. |
-| `IndexedDBKeyType` | A key has at most 100 arrays inside one another (`MOST_ARRAYS_IN_A_KEY`); more is not a key. |
+| `IndexedDBKeyType` | A key has at most 100 arrays inside one another (`MAX_KEY_DEPTH`); more is not a key. |
 | `DebuggerValue`, `ObjectPreview`, `PropertyDescriptor` (the console's preview) | At most 16 objects inside one another, prototypes among them (`MOST_OBJECTS_IN_A_PREVIEW`); further down the preview says `[…]`. |
 | `StructuredSerializedData`, `MessagePortImpl`, `PortMessageTask`, `TransformStreamData` (a transferred port holds its waiting messages) | The reader's limit only. Nesting has a use: a port may be sent in a message that waits in a port that is sent. |
 | `Response` (`internal_response`: a filtered response holds the one it was made from) | Its own decoder refuses a second level, before the reader's limit. An honest response holds one. |

@@ -1095,7 +1095,6 @@ fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
         process
             .api
             .send_display_list(process.webview, &info(&process, epoch), list);
-        assert!(!is_painted(&process, &painted, epoch));
     };
     // One more that counts ends the process.
     for _ in 1..MOST_REFUSALS_IN_WINDOW {
@@ -1105,9 +1104,12 @@ fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
     }
     let grace = Duration::from_secs(60);
     send(1, MOST_NESTED + 1, MOST_NESTED + 1);
+    assert!(!is_painted(&process, &painted, 1));
     assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW);
     assert_eq!(process.record.why_to_end(grace), None);
     send(2, 0, 1);
+    // The process is not listened to from here on, so nothing that it sends could be waited for.
+    assert!(painted.recv_timeout(Duration::from_secs(1)).is_err());
     assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW + 1);
     assert!(process.record.why_to_end(grace).is_some());
 }
@@ -1792,6 +1794,43 @@ fn a_receiver_that_is_dropped_leaves_no_handles_behind() {
     assert!(open_handles::count() >= before + lists, "nothing is held");
     drop(sent);
     handles_fall_to(before + lists / 2);
+}
+
+/// A display list that is the last thing held against its process (check 50) is not painted,
+/// though it would pass without its text (issue #1334).
+#[test]
+fn a_display_list_that_breaks_the_rules_for_the_last_time_is_not_painted() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    for _ in 1..preck_broker::MOST_REFUSALS_IN_WINDOW {
+        process
+            .record
+            .refuse("test", "test", "on purpose".to_owned());
+    }
+    let list = text_list(process.page, &[(instance_key(4), 1, false)]);
+    let (payload, descriptor) = list.into_data();
+    let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
+    let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+    raw(&process.api)
+        .send(PaintMessage::SendDisplayList {
+            webview_id: process.webview,
+            display_list_descriptor: descriptor,
+            display_list_info_receiver: info_receiver,
+            display_list_data_receiver: data_receiver.into(),
+        })
+        .expect("sending");
+    info_sender.send(info(&process, 1)).expect("sending");
+    data_sender
+        .send(SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        })
+        .expect("sending");
+    assert!(painted.recv_timeout(Duration::from_secs(1)).is_err());
+    assert_eq!(
+        process.record.refused(),
+        preck_broker::MOST_REFUSALS_IN_WINDOW
+    );
 }
 
 /// A message with one picture of one pixel, in a region of its own.

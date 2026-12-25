@@ -377,10 +377,10 @@ fn a_late_webgl_question_is_dropped_and_not_counted() {
     let gate = admit_webgl(&record, &WebGLPipeline(WebGLChan(gl))).0.0;
     record.close();
 
-    let ask = |painter: PainterId| {
+    let ask = |webview: WebViewId| {
         let (reply, answer) = channel().expect("a channel");
         gate.send(WebGLMsg::CreateContext(
-            painter,
+            webview,
             WebGLVersion::WebGL1,
             Size2D::new(1, 1),
             GLContextAttributes {
@@ -396,11 +396,11 @@ fn a_late_webgl_question_is_dropped_and_not_counted() {
         .expect("the gate takes it");
         answer
     };
-    let honest = ask(PainterId::from(webview));
+    let honest = ask(webview);
     assert!(dropped(&honest));
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
-    // A context for the window of a painter of which the process holds no page.
-    let _refused = ask(PainterId::from(IdNamespace(8)));
+    // A context for a window of which the process holds no page.
+    let _refused = ask(WebViewId::new(PainterId::from(IdNamespace(8))));
     only_the_last_was_counted(&record, &port);
 }
 

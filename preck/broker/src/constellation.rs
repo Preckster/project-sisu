@@ -486,7 +486,7 @@ fn its_own_port_numbers(
         M::NewMessagePortRouter(router, _) |
         M::RemoveMessagePortRouter(router) |
         M::CompleteMessagePortTransfer(router, _) |
-        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::MessagePortTransferResult(router, ..) => (router.namespace_id, None),
         M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
         M::NewBroadcastChannelRouter(router, ..) |
         M::RemoveBroadcastChannelRouter(router, _) |
@@ -995,6 +995,10 @@ pub fn rule_named(
     pages: &impl Pages,
     mut message: Message,
 ) -> Option<Message> {
+    // The message passed the gate before the process was found to break the rules (#1334).
+    if record.broke_the_rules() {
+        return None;
+    }
     let sender = message.1;
     let known = pages.knows_page(sender);
     let judged_as = if known {

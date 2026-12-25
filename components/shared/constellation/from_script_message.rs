@@ -825,8 +825,8 @@ pub enum ScriptToConstellationMessage {
     CompleteMessagePortTransfer(MessagePortRouterId, Vec<MessagePortId>),
     /// The results of attempting to complete the transfer of a batch of ports.
     MessagePortTransferResult(
-        /* The router whose transfer of ports succeeded, if any */
-        Option<MessagePortRouterId>,
+        /* The router that the ports were sent to */
+        MessagePortRouterId,
         /* The ids of ports transferred successfully */
         Vec<MessagePortId>,
         /* The ids, and buffers, of ports whose transfer failed */
