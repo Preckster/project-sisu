@@ -84,24 +84,24 @@ fn memory_files(process: u32) -> std::collections::BTreeSet<u64> {
 
 /// A page that can play a clip, in a locked-down content process whose players run in a media
 /// process.
-struct MediaPage {
-    servo_test: ServoTest,
-    webview: WebView,
-    delegate: Rc<WebViewDelegateImpl>,
-    server: Server,
+pub(crate) struct MediaPage {
+    pub(crate) servo_test: ServoTest,
+    pub(crate) webview: WebView,
+    pub(crate) delegate: Rc<WebViewDelegateImpl>,
+    pub(crate) server: Server,
     /// The address of the page.
-    url: Url,
+    pub(crate) url: Url,
     /// Where the content processes write down their process ids.
-    list: PathBuf,
+    pub(crate) list: PathBuf,
 }
 
-fn media_page() -> MediaPage {
+pub(crate) fn media_page() -> MediaPage {
     media_page_with(true, "")
 }
 
 /// [`media_page`], with the element that the first process plays the sound on. Without a
 /// media process the content process plays the clip itself, and is not locked down.
-fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
+pub(crate) fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
@@ -195,7 +195,7 @@ fn goes_away(servo_test: &ServoTest, process: u32) -> bool {
 
 /// The descriptors of a process: the number, what it is, and how it is open (`O_RDONLY`,
 /// `O_WRONLY` or `O_RDWR`).
-fn descriptors(process: u32) -> Vec<(u32, PathBuf, i32)> {
+pub(crate) fn descriptors(process: u32) -> Vec<(u32, PathBuf, i32)> {
     std::fs::read_dir(format!("/proc/{process}/fd"))
         .expect("The descriptors of the process should be readable")
         .filter_map(|entry| {
@@ -212,7 +212,7 @@ fn descriptors(process: u32) -> Vec<(u32, PathBuf, i32)> {
 
 /// What the first process has written to the sink of
 /// [`test_media_process_sound`], as samples.
-fn samples_of(file: &Path) -> Vec<f32> {
+pub(crate) fn samples_of(file: &Path) -> Vec<f32> {
     std::fs::read(file)
         .unwrap_or_default()
         .chunks_exact(4)

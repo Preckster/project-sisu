@@ -1726,6 +1726,7 @@ where
         match request {
             MediaProcessRequest::Start {
                 event_loop,
+                page,
                 number,
                 reply,
             } => {
@@ -1739,19 +1740,34 @@ where
                 // after the process's `RemoveProcess`, which would leave a media process that
                 // no entry ends.
                 let record = record.filter(|record| record.media_start_wanted(number));
-                match (event_loop, record, &self.media_process) {
-                    (Some(event_loop), Some(record), Some(setup)) => self
+                // The page is one that the process holds, so that muting a page mutes it.
+                let webview = self
+                    .pipelines
+                    .values()
+                    .filter(|pipeline| Some(pipeline.event_loop.id()) == event_loop)
+                    .map(|pipeline| pipeline.webview_id)
+                    .find(|webview| {
+                        let context = BrowsingContextId::from(*webview);
+                        (context.namespace_id.0, context.index.0.get()) == (page.0, page.1.get())
+                    });
+                match (event_loop, record, webview, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(webview), Some(setup)) => self
                         .media_processes
-                        .start(event_loop, number, record, setup, reply),
-                    // The content process is gone meanwhile.
-                    _ => {
+                        .start(event_loop, webview, number, record, setup, reply),
+                    // The content process or the page is gone meanwhile.
+                    (_, record, ..) => {
+                        if let Some(record) = record {
+                            record.media_ended(number);
+                        }
                         let _ = reply.send(None);
                     },
                 }
             },
-            MediaProcessRequest::Lost { event_loop, .. } => {
+            MediaProcessRequest::Lost {
+                event_loop, number, ..
+            } => {
                 if let Some(event_loop) = event_loop {
-                    self.media_processes.end(event_loop);
+                    self.media_processes.end_lost(event_loop, number);
                 }
             },
         }
@@ -1959,6 +1975,14 @@ where
                 self.tell_event_loops_of_closed_tab(webview_id);
                 self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
+                #[cfg(feature = "multiprocess")]
+                self.media_processes.close_webview(webview_id);
+            },
+            EmbedderToConstellationMessage::SetWebViewMuted(webview_id, muted) => {
+                #[cfg(feature = "multiprocess")]
+                self.media_processes.set_muted(webview_id, muted);
+                #[cfg(not(feature = "multiprocess"))]
+                let _ = (webview_id, muted);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
                 webview_id,

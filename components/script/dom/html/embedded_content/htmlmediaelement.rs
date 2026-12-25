@@ -31,6 +31,7 @@ use script_bindings::codegen::InheritTypes::{
 };
 use script_bindings::weakref::WeakRef;
 use servo_base::generic_channel::{self};
+use servo_base::id::BrowsingContextId;
 use servo_config::pref;
 use servo_media::player::audio::AudioRenderer;
 use servo_media::player::video::{VideoFrame, VideoFrameRenderer};
@@ -2379,9 +2380,10 @@ impl HTMLMediaElement {
 
         let audio_renderer = self.audio_renderer.borrow().as_ref().cloned();
 
-        let pipeline_id = window.pipeline_id();
-        let client_context_id =
-            ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
+        // By page and not by document: each page has a media process of its own, so that its
+        // sound can be muted alone.
+        let page = BrowsingContextId::from(window.webview_id());
+        let client_context_id = ClientContextId::build(page.namespace_id.0, page.index.0.get());
 
         // This player id will be set later when we have a player.
         // The callback will be the only valid user after this function.

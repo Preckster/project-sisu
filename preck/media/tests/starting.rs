@@ -18,6 +18,7 @@ use std::time::Duration;
 use common::*;
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use preck_media::{Channels, FromMedia, RemoteBackend, Starter, Timeouts, ToMedia};
+use servo_media::ClientContextId;
 use servo_media_dummy::DummyBackend;
 use servo_media_player::{PlayerEvent, StreamType};
 
@@ -27,15 +28,18 @@ struct Handed {
     starts: AtomicUsize,
     /// The number of starts there were when each process was said to be lost.
     lost: Mutex<Vec<usize>>,
+    /// The page of each start.
+    pages: Mutex<Vec<ClientContextId>>,
 }
 
 impl Starter for Handed {
-    fn start(&self) -> Option<Channels> {
+    fn start(&self, page: ClientContextId) -> Option<Channels> {
+        self.pages.lock().unwrap().push(page);
         self.starts.fetch_add(1, Ordering::SeqCst);
         self.next.lock().unwrap().recv().ok().flatten()
     }
 
-    fn lost(&self) {
+    fn lost(&self, _: ClientContextId) {
         let starts = self.starts.load(Ordering::SeqCst);
         self.lost.lock().unwrap().push(starts);
     }
@@ -47,6 +51,7 @@ fn backend(timeouts: Timeouts) -> (RemoteBackend, Arc<Handed>, Sender<Option<Cha
         next: Mutex::new(next),
         starts: Default::default(),
         lost: Default::default(),
+        pages: Default::default(),
     });
     let backend =
         RemoteBackend::starting(starter.clone(), types(), Box::new(DummyBackend), timeouts);
@@ -115,6 +120,27 @@ fn a_process_that_cannot_be_started_is_an_error_and_not_one_that_is_lost() {
     hand.send(None).unwrap();
     second.wait_for_error();
     assert_eq!(starter.starts.load(Ordering::SeqCst), 2);
+}
+
+/// Each page has a media process, and so a pipe for its sound, of its own.
+#[test]
+fn each_page_has_a_media_process_of_its_own() {
+    let (backend, starter, hand) = backend(patient());
+    let _first = Element::new(&backend, 1, StreamType::Seekable);
+    let (channels, from_first, _to_content) = silent();
+    hand.send(Some(channels)).unwrap();
+    assert!(is_create(from_first.try_recv_timeout(PATIENCE).unwrap()));
+
+    let _other = Element::new(&backend, 2, StreamType::Seekable);
+    let (channels, from_other, _to_other) = silent();
+    hand.send(Some(channels)).unwrap();
+    assert!(is_create(from_other.try_recv_timeout(PATIENCE).unwrap()));
+
+    let _second = Element::new(&backend, 1, StreamType::Seekable);
+    assert!(is_create(from_first.try_recv_timeout(PATIENCE).unwrap()));
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 2);
+    let pages = starter.pages.lock().unwrap();
+    assert_ne!(pages[0], pages[1]);
 }
 
 #[test]
