@@ -94,7 +94,11 @@ pub fn admit_with(
             }
             embedder::rule(&checked, message)
         },
-    );
+    )
+    .unwrap_or_else(|error| {
+        record.fail_start(format!("no way to the embedder could be made: {error}"));
+        ScriptToEmbedderChan::dead()
+    });
 
     Admitted {
         record,
