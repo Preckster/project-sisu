@@ -251,7 +251,7 @@ inventory! {
 }
 
 inventory! {
-    hang_monitor: servo_background_hang_monitor_api::HangAlert;
+    hang_monitor: background_hang_monitor_api::HangAlert;
     Checked("31") => [Transient, Permanent],
 }
 
@@ -286,7 +286,9 @@ inventory! {
     NotToTheFirstProcess("the media process's own rules, section 8") => [Create, Play, Pause, Stop, Seek, SetMute, SetVolume, SetPlaybackRate, SetInputSize, SetSeekable, SetDownloadBuffering, SetAudioTrack, SetVideoTrack, PushData, EndOfStream, SeekAck, FrameDone, Destroy, Ping],
 }
 
-// Channels that the default build does not give.
+// Channels with no check (F7, F35). The window builds all three in. Every content process is given
+// Bluetooth's sender; the developer tools' when their server is started; WebGPU's when its
+// preference is on.
 
 inventory! {
     webgpu: webgpu_traits::WebGPURequest;
@@ -310,6 +312,17 @@ const NAMESPACE_REQUEST: &[(&str, Stands)] = &[("PipelineNamespaceRequest", Part
 fn the_namespace_request_is_one_message(request: PipelineNamespaceRequest) {
     let PipelineNamespaceRequest(_) = request;
 }
+
+// The lifeline of a child process carries nothing (`src/lifeline.rs`).
+const LIFELINE: &[(&str, Stands)] = &[("()", Refused("the lifeline: a message ends the process"))];
+
+/// The lists whose senders a service worker's manager holds as the first process's own, past every
+/// check that their messages name (F21).
+const HELD_UNCHECKED: &[(&str, &str)] = &[
+    ("painting", "F21"),
+    ("fonts", "F21"),
+    ("namespace_request", "F21"),
+];
 
 /// Every list, under the name of its channel.
 const INVENTORY: &[(&str, &[(&str, Stands)])] = &[
@@ -344,15 +357,20 @@ const INVENTORY: &[(&str, &[(&str, Stands)])] = &[
     ("devtools", devtools::ROWS),
     ("embedder", embedder::ROWS),
     ("namespace_request", NAMESPACE_REQUEST),
+    ("lifeline", LIFELINE),
 ];
 
 const DESIGN: &str = include_str!("../../../docs/design/process-broker.md");
+const WINDOW: &str = include_str!("../../shell/Cargo.toml");
 
 /// The rows that the list names, each with the message that names it.
 fn rows_named() -> Vec<(String, &'static str)> {
     let mut named = Vec::new();
     for (channel, messages) in INVENTORY {
         for (message, stands) in *messages {
+            for (_, row) in HELD_UNCHECKED.iter().filter(|(held, _)| held == channel) {
+                named.push((format!("{channel}::{message}"), *row));
+            }
             if let Partly(_, rows) | Open(rows) = stands {
                 for row in rows.split(' ') {
                     named.push((format!("{channel}::{message}"), row));
@@ -389,5 +407,29 @@ fn the_open_rows_about_other_sites_stand_at_a_message() {
             named.iter().any(|(_, other)| *other == row),
             "no message of the inventory names {row}"
         );
+    }
+}
+
+/// A service worker's manager holds these three as the first process's own: while F21 is open,
+/// what the lists say of a page's process is not true of it.
+#[test]
+fn the_row_of_the_service_worker_manager_stands_at_what_it_holds() {
+    let named = rows_named();
+    for channel in ["painting", "fonts", "namespace_request"] {
+        let start = format!("{channel}::");
+        assert!(
+            named
+                .iter()
+                .any(|(message, row)| *row == "F21" && message.starts_with(&start)),
+            "no message of {channel} names F21"
+        );
+    }
+}
+
+/// The design may not call a channel absent that the window builds in.
+#[test]
+fn the_design_says_that_the_window_builds_bluetooth_and_developer_tools() {
+    if WINDOW.contains("\"bluetooth\"") || WINDOW.contains("\"default_tooling\"") {
+        assert!(!DESIGN.contains("Not in the builds of this project"));
     }
 }
