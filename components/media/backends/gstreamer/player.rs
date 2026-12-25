@@ -338,6 +338,12 @@ impl PlayerInner {
         Err(PlayerError::BufferPushFailed)
     }
 
+    /// Only `push_data` makes this false, in the caller's thread, so the answer holds for the
+    /// caller's next push.
+    pub fn has_room(&self) -> bool {
+        !self.enough_data.load(Ordering::Relaxed)
+    }
+
     pub fn set_src(&mut self, source: PlayerSource) {
         self.source = Some(source);
     }
@@ -1150,6 +1156,15 @@ impl Player for GStreamerPlayer {
     inner_player_proxy!(set_playback_rate, playback_rate, f64);
     inner_player_proxy_getter!(playback_rate, f64, DEFAULT_PLAYBACK_RATE);
     inner_player_proxy!(push_data, data, Vec<u8>);
+
+    fn has_room(&self) -> bool {
+        // A player that cannot be set up takes the bytes: `push_data` says what is wrong.
+        self.setup().is_err() ||
+            self.inner
+                .borrow()
+                .as_ref()
+                .is_none_or(|inner| inner.lock().unwrap().has_room())
+    }
     inner_player_proxy!(seek, time, f64);
     inner_player_proxy!(set_volume, volume, f64);
     inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);

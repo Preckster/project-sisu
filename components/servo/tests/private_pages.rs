@@ -976,6 +976,68 @@ fn service_worker_install_waits_for_its_kind_only(from: bool, busy_kind: bool) {
     assert_eq!(busy.string("'done'"), "done");
 }
 
+/// A page of the origin that is still loading has no global yet. It answers all the same, so the
+/// new service worker is activated while it loads.
+#[test]
+fn test_service_worker_install_beside_a_page_that_is_loading() {
+    let servo_test = servo_test();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("A listener");
+    let port = listener
+        .local_addr()
+        .expect("The listener's address")
+        .port();
+    let (asked, slow_page_asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Never answered, and open until the test ends.
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let length = stream.read(&mut request).unwrap_or(0);
+            let request = &request[..length];
+            if request.starts_with(b"GET /slow ") {
+                held.push(stream);
+                let _ = asked.send(());
+                continue;
+            }
+            let (content_type, body) = if request.starts_with(b"GET /worker.js ") {
+                (
+                    "text/javascript",
+                    "self.addEventListener('install', () => {});",
+                )
+            } else {
+                ("text/html", "<!DOCTYPE html><title>page</title>")
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let url = Url::parse(&format!("http://localhost:{port}/")).expect("A URL");
+    let registrant = Page::open(&servo_test, &url, ORDINARY);
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let _loading = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url.join("/slow").expect("A URL"))
+        .build();
+    spin(&servo_test, "the slow page to be asked for", || {
+        slow_page_asked.try_recv().is_ok()
+    });
+
+    assert_eq!(
+        registrant.await_string(
+            "const reg = await navigator.serviceWorker.register('/worker.js');
+             window.worker = reg.installing || reg.waiting || reg.active;
+             return 'registered'"
+        ),
+        "registered"
+    );
+    registrant.wait_for("worker.state === 'activated'");
+    delegate.reset();
+}
+
 #[test]
 fn test_service_worker_install_of_a_private_page_beside_an_ordinary_one() {
     service_worker_install_waits_for_its_kind_only(true, false);

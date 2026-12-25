@@ -21,6 +21,8 @@ mod htmlareaelement;
 mod media_players;
 #[cfg(test)]
 mod origin;
+#[cfg(test)]
+mod service_worker;
 #[cfg(all(test, target_pointer_width = "64"))]
 mod size_of;
 #[cfg(test)]

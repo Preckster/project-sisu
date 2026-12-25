@@ -8,6 +8,10 @@
 pub use crate::dom::bindings::str::{ByteString, DOMString};
 // pub use crate::dom::node::Node;
 
+pub mod service_worker {
+    pub use crate::event_loop::script_thread::takes_worker_state;
+}
+
 pub mod area {
     pub use crate::dom::html::htmlareaelement::{Area, Shape};
 }

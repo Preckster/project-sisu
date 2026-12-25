@@ -51,8 +51,8 @@ use net_traits::policy_container::{EmbedderPolicyValue, RequestPolicyContainer};
 use net_traits::pub_domains::{is_same_site, reg_suffix};
 use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
-    Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
-    RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
+    Initiator, Origin, RedirectMode, Referrer, Request, RequestBody, RequestBuilder, RequestClient,
+    RequestMode, RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
     UnreadableReport, is_cors_non_wildcard_request_header_name, is_cors_safelisted_method,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
@@ -761,6 +761,15 @@ async fn obtain_response(
                     match receiver.recv().await {
                         Some(BodyChunk::Chunk(bytes)) => {
                             body.extend_from_slice(&bytes);
+                            // The limit of 64 KiB is on the length that the writer declared.
+                            if keeper
+                                .as_ref()
+                                .and_then(RequestBody::len)
+                                .is_some_and(|declared| body.len() > declared)
+                            {
+                                warn!("A keepalive body is longer than it was declared.");
+                                return Err(NetworkError::ConnectionFailure);
+                            }
                         },
                         Some(BodyChunk::Done) => break,
                         // The route is gone, or gave the body up: there is no more to come.
@@ -1821,18 +1830,17 @@ async fn http_network_or_cache_fetch(
         let in_flight_keep_alive_bytes: u64 = context
             .in_flight_keep_alive_records
             .lock()
-            .of_page(
+            // Don't double count this request. We have already added it in
+            // `fetch::methods::fetch`
+            .bytes_of_the_others(
                 http_request
                     .pipeline_id
                     .expect("Must always set a pipeline ID for keep-alive requests"),
-            )
-            // Don't double count this request. We have already added it in
-            // `fetch::methods::fetch`
-            .filter(|record| record.request_id != http_request.id)
-            .map(|record| record.keep_alive_body_length)
-            .sum();
+                http_request.id,
+                content_length,
+            );
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
-        if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
+        if content_length.saturating_add(in_flight_keep_alive_bytes) > 64 * 1024 {
             return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
         }
     }

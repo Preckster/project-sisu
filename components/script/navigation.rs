@@ -309,11 +309,12 @@ pub(crate) fn determine_the_origin(
     };
 
     // Step 3. If url is about:srcdoc, then:
-    if url.as_str() == "about:srcdoc" {
-        // Step 3.1 Assert: sourceOrigin is non-null.
-        let source_origin =
-            source_origin.expect("Can't have a null source origin for about:srcdoc");
-        // Step 3.2 Return sourceOrigin
+    // Step 3.1 Assert: sourceOrigin is non-null.
+    // Step 3.2 Return sourceOrigin
+    // Only the error page of a top-level load of about:srcdoc has none, and its origin is opaque.
+    if url.as_str() == "about:srcdoc" &&
+        let Some(source_origin) = source_origin
+    {
         return source_origin;
     }
 
@@ -397,6 +398,7 @@ fn navigate_to_fragment(
     window.send_to_constellation(ScriptToConstellationMessage::NavigatedToFragment(
         url.clone(),
         history_handling,
+        doc.url(),
     ));
     // Step 12. Set navigable's active document's URL to url.
     let old_url = doc.url();
