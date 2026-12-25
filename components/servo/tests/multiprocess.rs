@@ -54,6 +54,7 @@ mod multiprocess {
     pub(crate) mod left_page_frames;
     pub(crate) mod link_in_new_tab;
     pub(crate) mod load_without_page;
+    pub(crate) mod loaded_again;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
