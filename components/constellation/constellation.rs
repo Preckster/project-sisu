@@ -1363,7 +1363,7 @@ where
             frame_name: name,
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
-        let mut pipeline = match Pipeline::spawn(
+        let pipeline = match Pipeline::spawn(
             new_pipeline_info,
             event_loop,
             self,
@@ -1373,7 +1373,6 @@ where
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
-        pipeline.sandboxing_flags = sandboxing_flags;
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
@@ -5401,7 +5400,7 @@ where
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
         self.place_page(Some(parent_pipeline_id), new_pipeline_id, webview_id);
-        let mut pipeline = Pipeline::new_already_spawned(
+        let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
             webview_id,
@@ -5414,10 +5413,10 @@ where
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
             self.tab_page_of(parent_pipeline_id),
-        );
-        pipeline.sandboxing_flags = sandbox_limits::of_nested_page(
-            self.sandboxing_flags_of(parent_pipeline_id),
-            target_snapshot_params.sandboxing_flags,
+            sandbox_limits::of_nested_page(
+                self.sandboxing_flags_of(parent_pipeline_id),
+                target_snapshot_params.sandboxing_flags,
+            ),
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -5660,7 +5659,7 @@ where
             &load_data,
             popup_sandboxing_flags,
         );
-        let mut pipeline = Pipeline::new_already_spawned(
+        let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
             new_webview_id,
@@ -5676,8 +5675,8 @@ where
             false,
             true,
             None,
+            popup_sandboxing_flags,
         );
-        pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
             new_pipeline_id,

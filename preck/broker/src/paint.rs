@@ -146,7 +146,7 @@ fn pipeline(
             "it named {pipeline:?} of {webview:?}, a page that the first process did not put in it"
         ),
     )
-    .asked_by_a_page_if(record.has_gone(pipeline)))
+    .asked_by_a_page_if(record.has_gone_from(pipeline, webview)))
 }
 
 /// That the scroll node which a message names is one of the page that it names. Painting moves
@@ -184,7 +184,7 @@ fn numbered_pipeline(
             "it named the pipeline {namespace}:{index} of {webview:?}, a page that the first process did not put in it"
         ),
     )
-    .asked_by_a_page_if(record.has_gone_numbered(namespace, index)))
+    .asked_by_a_page_if(record.has_gone_numbered_from(namespace, index, webview)))
 }
 
 fn painter(

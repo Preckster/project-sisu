@@ -329,8 +329,8 @@ fn check_50_a_service_worker_excuses_no_other_window_or_site() {
     let (window_a, window_b) = (window(3), window(4));
     let a = pipeline(20);
     // The page is an iframe's, and each window keeps a page that was left: once a page has
-    // gone, the gate counts no refusal for a window that the process does not hold (#1366,
-    // #1425).
+    // gone, the gate counts no refusal for a window that the process once held and does not
+    // hold any more (#1366, #1425, #1489).
     let process = || {
         let record = ProcessRecord::quiet("test");
         record.set_own_namespace(a.namespace_id);
