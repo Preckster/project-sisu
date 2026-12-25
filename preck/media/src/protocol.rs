@@ -77,6 +77,9 @@ pub enum ToMedia {
     PushData {
         player: u32,
         data: IpcSharedMemory,
+        /// Whether more bytes wait behind these in the content process. While they do, the
+        /// media process holds the player's `NeedData` back.
+        more: bool,
     },
     EndOfStream {
         player: u32,

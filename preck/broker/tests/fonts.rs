@@ -22,6 +22,7 @@ use std::thread;
 use std::time::Duration;
 
 use app_units::Au;
+use embedder_traits::EventLoopWaker;
 use fonts_traits::{
     FontDataAndIndex, FontIdentifier, LocalFontIdentifier, ProcessFontRequest,
     SystemFontServiceMessage, SystemFontServiceProxySender,
@@ -30,7 +31,7 @@ use paint_api::PaintMessage;
 use preck_broker::fonts::{check, rule};
 use preck_broker::{
     MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, ProcessRecord, admit_font_service,
-    paint,
+    admit_paint, paint,
 };
 use profile_traits::mem::{ProcessReports, ReportsChan};
 use servo_base::generic_channel::{GenericSender, GenericSharedMemory, channel};
@@ -44,6 +45,16 @@ use webrender_api::{
     FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation,
     IdNamespace,
 };
+
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(NoWaker)
+    }
+
+    fn wake(&self) {}
+}
 
 fn own() -> ServoUrl {
     ServoUrl::parse("http://www.own.example/page.html").expect("an address")
@@ -733,4 +744,48 @@ fn check_32_what_the_service_answers_by_the_process_is_sent_on_with_the_number_o
         Ok(SystemFontServiceMessage::ProcessEnded(ended)) => assert_eq!(ended, one),
         _ => panic!("not the end of the first process"),
     }
+}
+
+/// What the process was given and did not delete is named to painting when its last gate has
+/// gone, so that painting's record of the window does not keep it (#1501). Not before: the font
+/// gate may still be noting a key.
+#[test]
+fn check_32_the_keys_of_a_process_that_has_ended_are_named_to_painting() {
+    let world = world();
+    let (service, _log) = stand_in_service();
+    let fonts = admit_font_service(&world.record, &SystemFontServiceProxySender(service)).0;
+    let (painting, painted) = crossbeam_channel::unbounded();
+    let api = admit_paint(&world.record, painting, Box::new(NoWaker));
+
+    let (reply, answers) = channel::<FontKey>().expect("a channel");
+    fonts
+        .send(SystemFontServiceMessage::GetFontKey(
+            world.own_painter,
+            reply,
+        ))
+        .expect("the gate takes it");
+    let key = answered(&answers).expect("a key");
+    let (reply, answers) = channel::<FontInstanceKey>().expect("a channel");
+    fonts
+        .send(SystemFontServiceMessage::GetFontInstanceKey(
+            world.own_painter,
+            reply,
+        ))
+        .expect("the gate takes it");
+    let instance = answered(&answers).expect("a key");
+
+    drop(api);
+    assert!(
+        painted.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the font gate is still there"
+    );
+    drop(fonts);
+    let Ok(Ok(PaintMessage::FontsOfEndedProcess(painter, pages, keys, instances))) =
+        painted.recv_timeout(Duration::from_secs(10))
+    else {
+        panic!("painting is not told of the end of the process");
+    };
+    assert_eq!(painter, PainterId::from(key.0));
+    assert_eq!(pages.len(), 1);
+    assert_eq!((keys, instances), (vec![key], vec![instance]));
 }

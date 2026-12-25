@@ -8,7 +8,6 @@ use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::realm::CurrentRealm;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_base::generic_channel::GenericSender;
 use servo_bluetooth_traits::{BluetoothRequest, BluetoothResponse, GATTType};
 
 use crate::dom::bindings::codegen::Bindings::BluetoothDeviceBinding::BluetoothDeviceMethods;
@@ -51,10 +50,6 @@ impl BluetoothRemoteGATTServer {
         )
     }
 
-    fn get_bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.global().as_window().bluetooth_thread()
-    }
-
     pub(crate) fn set_connected(&self, connected: bool) {
         self.connected.set(connected);
     }
@@ -85,12 +80,16 @@ impl BluetoothRemoteGATTServerMethods<crate::DomTypeHolder> for BluetoothRemoteG
 
         // Note: Steps 2, 5.1.1 and 5.1.3 are in components/bluetooth/lib.rs in the gatt_server_connect function.
         // Steps 5.2.3 - 5.2.5  are in response function.
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::GATTServerConnect(
-                String::from(self.Device().Id()),
-                sender,
-            ))
-            .unwrap();
+        if let Err(error) =
+            self.global()
+                .as_window()
+                .send_to_bluetooth(BluetoothRequest::GATTServerConnect(
+                    String::from(self.Device().Id()),
+                    sender,
+                ))
+        {
+            p.reject_error(cx, error);
+        }
         // Step 5: return promise.
         p
     }
