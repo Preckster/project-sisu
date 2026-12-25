@@ -972,6 +972,12 @@ pub trait WebViewDelegate {
     /// `Servo::spin_event_loop` is called at regular intervals in order to update the
     /// painted contents of the [`WebView`].
     fn notify_animating_changed(&self, _webview: WebView, _animating: bool) {}
+    /// Another top-level document is the page of this [`WebView`] now: of a load, of a reload,
+    /// or one from the history that is shown again. Said once for each, apart from the load
+    /// status, which may be [`LoadStatus::Started`] already. What the embedder keeps for the
+    /// document that was shown ends here. `document` is the new one's: a request or a permission
+    /// ask of it can reach the embedder before this call, and names it too.
+    fn notify_new_document(&self, _webview: WebView, _document: PipelineId) {}
     /// The `LoadStatus` of the currently loading or loaded page in this [`WebView`] has changed. The new
     /// status can accessed via [`WebView::load_status`].
     fn notify_load_status_changed(&self, _webview: WebView, _status: LoadStatus) {}
@@ -1282,6 +1288,7 @@ mod test {
 
         let web_resource_request = || WebResourceRequest {
             webview_id: None,
+            pipeline_id: None,
             method: Method::GET,
             headers: HeaderMap::default(),
             url: Url::parse("https://example.com")

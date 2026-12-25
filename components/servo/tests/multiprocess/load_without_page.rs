@@ -23,6 +23,8 @@ use crate::{spin_for_at_most, wait_for_title};
 tests![
     test_tab_load_without_page_in_one_process,
     test_tab_load_without_page_in_several_processes,
+    test_first_load_without_page_in_one_process,
+    test_first_load_without_page_in_several_processes,
     test_frame_load_without_page_in_one_process,
     test_frame_load_without_page_in_several_processes,
 ];
@@ -278,6 +280,46 @@ fn test_tab_load_without_page_in_one_process() {
 
 fn test_tab_load_without_page_in_several_processes() {
     test_tab_load_without_page(true);
+}
+
+/// A tab whose first load is answered without a page has no page, and still loads the next
+/// address (issue #1508).
+fn test_first_load_without_page(multiprocess: bool) {
+    let servo_test = servo_test_with(multiprocess);
+    let server = Server::new();
+
+    for kind in ["204", "205", "download"] {
+        let nothing = format!("/none/{kind}");
+        let delegate = Rc::new(PendingLoads::default());
+        let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .url(server.url(&nothing))
+            .delegate(delegate.clone())
+            .build();
+        let failed = spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+            delegate.status.get() != Some(LoadStatus::Stopped)
+        });
+        assert!(!failed, "{kind}: {:?}", delegate.status.get());
+
+        // Twice, so that a second address without a page does not use the tab up either.
+        let requests = server.requests_for(&nothing);
+        tab.load(server.url(&nothing));
+        let failed = spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+            server.requests_for(&nothing) == requests || tab.pending_load_url().is_some()
+        });
+        assert!(!failed, "{kind}: the second address was not asked for");
+
+        let next = server.url("/next");
+        tab.load(next.clone());
+        wait_for_page(&servo_test, &tab, &next);
+    }
+}
+
+fn test_first_load_without_page_in_one_process() {
+    test_first_load_without_page(false);
+}
+
+fn test_first_load_without_page_in_several_processes() {
+    test_first_load_without_page(true);
 }
 
 /// The page around a frame of another site gets its `load` event when the frame's load is
