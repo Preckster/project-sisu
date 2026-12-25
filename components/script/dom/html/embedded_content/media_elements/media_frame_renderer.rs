@@ -86,6 +86,8 @@ pub(crate) struct MediaFrameRenderer {
     frozen: bool,
     /// The latest picture that came while frozen.
     pending_picture: Option<VideoFrame>,
+    /// The new player's picture from before it was told to seek.
+    first_picture: Option<VideoFrame>,
 }
 
 impl MediaFrameRenderer {
@@ -107,6 +109,7 @@ impl MediaFrameRenderer {
             poster_frame: None,
             frozen: false,
             pending_picture: None,
+            first_picture: None,
         }
     }
 
@@ -183,6 +186,7 @@ impl MediaFrameRenderer {
         self.player_id = None;
         self.frozen = false;
         self.pending_picture = None;
+        self.first_picture = None;
 
         if let Some(glplayer_id) = self.glplayer_id.write().unwrap().take() {
             self.player_context
@@ -221,12 +225,21 @@ impl MediaFrameRenderer {
         self.frozen = true;
     }
 
-    pub(crate) fn drop_pending_picture(&mut self) {
-        self.pending_picture = None;
+    /// The new player is told to seek: what it has drawn so far must not be shown.
+    pub(crate) fn set_aside_pending_picture(&mut self) {
+        self.first_picture = self.pending_picture.take();
+    }
+
+    /// The seek cannot be done. The new player plays from its start, and its first picture is
+    /// the one to show: it may draw no other one before it is at its end.
+    pub(crate) fn take_back_set_aside_picture(&mut self) {
+        let first = self.first_picture.take();
+        self.pending_picture = self.pending_picture.take().or(first);
     }
 
     pub(crate) fn thaw(&mut self) {
         self.frozen = false;
+        self.first_picture = None;
         if let Some(frame) = self.pending_picture.take() {
             self.render(frame);
         }

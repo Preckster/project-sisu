@@ -156,6 +156,7 @@
     var next_ = place(video(source));
     next_.scrollIntoView();
     await next_.play();
+    await lengthKnown(next_);
     URL.revokeObjectURL(later);
     next_.pause();
     var from = first.currentTime;

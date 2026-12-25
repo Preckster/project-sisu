@@ -26,6 +26,7 @@
       videos.push(element);
       element.scrollIntoView();
       await element.play();
+      await lengthKnown(element);
       element.pause();
     }
     return videos;
@@ -101,6 +102,7 @@
     var element = video(address);
     element.preload = "auto";
     await next(element, "loadeddata");
+    await lengthKnown(element);
     await sleep(500);
     async function seek(time) {
       var done = next(element, "seeked");
@@ -125,6 +127,7 @@
     var first = place(video(source));
     first.scrollIntoView();
     await first.play();
+    await lengthKnown(first);
     first.pause();
     var sought = next(first, "seeked");
     first.currentTime = 2;
@@ -168,6 +171,7 @@
       var first = place(video("/shorter/clip.webm"));
       first.scrollIntoView();
       await first.play();
+      await lengthKnown(first);
       first.pause();
       var sought = next(first, "seeked");
       first.currentTime = 8;
@@ -178,6 +182,7 @@
       if (ways[i] === "play") {
         await first.play();
         await until("the short file plays", function () { return picture(first) === "red"; });
+        await until("the short file ends", function () { return first.ended && first.paused; });
       } else {
         var done = false;
         first.addEventListener("seeked", function () { done = true; });

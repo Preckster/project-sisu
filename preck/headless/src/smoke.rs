@@ -11,7 +11,7 @@
 //! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
 //!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot. A
 //!   page may finish after its load event, so it is read again, for up to 10 seconds, until its
-//!   rules hold. The pages in [`BY_NAME_ONLY`] are left out unless they are asked for by name.
+//!   rules hold.
 //! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
@@ -46,10 +46,6 @@ use crate::webdriver::Client;
 /// it. A page that is right at once costs none of it. The longest honest one is
 /// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
 const PAGE_PATIENCE: Duration = Duration::from_secs(70);
-
-/// The pages that the ordinary run leaves out, each with the number of the issue that says why.
-/// They fail now and then on a loaded machine. Run one with `--page NAME`.
-const BY_NAME_ONLY: [(&str, u32); 2] = [("media-reclaim", 1451), ("media-reclaim-waits", 1451)];
 
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
@@ -122,14 +118,6 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         return Ok(results);
     }
     for (index, page) in pages.iter().enumerate() {
-        if let Some(issue) = by_name_only(page) {
-            // Said in the log like a page that is skipped on this system.
-            report(CheckResult {
-                name: format!("{page}.html (skipped: by name only, issue #{issue})"),
-                problems: Vec::new(),
-            });
-            continue;
-        }
         server.set_run(index + 1);
         report(check_page(&server, page, options));
     }
@@ -1775,14 +1763,6 @@ fn list_pages(dir: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The issue of a page that only runs when it is asked for by name.
-fn by_name_only(page: &str) -> Option<u32> {
-    BY_NAME_ONLY
-        .iter()
-        .find(|(name, _)| *name == page)
-        .map(|(_, issue)| *issue)
-}
-
 /// The pages that were asked for, each with or without `.html`.
 fn named_pages(pages: &[String], wanted: &[String]) -> Result<Vec<String>> {
     wanted
@@ -2604,16 +2584,9 @@ mod tests {
     }
 
     #[test]
-    fn pages_that_run_by_name_only() {
+    fn pages_that_are_asked_for_by_name() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
         let pages = list_pages(&dir).expect("the pages of the smoke test");
-        // A page that is renamed must not stay in the list under its old name.
-        for (name, issue) in BY_NAME_ONLY {
-            assert!(pages.iter().any(|page| page == name), "no page {name}");
-            assert_eq!(by_name_only(name), Some(issue));
-        }
-        assert_eq!(by_name_only("media-reclaim-errors"), None);
-
         let wanted = [
             "media-reclaim.html".to_owned(),
             "media-reclaim-waits".to_owned(),
