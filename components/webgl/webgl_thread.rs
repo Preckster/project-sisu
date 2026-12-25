@@ -32,6 +32,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
     GenericReceiver, GenericSender, GenericSharedMemory, RoutedReceiver,
+    RoutedReceiverReceiveResult,
 };
 use servo_base::id::PainterId;
 use servo_canvas_traits::webgl;
@@ -61,9 +62,13 @@ use webrender_api::{
 use crate::draws::{DrawState, SetRestartIndex, Vertices, succeeds};
 use crate::preserved_drawing::{HeldDrawing, with_surface_color};
 use crate::shaders::Shaders;
+use crate::waiting::{GoesOn, Queue, Translated, Waiting};
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
 use crate::webxr::{WebXRBridge, WebXRBridgeInit};
+
+#[cfg(all(test, target_os = "linux"))]
+mod waiting_tests;
 
 type GLint = i32;
 
@@ -88,6 +93,7 @@ pub(crate) struct GLContextData {
     /// The context should be removed, but the [`WebGLThread`] is currently waiting on
     /// WebRender to finish rendering to the context in order to delete it.
     marked_for_deletion: bool,
+    painter_id: PainterId,
 }
 
 /// The syncs of one context, by numbers that this thread hands out. GL's own name of a sync is a
@@ -414,10 +420,18 @@ pub(crate) struct WebGLThread {
     /// A usage map used to delay the deletion of WebGL contexts until all WebRender
     /// rendering is finished, so that any existing `Surface`s can be properly released.
     busy_webgl_context_map: WebGLContextBusyMap,
+    /// The contexts that wait for the translation of a shader. The thread itself does not.
+    waiting: Waiting,
 
     #[cfg(feature = "webxr")]
     /// The bridge to WebXR
     pub webxr_bridge: Option<WebXRBridge>,
+}
+
+/// What the thread has received.
+enum Received {
+    Message(RoutedReceiverReceiveResult<WebGLMsg>),
+    Translated(Result<Translated, crossbeam_channel::RecvError>),
 }
 
 /// The data required to initialize an instance of the WebGLThread type.
@@ -470,6 +484,7 @@ impl WebGLThread {
             webrender_swap_chains,
             painter_surfman_details_map,
             busy_webgl_context_map,
+            waiting: Waiting::new(STACK_SIZE),
             #[cfg(feature = "webxr")]
             webxr_bridge: Some(WebXRBridge::new(webxr_init)),
         }
@@ -491,17 +506,151 @@ impl WebGLThread {
     fn process(&mut self) {
         let webgl_chan = WebGLChan(self.sender.clone());
         loop {
-            match self.receiver.recv() {
-                Ok(Ok(msg)) => {
-                    if self.handle_msg(msg, &webgl_chan) {
+            let received = crossbeam_channel::select! {
+                recv(self.receiver) -> message => Received::Message(message),
+                recv(self.waiting.translated()) -> translated => Received::Translated(translated),
+            };
+            match received {
+                Received::Message(Ok(Ok(msg))) => {
+                    if self.take_msg(msg, &webgl_chan) {
                         break;
                     }
                 },
                 // A message that does not read as a `WebGLMsg` must not end the thread for every
                 // page (the first process's gates pass on only messages that they read).
-                Ok(Err(error)) => warn!("WebGL thread: an unreadable message ({error})"),
-                Err(_) => break,
+                Received::Message(Ok(Err(error))) => {
+                    warn!("WebGL thread: an unreadable message ({error})")
+                },
+                Received::Message(Err(_)) => break,
+                Received::Translated(Ok(translated)) => {
+                    self.handle_translated(translated, &webgl_chan)
+                },
+                Received::Translated(Err(_)) => unreachable!("`Waiting` keeps a sender"),
             }
+        }
+    }
+
+    /// Handle a message that has arrived, or keep it if its context waits for a shader. The
+    /// answer is whether the thread ends.
+    fn take_msg(&mut self, msg: WebGLMsg, webgl_chan: &WebGLChan) -> bool {
+        let msg = match msg {
+            // One message for each context, because one may wait and another not.
+            WebGLMsg::SwapBuffers(context_ids, canvas_epoch, sent_time)
+                if context_ids.len() > 1 =>
+            {
+                for id in context_ids {
+                    let swap = WebGLMsg::SwapBuffers(vec![id], canvas_epoch, sent_time);
+                    self.take_msg(swap, webgl_chan);
+                }
+                return false;
+            },
+            msg => msg,
+        };
+        let Some(context_id) = self.waits_for(&msg) else {
+            return self.handle_msg(msg, webgl_chan);
+        };
+        self.waiting.hold(context_id, msg);
+        // Nothing that waits is dropped, and the thread does not wait either: one shader is not
+        // compiled.
+        while let Some(id) = self.waiting.above_a_limit(context_id) {
+            let Some(GoesOn { shader, queue, .. }) = self.waiting.stop_waiting(id) else {
+                break;
+            };
+            warn!("A shader is given up: too much waits for its translation");
+            self.compile_translated(id, shader, None);
+            self.go_on(id, queue, webgl_chan);
+        }
+        false
+    }
+
+    /// The context that this message has to wait for, if there is one. The messages that are not
+    /// named here do not depend on the commands before them.
+    fn waits_for(&self, msg: &WebGLMsg) -> Option<WebGLContextId> {
+        let waits = |id: &WebGLContextId| self.waiting.is_waiting(*id);
+        match msg {
+            WebGLMsg::WebGLCommand(id, ..) | WebGLMsg::ResizeContext(id, ..) => {
+                Some(*id).filter(waits)
+            },
+            WebGLMsg::SwapBuffers(ids, ..) => ids.iter().copied().find(waits),
+            #[cfg(feature = "webxr")]
+            WebGLMsg::WebXRCommand(command) => match command {
+                WebXRCommand::CreateLayer(_, id, ..) | WebXRCommand::DestroyLayer(_, id, _) => {
+                    Some((*id).into()).filter(waits)
+                },
+                WebXRCommand::BeginFrame(_, layers, _) | WebXRCommand::EndFrame(_, layers, _) => {
+                    layers.iter().map(|(id, _)| (*id).into()).find(waits)
+                },
+                WebXRCommand::CreateLayerManager(..) | WebXRCommand::DestroyLayerManager(..) => {
+                    None
+                },
+            },
+            _ => None,
+        }
+    }
+
+    /// A translation has ended: compile the shader, and go on with its context.
+    fn handle_translated(&mut self, translated: Translated, webgl_chan: &WebGLChan) {
+        let Some(GoesOn {
+            context,
+            shader,
+            queue,
+        }) = self.waiting.finish(&translated)
+        else {
+            // The context is gone, or has given the shader up.
+            return;
+        };
+        self.compile_translated(context, shader, translated.source);
+        self.go_on(context, queue, webgl_chan);
+    }
+
+    /// Handle what waited for a context, until it waits again.
+    fn go_on(&mut self, context_id: WebGLContextId, mut queue: Queue, webgl_chan: &WebGLChan) {
+        while !self.waiting.is_waiting(context_id) {
+            let Some(msg) = queue.pop() else {
+                return;
+            };
+            match self.waits_for(&msg) {
+                // A WebXR frame can have a second context, which waits too.
+                Some(other) => self.waiting.hold(other, msg),
+                None => {
+                    self.handle_msg(msg, webgl_chan);
+                },
+            }
+        }
+        self.waiting.put_back(context_id, queue);
+    }
+
+    /// Hand a shader to the thread that translates. Until it has finished, what comes for this
+    /// context waits.
+    fn translate_shader(
+        &mut self,
+        context_id: WebGLContextId,
+        shader_id: WebGLShaderId,
+        source: String,
+        extensions: ShaderExtensions,
+    ) {
+        let Some(data) = self.contexts.get(&context_id) else {
+            return;
+        };
+        let shaders = &data.state.shaders;
+        let Some(source) = shaders.source(shader_id.glow(), source, extensions) else {
+            warn!("CompileShader: this is no shader of the context");
+            return;
+        };
+        self.waiting
+            .translate(context_id, data.painter_id, shader_id, source);
+    }
+
+    /// Compile what the page's source was translated to. The script has found the source valid
+    /// before it sent it, so it is not told of a refusal: the program does not link.
+    fn compile_translated(
+        &mut self,
+        context_id: WebGLContextId,
+        shader_id: WebGLShaderId,
+        translated: Option<String>,
+    ) {
+        if let Some(data) = self.make_current_if_needed(context_id) {
+            WebGLImpl::compile_shader(&data.gl, shader_id, translated.as_deref());
         }
     }
 
@@ -569,7 +718,16 @@ impl WebGLThread {
                 let _ = sender.send(self.resize_webgl_context(ctx_id, size, size_returner));
             },
             WebGLMsg::RemoveContext(ctx_id) => {
+                // Nobody sees what would still be drawn.
+                self.waiting.stop_waiting(ctx_id);
                 self.remove_webgl_context(ctx_id);
+            },
+            WebGLMsg::WebGLCommand(
+                ctx_id,
+                WebGLCommand::CompileShader(shader_id, source, extensions),
+                _,
+            ) => {
+                self.translate_shader(ctx_id, shader_id, source, extensions);
             },
             WebGLMsg::WebGLCommand(ctx_id, command, backtrace) => {
                 self.handle_webgl_command(ctx_id, command, backtrace);
@@ -586,6 +744,7 @@ impl WebGLThread {
             },
             WebGLMsg::ClearPainterResources(painter_id, sender) => {
                 self.device_map.remove(&painter_id);
+                self.waiting.forget_painter(painter_id);
                 if let Err(error) = sender.send(()) {
                     warn!("Failed to send response to WebGLMsg::ClearPainterResources ({error})");
                 }
@@ -900,6 +1059,7 @@ impl WebGLThread {
                 attributes,
                 held_drawing: None,
                 marked_for_deletion: false,
+                painter_id,
             },
         );
 
@@ -1706,7 +1866,11 @@ impl WebGLImpl {
                 Self::program_info_log(gl, program_id, chan)
             },
             WebGLCommand::CompileShader(shader_id, ref source, extensions) => {
-                Self::compile_shader(gl, &state.shaders, shader_id, source, extensions)
+                // The thread does not come here: another thread translates for it.
+                let source = source.clone();
+                let source = state.shaders.source(shader_id.glow(), source, extensions);
+                let translated = source.and_then(|source| source.translate());
+                Self::compile_shader(gl, shader_id, translated.as_deref())
             },
             WebGLCommand::CreateBuffer(ref chan) => {
                 chan.send_or_warn(state.draws.create_buffer(gl))
@@ -3778,22 +3942,16 @@ impl WebGLImpl {
         }
     }
 
-    /// Translate the page's `source`, and compile what comes out of it. The script has found the
-    /// same source valid before it sent it, so it is not told of a refusal.
-    fn compile_shader(
-        gl: &Gl,
-        shaders: &Shaders,
-        shader_id: WebGLShaderId,
-        source: &str,
-        extensions: ShaderExtensions,
-    ) {
-        let Some(translated) = shaders.translate(shader_id.glow(), source, extensions) else {
-            warn!("CompileShader: the source is in no shader language of WebGL");
-            return;
-        };
+    /// Compile what ANGLE made of a page's shader. If that is nothing, the driver gets a source
+    /// that is not valid, so that the shader does not keep one that it had before.
+    fn compile_shader(gl: &Gl, shader_id: WebGLShaderId, translated: Option<&str>) {
+        if translated.is_none() {
+            warn!("CompileShader: there is no translation");
+        }
+        let translated = translated.unwrap_or("#error");
         debug!("Shader translated: {translated}");
         unsafe {
-            gl.shader_source(shader_id.glow(), &translated);
+            gl.shader_source(shader_id.glow(), translated);
             gl.compile_shader(shader_id.glow());
         }
     }
