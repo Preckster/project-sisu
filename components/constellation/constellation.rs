@@ -6302,6 +6302,8 @@ where
             shown.is_unsafe_to_repeat()
         {
             load_data = shown;
+            // Still a reload: the page's other entries stay with what takes its place.
+            load_data.reload_navigation = true;
             load_data.turn_into_resubmission_notice();
         }
 
