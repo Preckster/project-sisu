@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::windows_handle_list::{
-    looked_at_again_if_wrongly_shared, not_on_the_list, wrongly_shared,
+    looked_at_again_if_wrongly_shared, not_on_the_list, not_on_the_list_of_each, wrongly_shared,
 };
 use crate::windows_handles::{Held, PipeEnd, held_by};
 
@@ -86,7 +86,7 @@ fn what_looks_wrongly_shared_is_listed_once_more() {
         .expect("a listing");
         (
             asked,
-            wrongly_shared("test", &held, "another", SHARED).len(),
+            not_on_the_list_of_each("test", &held, &[], SHARED).len(),
         )
     };
     let receiving = || vec![end_of_a_channel(Some(PipeEnd::Server))];
@@ -95,6 +95,41 @@ fn what_looks_wrongly_shared_is_listed_once_more() {
     // An end that was on its way, and one that stays.
     assert_eq!(looked(vec![receiving(), sending()]), (2, 0));
     assert_eq!(looked(vec![receiving(), receiving()]), (2, 1));
+    // Anything else that was wrong in the first listing counts, also when it is gone.
+    let with_a_thing = vec![
+        end_of_a_channel(Some(PipeEnd::Server)),
+        handle("Thing", "", 0),
+    ];
+    assert_eq!(looked(vec![with_a_thing, sending()]), (2, 1));
+}
+
+#[test]
+fn a_section_of_its_own_is_memory_only_too() {
+    let problems = |memory_only| {
+        let mut own = handle("Section", "", 0xf_0007);
+        own.memory_only = memory_only;
+        not_on_the_list("test", &[own], &[("Section", "", 0xf_0007)], &[]).len()
+    };
+    assert_eq!(problems(Some(true)), 0);
+    assert_eq!(problems(Some(false)), 1);
+    assert_eq!(problems(None), 1);
+}
+
+#[test]
+fn the_objects_of_wil_staging_have_no_right_over_who_may_use_them() {
+    const NAME: &str = r"\Sessions\1\BaseNamedObjects\SM0:1:2:WilStaging_3";
+    for (kind, name, most) in [
+        ("Mutant", NAME.to_owned(), 0x10_0001),
+        ("Semaphore", format!("{NAME}_p0"), 0x10_0003),
+    ] {
+        let problems =
+            |access| not_on_the_list("test", &[handle(kind, &name, access)], &[], &[]).len();
+        assert_eq!(problems(most), 0, "{kind}");
+        // Every right of the type, and each right over the object by itself.
+        for access in [most | 0xf_0000, 0x1_0000, 0x2_0000, 0x4_0000, 0x8_0000] {
+            assert_eq!(problems(access), 1, "{kind} {access:#x}");
+        }
+    }
 }
 
 #[test]

@@ -25,7 +25,7 @@ const A_CHANNEL: &str = r"\Device\NamedPipe\rust-ipc-";
 /// (issue #1566). Five entries were in none of those logs: the directory of the session's names,
 /// the mutant and the semaphore with `WilStaging` in their names, and the two keys under
 /// `_Classes`. Theirs is chosen and not measured: to look and to read for the directory and the
-/// keys, every right of its type for the mutant and the semaphore.
+/// keys, to wait and to change the state for the mutant and the semaphore.
 ///
 /// There is no process, no thread and no token among them.
 const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
@@ -46,12 +46,12 @@ const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
     (
         "Mutant",
         r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N",
-        0x1f_0001,
+        0x10_0001,
     ),
     (
         "Semaphore",
         r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N_p*",
-        0x1f_0003,
+        0x10_0003,
     ),
     // Keys of the registry that were opened before the token could refuse it.
     ("Key", r"\REGISTRY\MACHINE", 0x2_0039),
@@ -199,21 +199,43 @@ pub fn wrongly_shared(
         .collect()
 }
 
-/// What `look` lists; where something in it may not be shared with `other`, what it lists when
-/// it is asked once more. A channel end that was on its way to the process while the two were
-/// listed is gone from `other` by then, and a handle that stays shared is still reported.
+/// What `look` lists; where something in it may not be shared with `other`, also what it lists
+/// when it is asked once more, after the first. A channel end that was on its way to the process
+/// while the two were listed is gone from `other` by then, and a handle that stays shared is
+/// still reported. The last listing says what is shared; [`not_on_the_list_of_each`] holds
+/// everything else of the first one against the list too.
 #[allow(dead_code)]
 pub fn looked_at_again_if_wrongly_shared<E>(
     other: &str,
     more_shared: &[(&str, &str)],
     mut look: impl FnMut() -> Result<Vec<Held>, E>,
-) -> Result<Vec<Held>, E> {
+) -> Result<Vec<Vec<Held>>, E> {
     let held = look()?;
     if wrongly_shared("", &held, other, more_shared).is_empty() {
-        Ok(held)
+        Ok(vec![held])
     } else {
-        look()
+        Ok(vec![held, look()?])
     }
+}
+
+/// [`not_on_the_list`] of the listings of one process that [`looked_at_again_if_wrongly_shared`]
+/// made: every finding of each, except that what is wrongly shared counts in the last one only.
+#[allow(dead_code)]
+pub fn not_on_the_list_of_each(
+    under: &str,
+    listings: &[Vec<Held>],
+    more: &[(&str, &str, u32)],
+    more_shared: &[(&str, &str)],
+) -> Vec<String> {
+    let Some((last, earlier)) = listings.split_last() else {
+        return Vec::new();
+    };
+    let mut not_listed: Vec<String> = earlier
+        .iter()
+        .flat_map(|held| not_as_listed(under, held, more))
+        .collect();
+    not_listed.extend(not_on_the_list(under, last, more, more_shared));
+    not_listed
 }
 
 /// What of `held`, the handles of one content process, is not as the written list has it, in
@@ -227,6 +249,13 @@ pub fn not_on_the_list(
     more_shared: &[(&str, &str)],
 ) -> Vec<String> {
     let mut not_listed = wrongly_shared(under, held, "the first process", more_shared);
+    not_listed.extend(not_as_listed(under, held, more));
+    not_listed
+}
+
+/// What [`not_on_the_list`] says of `held` apart from what is shared.
+fn not_as_listed(under: &str, held: &[Held], more: &[(&str, &str, u32)]) -> Vec<String> {
+    let mut not_listed = Vec::new();
     for directory in DIRECTORIES_HELD_ONCE {
         let handles = held
             .iter()
@@ -258,6 +287,11 @@ pub fn not_on_the_list(
         let why = match highest {
             None => "is not on the list",
             Some(highest) if handle.access & !highest != 0 => "has more access than the list gives",
+            // Shared or not: a section of a file or a program that is open already is one
+            // that the token may refuse (issue #1566).
+            Some(_) if handle.kind == "Section" && handle.memory_only != Some(true) => {
+                "is not memory only"
+            },
             Some(_) => continue,
         };
         not_listed.push(format!(

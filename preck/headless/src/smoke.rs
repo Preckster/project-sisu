@@ -47,7 +47,7 @@ use crate::shell::{
 use crate::webdriver::Client;
 #[cfg(windows)]
 use crate::windows_handle_list::{
-    looked_at_again_if_wrongly_shared, not_on_the_list, wrongly_shared,
+    looked_at_again_if_wrongly_shared, not_on_the_list_of_each, wrongly_shared,
 };
 #[cfg(windows)]
 use crate::windows_handles::{Held, PipeEnd};
@@ -2584,8 +2584,8 @@ const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
 /// The handles of the content processes of servoshell at one moment.
 #[cfg(windows)]
 struct Look {
-    /// Each process with its handles, compared with those of servoshell.
-    content: Vec<(u32, Vec<Held>)>,
+    /// Each process with the listings of its handles, compared with those of servoshell.
+    content: Vec<(u32, Vec<Vec<Held>>)>,
     /// Each pair of processes with the handles of the second, compared with those of the first.
     between: Vec<(u32, u32, Vec<Held>)>,
 }
@@ -2610,7 +2610,10 @@ fn look_at_the_handles(run: &Run) -> Result<Look> {
         content.push((pid, held_with(pid, engine, "the first process")?));
         for &other in &pids[..number] {
             let name = format!("content process {other}");
-            between.push((other, pid, held_with(pid, other, &name)?));
+            // Only what is shared counts here, and the last listing says that.
+            if let Some(held) = held_with(pid, other, &name)?.pop() {
+                between.push((other, pid, held));
+            }
         }
     }
     Ok(Look { content, between })
@@ -2682,36 +2685,41 @@ fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> 
                 "look {number}: servoshell has no content process to look at"
             ));
         }
-        for (pid, held) in look.content {
-            for handle in &held {
-                println!(
-                    "        handle|look {number}|{pid}|{}|{}|{:#x}|{}",
-                    handle.kind,
-                    handle.name,
-                    handle.access,
-                    if handle.shared_with.is_empty() {
-                        "own"
-                    } else {
-                        "shared"
-                    }
-                );
+        for (pid, listings) in look.content {
+            for (listing, held) in (1..).zip(&listings) {
+                for handle in held {
+                    println!(
+                        "        handle|look {number}.{listing}|{pid}|{}|{}|{:#x}|{}|{:?}|{:?}",
+                        handle.kind,
+                        handle.name,
+                        handle.access,
+                        if handle.shared_with.is_empty() {
+                            "own"
+                        } else {
+                            "shared"
+                        },
+                        handle.pipe_end,
+                        handle.memory_only,
+                    );
+                }
             }
             let under = format!("look {number}, content process {pid}");
             // The questions work: the process has its pipes, a directory of Windows that
             // servoshell has open too, and a sending end of a channel to it.
-            if !held.iter().any(|held| held.kind == "File") ||
-                !held.iter().any(|held| {
-                    !held.shared_with.is_empty() && held.pipe_end == Some(PipeEnd::Client)
-                })
-            {
+            if !listings.last().is_some_and(|held| {
+                held.iter().any(|held| held.kind == "File") &&
+                    held.iter().any(|held| {
+                        !held.shared_with.is_empty() && held.pipe_end == Some(PipeEnd::Client)
+                    })
+            }) {
                 result.problems.push(format!(
                     "{under}: the list of its handles shows no file, or no sending end of a \
                      channel to servoshell"
                 ));
             }
-            result.problems.extend(not_on_the_list(
+            result.problems.extend(not_on_the_list_of_each(
                 &under,
-                &held,
+                &listings,
                 MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
                 MORE_SHARED_WITH_SERVOSHELL,
             ));
