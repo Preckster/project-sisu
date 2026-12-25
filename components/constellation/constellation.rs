@@ -6321,11 +6321,6 @@ where
                     if load_data.url.scheme() == "about" {
                         load_data.load_origin = LoadOrigin::Constellation;
                     }
-                    // Nothing is sent a second time without the person.
-                    if !load_data.method.is_safe() {
-                        load_data.method = Default::default();
-                        load_data.data = None;
-                    }
                 });
         }
 
