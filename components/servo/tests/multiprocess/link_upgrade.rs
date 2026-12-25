@@ -184,7 +184,7 @@ fn link_upgrade(multiprocess: bool, privates: &[bool], other_kind: bool) {
         opts.multiprocess = multiprocess;
         builder.opts(opts)
     }));
-    servo_test.set_deadline(Duration::from_secs(60));
+    servo_test.set_deadline(Duration::from_secs(120));
 
     let delegate = Rc::new(Opener {
         servo_test: servo_test.clone(),
@@ -280,6 +280,11 @@ fn link_upgrade(multiprocess: bool, privates: &[bool], other_kind: bool) {
                     delegate.opened.borrow().is_empty()
                 });
                 tab = delegate.opened.borrow_mut().pop();
+            }
+            // The `WebView`s share the rendering context: a click reaches only the one shown.
+            if let Some(tab) = &tab {
+                webview.hide();
+                tab.show();
             }
             let next = tab.as_ref().unwrap_or(&webview);
             loaded(next, "/return");

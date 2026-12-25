@@ -134,7 +134,7 @@ use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
-use net_traits::request::{InsecureRequestsPolicy, Referrer, UpgradeInsecureNavigations};
+use net_traits::request::{Referrer, UpgradeInsecureNavigations};
 use net_traits::{self, AsyncRuntime, FetchThread, ReferrerPolicy, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
@@ -5037,7 +5037,7 @@ where
             {
                 if link.upgrade_insecure_requests {
                     load_data.inherited_insecure_requests_policy =
-                        Some(InsecureRequestsPolicy::Upgrade);
+                        Some(net_traits::request::InsecureRequestsPolicy::Upgrade);
                 }
                 load_data.inherited_upgrade_insecure_navigations_set = link
                     .upgrade_insecure_hosts

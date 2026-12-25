@@ -20,8 +20,13 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Loads about twenty pages, one after the other, also in several processes.
 [[profile.default.overrides]]
-filter = 'package(servo) & binary(=multiprocess) & (test(test_link_headers) | test(test_link_upgrade))'
+filter = 'package(servo) & binary(=multiprocess) & test(test_link_headers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
+
+# Up to 26 cases, some with two pages: more than 60 s on Windows.
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(test_link_upgrade)'
+slow-timeout = { period = "30s", terminate-after = 4 }
 
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
