@@ -14,6 +14,8 @@ answer is a refusal, recorded and counted on the sender's record.
 * Refused: a number that was not asked for, one that another page was asked for, and a second answer.
 * Not refused: the answer of a page that the constellation has removed. Its scripts were answered
   with an error when it went, and the late answer is not used.
+* Refused: an answer from any other page that the constellation does not know, such as a number
+  that the process made and no page has had (`constellation::rule_named`).
 * The embedder drops an answer that no script waits for, with a warning.
 
 Code: `constellation::check_named`, `Pages::was_asked_to_evaluate`

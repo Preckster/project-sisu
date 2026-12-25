@@ -851,8 +851,8 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
             ),
         ));
     }
-    // Only the page that was asked to run a script answers it, and once. The late answer of a
-    // page that has gone is no refusal: the constellation does not use it.
+    // Only the page that was asked to run a script answers it, and once. What a page that the
+    // constellation does not know answers is judged in `rule_named`.
     if let ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation, _) = content &&
         pages.was_asked_to_evaluate(*source, *evaluation) == Some(false)
     {
@@ -936,6 +936,17 @@ pub fn rule_named(
             .find(Result::is_ok)
             .unwrap_or(verdict);
         message.1 = sender;
+    }
+    // The only unknown page whose answer to a script is not refused is one that the record has
+    // released: the page has gone. Any other number is one that the constellation never asked.
+    if !known &&
+        let ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation, _) = &message.2 &&
+        (record.holds_live_pipeline(sender) || !record.was_given_pipeline(sender))
+    {
+        verdict = Err(Refused::new(
+            variant_name(&message.2),
+            format!("{sender:?} was not asked for {evaluation:?}"),
+        ));
     }
     let asks_above = matches!(named(&message.2).as_slice(), [Named::OwnOrAncestor(_)]);
     // An iframe that the constellation has not heard of is not itself being closed, so it is told
