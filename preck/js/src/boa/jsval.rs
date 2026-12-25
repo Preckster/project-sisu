@@ -37,8 +37,11 @@ pub use super::script::window_proxy::jsval::*;
 #[allow(unused_imports)] // Empty until an issue of milestone 4 adds names.
 pub use super::script::workers::jsval::*;
 
-const TAG_SHIFT: u32 = 47;
-const TAG_MAX_DOUBLE: u64 = 0x1FFF0;
+// The tag is the upper 16 bits and the payload the lower 48: a user address on aarch64 Linux has 48 bits
+// (issue #1476), one more than on x86-64. The highest bits of a double that is not tagged are those of
+// -infinity (`0xFFF0`), because every `NaN` is made the canonical one, so the fifteen tags above it are free.
+const TAG_SHIFT: u32 = 48;
+const TAG_MAX_DOUBLE: u64 = 0xFFF0;
 const TAG_INT32: u64 = TAG_MAX_DOUBLE | 1;
 const TAG_BOOLEAN: u64 = TAG_MAX_DOUBLE | 2;
 const TAG_UNDEFINED: u64 = TAG_MAX_DOUBLE | 3;
@@ -113,7 +116,7 @@ fn pointer_payload(p: *const u8) -> u64 {
     let bits = p as usize as u64;
     assert!(
         bits & !PAYLOAD_MASK == 0,
-        "pointer does not fit in 47 bits: {p:p}"
+        "pointer does not fit in 48 bits: {p:p}"
     );
     bits
 }
@@ -299,5 +302,23 @@ mod tests {
         assert!(UInt32Value(5).is_int32());
         assert!(!Int32Value(1).is_double());
         assert!(!DoubleValue(1.0).is_int32());
+        assert!(DoubleValue(f64::NEG_INFINITY).is_double());
+        assert!(DoubleValue(-f64::NAN).is_double());
+    }
+
+    /// The highest address of a 48-bit user space, as aarch64 Linux gives to the heap and to stacks. The
+    /// pointers are made of numbers and never followed, so this also runs where no address is that high.
+    #[test]
+    fn a_pointer_of_48_bits_round_trips() {
+        let address = 0xFFFF_FFFF_FFF0_usize;
+
+        let object = ObjectValue(address as *mut JSObject);
+        assert!(object.is_object() && !object.is_double());
+        assert_eq!(object.to_object() as usize, address);
+        assert_eq!(object.to_object_or_null() as usize, address);
+
+        let private = PrivateValue(address as *const std::ffi::c_void);
+        assert!(private.is_double());
+        assert_eq!(private.to_private() as usize, address);
     }
 }

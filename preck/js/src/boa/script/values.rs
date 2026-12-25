@@ -299,11 +299,11 @@ pub mod jsval {
     /// right by one bit and read as the bits of a double, so a `JSVal` that holds one answers `is_double`.
     ///
     /// # Panics
-    /// If the pointer does not fit in 47 bits, which no address of a user space does.
+    /// If the pointer does not fit in 48 bits, which every address of a user space does.
     #[must_use]
     pub fn PrivateValue(o: *const c_void) -> JSVal {
         let bits = o as usize as u64;
-        assert!(bits >> 47 == 0, "a private pointer fits in 47 bits: {o:p}");
+        assert!(bits >> 48 == 0, "a private pointer fits in 48 bits: {o:p}");
         debug_assert!(
             bits & 1 == 0,
             "a private pointer is even, or it loses its low bit: {o:p}"
