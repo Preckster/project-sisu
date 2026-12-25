@@ -2408,7 +2408,10 @@ where
             },
             // Handle a forward or back request
             ScriptToConstellationMessage::TraverseHistory(request) => {
-                self.handle_traverse_session_history_msg(request);
+                // Asked for before the page was stopped, and on the way since.
+                if !self.stopping.contains(&source_pipeline_id) {
+                    self.handle_traverse_session_history_msg(request);
+                }
             },
             // Handle a push history state request.
             ScriptToConstellationMessage::PushHistoryState(history_state_id, url) => {
@@ -6412,6 +6415,10 @@ where
     /// The body of a tab's page has come. One that is put in after the load has ended does not
     /// start a load, and a page that is kept in the history says nothing of the tab.
     fn handle_top_level_head_parsed(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        // Stopping a page ends its parser, which puts a body in. That is not the page's own.
+        if self.stopping.contains(&pipeline_id) {
+            return;
+        }
         match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) if pipeline.load_status == LoadStatus::Started => {
                 pipeline.load_status = LoadStatus::HeadParsed;
@@ -7570,6 +7577,21 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
+
+        // A traversal that waits for the one that is ended here would go on after it.
+        let waiting: Vec<_> = self
+            .webviews
+            .get_mut(&webview_id)
+            .map(|webview| {
+                webview
+                    .session_history_traversal_request_queue
+                    .drain(..)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for request in &waiting {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
 
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
