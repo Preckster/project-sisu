@@ -527,6 +527,53 @@ fn test_varyings_are_linked_as_in_glsl_es() {
     );
 }
 
+/// The three extensions of WebGL 1 that add words to its shader language: they have to be enabled
+/// in the WebGL thread too, which translates the shader itself.
+#[test]
+fn test_a_shader_with_an_extension_is_drawn() {
+    assert_draws(
+        r##"
+  const old = document.createElement("canvas").getContext("webgl", { antialias: false });
+  const vertex = "attribute vec2 p; varying vec2 v; void main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }";
+  old.bindBuffer(old.ARRAY_BUFFER, old.createBuffer());
+  old.bufferData(old.ARRAY_BUFFER, corners, old.STATIC_DRAW);
+  old.enableVertexAttribArray(0);
+  old.vertexAttribPointer(0, 2, old.FLOAT, false, 0, 0);
+  old.bindTexture(old.TEXTURE_2D, old.createTexture());
+  old.texImage2D(old.TEXTURE_2D, 0, old.RGBA, 1, 1, 0, old.RGBA, old.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+  let drawn = 0;
+  for (const [name, declared, main] of [
+    ["OES_standard_derivatives", "", "gl_FragColor = vec4(fwidth(v.x) > 0.0 ? 1.0 : 0.0);"],
+    ["EXT_shader_texture_lod", "uniform sampler2D s;", "gl_FragColor = texture2DLodEXT(s, vec2(0.5), 0.0);"],
+    ["EXT_frag_depth", "", "gl_FragDepthEXT = 0.5; gl_FragColor = vec4(1.0);"],
+  ]) {
+    if (!old.getExtension(name)) continue;
+    const program = old.createProgram();
+    const fragment = `#extension GL_${name} : require\nprecision mediump float; varying vec2 v; ${declared} void main() { ${main} }`;
+    for (const [type, source] of [[old.VERTEX_SHADER, vertex], [old.FRAGMENT_SHADER, fragment]]) {
+      const shader = old.createShader(type);
+      old.shaderSource(shader, source);
+      old.compileShader(shader);
+      if (!old.getShaderParameter(shader, old.COMPILE_STATUS)) wrong.push(`${name}: ${old.getShaderInfoLog(shader)}`);
+      old.attachShader(program, shader);
+    }
+    old.bindAttribLocation(program, 0, "p");
+    old.linkProgram(program);
+    if (!old.getProgramParameter(program, old.LINK_STATUS)) wrong.push(`${name}: not linked`);
+    old.useProgram(program);
+    old.clear(old.COLOR_BUFFER_BIT);
+    old.drawArrays(old.TRIANGLES, 0, 3);
+    const pixel = new Uint8Array(4);
+    old.readPixels(10, 10, 1, 1, old.RGBA, old.UNSIGNED_BYTE, pixel);
+    if (pixel[3] != 255) wrong.push(`${name}: nothing is drawn`);
+    drawn += 1;
+  }
+  // Desktop GL has all three.
+  if (navigator.platform.startsWith("Linux") && drawn != 3) wrong.push(`${drawn} extensions`);
+"##,
+    );
+}
+
 /// After a link that failed, the program in use draws nothing.
 #[test]
 fn test_a_program_whose_link_failed_draws_nothing() {

@@ -17,10 +17,12 @@ use iced::advanced::{Shell, clipboard};
 use iced::widget::Space;
 use iced::{Event, Padding, Pixels, Point, Vector, mouse};
 
+use super::motion::Drawn;
 use super::view::{address_box, icon_button, toolbar_box};
 use super::*;
 use crate::icons::{Icon, Picture};
 use crate::look::{Colours, Scheme, System, Variant};
+use crate::permission::world::GUARD_MS;
 use crate::permission::{Answer, Feature, Kind, Question};
 use crate::site::Connection;
 use crate::site_button::Blocking;
@@ -195,6 +197,8 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
         crate::toolbar::rows_are_stacked(window.width),
         crate::toolbar::is_low(window.height),
         Message::QuestionScrolled,
+        0,
+        Message::QuestionSeen,
     );
     let low = crate::toolbar::is_low(window.height) && !rows.is_empty();
     let left = page_area::under_the_button(window.width, look::QUESTION_WIDTH);
@@ -527,6 +531,46 @@ fn an_app() -> App {
     App::without_engine(Options::default(), system).0
 }
 
+/// A question that has come is just there wherever it is put, as when a low window moves it.
+#[test]
+fn a_question_that_has_come_does_not_come_again_elsewhere() {
+    let mut app = an_app();
+    // It comes whatever the system says about movement.
+    app.less_motion = false;
+    app.restyle();
+    // Only a tab that shows a site has its question in the window.
+    app.tabs.active_mut().content = Content::Web;
+    app.permissions.show(Some("https://example.org/"));
+    app.permissions.click_on_page();
+    // The window has seen this tab before the question is asked, so that it comes.
+    let _ = app.update(Message::Input);
+    let _ = app.permissions.request(Feature::Geolocation);
+    let _ = app.update(Message::Input);
+    let start = Instant::now();
+    let mut drawn = Drawn::new();
+    assert!(drawn.picture(&app, start).0, "it comes");
+    let there = start + crate::motion::COME;
+    for message in drawn.picture(&app, there).1 {
+        let _ = app.update(message);
+    }
+    // That was the first picture that shows it, and the next one says so.
+    let (asks, said) = drawn.picture(&app, there + Duration::from_millis(1));
+    assert!(!asks);
+    assert!(
+        said.iter()
+            .any(|message| matches!(message, Message::QuestionSeen(_)))
+    );
+    for message in said {
+        let _ = app.update(message);
+    }
+    // Widgets that are new, as they are at another place. Their first picture is set aside: a
+    // question that came again would still be on its way in the second.
+    let later = start + Duration::from_secs(1);
+    let mut moved = Drawn::new();
+    let _ = moved.picture(&app, later);
+    assert!(!moved.picture(&app, later + Duration::from_millis(1)).0);
+}
+
 /// The window notices that the question it shows is another one.
 #[test]
 fn a_question_that_waited_is_noticed() {
@@ -561,6 +605,8 @@ fn a_click_on_the_question_does_not_go_through_it() {
         false,
         true,
         Message::QuestionScrolled,
+        0,
+        Message::QuestionSeen,
     );
     // A button of a row under the question, such as "Close" of the find bar.
     let under = iced::widget::button(Space::new().width(Fill).height(Fill))
@@ -580,6 +626,116 @@ fn a_click_on_the_question_does_not_go_through_it() {
     // Beside the question the button is pressed.
     let said = click(&mut laid, Point::new(room.width - 4.0, room.height - 4.0));
     assert!(matches!(said.as_slice(), [Message::OutsideQuestion]));
+}
+
+/// A picture about which the window says nothing.
+const NOTHING: [u64; 0] = [];
+
+/// What the window says when it makes a picture at `now`, and the picture it makes then.
+fn picture(laid: &mut Laid<'_>, now: Instant) -> Vec<u64> {
+    let mut said = Vec::new();
+    let mut shell = Shell::new(&mut said);
+    laid.element.as_widget_mut().update(
+        &mut laid.tree,
+        &Event::Window(iced::window::Event::RedrawRequested(now)),
+        Layout::new(&laid.node),
+        mouse::Cursor::Unavailable,
+        &laid.renderer,
+        &mut clipboard::Null,
+        &mut shell,
+        &Rectangle::with_size(laid.room),
+    );
+    laid.element.as_widget().draw(
+        &laid.tree,
+        &mut laid.renderer,
+        &iced::Theme::Light,
+        &iced::advanced::renderer::Style {
+            text_color: iced::Color::BLACK,
+        },
+        Layout::new(&laid.node),
+        mouse::Cursor::Unavailable,
+        &Rectangle::with_size(laid.room),
+    );
+    said.into_iter()
+        .filter_map(|message| match message {
+            Message::QuestionSeen(showing) => Some(showing),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A window in front of a web page, with a question that no picture has shown yet, and the rules'
+/// clock held.
+fn an_app_that_asks(less_motion: bool) -> App {
+    let mut app = an_app();
+    // Not the system's choice: a machine may have its animations off.
+    app.less_motion = less_motion;
+    app.restyle();
+    // A site's question is drawn over a page of the web only.
+    app.tabs.active_mut().content = Content::Web;
+    app.permissions.show(Some("https://example.org/"));
+    app.permissions.hold_clock();
+    app.permissions.click_on_page();
+    // The window has seen the tab before the question comes.
+    let _ = app.update(Message::Input);
+    let _ = app.permissions.request(Feature::Notifications);
+    let _ = app.update(Message::Input);
+    app
+}
+
+/// Rule PQ10 and issue #1557: the half second starts with the first picture that shows the
+/// question. A window that stalls before that picture does not shorten it.
+#[test]
+fn the_half_second_counts_from_the_picture_that_shows_the_question() {
+    let mut app = an_app_that_asks(false);
+    // The picture is held for a long time.
+    app.permissions.release_clock(4 * GUARD_MS);
+    app.permissions.hold_clock();
+    let _ = app.answer_question(Answer::Once);
+    assert!(app.permissions.question().is_some(), "nobody has seen it");
+
+    let mut laid = Laid::new(app.view(), Size::new(1000.0, 800.0));
+    // It is in the window: this panics if it is not.
+    laid.places().of(question_view::QUESTION_ID);
+    let start = Instant::now();
+    // The question comes into view over some pictures: in the first nothing of it is drawn.
+    assert_eq!(picture(&mut laid, start), NOTHING);
+    assert_eq!(
+        picture(&mut laid, start),
+        NOTHING,
+        "nothing of it was shown"
+    );
+    let later = start + Duration::from_secs(1);
+    assert_eq!(
+        picture(&mut laid, later),
+        NOTHING,
+        "this picture is the first"
+    );
+    let showing = app.permissions.showing();
+    assert_eq!(picture(&mut laid, later), [showing]);
+    assert_eq!(picture(&mut laid, later), NOTHING, "it is said once");
+    drop(laid);
+    let _ = app.update(Message::QuestionSeen(showing));
+
+    app.permissions.release_clock(GUARD_MS / 2);
+    app.permissions.hold_clock();
+    let _ = app.answer_question(Answer::Once);
+    assert!(app.permissions.question().is_some(), "too soon after it");
+    // The half second started again from that press.
+    app.permissions.release_clock(GUARD_MS);
+    let _ = app.answer_question(Answer::Once);
+    assert!(app.permissions.question().is_none());
+}
+
+/// With less motion the question does not come into view over time: its first picture shows it.
+#[test]
+fn with_less_motion_the_first_picture_shows_the_question() {
+    let app = an_app_that_asks(true);
+    let mut laid = Laid::new(app.view(), Size::new(1000.0, 800.0));
+    laid.places().of(question_view::QUESTION_ID);
+    let now = Instant::now();
+    assert_eq!(picture(&mut laid, now), NOTHING);
+    assert_eq!(picture(&mut laid, now), [app.permissions.showing()]);
 }
 
 /// Up and Down scroll the question while the keyboard is in it, and only then.
