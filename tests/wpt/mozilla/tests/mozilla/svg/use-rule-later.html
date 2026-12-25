@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>A new rule matches what use elements show, and no element of the page that has a style</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style id="sheet">
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .later { fill: red; }
+</style>
+<svg style="display: none">
+  <symbol id="later" viewBox="0 0 10 10"><rect class="later" width="10" height="10"/></symbol>
+  <symbol id="through" viewBox="0 0 10 10"><use href="#later"/></symbol>
+</svg>
+
+<svg viewBox="0 0 10 10"><use href="#later"/></svg>
+<svg viewBox="0 0 10 10"><use href="#through"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<script>
+  // The pictures have to be on the screen before the change.
+  const drawn = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(resolve), 300));
+  window.onload = async () => {
+    await drawn();
+    const { sheet } = document.getElementById("sheet");
+    sheet.insertRule(".later { fill: #00aa00; }", sheet.cssRules.length);
+    await drawn();
+    document.documentElement.classList.remove("reftest-wait");
+  };
+</script>
+</html>

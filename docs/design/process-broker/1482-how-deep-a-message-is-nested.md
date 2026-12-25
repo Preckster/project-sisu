@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# Check 53: how deep a message is nested (#1482)
+# Check 60: how deep a message is nested (#1482)
 
 Part of [the broker's design](../process-broker.md).
 
