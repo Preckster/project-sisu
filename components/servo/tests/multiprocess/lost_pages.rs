@@ -422,12 +422,12 @@ fn answers_once() -> (String, Arc<AtomicUsize>) {
 fn test_a_frame_whose_load_from_history_is_lost_keeps_the_crash_page_in_that_entry() {
     let tab = Tab::open();
     let (url, asked) = answers_once();
-    let started = tab.processes_started_by(|| tab.add_frame(&url));
+    tab.add_frame(&url);
     tab.comes_true("said.join() === 'frame'");
     // The frame goes on to a page of the tab's process, and its first one is only in the history.
+    // A left document of a frame is not kept, so the first page's process ends by itself.
     tab.run("document.querySelector('iframe').src = '/other'; null");
     tab.comes_true("said.join() === 'frame,frame'");
-    tab.lose(&started);
     tab.settle();
 
     // Back loads the first page again, and its process is lost before the page has come.

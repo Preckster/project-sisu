@@ -1671,20 +1671,20 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         problems: Vec::new(),
     };
     let url = server.url(&format!("/frame-history.html?where={frame}"));
-    // With several processes the frame that was redirected to another site is loaded again in
-    // that site's process, which cannot read the state. Its earlier entries have no state for it
-    // either, but a traversal between them still fires `popstate`.
-    let elsewhere = if options.shell.multiprocess {
+    // With several processes a frame whose site's process has ended is loaded again in another
+    // one, which cannot read the state. Its earlier entries have no state for it either, but a
+    // traversal between them still fires `popstate`.
+    let another_process = if options.shell.multiprocess {
         concat!(
-            "i loaded null null#two, 1 load; back: i popped null#one, 0 load; ",
-            "forward: i popped null#two, 0 load; back: i popped null#one, 0 load",
+            "m loaded null null#two, 1 load; back: m popped null#one, 0 load; ",
+            "forward: m popped null#two, 0 load; back: m popped null#one, 0 load",
         )
     } else {
         concat!(
-            r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
-            r##"back: i popped {"v":"one"}#one, 0 load; "##,
-            r##"forward: i popped {"v":"two"}#two, 0 load; "##,
-            r##"back: i popped {"v":"one"}#one, 0 load"##,
+            r##"m loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+            r##"back: m popped {"v":"one"}#one, 0 load; "##,
+            r##"forward: m popped {"v":"two"}#two, 0 load; "##,
+            r##"back: m popped {"v":"one"}#one, 0 load"##,
         )
     };
     let before = concat!(
@@ -1702,7 +1702,14 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         "after 204: g still shown; ",
         "moved: moved loaded null null#one, 1 load; ",
     );
-    let wanted = format!("{before}elsewhere: {elsewhere}; k loaded null null, 1 load.");
+    let elsewhere = concat!(
+        r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+        "k loaded null null, 1 load",
+    );
+    let wanted = format!(
+        "{before}elsewhere: {elsewhere}; another process: {another_process}; \
+         q loaded null null, 1 load."
+    );
     let (page, refusals) = refusals_caused_by(|| {
         Run::start(options).and_then(|mut run| {
             // The page pauses after each step for about 25 seconds in all.
