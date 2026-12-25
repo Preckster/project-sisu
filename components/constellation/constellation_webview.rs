@@ -551,6 +551,17 @@ impl ConstellationWebView {
             .find(|change| change.new_pipeline_id == pipeline_id)
     }
 
+    /// The pending page `old` is started again as `new` (a redirect to another site, #941): a
+    /// traversal that waits for the one waits for the other.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn pending_pipeline_replaced(&mut self, old: PipelineId, new: PipelineId) {
+        if let Some(ongoing) = self.ongoing_history_traversal_request.as_mut() &&
+            ongoing.pipelines_awaiting_activation.remove(&old)
+        {
+            ongoing.pipelines_awaiting_activation.insert(new);
+        }
+    }
+
     pub(crate) fn add_pending_change(&mut self, change: SessionHistoryChange) {
         debug!(
             "adding pending session history change with {}",
