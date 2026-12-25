@@ -64,7 +64,7 @@ impl App {
             .and_then(|menu| self.tab_menu_layer(menu, state.focus, Way::Coming))
             .or_else(|| {
                 let menu = state.group_menu.as_ref()?;
-                Some(self.group_menu_layer(menu, state.focus))
+                self.group_menu_layer(menu, state.focus, Way::Coming)
             });
         // While a question is open, a press anywhere in the toolbar closes it (rule PK9). The
         // widgets are the same with or without the question, so that the address field keeps its
@@ -715,10 +715,12 @@ impl App {
             layers = layers.push(menu);
         }
         for gone in self.surfaces.gone() {
-            if let Surface::TabMenu(menu) = &gone.surface {
-                let way = Way::Going(gone.serial);
-                layers = layers.extend(self.tab_menu_layer(menu, Focus::Page, way));
-            }
+            let way = Way::Going(gone.serial);
+            layers = layers.extend(match &gone.surface {
+                Surface::TabMenu(menu) => self.tab_menu_layer(menu, Focus::Page, way),
+                Surface::GroupMenu(menu) => self.group_menu_layer(menu, Focus::Page, way),
+                _ => None,
+            });
         }
         let window = self.with_edges(layers.into());
         match &self.smooth {
@@ -759,12 +761,15 @@ impl App {
         Some(self.below_the_row(at, card, way))
     }
 
-    /// The menu of a group, where its label is. It opens and closes at once.
+    /// The menu of a group, where its label is, coming and going as the menu of a tab does.
+    /// Nothing for a group that is no more: it has no label to go back under.
     fn group_menu_layer<'a>(
         &self,
         menu: &crate::group_menu::GroupMenu,
         focus: Focus,
-    ) -> Element<'a, Message> {
+        way: Way,
+    ) -> Option<Element<'a, Message>> {
+        self.tabs.group(menu.group)?;
         let card = crate::group_menu_view::menu(
             self.paint,
             menu,
@@ -780,7 +785,15 @@ impl App {
                 inside: Message::InMenu,
             },
         );
-        self.below_the_row(Hit::Label(menu.group), card, Way::Coming)
+        let card = self.moving(
+            card,
+            way,
+            Origin::Above,
+            Surface::GroupMenu(menu.clone()).kind(),
+            motion::COME,
+            motion::GO,
+        );
+        Some(self.below_the_row(Hit::Label(menu.group), card, way))
     }
 
     /// How wide the menu of a tab or of a group is.

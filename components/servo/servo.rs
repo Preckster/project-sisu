@@ -100,6 +100,7 @@ use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
+use crate::unbuilt_gates;
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
 use crate::webview_delegate::{
     AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, EmbedderControl,
@@ -467,7 +468,18 @@ impl ServoInner {
         while let Some(message) = selector.try_recv_one_message() {
             match message {
                 Message::FromUnknown(message) => self.handle_embedder_message(message),
-                Message::FromNet(message) => self.handle_net_embedder_message(message),
+                Message::FromNet(message) => {
+                    // The channels are read in no order. What was said before a request is heard
+                    // before it, so that a frame's request comes after the announcement of the
+                    // page that the frame is in.
+                    for _ in 0..self.embedder_receiver.len() {
+                        let Ok(queued) = self.embedder_receiver.try_recv() else {
+                            break;
+                        };
+                        self.handle_embedder_message(queued);
+                    }
+                    self.handle_net_embedder_message(message)
+                },
                 Message::FromConstellation(message) => {
                     self.handle_constellation_embedder_message(message)
                 },
@@ -810,6 +822,11 @@ impl ServoInner {
             EmbedderMsg::ClearCursors(webview_id, cursor_ids) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.clear_cursors(cursor_ids);
+                }
+            },
+            EmbedderMsg::NotifyNewDocument(webview_id, pipeline_id) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.delegate().notify_new_document(webview, pipeline_id);
                 }
             },
             EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, may_be_outdated) => {
@@ -1209,6 +1226,8 @@ impl Servo {
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
             );
+            // Features whose checks are not built (issue #1403).
+            unbuilt_gates::say(&prefs::get());
         }
 
         // Reserving a namespace to create WebViewId.
@@ -1348,6 +1367,10 @@ impl Servo {
         // Also with one process: there the event loops share the preferences, but their
         // documents still have to be told of a change.
         prefs::add_observer(Box::new(constellation_proxy.clone()));
+
+        if opts::get().multiprocess && opts::get().sandbox {
+            prefs::add_observer(Box::new(unbuilt_gates::SayWhenTurnedOn));
+        }
 
         Servo(Rc::new(ServoInner {
             delegate: RefCell::new(Rc::new(DefaultServoDelegate)),
