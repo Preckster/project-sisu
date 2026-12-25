@@ -312,6 +312,27 @@ fn top_page_held(
     ))
 }
 
+/// **Check 15, the address that comes with an icon** (#1627): an address that a page at the top of
+/// the window may give a history entry of its own, not one of any site that the process holds. A
+/// late one, of a page that was left or closed a moment ago, is dropped and not counted.
+fn address_of_an_icon(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    url: &ServoUrl,
+) -> Result<Timing, Refused> {
+    match record.may_give_icon_address(webview, url) {
+        Some(true) => Ok(Timing::InTime),
+        Some(false) => Ok(Timing::TooLate),
+        None => Err(Refused::new(
+            message,
+            format!(
+                "it gave an icon for {url}, which no page of it at the top of the window {webview:?} may say it is at"
+            ),
+        )),
+    }
+}
+
 /// **Check 26, the accessibility tree.** An update is the tree of the window's page: it is passed
 /// on only from the process that holds the web view's **active top-level page**, for **that
 /// page's own tree** (the tree's number is made from the page's), and with an epoch that the
@@ -593,9 +614,21 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview)?,
         // What is the window's own, not an iframe's or a history page's: the title and the icon
         // of the tab (check 26).
-        EmbedderMsg::ChangePageTitle(webview, _) | EmbedderMsg::SetFavicon(webview, _) => {
+        EmbedderMsg::ChangePageTitle(webview, _) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
+        },
+        // The window shows an icon on the pages of the site of the address that comes with it,
+        // so that address is one that the page may give as its own (check 15).
+        EmbedderMsg::SetFavicon(webview, icon) => {
+            window_held(record, name, *webview)?;
+            if top_page_held(record, name, *webview)? == Timing::TooLate {
+                return Ok(Timing::TooLate);
+            }
+            if let Some((document, _)) = icon {
+                let document = ServoUrl::from_url(document.clone());
+                return address_of_an_icon(record, name, *webview, &document);
+            }
         },
         // The accessibility tree of the window is the active top-level page's (check 26).
         EmbedderMsg::AccessibilityTreeUpdate(webview, update, epoch) => {

@@ -587,6 +587,9 @@ impl WorkletThread {
             .name(format!("Worklet#{thread_index}"))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 // TODO: add a new IN_WORKLET thread state?
                 // TODO: set interrupt handler?
                 // TODO: configure the JS runtime (e.g. discourage GC, encourage agressive JIT)

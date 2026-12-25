@@ -107,8 +107,8 @@ pub enum CacheStorageThreadMessage {
         proxy: StorageProxyMap,
         origin: ImmutableOrigin,
         /// Who is given the handle that answers this: the cache thread makes it in that
-        /// process's group of the router (issue #1450). The first process's gate writes this
-        /// over what a content process says.
+        /// process's group of the router (issue #1450). No content process's message is passed
+        /// on today (F43); a gate that passes one on writes this over what the process says.
         writer: UnreadableReport,
     },
     DeleteCache {
