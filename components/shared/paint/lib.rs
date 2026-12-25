@@ -240,11 +240,53 @@ pub struct CompositionPipeline {
 #[derive(Serialize, Deserialize)]
 pub struct SerializableDisplayListPayload {
     /// Serde encoded bytes of the display list' `DisplayItems` and their supporting data.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "items_bytes")]
     pub items_data: Vec<u8>,
 
     #[serde(with = "serde_bytes")]
     pub spatial_tree: Vec<u8>,
+}
+
+/// Above this many bytes, the items of a display list go to another process in shared memory.
+const ITEMS_IN_SHARED_MEMORY_ABOVE: usize = 64 * 1024;
+
+/// How the items of a display list are written for another process. A very long page has megabytes
+/// of them, several times for each letter that is typed, and copying those through the channel is
+/// slow ([#1285](https://github.com/preck-dev/project-sisu/issues/1285)). The receiver copies
+/// them out of the shared memory before it reads them: the sender can still write into it.
+mod items_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use servo_base::generic_channel::GenericSharedMemory;
+
+    #[derive(Serialize)]
+    enum Written<'a> {
+        Inline(#[serde(with = "serde_bytes")] &'a [u8]),
+        Shared(GenericSharedMemory),
+    }
+
+    #[derive(Deserialize)]
+    enum Read {
+        Inline(#[serde(with = "serde_bytes")] Vec<u8>),
+        Shared(GenericSharedMemory),
+    }
+
+    pub(super) fn serialize<S: Serializer>(items: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if items.len() > super::ITEMS_IN_SHARED_MEMORY_ABOVE {
+            Written::Shared(GenericSharedMemory::from_bytes(items))
+        } else {
+            Written::Inline(items)
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        Ok(match Read::deserialize(deserializer)? {
+            Read::Inline(items) => items,
+            Read::Shared(items) => items.to_vec(),
+        })
+    }
 }
 
 /// A mechanism to send messages from ScriptThread to the parent process' WebRender instance.

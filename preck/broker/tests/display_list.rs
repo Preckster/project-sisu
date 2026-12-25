@@ -1322,3 +1322,26 @@ fn figures() {
         );
     }
 }
+
+/// Issue #1285: the items of a very long page's list are not copied through the channel, so
+/// sending them does not wait for the reader. They arrive as they were sent.
+#[test]
+fn the_items_of_a_long_display_list_are_sent_without_waiting_for_the_reader() {
+    in_several_processes();
+    // As much as a very long page's list has, and nothing that repeats at a block's length.
+    let items: Vec<u8> = (0..8_000_000u32).map(|n| (n % 251) as u8).collect();
+    let (sender, receiver) = generic_channel::channel().expect("a channel");
+    let (sent, when_sent) = unbounded();
+    let message = payload(&items);
+    let sending = thread::spawn(move || {
+        sender.send(message).expect("sending");
+        sent.send(()).expect("telling");
+    });
+
+    when_sent
+        .recv_timeout(AT_ONCE)
+        .expect("the send waits for the reader");
+    let received: SerializableDisplayListPayload = receiver.recv().expect("receiving");
+    assert!(received.items_data == items, "the items are not as sent");
+    sending.join().expect("the sender");
+}
