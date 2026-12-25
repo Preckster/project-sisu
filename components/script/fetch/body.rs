@@ -294,6 +294,28 @@ impl TransmitBodyConnectHandler {
     }
 }
 
+/// A request body of bytes that are at hand, for a form that is sent again (issue #926): the
+/// page that first wrote it may be gone.
+pub(crate) fn in_memory_request_body(data: GenericSharedMemory) -> RequestBody {
+    let total_bytes = data.len();
+    let (chunk_request_sender, chunk_request_receiver) = ipc::channel().unwrap();
+    let mut body_handler =
+        TransmitBodyConnectHandler::new(SendableBody::InMemory { data, done: false });
+    ROUTER.add_typed_route(
+        chunk_request_receiver,
+        Box::new(move |message| match message.unwrap() {
+            BodyChunkRequest::Connect(sender) => body_handler.start_reading(sender),
+            BodyChunkRequest::Extract(receiver) => body_handler.re_extract(receiver),
+            BodyChunkRequest::Chunk => body_handler.transmit_body_chunk(),
+        }),
+    );
+    RequestBody::new(
+        chunk_request_sender,
+        NetBodySource::Object,
+        Some(total_bytes),
+    )
+}
+
 /// The handler of read promises of body streams used in
 /// <https://fetch.spec.whatwg.org/#concept-request-transmit-body>.
 #[derive(Clone, JSTraceable, MallocSizeOf)]

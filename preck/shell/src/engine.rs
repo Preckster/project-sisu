@@ -1119,8 +1119,8 @@ const GL_RENDERER: u32 = 0x1F01;
 /// Set if content processes are to run under the system's lockdown.
 static LOCKDOWN: OnceLock<()> = OnceLock::new();
 
-/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
-/// The window has no such option yet; its page tests ask for it. Call it before the engine is
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does:
+/// the window's `--sandbox`, which its page tests ask for too. Call it before the engine is
 /// started.
 pub fn lock_down_content_processes() {
     let _ = LOCKDOWN.set(());
