@@ -12,10 +12,13 @@
 
 /// Take back the default handling of `SIGCHLD`, if the present one would have the kernel collect
 /// the children: the signal ignored, or `SA_NOCLDWAIT`. A handler that the program has set
-/// itself is left in place.
+/// itself is left in place. On other systems than Linux it does nothing.
+///
+/// The launcher and `start_program` call it. A program that may start a child in another way, as
+/// a library does, calls it at its start.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub(crate) fn take_back() {
+pub fn take_back() {
     // SAFETY: a `sigaction` of zeros is a valid value: the default handling, with no flags and
     // an empty mask.
     let default: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -32,4 +35,4 @@ pub(crate) fn take_back() {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn take_back() {}
+pub fn take_back() {}
