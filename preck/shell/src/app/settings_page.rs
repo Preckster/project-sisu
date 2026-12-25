@@ -56,24 +56,38 @@ impl App {
     }
 
     /// Another window of the profile, or an answer to a site, may have changed the settings
-    /// since the page took them: it starts from what the profile holds now, so that it does
-    /// not write the old ones back.
-    pub(super) fn follow_profile(&mut self) {
+    /// since this window looked. It does what they say (rule WN2), and an open page of settings
+    /// starts from what the profile holds now, so that it does not write the old ones back.
+    pub(super) fn follow_profile(&mut self) -> Task<Message> {
         let loaded = self.loaded.borrow();
         if loaded.changes == self.settings_seen {
-            return;
+            return Task::none();
         }
         self.settings_seen = loaded.changes;
-        let Some(page) = self.settings.as_mut() else {
-            return;
-        };
-        if page.profile == loaded.profile {
-            return;
-        }
-        page.profile = loaded.profile.clone();
-        page.revision += 1;
+        let profile = loaded.profile.clone();
         drop(loaded);
-        self.refresh_settings();
+        // The lists (answers to sites, sites without blocking) are shared as they are: only a
+        // change of a setting is done again here.
+        let mut applied = self.applied.clone();
+        applied.lists = profile.lists.clone();
+        let text_scale = self.text_scale;
+        if applied != profile {
+            self.apply_to_window(&profile);
+        }
+        if let Some(page) = self.settings.as_mut() {
+            // First the lists, which the copies that "Undo" and an open question hold have too.
+            let lists = page.take_window_lists(&profile.lists);
+            if lists || page.profile != profile {
+                page.profile = profile;
+                page.revision += 1;
+                self.refresh_settings();
+            }
+        }
+        if self.text_scale == text_scale {
+            Task::none()
+        } else {
+            self.fit_window()
+        }
     }
 
     /// Shows the settings page in this tab (rule EL1).
@@ -483,6 +497,24 @@ impl App {
             self.site.set_off_sites(sites);
         }
         self.loaded.borrow_mut().keep(profile);
+        self.downloads
+            .borrow_mut()
+            .set_ask(settings_window::asks_where_to_save(profile, &self.context));
+        self.downloads.borrow_mut().set_folder(
+            self.options
+                .downloads_folder
+                .clone()
+                .or_else(|| settings_window::downloads_folder(profile, &self.context)),
+        );
+        self.blocked_days
+            .borrow_mut()
+            .switch(settings_window::counts_blocked(profile, &self.context));
+        self.apply_to_window(profile);
+    }
+
+    /// The part of [`App::apply_profile`] that each window does for itself.
+    fn apply_to_window(&mut self, profile: &crate::settings::profile::Profile) {
+        self.applied = profile.clone();
         self.apply_proxy();
         // The colours are the profile's, and change at once.
         self.restyle();
@@ -496,19 +528,7 @@ impl App {
         }
         let text_scale = settings_window::text_scale(profile, &self.context);
         self.rescale_window_width(text_scale);
-        self.downloads
-            .borrow_mut()
-            .set_ask(settings_window::asks_where_to_save(profile, &self.context));
-        self.downloads.borrow_mut().set_folder(
-            self.options
-                .downloads_folder
-                .clone()
-                .or_else(|| settings_window::downloads_folder(profile, &self.context)),
-        );
         self.apply_history_setting();
-        self.blocked_days
-            .borrow_mut()
-            .switch(settings_window::counts_blocked(profile, &self.context));
         self.apply_blocking();
         self.apply_zoom();
         self.apply_less_motion();

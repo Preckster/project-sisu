@@ -289,6 +289,55 @@ mod tests {
         assert_ne!(b.focus, Focus::Address);
     }
 
+    /// Rule WN3: find that is open in one window is not open in the other.
+    #[test]
+    fn find_open_in_one_window_is_not_open_in_the_other() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, b) = two_windows(folder.path());
+        // Without an engine the command does nothing, so the bar is opened as it does.
+        show(&mut a, PAGE);
+        let _ = a.find.bar.open();
+        let _ = a.set_focus(Focus::Find);
+        assert!(a.access_state().find.is_some());
+        assert!(b.access_state().find.is_none());
+        assert_eq!(a.focus, Focus::Find);
+        assert_ne!(b.focus, Focus::Find);
+    }
+
+    /// Rule WN2: a setting that one window changed is done by the other too, not only kept.
+    #[test]
+    fn the_other_window_does_what_a_changed_setting_says() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        assert!(b.history.keeping);
+        let was = b.text_scale;
+        set(&mut a, "history.keep", "off");
+        set(&mut a, "appearance.text_size", "150");
+        let _ = b.update(Message::Gone(0));
+        assert!(!b.history.keeping);
+        assert_ne!(b.text_scale, was);
+        assert_eq!(b.text_scale, a.text_scale);
+    }
+
+    /// The window that "New window" opens has one tab on the new tab page, the keyboard in the
+    /// address field and the size of the window it was asked from (rule WN1).
+    #[test]
+    fn a_new_window_is_one_new_tab_of_the_same_size() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, _) = two_windows(folder.path());
+        show(&mut a, PAGE);
+        a.window_width = 900.0;
+        a.window_height = 700.0;
+        let _ = a.run(Command::NewWindow);
+        assert!(a.wants_window);
+        let (new, _) = a.another();
+        assert_eq!(new.tabs.len(), 1);
+        assert_eq!(new.tabs.active().content, Content::Start(StartPage::NewTab));
+        assert_eq!(new.focus, Focus::Address);
+        assert_eq!(new.options.size, (900, 700));
+        assert!(!new.wants_window);
+    }
+
     /// A page of settings that is open in one window does not write old values over what another
     /// window saved.
     #[test]

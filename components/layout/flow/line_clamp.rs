@@ -6,9 +6,10 @@
 
 //! `-webkit-line-clamp`: a block formatting context that is clamped counts the line boxes of
 //! its blocks in tree order. When there are more than it asks for, it is laid out a second
-//! time: the last line that is kept ends in an ellipsis, and the lines and boxes after it
-//! take no space and are not put into the fragment tree. They stay in the DOM, so they are
-//! still in the accessibility tree.
+//! time: the last line that is kept ends in an ellipsis. A block with the clamp point in it
+//! ends there. The lines and boxes after that point are laid out where other browsers have
+//! them, so that scripts can ask for their rectangles, but they are marked as hidden: they
+//! are not painted and cannot be hit.
 //!
 //! <https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp>
 
@@ -31,10 +32,9 @@ pub(crate) struct LineClamp {
     lines_seen: u32,
     /// Whether this layout cuts the content off. The first one only counts the lines.
     clamping: bool,
-    /// The lowest block end of a float on a line box. The layout that counts the lines
-    /// finds it where the float is when nothing is hidden, which counts in the scrollable
-    /// height also when the line of the float is hidden.
-    inline_floats_end: Au,
+    /// The lowest block end that the content reached in a block that was then ended at the
+    /// clamp point. It counts in the scrollable height.
+    content_end: Au,
 }
 
 impl LineClamp {
@@ -43,7 +43,7 @@ impl LineClamp {
             max_lines,
             lines_seen: 0,
             clamping: false,
-            inline_floats_end: Au::zero(),
+            content_end: Au::zero(),
         }
     }
 
@@ -71,13 +71,13 @@ impl LineClamp {
         self.clamping && self.lines_seen >= self.max_lines
     }
 
-    /// Take note of a float on a line box, which ends at `block_end`.
-    pub(crate) fn add_inline_float(&mut self, block_end: Au) {
-        self.inline_floats_end = self.inline_floats_end.max(block_end);
+    /// Take note of content that ends at `block_end`.
+    pub(crate) fn add_content_end(&mut self, block_end: Au) {
+        self.content_end = self.content_end.max(block_end);
     }
 
-    pub(crate) fn inline_floats_end(&self) -> Au {
-        self.inline_floats_end
+    pub(crate) fn content_end(&self) -> Au {
+        self.content_end
     }
 
     /// Whether there were more lines than the box may show.

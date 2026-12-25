@@ -6,7 +6,7 @@
 
 # When the engine's graphics device is lost
 
-A design note for issue #1416. **Nothing of it is built.** What happens today is in [shell.md](../shell.md#the-engine-on-the-card).
+A design note for issue #1416. **Parts 1 and 2 of section 6 are built**: a loss is noticed, and the software context and WebRender are made anew. What happens on the card is in [shell.md](../shell.md#the-engine-on-the-card).
 
 With `--card-for-pages` the engine draws the pages on the graphics card. A driver update, sleep or a reset can take the card's device away, and WebRender stays on the device it was made with. The window has a device of its own and already replaces it.
 
@@ -22,7 +22,7 @@ The first process makes a new context and a new WebRender and gives it again eve
 - `glGetError` answers `GL_CONTEXT_LOST`;
 - `glGetGraphicsResetStatus` names a reset. It needs a context that was asked to report resets, and surfman does not ask for that (its `create_context` for EGL sets the version and the profile only).
 
-**Not known yet:** which of the first two ANGLE on Windows and Mesa on Linux give without being asked. The first part finds this out. If neither is reliable, we take a copy of surfman that asks for reset notification (as `third_party/iced_wgpu` is our copy), and offer the change upstream later.
+**Not known yet:** which of the first two ANGLE on Windows and Mesa on Linux give without being asked. Part 1 takes both as a loss; neither has been seen from a real one. If neither is reliable, we take a copy of surfman that asks for reset notification (as `third_party/iced_wgpu` is our copy), and offer the change upstream later.
 
 The question comes before the `debug_assert` on `glGetError` (`assert_no_gl_error`, `assert_gl_framebuffer_complete` in `painter.rs`): reading an error clears it, and in a debug build the assert panics on it. Both asserts take a lost context as the loss, not as a fault.
 
@@ -57,6 +57,8 @@ The painter keeps a record of what its WebRender holds. The new instance gets th
 | External images (WebGL, WebGPU, video) | descriptor and id | small |
 | Display lists | the last one of each pipeline, until it is removed or the pipeline ends | **a second copy**; to be measured before and after |
 | Scroll offsets, zoom, animated properties | already held by `WebViewRenderer` | none |
+
+**As built so far.** The painter tries once for each loss; trying again at later frames, and going on with WARP after too many losses, are part 4, and so more than 6 losses in 2 minutes end the drawing. Until part 3, a window with a WebGL canvas (or video drawn with GL) is not renewed either. The old WebRender is taken down with its own context current, or with none, never with another one.
 
 Order: fonts, instances, images, the embedded pages' display lists, the root display list, scroll offsets and properties, one frame. Then waiting screenshots are asked for again. Frames of the old WebRender that had not been reported never will be, so the count of frames that wait starts at zero with the new one. A report of the old one may still be queued, and taking it off the new count would take 1 from 0: `NewWebRenderFrameReady` carries the number of the painter's WebRender (one higher at each renewal), and the painter ignores a report with another number. Paint timings that were reported are not reported twice.
 

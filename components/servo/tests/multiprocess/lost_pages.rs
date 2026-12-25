@@ -22,7 +22,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
-use servo::{JSValue, UserContentManager, WebView, WebViewBuilder, WebViewDelegate};
+use servo::{JSValue, TraversalId, UserContentManager, WebView, WebViewBuilder, WebViewDelegate};
 use servo_config::opts;
 use url::Url;
 
@@ -31,6 +31,7 @@ use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_
 
 tests![
     test_a_lost_frame_shows_the_crash_page_in_its_place,
+    test_a_lost_sandboxed_srcdoc_frame_has_its_text_again,
     test_a_frame_whose_first_page_is_lost_shows_the_crash_page,
     test_a_lost_page_of_the_history_is_loaded_again_by_back,
     test_history_pages_stay_when_the_page_of_a_tab_is_lost,
@@ -48,22 +49,32 @@ tests![
 const TELL: &str = "
 if (self !== parent) {
     addEventListener('load', () => parent.postMessage(
-        document.body.textContent.includes('Servo crashed!') ? 'crashed' : 'frame', '*'));
+        document.body.textContent.includes('Servo crashed!') ? 'crashed' :
+            document.getElementById('text')?.textContent ?? 'frame', '*'));
     addEventListener('message', () => document.querySelector('button').click());
 }";
 
 #[derive(Default)]
-struct Delegate {
-    crashes: Cell<u32>,
+pub(crate) struct Delegate {
+    pub(crate) crashes: Cell<u32>,
+    /// The address of the tab when it was last told of a crash.
+    pub(crate) url_at_crash: RefCell<Option<Url>>,
     stop_on_crash: Cell<bool>,
     back_on_crash: Cell<bool>,
     reload_on_crash: Cell<bool>,
     load_on_crash: RefCell<Option<Url>>,
+    /// The Back and Forward that the engine has said are over.
+    pub(crate) traversed: RefCell<Vec<TraversalId>>,
 }
 
 impl WebViewDelegate for Delegate {
+    fn notify_traversal_complete(&self, _webview: WebView, traversal: TraversalId) {
+        self.traversed.borrow_mut().push(traversal);
+    }
+
     fn notify_crashed(&self, webview: WebView, _reason: String, _backtrace: Option<String>) {
         self.crashes.set(self.crashes.get() + 1);
+        *self.url_at_crash.borrow_mut() = webview.url();
         if self.stop_on_crash.get() {
             webview.stop();
         }
@@ -81,19 +92,19 @@ impl WebViewDelegate for Delegate {
 
 /// A tab in several processes, with a server whose pages have their path as title. `localhost`
 /// and `127.0.0.1` are two sites of it.
-struct Tab {
+pub(crate) struct Tab {
     servo_test: ServoTest,
-    webview: WebView,
-    delegate: Rc<Delegate>,
+    pub(crate) webview: WebView,
+    pub(crate) delegate: Rc<Delegate>,
     _server: Server,
     port: u16,
     asked: Arc<Mutex<Vec<String>>>,
-    list: PathBuf,
+    pub(crate) list: PathBuf,
 }
 
 impl Tab {
     /// A tab that shows `/first` of `localhost`.
-    fn open() -> Tab {
+    pub(crate) fn open() -> Tab {
         let list = PathBuf::from(
             std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
                 .expect("The test program should have been started with a list of processes"),
@@ -142,17 +153,17 @@ impl Tab {
         tab
     }
 
-    fn url(&self, host: &str, path: &str) -> Url {
+    pub(crate) fn url(&self, host: &str, path: &str) -> Url {
         on(host, self.port, path)
     }
 
-    fn until(&self, what: &str, done: impl Fn() -> bool) {
+    pub(crate) fn until(&self, what: &str, done: impl Fn() -> bool) {
         let timed_out = spin_for_at_most(&self.servo_test, Duration::from_secs(10), || !done());
         assert!(!timed_out, "gave up waiting for {what}");
     }
 
     /// Waits until `script` gives `true` in the page of the tab.
-    fn comes_true(&self, script: &str) {
+    pub(crate) fn comes_true(&self, script: &str) {
         let start = Instant::now();
         while evaluate_javascript(&self.servo_test, self.webview.clone(), script) !=
             Ok(JSValue::Boolean(true))
@@ -165,22 +176,22 @@ impl Tab {
         }
     }
 
-    fn shows(&self, path: &str) {
+    pub(crate) fn shows(&self, path: &str) {
         self.comes_true(&format!(
             "location.pathname === '{path}' && document.title === '{path}'"
         ));
     }
 
-    fn shows_the_crash_page(&self) {
+    pub(crate) fn shows_the_crash_page(&self) {
         self.comes_true("!!document.body?.textContent.includes('Servo crashed!')");
     }
 
-    fn run(&self, script: &str) {
+    pub(crate) fn run(&self, script: &str) {
         let result = evaluate_javascript(&self.servo_test, self.webview.clone(), script);
         assert!(result.is_ok(), "{script}: {result:?}");
     }
 
-    fn times_asked(&self, path: &str) -> usize {
+    pub(crate) fn times_asked(&self, path: &str) -> usize {
         self.asked
             .lock()
             .unwrap()
@@ -190,7 +201,7 @@ impl Tab {
     }
 
     /// The content processes that were started by `step`.
-    fn processes_started_by(&self, step: impl FnOnce()) -> Vec<u32> {
+    pub(crate) fn processes_started_by(&self, step: impl FnOnce()) -> Vec<u32> {
         let before = content_processes(&self.list);
         step();
         self.until("a new content process", || {
@@ -203,7 +214,7 @@ impl Tab {
     }
 
     /// Kills the one process that was started by `step`, after `ready` has happened.
-    fn lose(&self, started: &[u32]) {
+    pub(crate) fn lose(&self, started: &[u32]) {
         let [process] = started[..] else {
             panic!("one process should have been started: {started:?}");
         };
@@ -211,12 +222,12 @@ impl Tab {
     }
 
     /// A time in which anything that is on its way arrives.
-    fn settle(&self) {
+    pub(crate) fn settle(&self) {
         spin_for_at_most(&self.servo_test, Duration::from_secs(1), || true);
     }
 
     /// Adds a frame at `url`, and keeps what it says in `said`.
-    fn add_frame(&self, url: &str) {
+    pub(crate) fn add_frame(&self, url: &str) {
         self.run(&format!(
             "window.said = []; onmessage = event => said.push(event.data);
              const frame = document.createElement('iframe');
@@ -248,6 +259,28 @@ fn test_a_lost_frame_shows_the_crash_page_in_its_place() {
     tab.run("frames[0].postMessage('press', '*'); null");
     tab.comes_true("said.join() === 'frame,crashed,frame'");
     assert_eq!(tab.times_asked("/frame"), 2);
+    assert_eq!(tab.times_asked("/first"), 1);
+}
+
+/// The page around a sandboxed frame has no part in what its crash page asks for, and the text
+/// of the `srcdoc` attribute is what the frame has again (issue #1347).
+fn test_a_lost_sandboxed_srcdoc_frame_has_its_text_again() {
+    let tab = Tab::open();
+    let started = tab.processes_started_by(|| {
+        tab.run(
+            "window.said = []; onmessage = event => said.push(event.data);
+             const frame = document.createElement('iframe');
+             frame.sandbox = 'allow-scripts';
+             frame.srcdoc = '<p id=text>kept</p>';
+             document.body.append(frame); null",
+        )
+    });
+    tab.comes_true("said.join() === 'kept'");
+
+    tab.lose(&started);
+    tab.comes_true("said.join() === 'kept,crashed'");
+    tab.run("frames[0].postMessage('press', '*'); null");
+    tab.comes_true("said.join() === 'kept,crashed,kept'");
     assert_eq!(tab.times_asked("/first"), 1);
 }
 

@@ -2370,6 +2370,12 @@ fn check_heavy_frames_of_other_sites(
     let all_say = |text: &str| text.matches(&all).count() == totals.len();
     // (The load event has a bound of its own, `page_load_timeout`, set above.)
     let page = collect_text_when(&mut run, &url, HEAVY_PATIENCE, all_say);
+    if !page.as_ref().is_ok_and(|text| all_say(text)) {
+        let hits: Vec<Hit> = sites.iter().flat_map(Server::hits).collect();
+        result
+            .problems
+            .push(how_far(&hits, totals.iter().sum(), &mut run));
+    }
     let content = run.content_processes();
     run.finish();
     match page {
@@ -2414,7 +2420,7 @@ fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult>
     .map(|(what, query, total)| {
         let name = format!("multi-process: a page of {what} at once loads them all");
         let url = server.url(&format!("/gallery.html?{query}"));
-        check_all_arrive(options, name, &url, total, 1)
+        check_all_arrive(server, options, name, &url, total, 1)
     })
     .collect()
 }
@@ -2422,6 +2428,7 @@ fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult>
 /// Load `url` and wait until it says `frames` times that all `total` arrived.
 #[cfg(target_os = "linux")]
 fn check_all_arrive(
+    server: &Server,
     options: &LoadOptions,
     name: String,
     url: &str,
@@ -2444,9 +2451,16 @@ fn check_all_arrive(
     let all = format!("{total} of {total} fetched, 0 failed");
     let all_say = |text: &str| text.matches(&all).count() == frames;
     // Up to 100 rounds, and the work of a debug build.
+    let before = server.hits().len();
     let started = Instant::now();
     let page = collect_text_when(&mut run, url, HEAVY_PATIENCE, all_say);
     println!("        {}: {} s", result.name, started.elapsed().as_secs());
+    if !page.as_ref().is_ok_and(|text| all_say(text)) {
+        let hits = server.hits().split_off(before);
+        result
+            .problems
+            .push(how_far(&hits, total * frames, &mut run));
+    }
     run.finish();
     match page {
         Ok(text) if all_say(&text) => {},
@@ -2459,6 +2473,37 @@ fn check_all_arrive(
             .push(format!("could not load the page: {error}")),
     }
     result
+}
+
+/// How far a heavy page that did not get everything came (issue #1656): what it says now (a load
+/// that timed out leaves the session, so the page can still be read), and what became of its
+/// requests.
+#[cfg(target_os = "linux")]
+fn how_far(hits: &[Hit], total: usize, run: &mut Run) -> String {
+    let says = match run.client.page_text() {
+        Ok(text) => format!("{:?}", text.lines().next().unwrap_or_default()),
+        Err(error) => format!("nothing ({error})"),
+    };
+    format!("{}; the page says {says}", request_counts(hits, total))
+}
+
+/// Of the `total` requests of a heavy page: how many the server has answered, how many are open
+/// (it got them and has not written its answer), and how many it never got, because they wait
+/// for their turn in the content process or were lost on the way.
+#[cfg(target_os = "linux")]
+fn request_counts(hits: &[Hit], total: usize) -> String {
+    let asked: Vec<&Hit> = hits
+        .iter()
+        .filter(|hit| matches!(hit.path.as_str(), "/data.json" | "/cross-site/pixel.png"))
+        .filter(|hit| hit.query.split('&').any(|part| part.starts_with("n=")))
+        .collect();
+    let answered = asked.iter().filter(|hit| hit.answered).count();
+    format!(
+        "of {total} requests {answered} were answered, {} are open and {} never reached the \
+         server",
+        asked.len() - answered,
+        total.saturating_sub(asked.len())
+    )
 }
 
 /// What the server saw of the 400 fetches of `gallery.html`: which of them never reached it, and
@@ -3150,6 +3195,31 @@ mod tests {
             ["media-reclaim", "media-reclaim-waits"]
         );
         assert!(named_pages(&pages, &["media-reclai".to_owned()]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_heavy_page_that_stops_says_what_became_of_its_requests() {
+        let hit = |path: &str, query: &str, answered| Hit {
+            run: 0,
+            path: path.to_owned(),
+            query: query.to_owned(),
+            answered,
+            conditional: false,
+            part_from: None,
+        };
+        let hits = [
+            hit("/data.json", "n=0", true),
+            hit("/cross-site/pixel.png", "delay=500&n=1", true),
+            hit("/cross-site/pixel.png", "delay=500&n=2", false),
+            // Not among the page's requests: the page itself, and the same file without a number.
+            hit("/gallery.html", "n=3", true),
+            hit("/data.json", "delay=500", true),
+        ];
+        assert_eq!(
+            request_counts(&hits, 5),
+            "of 5 requests 2 were answered, 1 are open and 2 never reached the server"
+        );
     }
 
     #[test]
