@@ -406,9 +406,15 @@ fn test_cors_preflight_fetch() {
 /// asked first, about each of their names.
 #[test]
 fn test_cors_preflight_when_safelisted_headers_are_too_long_together() {
-    for (more, expected) in [
-        (0, None),
-        (1, Some("accept,accept-language,content-language")),
+    // In the last case the page sets no `Accept`: fetch adds one, which does not count either.
+    for (first, more, expected) in [
+        (header::ACCEPT, 0, None),
+        (
+            header::ACCEPT,
+            1,
+            Some("accept,accept-language,content-language"),
+        ),
+        (header::CONTENT_LANGUAGE, 0, None),
     ] {
         let asked = Arc::new(Mutex::new(None));
         let asked_by_server = asked.clone();
@@ -434,15 +440,13 @@ fn test_cors_preflight_when_safelisted_headers_are_too_long_together() {
         let long = HeaderValue::from_str(&"a".repeat(128)).unwrap();
         let mut headers = HeaderMap::new();
         for _ in 0..4 {
-            headers.append(header::ACCEPT, long.clone());
-        }
-        for _ in 0..3 {
+            headers.append(first.clone(), long.clone());
             headers.append(header::CONTENT_LANGUAGE, long.clone());
         }
-        let rest = HeaderValue::from_str(&"a".repeat(127 + more)).unwrap();
-        headers.append(header::CONTENT_LANGUAGE, rest);
-        // Set here, or fetch adds one of the user's language, which counts too.
-        headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("a"));
+        // Without this one, fetch adds an `Accept-Language` of its own, which does not count.
+        if more > 0 {
+            headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("a"));
+        }
         let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
             .policy_container(Default::default())
             .origin(mock_origin())

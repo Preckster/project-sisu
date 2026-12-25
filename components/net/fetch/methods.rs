@@ -28,7 +28,7 @@ use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, CredentialsMode, Destination, Initiator,
     InsecureRequestsPolicy, InternalRequest, Origin, ParserMetadata, RedirectMode, Referrer,
     Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
-    get_cors_unsafe_header_names, is_cors_safelisted_method,
+    is_cors_safelisted_method,
 };
 use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
 use net_traits::{
@@ -388,6 +388,13 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
             {
                 fetch_params.preload_response_candidate = candidate;
             }
+        }
+    }
+
+    // Remember which of the headers of steps 11 and 12 the page did not set itself.
+    for name in [header::ACCEPT, header::ACCEPT_LANGUAGE] {
+        if !request.headers.contains_key(&name) {
+            request.headers_added_by_fetch.push(name);
         }
     }
 
@@ -759,7 +766,7 @@ pub async fn main_fetch(
             } else if request.use_cors_preflight ||
                 (request.unsafe_request &&
                     (!is_cors_safelisted_method(&request.method) ||
-                        !get_cors_unsafe_header_names(&request.headers).is_empty()))
+                        !request.cors_unsafe_header_names().is_empty()))
             {
                 // Substep 1. Set request’s response tainting to "cors".
                 request.response_tainting = ResponseTainting::CorsTainting;
