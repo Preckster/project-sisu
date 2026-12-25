@@ -18,7 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan, UNTAKEN_PER_GATE};
+use embedder_traits::{
+    EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan, UNTAKEN_PER_GATE,
+    WAITING_FOR_THE_CONSTELLATION,
+};
 use net_traits::ResourceThreads;
 use preck_broker::{ProcessRecord, admit_with, gate};
 use servo_base::generic_channel::{GenericSharedMemory, channel};
@@ -37,10 +40,10 @@ mod descriptor_limit;
 
 const MESSAGES: usize = 512;
 const EACH: usize = 1 << 20;
-/// The most messages that leave the sender while the constellation's reader takes none: the one
-/// that waits, the one in the hand of the reading thread, the one in the gate's, and what the
+/// The most messages that leave the sender while the constellation's reader takes none: those
+/// that wait, the one in the hand of the reading thread, the one in the gate's, and what the
 /// kernel's buffers of the two channels may hold of others.
-const MOST_AHEAD: usize = 8;
+const MOST_AHEAD: usize = WAITING_FOR_THE_CONSTELLATION + 8;
 /// The same for the window, whose queue takes a few more before the gate waits.
 const MOST_AHEAD_OF_THE_WINDOW: usize = UNTAKEN_PER_GATE + 4;
 
@@ -68,7 +71,7 @@ fn flood<T>(
     let record = ProcessRecord::quiet(label);
     let (target, port) = channel::<T>().expect("a channel");
     // The reader of the first process, which does not take anything for now.
-    let waiting = port.route_bounded(1);
+    let waiting = port.route_bounded(WAITING_FOR_THE_CONSTELLATION);
     let gate = gate(&record, "test", target, |_, message| Some(message));
     let sent = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&sent);

@@ -15,6 +15,8 @@ use script_traits::{
 };
 use servo_base::generic_channel::SendError;
 use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
+#[cfg(feature = "multiprocess")]
+use servo_constellation_traits::TargetSnapshotParams;
 use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
 use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 
@@ -142,6 +144,11 @@ pub struct Pipeline {
     /// no active document, the [`Pipeline`] will never be unthrottled. Throttled pipelines do
     /// not update animations and their timers are slowed.
     has_active_document: bool,
+
+    /// What the page was made with, for the process that takes its load over after a redirect to
+    /// another site (issue #941).
+    #[cfg(feature = "multiprocess")]
+    pub(crate) target_snapshot_params: TargetSnapshotParams,
 }
 
 impl Drop for Pipeline {
@@ -160,6 +167,7 @@ impl Pipeline {
         webview_hidden: bool,
         is_in_its_tab: bool,
     ) -> Result<Self, SendError> {
+        let sandboxing_flags = new_pipeline_info.target_snapshot_params.sandboxing_flags;
         // The process holds the page before it is sent it, so that what the page says in its
         // first moments is already its own (docs/design/process-broker.md, F4).
         event_loop.hold_pipeline(
@@ -168,6 +176,7 @@ impl Pipeline {
             &new_pipeline_info.load_data.url,
             new_pipeline_info.parent_info.is_some(),
             is_in_its_tab,
+            sandboxing_flags,
         );
         let tab_page = match new_pipeline_info.parent_info {
             Some(parent) => constellation.tab_page_of(parent),
@@ -183,7 +192,8 @@ impl Pipeline {
             return Err(error);
         }
 
-        Ok(Self::new_already_spawned(
+        #[cfg_attr(not(feature = "multiprocess"), expect(unused_mut))]
+        let mut pipeline = Self::new_already_spawned(
             new_pipeline_info.new_pipeline_id,
             new_pipeline_info.browsing_context_id,
             new_pipeline_info.webview_state.id,
@@ -195,7 +205,13 @@ impl Pipeline {
             new_pipeline_info.parent_info.is_some(),
             is_in_its_tab,
             tab_page,
-        ))
+            sandboxing_flags,
+        );
+        #[cfg(feature = "multiprocess")]
+        {
+            pipeline.target_snapshot_params = new_pipeline_info.target_snapshot_params;
+        }
+        Ok(pipeline)
     }
 
     /// Creates a new `Pipeline`, after it has been spawned in its [`EventLoop`].
@@ -212,10 +228,18 @@ impl Pipeline {
         is_frame: bool,
         is_in_its_tab: bool,
         frame_of: Option<TabPage>,
+        sandboxing_flags: SandboxingFlagSet,
     ) -> Self {
         // For a page that the process made in its own iframe, the pipeline was not sent by
         // `spawn`: it is the process's from the moment the constellation knows it.
-        event_loop.hold_pipeline(id, webview_id, &load_data.url, is_frame, is_in_its_tab);
+        event_loop.hold_pipeline(
+            id,
+            webview_id,
+            &load_data.url,
+            is_frame,
+            is_in_its_tab,
+            sandboxing_flags,
+        );
         // A page at the top of a tab that was not sent by `spawn` has an address of its own.
         let tab_page = match frame_of {
             Some(tab_page) => Some(tab_page),
@@ -242,7 +266,7 @@ impl Pipeline {
             load_data,
             document_origin_details: None,
             history_state_id: None,
-            sandboxing_flags: SandboxingFlagSet::empty(),
+            sandboxing_flags,
             completely_loaded: false,
             load_finished: false,
             load_status: LoadStatus::Started,
@@ -250,6 +274,9 @@ impl Pipeline {
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
             has_active_document: true,
+            // A page that was not sent by `spawn` is an `about:blank`, which is not fetched.
+            #[cfg(feature = "multiprocess")]
+            target_snapshot_params: Default::default(),
         };
 
         if webview_hidden {

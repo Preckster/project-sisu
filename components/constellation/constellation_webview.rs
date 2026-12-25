@@ -27,7 +27,7 @@ use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
 use crate::session_history::{
-    JointSessionHistory, LoadAskedBy, SessionHistoryChange, SessionHistoryDiff,
+    JointSessionHistory, LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
 };
 
 /// The `Constellation`'s view of a `WebView` in the embedding layer. This tracks all of the
@@ -137,12 +137,27 @@ pub(crate) struct ConstellationWebView {
     /// The page that was last lost to a crash, with what loads it again. The top-level browsing
     /// context goes on naming it, although it is gone from the constellation's pipelines, until
     /// the crash page or another page takes its place.
-    pub lost_page: Option<(PipelineId, LoadData)>,
+    pub lost_page: Option<LostPage>,
+
+    /// The crash page that is on its way for a load of the tab's page whose process is gone,
+    /// with the reason and backtrace that the embedder is told when it is there.
+    pub crash_to_report: Option<(PipelineId, String, Option<String>)>,
 
     /// What the tab was to be made with, when the load of its first page was given up (an answer
     /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
     /// The next address that the person asks for makes the page with it (issue #1508).
     pub first_page_given_up: Option<(NewBrowsingContextInfo, ViewportDetails)>,
+}
+
+/// A page of a web view that a crash took.
+pub(crate) struct LostPage {
+    /// Its pipeline, which is gone.
+    pub pipeline_id: PipelineId,
+    /// What loads it again.
+    pub load_data: LoadData,
+    /// What stands for it in the history entry that is shown. If the page had added entries of
+    /// its own, this is not under `pipeline_id`, which the first of them kept.
+    pub entry: NeedsToReload,
 }
 
 impl ConstellationWebView {
@@ -177,6 +192,7 @@ impl ConstellationWebView {
             has_system_focus: true,
             accessibility_active: false,
             lost_page: None,
+            crash_to_report: None,
             first_page_given_up: None,
             screenshot_readiness_requests: Default::default(),
         }
@@ -398,11 +414,11 @@ impl ConstellationWebView {
             .map(|change| change.history_distance.unsigned_abs())
     }
 
-    /// The document of `pipeline_id` replaced the state of the entry it is on.
+    /// The document of `pipeline_id` replaced the state or the address of the entry it is on.
     pub(crate) fn replace_history_entry(
         &mut self,
         pipeline_id: PipelineId,
-        history_state_id: HistoryStateId,
+        history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) {
         // Only a document that is held was not told that the history went back: its entry is
@@ -412,12 +428,8 @@ impl ConstellationWebView {
         } else {
             0
         };
-        self.session_history.replace_history_state(
-            pipeline_id,
-            Some(history_state_id),
-            url,
-            behind,
-        );
+        self.session_history
+            .replace_history_state(pipeline_id, history_state_id, url, behind);
     }
 
     /// True once the new page of the frame that the queued traversals wait for has arrived, or
@@ -544,6 +556,17 @@ impl ConstellationWebView {
             .find(|change| change.new_pipeline_id == pipeline_id)
     }
 
+    /// The pending page `old` is started again as `new` (a redirect to another site, #941): a
+    /// traversal that waits for the one waits for the other.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) fn pending_pipeline_replaced(&mut self, old: PipelineId, new: PipelineId) {
+        if let Some(ongoing) = self.ongoing_history_traversal_request.as_mut() &&
+            ongoing.pipelines_awaiting_activation.remove(&old)
+        {
+            ongoing.pipelines_awaiting_activation.insert(new);
+        }
+    }
+
     pub(crate) fn add_pending_change(&mut self, change: SessionHistoryChange) {
         debug!(
             "adding pending session history change with {}",
@@ -574,6 +597,31 @@ impl ConstellationWebView {
         self.pending_changes
             .extract_if(.., |change| {
                 change.browsing_context_id == browsing_context_id
+            })
+            .collect()
+    }
+
+    /// As `remove_pending_changes_for_browsing_context_id`, without the crash page for a page
+    /// that is gone.
+    pub(crate) fn remove_pending_changes_that_can_end(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<SessionHistoryChange> {
+        self.pending_changes
+            .extract_if(.., |change| {
+                change.browsing_context_id == browsing_context_id && !change.in_place_of_lost_page
+            })
+            .collect()
+    }
+
+    /// Removes the crash page that is still pending for `browsing_context_id`, if there is one.
+    pub(crate) fn remove_pending_crash_pages(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<SessionHistoryChange> {
+        self.pending_changes
+            .extract_if(.., |change| {
+                change.browsing_context_id == browsing_context_id && change.in_place_of_lost_page
             })
             .collect()
     }
@@ -728,6 +776,7 @@ pub(crate) struct OngoingHistoryTraversalRequest {
 mod tests {
     use std::time::Duration;
 
+    use content_security_policy::sandboxing_directive::SandboxingFlagSet;
     use embedder_traits::{
         EventLoopWaker, MouseMoveEvent, PaintHitTestResult, TouchAction, WebViewPoint,
     };
@@ -750,6 +799,40 @@ mod tests {
         }
 
         fn wake(&self) {}
+    }
+
+    /// Issue #1489: the gate of the process adds these to what the process states for a new frame.
+    #[test]
+    fn the_record_of_a_process_has_the_sandboxing_flags_that_its_page_was_made_with() {
+        let record = ProcessRecord::quiet("sandboxed");
+        let (event_loop, _script_port, _hang_monitor_port) = event_loop_of(record.clone());
+        let paint_proxy = PaintProxy {
+            sender: crossbeam_channel::unbounded().0,
+            cross_process_paint_api: CrossProcessPaintApi::dummy(),
+            event_loop_waker: Box::new(NoWaker),
+        };
+        let id = PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(1).expect("an index"),
+        };
+        let url = ServoUrl::parse("about:blank").expect("an address");
+        let sandboxing = SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG;
+        let pipeline = Pipeline::new_already_spawned(
+            id,
+            TEST_BROWSING_CONTEXT_ID,
+            TEST_WEBVIEW_ID,
+            None,
+            Rc::new(event_loop),
+            paint_proxy,
+            false,
+            LoadData::new_for_new_unrelated_webview(url),
+            true,
+            true,
+            None,
+            sandboxing,
+        );
+        assert_eq!(pipeline.sandboxing_flags, sandboxing);
+        assert_eq!(record.sandboxing_of(id), sandboxing);
     }
 
     /// Whatever page painting names.
@@ -781,6 +864,7 @@ mod tests {
                 false,
                 true,
                 None,
+                SandboxingFlagSet::empty(),
             );
             (id, pipeline)
         };

@@ -298,7 +298,10 @@ impl App {
         if !self.access.attached {
             return;
         }
-        let handed_over = bridge::publish(vec![update]);
+        let Some(window) = self.access.window else {
+            return;
+        };
+        let handed_over = bridge::publish(window, vec![update]);
         if self.access.handed_over != Some(handed_over) {
             eprintln!("preck-shell: the window's tree was handed to the adapter: {handed_over:?}");
             self.access.handed_over = Some(handed_over);
@@ -326,8 +329,10 @@ impl App {
         self.access.page_updates += updates.len() as u64;
         // The node that the tree hangs from comes first, whatever changed it.
         self.publish_tree(false);
-        if self.access.attached {
-            bridge::publish_page(updates);
+        if self.access.attached &&
+            let Some(window) = self.access.window
+        {
+            bridge::publish_page(window, updates);
         }
         if first && !self.access.page_sent {
             self.access.page_sent = true;

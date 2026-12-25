@@ -16,7 +16,8 @@ the process's own `send` blocks. Nothing is ended and no message is lost.
 
 | Reader | How it waits |
 |---|---|
-| The constellation: messages of script, pipeline numbers, media processes, hang alerts | `GenericReceiver::route_bounded(1)` |
+| The constellation: messages of script, media processes, hang alerts | `GenericReceiver::route_bounded`, 16 messages (`WAITING_FOR_THE_CONSTELLATION`) |
+| The constellation: requests for pipeline numbers | the queue behind the namespace gates holds 16 |
 | The window (embedder) | the gate waits when the window is behind by 16 of its messages (`UNTAKEN_PER_GATE`) |
 
 The window keeps one queue for the constellation's and the processes' messages, so their order
@@ -24,12 +25,15 @@ holds: a new document is announced before the page's first message. The gate put
 every 8th message and, before it puts the next marker, waits until the window has taken this one
 or the queue is gone.
 
-It is not one message: the constellation writes into the same queue without passing the gate, so a
+Neither number is one message: the constellation writes into the same queue without passing the gate, so a
 page's title that waits in the channel could come after the end of its load. A process that says
-more than 16 things while the window is busy can still be overtaken so.
+more than 16 things while the window is busy can still be overtaken so. A constellation reader that
+holds one message also lags the script: in tests under load, going back 21 entries was then refused
+as too far (the tests of trimmed history entries failed in 20 of 20 runs; with 16 in 8 of 20,
+with no bound in 7 of 20, so those tests are not steady under load either way, #1619).
 
 For each process there then waits, on these paths, at most 16 messages in the window's queue and
-a few in the constellation's readers and gates.
+at most 16 in each of the constellation's readers, plus the ones in the gates' hands.
 The readers above are shared: a process that floods one can slow the others' messages, and they
 go on as the reader does. The constellation never sends into its own channels, and neither reader
 waits for a content process.

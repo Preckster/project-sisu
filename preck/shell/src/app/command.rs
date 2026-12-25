@@ -87,6 +87,9 @@ impl App {
             Command::ShowSiteInformation => return self.toggle_site_panel(),
             Command::OpenSettings => return self.open_settings(OpenAt::Menu),
             Command::OpenDownloads => return self.open_downloads(),
+            // The window is opened by what holds the windows (`app/windows.rs`).
+            Command::NewWindow => self.wants_window = true,
+            Command::CloseWindow => return self.window_task(window::close),
             Command::BookmarkPage => return self.bookmark_this_page(),
             Command::ShowBookmarks => return self.open_bookmarks(BookmarkOpenAt::Top),
             Command::ShowHistory => return self.open_history(),
@@ -108,9 +111,9 @@ impl App {
                 return self.run_zoom_command(command);
             },
             Command::ToggleBlocking => {
-                if self.site.turn(&self.page_address()) &&
-                    let Some(engine) = &self.engine
-                {
+                let reload = self.site.turn(&self.page_address());
+                self.keep_off_sites();
+                if reload && let Some(engine) = &self.engine {
                     engine.reload();
                 }
             },

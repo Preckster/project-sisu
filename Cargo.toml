@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "be74f4bbe8df985fb92efa3727a4dca9ec39ef37", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "be74f4bbe8df985fb92efa3727a4dca9ec39ef37", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "b04d4a53085e2856224ef5a55e351237c7e8e7fa", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "b04d4a53085e2856224ef5a55e351237c7e8e7fa", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -147,7 +147,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "fa5531985eccc0d1f09f5270458f056abbaefd61" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "9f4964c98a2be71ab45d59c7cf2c4fbcf855acb5" }
 ipnet = "2"
 itertools = "0.16"
 jiff = "1.0.0"
@@ -254,14 +254,14 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["std"
 schannel = "0.1"
 sea-query = { version = "1.0.1", default-features = false, features = ["backend-sqlite", "derive"] }
 seccompiler = { version = "0.5.0", default-features = false }
-selectors = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+selectors = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
 serde = "1.0.228"
 serde_bytes = "0.11"
 serde_core = "1.0.226"
 serde_json = "1.0"
 serde_test = "1.0"
 serde_with = "3.13"
-servo_arc = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+servo_arc = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
@@ -273,12 +273,12 @@ speexdsp-resampler = "0.1.0"
 sponge-cursor = "0.1"
 string_cache = "0.11"
 strum = { version = "0.28", features = ["derive"] }
-stylo = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
-stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
-stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
-stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
-stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
-stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "4efea5b5bb0d0743f634c38d74a1d62a6c32dc14" }
+stylo = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
+stylo_atoms = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
+stylo_dom = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
+stylo_malloc_size_of = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
+stylo_static_prefs = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
+stylo_traits = { git = "https://github.com/Preckster/stylo", rev = "8c666eb34844bf22e242bfb0cf1481525625acf8" }
 surfman = "0.14.0"
 svgtypes = "0.16"
 swapper = "0.1"
@@ -466,6 +466,24 @@ opt-level = 3
 [profile.dev.package.iced_tiny_skia]
 opt-level = 3
 
+# Boa is written in Rust, so unlike SpiderMonkey's C++ a debug build leaves it unoptimised unless it is named here.
+# Without optimisation, filling an array of ten million elements took 15 s, and tests of the web platform that
+# take a second on SpiderMonkey ran out of time (issue #634). Only a build with the feature `boa` has these crates.
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.regress]
+opt-level = 3
+
 # Force tikv-jemalloc-sys to build with at least -O1.
 # This can help with build environments that force _FORTIFY_SOURCE, such as Nix.
 # More details: <https://github.com/tikv/jemallocator/issues/108>
@@ -530,6 +548,10 @@ iced_wgpu = { path = "third_party/iced_wgpu" }
 # the same copy. It goes away with the first release that has the correction. See
 # docs/decisions/0001-servo-fork-layout.md, "Our other forks have to move along".
 cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b30f5f851e172349cb97b34fff98aaf31590" }
+# Our fork of mozangle, pinned by full revision: the branch `preck-0.7.1` of
+# Preckster/mozangle, which is mozangle 0.7.1 with a limit for the work of ANGLE's shader
+# translator (PRECK.md there). See docs/design/process-broker/1579-bounds-for-the-translation.md.
+mozangle = { git = "https://github.com/Preckster/mozangle", rev = "e311b7ff0578342abc41e617ecf2c48eaa99bd45" }
 # Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See

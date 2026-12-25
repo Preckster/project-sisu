@@ -160,6 +160,9 @@ pub struct Loaded {
     pub fixed: Read,
     /// A write failed, or there is no folder to write to.
     pub not_kept: bool,
+    /// How many times [`Loaded::keep`] has changed the profile, so that a page of settings knows
+    /// when what it holds is old.
+    pub changes: u64,
 }
 
 /// Opens the profile in `directory` (the folder of `--profile`), and reads the file beside the
@@ -196,12 +199,14 @@ pub fn load(
         profile,
         unreadable,
         fixed: read,
+        changes: 0,
     }
 }
 
 impl Loaded {
     /// Writes the settings (rule EN3), unless the file could not be read in this run.
     pub fn keep(&mut self, profile: &Profile) {
+        self.changes += u64::from(self.profile != *profile);
         self.profile = profile.clone();
         let Some(store) = &self.store else {
             return;
@@ -728,6 +733,37 @@ mod tests {
             loaded.keep(&page.profile);
             assert_eq!(told(&loaded.profile), "none");
             assert_eq!(std::fs::read_to_string(&file).expect("the file"), damaged);
+        }
+    }
+
+    #[test]
+    fn while_a_proxy_is_set_the_page_says_that_opened_downloads_do_not_use_it() {
+        use crate::settings::page::{OpenAt, Page};
+        use crate::settings::profile::change;
+        for (choice, named, windows, says) in [
+            ("none", true, false, false),
+            ("manual", false, false, true),
+            ("manual", false, true, true),
+            ("system", true, false, true),
+            ("system", false, false, false),
+        ] {
+            let mut context = context();
+            context.system.windows = windows;
+            context.system.named = named.then(proxy::Named::default);
+            let profile = change(&context, &Profile::new(&context), proxy::CHOICE, choice).after;
+            let page = Page::open(
+                context,
+                keymap(),
+                profile,
+                Default::default(),
+                OpenAt::Proxy,
+            );
+            assert_eq!(
+                page.lines_of(thing(proxy::CHOICE))
+                    .contains(&words::PROXY_OPENED_DOWNLOADS.to_owned()),
+                says,
+                "{choice}, named: {named}, windows: {windows}"
+            );
         }
     }
 

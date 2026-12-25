@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
@@ -41,6 +42,7 @@ use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedM
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
+use servo_constellation_traits::{LoadData, LoadOrigin};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{MutableOrigin, ServoUrl};
@@ -134,6 +136,13 @@ fn check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_pr
         }
         for asked in named(webview, given_away) {
             assert!(counts(&asked), "{asked:?} of another process's page");
+        }
+    }
+    // A window that the process never held a page of (#1489).
+    let never_held = WebViewId::new(PainterId::from(IdNamespace(3)));
+    for (_, page) in closed {
+        for asked in named(never_held, page) {
+            assert!(counts(&asked), "{asked:?} for a window of another process");
         }
     }
     for asked in named(frame_webview, never_a_page) {
@@ -261,6 +270,17 @@ fn sender<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'stati
     channel::<T>().expect("a channel").0
 }
 
+/// An image of one pixel.
+fn image() -> Image {
+    Image::new(
+        1,
+        1,
+        Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
+        0..4,
+        PixelFormat::RGBA8,
+    )
+}
+
 /// What a test reads of the answer that a refused message was given: the receiver that the sender
 /// of the message belongs to is the test's. Waits for it; there must be one.
 fn got<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>(
@@ -283,15 +303,6 @@ fn answered<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'sta
 /// that the design note's table gives it, and the message, made for a page `page` of the window
 /// `webview` (the page's own origin and its own web view, and the channels of a process).
 fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg)> {
-    let image = || {
-        Image::new(
-            1,
-            1,
-            Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
-            0..4,
-            PixelFormat::RGBA8,
-        )
-    };
     let dialog_id = control(webview, page);
     vec![
         ("Status", EmbedderMsg::Status(webview, None)),
@@ -379,7 +390,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         ),
         (
             "SetFavicon",
-            EmbedderMsg::SetFavicon(webview, Some(image())),
+            EmbedderMsg::SetFavicon(
+                webview,
+                Some((url("http://www.own.example/page.html").into_url(), image())),
+            ),
         ),
         (
             "ClearCursors",
@@ -1662,6 +1676,84 @@ fn check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted(
             assert_eq!(two.refused(), before + 1, "{name}: another window");
         }
     }
+}
+
+/// Check 15, the address that comes with an icon (issue #1627): the window shows the icon on the
+/// pages of that address's site, so it is one that the page may give a history entry of its own.
+#[test]
+fn check_15_the_address_of_an_icon_is_one_that_its_page_may_say_it_is_at() {
+    let world = world();
+    let (webview, page) = (world.webview, world.page);
+    let icon = |webview, address: &str| {
+        EmbedderMsg::SetFavicon(webview, Some((url(address).into_url(), image())))
+    };
+    let record = record_of(webview, &[(page, false)]);
+    record.activate_top_level(page, Epoch(1));
+    // A second site that the process holds, by a page in another window.
+    let bank = "http://bank.example/";
+    record.hold_url(&url(bank));
+    record.hold_pipeline(world.second_page, world.second_webview, &url(bank));
+
+    let pushed = "http://www.own.example/pushed";
+    record.note_history_address(page, &url(pushed));
+    for own in ["http://www.own.example/another/path", pushed] {
+        assert!(
+            embedder::rule(&record, icon(webview, own)).is_some(),
+            "{own}"
+        );
+    }
+    assert!(embedder::rule(&record, EmbedderMsg::SetFavicon(webview, None)).is_some());
+
+    // A blank popup that its opener writes with `document.open()` is at the opener's address.
+    let (popup, popup_webview) = (
+        pipeline(1, 20),
+        WebViewId::new(PainterId::from(IdNamespace(3))),
+    );
+    let mut blank = LoadData::new_for_no_page(url("about:blank"));
+    blank.load_origin = LoadOrigin::Script(
+        MutableOrigin::new(url("http://www.own.example/page.html").origin()).snapshot(),
+    );
+    record.note_blank_page(popup, page, &blank, SandboxingFlagSet::empty());
+    record.hold_pipeline(popup, popup_webview, &url("about:blank"));
+    let lent = "http://www.own.example/page.html";
+    assert!(embedder::rule(&record, icon(popup_webview, lent)).is_some());
+    assert_eq!(record.refused(), 0);
+
+    for (refused, other) in [
+        "http://cdn.own.example/a",
+        "about:blank",
+        "data:text/html,a",
+        "file:///tmp/x",
+        bank,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            embedder::rule(&record, icon(webview, other)).is_none(),
+            "{other}"
+        );
+        assert_eq!(record.refused(), refused + 1, "{other}");
+    }
+
+    // The next page of the window is loading: the old page's icon is late, not refused.
+    let counted = record.refused();
+    let next = "http://cdn.own.example/a";
+    record.hold_pipeline(pipeline(1, 21), webview, &url(next));
+    record.leave_top_level(page);
+    assert!(embedder::rule(&record, icon(webview, lent)).is_none());
+    assert!(embedder::rule(&record, icon(webview, next)).is_some());
+    assert_eq!(record.refused(), counted, "a page that was left");
+
+    // The old page is closed, not left: its icon is late all the same.
+    record.release_pipeline(page);
+    assert!(embedder::rule(&record, icon(webview, lent)).is_none());
+    assert_eq!(record.refused(), counted, "a page that was closed");
+
+    // No page at the top any more: dropped before the address is looked at.
+    record.release_pipeline(pipeline(1, 21));
+    assert!(embedder::rule(&record, icon(webview, bank)).is_none());
+    assert_eq!(record.refused(), counted, "a late message");
 }
 
 /// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and

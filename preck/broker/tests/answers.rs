@@ -709,6 +709,7 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
 fn few_unsent() -> AnswerBounds {
     AnswerBounds {
         unsent_bytes: UNSENT_BYTES,
+        large_unsent_bytes: 0,
         ..AnswerBounds::default()
     }
 }
