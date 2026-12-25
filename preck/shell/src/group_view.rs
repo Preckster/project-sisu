@@ -70,7 +70,7 @@ pub fn band<'a, M: 'a>(paint: Paint, colour: Colour, width: f32) -> Element<'a, 
         .into()
 }
 
-/// A label in its cell, with the ring when it has the keyboard. A press is read by the row.
+/// A label in its cell, with the ring when it has the keyboard or a dragged tab is marked on it. A press is read by the row.
 pub fn label<'a, M: 'a>(
     paint: Paint,
     label: &Label,

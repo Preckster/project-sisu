@@ -406,6 +406,8 @@ struct PendingScrollEvent {
     /// The kind of event.
     #[no_trace]
     event: Atom,
+    /// Whether this is a `scroll` of a box that is still on its way.
+    unfinished: bool,
 }
 
 impl PendingScrollEvent {
@@ -1276,6 +1278,9 @@ impl Document {
         // pictures of its canvases are there: the page would wait for that and never be painted
         // again.
         self.waiting_on_canvas_image_updates.set(false);
+        // The same for a stop of a smooth scroll: until its answer comes, the page takes in
+        // no offset of that node.
+        self.window().forget_scroll_stops();
         self.window().resume(cx);
         if let Some(media) = ServoMedia::try_get() {
             media.resume(&client_context_id);
@@ -1866,7 +1871,8 @@ impl Document {
             .borrow()
             .iter()
             .filter_map(|pending_event| {
-                if &*pending_event.event == "scroll" {
+                // A box that is still on its way has not ended its scroll.
+                if &*pending_event.event == "scroll" && !pending_event.unfinished {
                     Some(pending_event.target.as_rooted())
                 } else {
                     None
@@ -1904,6 +1910,7 @@ impl Document {
             pending_scroll_events.push(PendingScrollEvent {
                 target: target.as_traced(),
                 event: "scrollend".into(),
+                unfinished: false,
             });
         }
 
@@ -1961,12 +1968,14 @@ impl Document {
         // Step 3.
         // > If the element is already in doc’s pending scroll event targets, abort these steps.
         let event = "scroll".into();
-        if self
+        if let Some(existing) = self
             .pending_scroll_events
-            .borrow()
-            .iter()
-            .any(|existing| existing.equivalent(event_target, &event))
+            .borrow_mut()
+            .iter_mut()
+            .find(|existing| existing.equivalent(event_target, &event))
         {
+            // The newest report says whether the box has arrived.
+            existing.unfinished = false;
             return;
         }
 
@@ -1977,7 +1986,22 @@ impl Document {
             .push(PendingScrollEvent {
                 target: Dom::from_ref(event_target),
                 event: "scroll".into(),
+                unfinished: false,
             });
+    }
+
+    /// The box of this pending `scroll` event is still on its way: `scrollend` waits for
+    /// the report that it arrived.
+    pub(crate) fn expect_more_scrolling(&self, event_target: &EventTarget) {
+        let event = "scroll".into();
+        if let Some(pending) = self
+            .pending_scroll_events
+            .borrow_mut()
+            .iter_mut()
+            .find(|pending| pending.equivalent(event_target, &event))
+        {
+            pending.unfinished = true;
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
@@ -3799,14 +3823,14 @@ impl Document {
         locks.push(Dom::from_ref(lock));
     }
 
-    /// Releases the oldest wake lock, without telling the page.
-    fn take_wake_lock(&self) -> Option<DomRoot<WakeLockSentinel>> {
+    /// Releases the wake lock at `index` of the list, without telling the page.
+    fn take_wake_lock(&self, index: usize) -> Option<DomRoot<WakeLockSentinel>> {
         let mut locks = self.wake_locks.borrow_mut();
-        if locks.is_empty() {
+        if index >= locks.len() {
             return None;
         }
-        let lock = DomRoot::from_ref(&*locks[0]);
-        locks.remove(0);
+        let lock = DomRoot::from_ref(&*locks[index]);
+        locks.remove(index);
         if locks.is_empty() {
             self.window
                 .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
@@ -3819,7 +3843,20 @@ impl Document {
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
     pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
-        while let Some(lock) = self.take_wake_lock() {
+        while let Some(lock) = self.take_wake_lock(0) {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Releases one lock, for the page's own `release()`.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_wake_lock(&self, cx: &mut JSContext, lock: &WakeLockSentinel) {
+        let index = self
+            .wake_locks
+            .borrow()
+            .iter()
+            .position(|held| &**held == lock);
+        if let Some(lock) = index.and_then(|index| self.take_wake_lock(index)) {
             lock.fire_release_event(cx);
         }
     }
@@ -3832,7 +3869,7 @@ impl Document {
             .window
             .undiscarded_window_proxy()
             .and_then(|proxy| proxy.parent()?.document());
-        while let Some(lock) = self.take_wake_lock() {
+        while let Some(lock) = self.take_wake_lock(0) {
             let Some(parent) = parent.as_ref() else {
                 continue;
             };

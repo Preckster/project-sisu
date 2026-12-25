@@ -735,6 +735,127 @@ fn test_load_doesnt_send_request_body_on_any_redirect() {
     assert!(response.to_actual().status.code().is_success());
 }
 
+/// A body whose writer answers for it once and is then gone, as the process of a closed page is.
+fn request_body_whose_writer_goes(content: Vec<u8>, declared: usize) -> RequestBody {
+    let (sender, receiver) = ipc::channel().unwrap();
+    std::thread::spawn(move || {
+        let Ok(BodyChunkRequest::Connect(chunks)) = receiver.recv() else {
+            return;
+        };
+        let Ok(BodyChunkRequest::Chunk) = receiver.recv() else {
+            return;
+        };
+        let _ = chunks.send(BodyChunkResponse::Chunk(GenericSharedMemory::from_bytes(
+            &content,
+        )));
+        let Ok(BodyChunkRequest::Chunk) = receiver.recv() else {
+            return;
+        };
+        // Gone before the server can have the whole body and answer.
+        drop(receiver);
+        let _ = chunks.send(BodyChunkResponse::Done);
+    });
+    RequestBody::new(sender, BodySource::Object, Some(declared))
+}
+
+#[test]
+fn a_kept_body_goes_along_in_a_message_and_needs_no_writer() {
+    // The writer is gone before the request is fetched, as the process of a closed page is.
+    let (writer, _) = ipc::channel().unwrap();
+    let body = RequestBody::new(writer, BodySource::Object, Some(5));
+    body.keep(b"xxxxx");
+    let (sender, receiver) = ipc::channel::<RequestBody>().unwrap();
+    sender.send(body).unwrap();
+    let body = receiver.recv().unwrap();
+
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            assert_eq!(request.size_hint().exact(), Some(5));
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_server(handler);
+
+    let mut request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .body(Some(body))
+        .method(Method::POST)
+        .destination(Destination::Document)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default())
+        .build();
+    request.keep_alive = true;
+
+    let response = fetch(request, None);
+
+    let _ = server.close();
+
+    let status = response.clone().to_actual().status.try_code();
+    assert_eq!(
+        status,
+        Some(StatusCode::OK),
+        "{:?}",
+        response.get_network_error()
+    );
+}
+
+#[test]
+fn a_keepalive_body_is_sent_after_a_redirect_without_its_writer() {
+    // The length that is declared, the length that is sent, `keepalive`, and whether the
+    // redirected request arrives.
+    for (declared, length, keep_alive, arrives) in [
+        (5, 5, true, true),
+        (5, 5, false, false),
+        // More than a `keepalive` body may hold, whatever its writer says: not kept.
+        (5, 64 * 1024 + 1, true, false),
+    ] {
+        let after_handler =
+            move |request: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                assert_eq!(request.method(), Method::POST);
+                assert_eq!(request.size_hint().exact(), Some(length as u64));
+                *response.body_mut() = make_body(b"Yay!".to_vec());
+            };
+        let (after_server, after_url) = make_server(after_handler);
+        let location = HeaderValue::from_str(after_url.as_str()).unwrap();
+        let before_handler =
+            move |_: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                response
+                    .headers_mut()
+                    .insert(header::LOCATION, location.clone());
+                *response.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+            };
+        let (before_server, before_url) = make_server(before_handler);
+
+        let mut request = RequestBuilder::new(None, before_url.clone(), Referrer::NoReferrer)
+            .body(Some(request_body_whose_writer_goes(
+                vec![b'x'; length],
+                declared,
+            )))
+            .method(Method::POST)
+            .destination(Destination::Document)
+            .origin(mock_origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+            .build();
+        request.keep_alive = keep_alive;
+
+        let response = fetch(request, None);
+
+        let _ = before_server.close();
+        let _ = after_server.close();
+
+        let status = response.clone().to_actual().status.try_code();
+        assert_eq!(
+            status.is_some_and(|code| code.is_success()),
+            arrives,
+            "declared {declared}, sent {length}, keepalive {keep_alive}: {:?}",
+            response.get_network_error()
+        );
+    }
+}
+
 /// A request body that gives `content` each time the network asks for it, from the first stream
 /// and from every stream that is extracted again.
 fn repeatable_body(content: &'static [u8], source: BodySource) -> RequestBody {
