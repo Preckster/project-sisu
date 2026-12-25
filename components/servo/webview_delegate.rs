@@ -9,7 +9,7 @@ use embedder_traits::{
     AlertResponse, AllowOrDeny, AuthenticationResponse, BluetoothDeviceDescription,
     ConfirmResponse, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformation,
     ContextMenuItem, EmbedderControlId, EmbedderControlResponse, FilePickerRequest, FilterPattern,
-    InputEventId, InputEventResult, InputMethodType, LoadStatus, MediaSessionEvent,
+    InputEventId, InputEventResult, InputMethodType, LinkLoad, LoadStatus, MediaSessionEvent,
     NewWebViewDetails, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
     PromptResponse, RgbColor, ScreenGeometry, SelectElementOptionOrOptgroup, SelectElementRequest,
     SimpleDialogRequest, TraversalId, WebResourceRequest, WebResourceResponse,
@@ -972,6 +972,12 @@ pub trait WebViewDelegate {
     /// `Servo::spin_event_loop` is called at regular intervals in order to update the
     /// painted contents of the [`WebView`].
     fn notify_animating_changed(&self, _webview: WebView, _animating: bool) {}
+    /// Another top-level document is the page of this [`WebView`] now: of a load, of a reload,
+    /// or one from the history that is shown again. Said once for each, apart from the load
+    /// status, which may be [`LoadStatus::Started`] already. What the embedder keeps for the
+    /// document that was shown ends here. `document` is the new one's: a request or a permission
+    /// ask of it can reach the embedder before this call, and names it too.
+    fn notify_new_document(&self, _webview: WebView, _document: PipelineId) {}
     /// The `LoadStatus` of the currently loading or loaded page in this [`WebView`] has changed. The new
     /// status can accessed via [`WebView::load_status`].
     fn notify_load_status_changed(&self, _webview: WebView, _status: LoadStatus) {}
@@ -1017,8 +1023,16 @@ pub trait WebViewDelegate {
     /// A person clicked a link with the middle button, and the page did not prevent it. The
     /// engine also asks [`Self::request_create_new`] for a `WebView` for it; an embedder that
     /// opens the address itself does not answer that. `document_url` is the address of the
-    /// document that holds the link, which in a frame is not the address of the page.
-    fn notify_middle_clicked_link(&self, _webview: WebView, _url: Url, _document_url: Url) {}
+    /// document that holds the link, which in a frame is not the address of the page. Give `link`
+    /// to [`crate::WebViewBuilder::opened_by_link`] with the address.
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        _url: Url,
+        _document_url: Url,
+        _link: LinkLoad,
+    ) {
+    }
     /// A pipeline in the webview panicked. First string is the reason, second one is the backtrace.
     fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {}
     /// Notifies the embedder about media session events
@@ -1272,6 +1286,7 @@ mod test {
 
         let web_resource_request = || WebResourceRequest {
             webview_id: None,
+            pipeline_id: None,
             method: Method::GET,
             headers: HeaderMap::default(),
             url: Url::parse("https://example.com")
