@@ -5978,18 +5978,24 @@ where
         } else {
             // What the parent loads into its frame now is newer than what the frame asked for.
             self.asked_frame_loads.remove(&browsing_context_id);
+            let shown = self
+                .browsing_contexts
+                .get(&browsing_context_id)
+                .map(|context| context.pipeline_id);
+            let event_loop = |page: PipelineId| {
+                self.pipelines
+                    .get(&page)
+                    .map(|pipeline| pipeline.event_loop.id())
+            };
+            // That this is a reload is only the parent's word, and a reload is sent the state of
+            // the entry shown.
+            load_data.reload_navigation &= frame_load::parent_may_reload(
+                shown.and_then(event_loop),
+                event_loop(parent_pipeline_id),
+            );
             if load_data.js_eval_result.is_some() {
                 // What a frame asked for itself, above, was looked at when it asked. A parent
                 // runs a script in the frame's window itself, so the two share an event loop.
-                let shown = self
-                    .browsing_contexts
-                    .get(&browsing_context_id)
-                    .map(|context| context.pipeline_id);
-                let event_loop = |page: PipelineId| {
-                    self.pipelines
-                        .get(&page)
-                        .map(|pipeline| pipeline.event_loop.id())
-                };
                 if !shown.is_some_and(|shown| {
                     event_loop(shown) == event_loop(parent_pipeline_id) &&
                         self.may_load_in_place_of(shown, &load_data)

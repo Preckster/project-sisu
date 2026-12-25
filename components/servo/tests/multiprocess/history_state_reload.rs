@@ -27,12 +27,20 @@ tests![
     test_a_let_go_page_passed_over_is_loaded_for_the_entry_in_several_processes,
     test_a_reload_keeps_the_history_state_in_one_process,
     test_a_reload_keeps_the_history_state_in_several_processes,
+    test_a_reload_of_a_frame_of_another_site_keeps_the_history_state,
     test_a_reload_of_the_crash_page_keeps_the_history_state,
     test_a_reload_just_after_a_crash_keeps_the_history_state,
 ];
 
-/// Every page notes the state that it has when its first script runs.
-const PAGE: &str = "<!DOCTYPE html><script>window.atLoad = String(history.state);</script><body>";
+/// Every page notes the state that it has when its first script runs. A frame of `localhost` also
+/// tells the page around it, and stores a state and reloads itself when that page asks.
+const PAGE: &str = "<!DOCTYPE html><script>
+window.atLoad = String(history.state);
+if (parent !== self && location.hostname === 'localhost') {
+    onmessage = () => { history.replaceState('framed', ''); location.reload(); };
+    parent.postMessage(atLoad, '*');
+}
+</script><body>";
 
 /// Run `script` until it gives `wanted`, and fail if it does not.
 fn wait_for(servo_test: &ServoTest, webview: &WebView, script: &str, wanted: &str) {
@@ -203,6 +211,27 @@ fn test_a_reload_keeps_the_history_state_in_one_process() {
 
 fn test_a_reload_keeps_the_history_state_in_several_processes() {
     reloads(true);
+}
+
+/// The page around the frame cannot reload it: the frame asks for itself, from another process.
+fn test_a_reload_of_a_frame_of_another_site_keeps_the_history_state() {
+    with_tab(true, 20, |servo_test, webview, go| {
+        go(
+            "window.said = []; onmessage = event => said.push(event.data); \
+             const frame = document.createElement('iframe'); \
+             frame.src = 'http://localhost:' + location.port + '/frame'; \
+             document.body.append(frame)",
+            "/before null",
+        );
+        wait_for(servo_test, webview, "String(said)", "null");
+        evaluate_javascript(
+            servo_test,
+            webview.clone(),
+            "frames[0].postMessage('reload', '*'); null",
+        )
+        .expect("the script runs");
+        wait_for(servo_test, webview, "String(said)", "null,framed");
+    });
 }
 
 /// Only a tab in several processes can lose a page and go on.
