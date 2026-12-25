@@ -10,7 +10,7 @@ use std::thread;
 use app_units::Au;
 use fonts_traits::{
     FontData, FontDataAndIndex, FontDescriptor, FontIdentifier, FontTemplate, FontTemplateRef,
-    LocalFontIdentifier, LowercaseFontFamilyName, SystemFontServiceMessage,
+    LocalFontIdentifier, LowercaseFontFamilyName, ProcessFontRequest, SystemFontServiceMessage,
     SystemFontServiceProxySender,
 };
 use malloc_size_of::MallocSizeOf as MallocSizeOfTrait;
@@ -137,24 +137,16 @@ impl SystemFontService {
 
     fn run(&mut self) {
         loop {
-            // 0 is the first process itself; its gates number the content processes from 1.
-            let (process, msg) = match self.port.recv().unwrap() {
-                SystemFontServiceMessage::ForProcess(process, message) => (process, *message),
-                message => (0, message),
-            };
+            let msg = self.port.recv().unwrap();
 
             let _span = profile_traits::trace_span!("SystemFontServiceMessage").entered();
+            // 0 is the first process itself; its gates number the content processes from 1.
             match msg {
-                SystemFontServiceMessage::GetFontTemplates(
-                    font_descriptor,
-                    font_family,
-                    result_sender,
-                ) => {
-                    let _ = result_sender.send(self.get_font_templates(
-                        process,
-                        font_descriptor,
-                        font_family,
-                    ));
+                SystemFontServiceMessage::GetFontTemplates(descriptor, family, sender) => {
+                    self.answer(
+                        0,
+                        ProcessFontRequest::GetFontTemplates(descriptor, family, sender),
+                    );
                 },
                 SystemFontServiceMessage::GetFontInstance(
                     painter_id,
@@ -165,40 +157,24 @@ impl SystemFontService {
                     variations,
                     result,
                 ) => {
-                    // Only a system font that this service named is loaded, and only a system
-                    // font is: a web font's instance is made by the page's own process. A
-                    // request that is not that is dropped, and the sender is let go with it.
-                    let FontIdentifier::Local(identifier) = identifier else {
-                        log::warn!(
-                            "SystemFontService: an instance of a font that is not a system font"
-                        );
-                        continue;
-                    };
-                    if !self.has_named(process, &identifier) {
-                        log::warn!("SystemFontService: an instance of a font that it never named");
-                        continue;
-                    }
-                    if let Some(key) = self.get_font_instance(
-                        process,
-                        painter_id,
-                        identifier,
-                        pt_size,
-                        font_instance_options,
-                        font_instance_platform_options,
-                        variations,
-                    ) {
-                        let _ = result.send(key);
-                    }
+                    self.answer(
+                        0,
+                        ProcessFontRequest::GetFontInstance(
+                            painter_id,
+                            identifier,
+                            pt_size,
+                            font_instance_options,
+                            font_instance_platform_options,
+                            variations,
+                            result,
+                        ),
+                    );
                 },
-                SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
-                    // Not a font that this service named: there is no file of it to read.
-                    let data = if self.has_named(process, &identifier) {
-                        self.get_font_data(identifier)
-                    } else {
-                        log::warn!("SystemFontService: the bytes of a font that it never named");
-                        None
-                    };
-                    let _ = result_sender.send(data);
+                SystemFontServiceMessage::GetFontData(identifier, sender) => {
+                    self.answer(0, ProcessFontRequest::GetFontData(identifier, sender));
+                },
+                SystemFontServiceMessage::ForProcess(process, request) => {
+                    self.answer(process, request);
                 },
                 SystemFontServiceMessage::GetFontKey(painter_id, result_sender) => {
                     self.fetch_font_keys_if_needed(painter_id);
@@ -229,13 +205,64 @@ impl SystemFontService {
                 },
                 SystemFontServiceMessage::Ping => (),
                 SystemFontServiceMessage::ProcessEnded(process) => self.forget_process(process),
-                // Taken off above; one inside another is nothing that the gate makes.
-                SystemFontServiceMessage::ForProcess(..) => {},
                 SystemFontServiceMessage::Exit(result) => {
                     let _ = result.send(());
                     break;
                 },
             }
+        }
+    }
+
+    /// Answer a request by the process that asks: what it was named, and its own instances.
+    fn answer(&mut self, process: u64, request: ProcessFontRequest) {
+        match request {
+            ProcessFontRequest::GetFontTemplates(descriptor, family, sender) => {
+                let _ = sender.send(self.get_font_templates(process, descriptor, family));
+            },
+            ProcessFontRequest::GetFontInstance(
+                painter_id,
+                identifier,
+                pt_size,
+                font_instance_options,
+                font_instance_platform_options,
+                variations,
+                result,
+            ) => {
+                // Only a system font that this service named is loaded, and only a system
+                // font is: a web font's instance is made by the page's own process. A
+                // request that is not that is dropped, and the sender is let go with it.
+                let FontIdentifier::Local(identifier) = identifier else {
+                    log::warn!(
+                        "SystemFontService: an instance of a font that is not a system font"
+                    );
+                    return;
+                };
+                if !self.has_named(process, &identifier) {
+                    log::warn!("SystemFontService: an instance of a font that it never named");
+                    return;
+                }
+                if let Some(key) = self.get_font_instance(
+                    process,
+                    painter_id,
+                    identifier,
+                    pt_size,
+                    font_instance_options,
+                    font_instance_platform_options,
+                    variations,
+                ) {
+                    let _ = result.send(key);
+                }
+            },
+            ProcessFontRequest::GetFontData(identifier, result_sender) => {
+                // Not a font that this service named: there is no file of it to read.
+                let data = if self.has_named(process, &identifier) {
+                    self.get_font_data(identifier)
+                } else {
+                    log::warn!("SystemFontService: the bytes of a font that it never named");
+                    None
+                };
+                let _ = result_sender.send(data);
+            },
         }
     }
 

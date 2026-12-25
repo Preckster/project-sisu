@@ -44,10 +44,36 @@ pub enum SystemFontServiceMessage {
     /// A message of one content process, with the number that the first process gave that
     /// process's channel. The first process's gate puts it around what it passes on; a content
     /// process may not send it. A message without it is the first process's own.
-    ForProcess(u64, Box<SystemFontServiceMessage>),
+    ForProcess(u64, ProcessFontRequest),
     /// The channel of the process with this number has closed: what the service holds for it
     /// goes. Only the first process sends it.
     ProcessEnded(u64),
+}
+
+/// The requests that the service answers by the process that asks, as they are inside
+/// [`SystemFontServiceMessage::ForProcess`]. A type of its own: a content process's message is
+/// decoded before the gate reads it, so a message must not be able to hold another of its kind,
+/// to any depth, and overflow the stack of the thread that decodes it.
+#[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
+pub enum ProcessFontRequest {
+    /// [`SystemFontServiceMessage::GetFontTemplates`].
+    GetFontTemplates(
+        Option<FontDescriptor>,
+        SingleFontFamily,
+        GenericSender<Vec<FontTemplate>>,
+    ),
+    /// [`SystemFontServiceMessage::GetFontInstance`].
+    GetFontInstance(
+        PainterId,
+        FontIdentifier,
+        Au,
+        FontInstanceOptions,
+        FontInstancePlatformOptions,
+        Vec<FontVariation>,
+        GenericSender<FontInstanceKey>,
+    ),
+    /// [`SystemFontServiceMessage::GetFontData`].
+    GetFontData(LocalFontIdentifier, GenericSender<Option<FontDataAndIndex>>),
 }
 
 #[derive(Clone, Deserialize, Serialize)]

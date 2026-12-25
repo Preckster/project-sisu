@@ -21,7 +21,10 @@ mod system_font_service {
     use std::time::Duration;
 
     use app_units::Au;
-    use fonts::{FontIdentifier, LocalFontIdentifier, SystemFontService, SystemFontServiceMessage};
+    use fonts::{
+        FontIdentifier, LocalFontIdentifier, ProcessFontRequest, SystemFontService,
+        SystemFontServiceMessage,
+    };
     use paint_api::{CrossProcessPaintApi, PaintMessage};
     use profile_traits::mem::{ProfilerChan, ProfilerMsg};
     use servo_base::generic_channel::{self, GenericCallback, GenericSender};
@@ -198,12 +201,9 @@ mod system_font_service {
 
     /// What the content process with the number `process` is answered, as its gate sends it.
     impl Service {
-        fn send_for(&self, process: u64, message: SystemFontServiceMessage) {
+        fn send_for(&self, process: u64, request: ProcessFontRequest) {
             self.sender
-                .send(SystemFontServiceMessage::ForProcess(
-                    process,
-                    Box::new(message),
-                ))
+                .send(SystemFontServiceMessage::ForProcess(process, request))
                 .expect("the service takes it");
         }
 
@@ -211,7 +211,7 @@ mod system_font_service {
             let (reply, answers) = generic_channel::channel().expect("a channel");
             self.send_for(
                 process,
-                SystemFontServiceMessage::GetFontData(identifier, reply),
+                ProcessFontRequest::GetFontData(identifier, reply),
             );
             answers
                 .try_recv_timeout(Duration::from_secs(10))
@@ -227,7 +227,7 @@ mod system_font_service {
             let (reply, answers) = generic_channel::channel().expect("a channel");
             self.send_for(
                 process,
-                SystemFontServiceMessage::GetFontInstance(
+                ProcessFontRequest::GetFontInstance(
                     painter(),
                     FontIdentifier::Local(identifier),
                     Au::from_px(16),
@@ -245,7 +245,7 @@ mod system_font_service {
             let (reply, answers) = generic_channel::channel().expect("a channel");
             self.send_for(
                 process,
-                SystemFontServiceMessage::GetFontTemplates(
+                ProcessFontRequest::GetFontTemplates(
                     None,
                     SingleFontFamily::Generic(GenericFontFamily::Serif),
                     reply,

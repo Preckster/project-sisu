@@ -16,7 +16,7 @@
 
 | Rule | Where |
 | --- | --- |
-| Each font gate has a number that is never used again. It sends `GetFontTemplates`, `GetFontData` and `GetFontInstance` on inside `ForProcess(number, ...)`. A content process that sends `ForProcess` or `ProcessEnded` is refused. | `preck_broker::admit_font_service`, `fonts::note_given_key`, `fonts::check` |
+| Each font gate has a number that is never used again. It sends `GetFontTemplates`, `GetFontData` and `GetFontInstance` on inside `ForProcess(number, ...)`, which holds one of these three requests in a type of its own (`ProcessFontRequest`), so that no message holds one of its own kind: a message is decoded before the gate reads it, and a deeply nested one could overflow the stack. A content process that sends `ForProcess` or `ProcessEnded` is refused. | `preck_broker::admit_font_service`, `fonts::note_given_key`, `fonts::check` |
 | The service reads and loads for a process only a font that it named to that process. | `SystemFontService::known_local_fonts` |
 | Each process has instances, and so keys, of its own. Painting loads the font once for the window, and WebRender keeps one shared instance, with one glyph cache, for equal instances. | `FontInstancesMapKey::process` |
 | The numbers of font and instance keys, of web fonts too, are drawn at random. | `font_resources::new_font_keys` |

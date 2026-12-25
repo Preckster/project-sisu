@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use fonts_traits::{FontIdentifier, SystemFontServiceMessage};
+use fonts_traits::{FontIdentifier, ProcessFontRequest, SystemFontServiceMessage};
 use paint_api::{unused_font_instance_key, unused_font_key};
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::PainterId;
@@ -266,9 +266,9 @@ pub(crate) fn note_given_key(
             let (sender, receiver) =
                 generic_channel::channel().expect("a channel for a font instance");
             service
-                .send(for_process(
+                .send(SystemFontServiceMessage::ForProcess(
                     process,
-                    SystemFontServiceMessage::GetFontInstance(
+                    ProcessFontRequest::GetFontInstance(
                         painter,
                         identifier,
                         size,
@@ -284,16 +284,20 @@ pub(crate) fn note_given_key(
             record.hold_system_font_instance(key);
             let _ = reply.send(key);
         },
-        message @ (SystemFontServiceMessage::GetFontTemplates(..) |
-        SystemFontServiceMessage::GetFontData(..)) => {
-            return Some(for_process(process, message));
+        SystemFontServiceMessage::GetFontTemplates(descriptor, family, reply) => {
+            return Some(SystemFontServiceMessage::ForProcess(
+                process,
+                ProcessFontRequest::GetFontTemplates(descriptor, family, reply),
+            ));
+        },
+        SystemFontServiceMessage::GetFontData(identifier, result_sender) => {
+            return Some(SystemFontServiceMessage::ForProcess(
+                process,
+                ProcessFontRequest::GetFontData(identifier, result_sender),
+            ));
         },
         message => return Some(message),
     }
     record.note_passed(CHANNEL);
     None
-}
-
-fn for_process(process: u64, message: SystemFontServiceMessage) -> SystemFontServiceMessage {
-    SystemFontServiceMessage::ForProcess(process, Box::new(message))
 }
