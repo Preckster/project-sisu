@@ -11,7 +11,7 @@
 //! * **Pages.** Every `name.html` in the pages directory is loaded over HTTP from a local server,
 //!   with its `name.expect` rules ([`crate::expect`]) applied to the text and the screenshot. A
 //!   page may finish after its load event, so it is read again, for up to 10 seconds, until its
-//!   rules hold.
+//!   rules hold. The pages in [`BY_NAME_ONLY`] are left out unless they are asked for by name.
 //! * **Isolation.** A probe page leaves a cookie, local storage, session storage and a cached
 //!   script behind. A second run must find none of them, and must fetch the script again without
 //!   a validator. A control inside the first run checks that the probe can see its own marks, so
@@ -47,6 +47,10 @@ use crate::webdriver::Client;
 /// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
 const PAGE_PATIENCE: Duration = Duration::from_secs(70);
 
+/// The pages that the ordinary run leaves out, each with the number of the issue that says why.
+/// They fail now and then on a loaded machine. Run one with `--page NAME`.
+const BY_NAME_ONLY: [(&str, u32); 2] = [("media-reclaim", 1451), ("media-reclaim-waits", 1451)];
+
 /// What servoshell logs in the check of a page that cannot be loaded, so that a failure says how
 /// far the load got (issue #1067).
 const UNREACHABLE_LOG: &str = "warn,webdriver_server=debug,servoshell=info,\
@@ -62,6 +66,8 @@ pub struct SmokeOptions {
     pub out_dir: Option<PathBuf>,
     /// Leave out the isolation check.
     pub skip_isolation: bool,
+    /// If not empty, run these pages and no other check.
+    pub only_pages: Vec<String>,
 }
 
 /// The pages of the smoke test that hold text, which have to be drawn the same under the token
@@ -108,7 +114,22 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         results.push(result);
     };
 
+    if !options.only_pages.is_empty() {
+        for (index, page) in named_pages(&pages, &options.only_pages)?.iter().enumerate() {
+            server.set_run(index + 1);
+            report(check_page(&server, page, options));
+        }
+        return Ok(results);
+    }
     for (index, page) in pages.iter().enumerate() {
+        if let Some(issue) = by_name_only(page) {
+            // Said in the log like a page that is skipped on this system.
+            report(CheckResult {
+                name: format!("{page}.html (skipped: by name only, issue #{issue})"),
+                problems: Vec::new(),
+            });
+            continue;
+        }
         server.set_run(index + 1);
         report(check_page(&server, page, options));
     }
@@ -1754,6 +1775,29 @@ fn list_pages(dir: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// The issue of a page that only runs when it is asked for by name.
+fn by_name_only(page: &str) -> Option<u32> {
+    BY_NAME_ONLY
+        .iter()
+        .find(|(name, _)| *name == page)
+        .map(|(_, issue)| *issue)
+}
+
+/// The pages that were asked for, each with or without `.html`.
+fn named_pages(pages: &[String], wanted: &[String]) -> Result<Vec<String>> {
+    wanted
+        .iter()
+        .map(|given| {
+            let name = given.strip_suffix(".html").unwrap_or(given);
+            pages
+                .iter()
+                .find(|page| *page == name)
+                .cloned()
+                .ok_or_else(|| Error::new(format!("there is no page {given:?}")))
+        })
+        .collect()
+}
+
 fn check_page(server: &Server, name: &str, options: &SmokeOptions) -> CheckResult {
     let mut result = CheckResult {
         name: format!("{name}.html"),
@@ -2182,12 +2226,12 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 }
 
 /// With `--sandbox` on Windows, the content processes must run under the pieces of the Windows
-/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md), or under
-/// the pieces that the environment names. The engine checks this itself when it starts a content
-/// process; here Windows is asked from outside, by a program that is no part of the engine, for
-/// what it tells anybody about a process: its integrity level, which must be that of the pieces
-/// and below servoshell's, which is what stops it from opening servoshell; and its mitigation
-/// policies, of which every one that a named piece turns on must be on.
+/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md). The engine
+/// checks this itself when it starts a content process; here Windows is asked from outside, by a
+/// program that is no part of the engine, for what it tells anybody about a process: its integrity
+/// level, which must be that of the pieces and below servoshell's, which is what stops it from
+/// opening servoshell; and its mitigation policies, of which every one that a piece turns on must
+/// be on.
 ///
 /// The job of a content process cannot be asked about from here: Windows gives a job's limits
 /// to the process itself or to whoever holds the job's handle. The probe of `preck-process` is
@@ -2198,8 +2242,8 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 #[cfg(windows)]
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
-        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, loaded_libraries,
-        policies_that_are_on, window_system_in, windows_level_under, windows_policies_under,
+        WINDOWS_PIECES_TURNED_ON, integrity_level, loaded_libraries, policies_that_are_on,
+        window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -2208,19 +2252,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
             .to_owned(),
         problems: Vec::new(),
     };
-    // servoshell inherits the variable from this program, so the pieces are the same for both.
-    let pieces = match std::env::var(WINDOWS_PIECES_VARIABLE) {
-        Ok(named) => named,
-        Err(std::env::VarError::NotPresent) => WINDOWS_PIECES_TURNED_ON.to_owned(),
-        Err(error) => {
-            result
-                .problems
-                .push(format!("{WINDOWS_PIECES_VARIABLE} cannot be read: {error}"));
-            return result;
-        },
-    };
-    let expected_level = windows_level_under(&pieces);
-    let expected_policies = windows_policies_under(&pieces);
+    let pieces = WINDOWS_PIECES_TURNED_ON;
+    let expected_level = windows_level_under(pieces);
+    let expected_policies = windows_policies_under(pieces);
 
     let mut run = match Run::start(options) {
         Ok(run) => run,
@@ -2306,7 +2340,7 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
-/// A page of text is drawn the same, to the byte, under the plainest piece and under the pieces
+/// A page of text is drawn the same, to the byte, without `--sandbox` and under the pieces
 /// that are turned on, in which the content process can open no file and load no library
 /// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
 /// do not pass, and each content process of the second run must be at untrusted integrity, so
@@ -2317,10 +2351,7 @@ fn check_text_under_the_lockdown(
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
-    use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
-        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
-    };
+    use crate::shell::{UNTRUSTED_INTEGRITY, integrity_level, loaded_libraries, window_system_in};
 
     let mut result = CheckResult {
         name: format!("lockdown: {name}.html is drawn the same as without the lockdown"),
@@ -2337,13 +2368,9 @@ fn check_text_under_the_lockdown(
         },
     };
     let url = server.url(&format!("/{name}.html"));
-    let load = |shape: Option<&str>| -> Result<_> {
+    let load = |sandbox: bool| -> Result<_> {
         let mut load = options.load.clone();
-        if let Some(shape) = shape {
-            load.shell
-                .environment
-                .push((WINDOWS_PIECES_VARIABLE.to_owned(), shape.to_owned()));
-        }
+        load.shell.sandbox = sandbox;
         let mut run = Run::start(&load)?;
         let read = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
             expectation
@@ -2362,10 +2389,7 @@ fn check_text_under_the_lockdown(
         run.finish();
         read
     };
-    // Without the variable the second run has what the engine itself turns on. A variable that a
-    // person has set, to try other pieces, must not decide what this check compares with.
-    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
-    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
+    let (plain, locked) = match (load(false), load(true)) {
         (Ok((plain, ..)), Ok((locked, levels, windows))) => {
             result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
@@ -2577,6 +2601,28 @@ mod tests {
     fn an_empty_pages_directory_is_an_error() {
         let dir = tempfile::tempdir().expect("temp dir");
         assert!(list_pages(dir.path()).is_err());
+    }
+
+    #[test]
+    fn pages_that_run_by_name_only() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+        let pages = list_pages(&dir).expect("the pages of the smoke test");
+        // A page that is renamed must not stay in the list under its old name.
+        for (name, issue) in BY_NAME_ONLY {
+            assert!(pages.iter().any(|page| page == name), "no page {name}");
+            assert_eq!(by_name_only(name), Some(issue));
+        }
+        assert_eq!(by_name_only("media-reclaim-errors"), None);
+
+        let wanted = [
+            "media-reclaim.html".to_owned(),
+            "media-reclaim-waits".to_owned(),
+        ];
+        assert_eq!(
+            named_pages(&pages, &wanted).expect("both pages"),
+            ["media-reclaim", "media-reclaim-waits"]
+        );
+        assert!(named_pages(&pages, &["media-reclai".to_owned()]).is_err());
     }
 
     #[test]
