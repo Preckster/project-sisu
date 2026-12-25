@@ -39,6 +39,7 @@ const KINDS: &[&str] = &[
     "quad",
     "exception",
     "quota",
+    #[cfg(feature = "subtlecrypto")]
     "key",
 ];
 
