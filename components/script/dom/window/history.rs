@@ -186,6 +186,7 @@ impl History {
 
     /// Set `history.state` from `data`. It is `null` if there is no data or it cannot be read.
     /// <https://html.spec.whatwg.org/multipage/#restore-the-history-object-state>
+    #[expect(unsafe_code)]
     fn restore_state(&self, cx: &mut JSContext, data: Option<StructuredSerializedData>) {
         let Some(data) = data else {
             self.state.set(NullValue());
@@ -197,6 +198,7 @@ impl History {
         {
             warn!("Error reading structuredclone data");
             // The standard has an exception of this step caught and ignored.
+            // SAFETY: `cx` is the context that the failed read ran on.
             unsafe { JS_ClearPendingException(cx) };
             state.set(NullValue());
         }
