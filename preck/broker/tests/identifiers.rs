@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cookie::Cookie;
 use embedder_traits::{
@@ -36,7 +36,10 @@ use net_traits::{
     BlobTokenRefreshRequest, BlobTokenRevocationRequest, CookieSource, CoreResourceMsg,
     FetchChannels, FetchResponseMsg, ResourceThreads,
 };
-use preck_broker::{ProcessRecord, Refused, admit, files, resource, storage};
+use preck_broker::{
+    MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE, Refused, admit, files, resource,
+    storage,
+};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
@@ -50,6 +53,9 @@ use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use uuid::Uuid;
 use webrender_api::IdNamespace;
+
+#[path = "support/never_ends.rs"]
+mod never_ends;
 
 /// How long a test waits for a message that must arrive.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -2025,6 +2031,42 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
     }
     // A session is not a test session unless the first process says so.
     assert!(!holding_one_site().may_select_files_for_testing());
+}
+
+/// Check 50: a file picker for a page that the process had and that was closed longer ago than the
+/// grace is refused and does not end the process. One for a page that was put into another process
+/// does.
+#[test]
+fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_process() {
+    // `picker_of_a_page_of_the_process` in `src/files.rs`.
+    let record = holding_one_site();
+    let (page_view, closed) = (webview(), pipeline(1));
+    let own_namespace = PipelineNamespaceId(8);
+    record.set_own_namespace(own_namespace);
+    let given_away = PipelineId {
+        namespace_id: own_namespace,
+        ..pipeline(2)
+    };
+    record.give_away_pipeline(given_away);
+    // The window has another page of the process, so only the page itself is missing.
+    record.hold_pipeline(pipeline(3), page_view, &own());
+    record.hold_pipeline(closed, page_view, &own());
+    record.release_pipeline_at(closed, Instant::now() - RELEASED_GRACE * 2);
+    let refused = |pipeline_id| {
+        let control = EmbedderControlId {
+            webview_id: page_view,
+            pipeline_id,
+            index: Epoch(1),
+        };
+        let (message, _answer) = picker(control, &origin(&own()), false);
+        assert!(resource::rule(&record, message).is_none());
+    };
+
+    never_ends::never_ends(&record, || refused(closed));
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        refused(given_away);
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
 
 /// A waker that wakes nothing: `admit` needs one for the process's way to the embedder.
