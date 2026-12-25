@@ -117,6 +117,23 @@ fn titles(engine: &Engine) -> Vec<Option<String>> {
         .collect()
 }
 
+/// The pixels of the icon of the tab's page, if it has one.
+fn pixels(engine: &Engine, index: usize) -> Option<Vec<u8>> {
+    let icon = engine.page_of(index).and_then(|page| page.icon);
+    icon.map(|icon| icon.0.rgba.clone())
+}
+
+/// Lets the engine work until the icon of the tab is the wanted one, and says what it is then.
+/// The engine tells the icon apart from the title and the end of the load, so it may come later.
+fn awaited_pixels(engine: &Engine, index: usize, want: &Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    while pixels(engine, index) != *want && started.elapsed() < Duration::from_secs(90) {
+        engine.spin();
+        thread::sleep(Duration::from_millis(10));
+    }
+    pixels(engine, index)
+}
+
 /// Lets the engine work until every page has loaded and has the title that is wanted, handing
 /// what each page tells the site button to the tab that it is about. `parked` has the pages'
 /// own states for the tabs that are not shown.
@@ -227,11 +244,8 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
 
     // Each tab has the icon of its own page and of no other (issue #546), with its colours in
     // the order that the window draws them.
-    let pixels = |engine: &Engine, index| {
-        let icon = engine.page_of(index).and_then(|page| page.icon);
-        icon.map(|icon| icon.0.rgba.clone())
-    };
-    assert_eq!(pixels(&engine, 0), Some(vec![255, 0, 0, 255]));
+    let red = Some(vec![255, 0, 0, 255]);
+    assert_eq!(awaited_pixels(&engine, 0, &red), red);
     assert_eq!(pixels(&engine, 2), None);
 
     // 2. Each tab has the page of its own: switching shows another, and the first is where it was.
@@ -306,7 +320,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         &mut parked,
         &["tab three", "tab two", "tab three"],
     );
-    assert_eq!(pixels(&engine, 0), None);
+    assert_eq!(awaited_pixels(&engine, 0, &None), None);
 
     // 6. The addresses of the tabs are written for the next start, in the order of the row, with
     // their groups, and a start that reads the profile again finds all three and the group.

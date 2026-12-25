@@ -20,17 +20,19 @@
 use iced::advanced::text::{self as core_text, Paragraph as _};
 use iced::advanced::widget;
 use iced::widget::{
-    Space, button, center, column, container, image, mouse_area, pin, row, scrollable, stack, text,
+    Space, button, center, column, container, image, mouse_area, row, scrollable, stack, text,
     tooltip,
 };
 use iced::{Element, Fill, Length, Point};
 
+use crate::animate::{Faded, Place, Shares, Slots, mix};
 use crate::commands::Command;
-use crate::group_row::{Entry, Strip};
+use crate::group_row::{Entry, Hit, Strip};
 use crate::icons::{Icon, Picture};
 use crate::look::Role;
 use crate::paint::Paint;
 use crate::site_icon::SiteIcon;
+use crate::tab::TabId;
 use crate::tab::group::GroupId;
 use crate::tab_row::{has_close, line_before};
 use crate::{ellipsis, fonts, group_view, look};
@@ -90,9 +92,25 @@ pub struct Mark {
     pub camera: bool,
 }
 
+/// What a thing of the row is, from one picture to the next.
+#[derive(Clone, Copy, PartialEq)]
+enum Key {
+    /// The band of an open group.
+    Band(GroupId),
+    Label(GroupId),
+    Tab(TabId),
+    /// The row that scrolls, and after it the button that opens a tab.
+    Row,
+    NewTab,
+}
+
 /// What the row shows: the words of each tab, which is shown, and which has the keyboard.
 pub struct Tabs<'a> {
     pub labels: &'a [String],
+    /// Which tab each is.
+    pub ids: &'a [TabId],
+    /// How wide the row has room to be: when that changes, nothing slides.
+    pub room: f32,
     pub shown: usize,
     /// The tab that has the keyboard, if one has.
     pub keyboard: Option<usize>,
@@ -111,6 +129,9 @@ pub struct Tabs<'a> {
     /// Whether a title that is cut shows its tooltip: not while the menu of a tab is open, as the
     /// tooltip would lie over its entries.
     pub hints: bool,
+    /// The tab or the label that a dragged tab is held on, long enough to join it: it has the
+    /// ring (rule GR5 of `tab-groups.md`).
+    pub marked: Option<Hit>,
 }
 
 /// A ring round a control, drawn when it has the keyboard. The room for it is there all the
@@ -215,14 +236,16 @@ fn tab<'a, M: Clone + 'a>(
         } else {
             Box::new(paint.band_button(Role::Background))
         };
-        parts = parts.push(
+        parts = parts.push(crate::animate::button(
+            paint,
             button(center(cross))
                 .width(look::SMALL_TARGET)
                 .height(look::SMALL_TARGET)
                 .padding(0)
-                .style(style)
                 .on_press(close(index)),
-        );
+            style,
+            true,
+        ));
     }
     let padding = iced::Padding {
         top: 0.0,
@@ -234,6 +257,8 @@ fn tab<'a, M: Clone + 'a>(
             look::TAB_PADDING
         },
     };
+    let shares: Shares = Shares::default();
+    let read = shares.clone();
     let face = container(
         column![
             container(Space::new())
@@ -251,7 +276,25 @@ fn tab<'a, M: Clone + 'a>(
     .width(width)
     .height(look::TAB_HEIGHT)
     .clip(true)
-    .style(paint.tab(shown, pointed));
+    .style(move |theme: &iced::Theme| {
+        let mut style = paint.tab(shown, false)(theme);
+        let under = paint.tab(shown, true)(theme);
+        if style.background != under.background {
+            let colour = |background| match background {
+                Some(iced::Background::Color(colour)) => colour,
+                _ => iced::Color::TRANSPARENT,
+            };
+            style.background = Some(iced::Background::Color(mix(
+                read.get(),
+                [
+                    colour(style.background),
+                    colour(under.background),
+                    iced::Color::TRANSPARENT,
+                ],
+            )));
+        }
+        style
+    });
     // A title that is cut is whole in the tooltip.
     let face: Element<'a, M> = if is_cut && tabs.hints {
         tooltip(
@@ -265,23 +308,34 @@ fn tab<'a, M: Clone + 'a>(
     } else {
         face.into()
     };
-    let cell = ring(paint, face, keyboard);
-    if !line {
-        return cell.into();
-    }
+    // The fade is outside the tooltip, which comes and goes as the room for the words changes,
+    // and the line's place is there also without the line: a tab that is made of other widgets
+    // than before starts its colours anew.
+    let marked = tabs.marked == Some(Hit::Tab(index));
+    // A drag is the pointer's, which takes the keyboard's ring away: the mark is drawn anyway.
+    let cell = ring(
+        paint.with_rings(paint.rings() || marked),
+        Element::new(Faded::told(face, shares, pointed, paint.fades(), 0)),
+        keyboard || marked,
+    );
     // The line is laid over the space between this tab and the one before it.
-    let line = container(
-        container(Space::new())
-            .width(look::EDGE_WIDTH)
-            .height(look::TAB_LINE)
-            .style(paint.tab_line()),
-    )
-    .center_y(look::TAB_HEIGHT + 2.0 * look::RING_WIDTH);
+    let line: Element<'a, M> = if line {
+        container(
+            container(Space::new())
+                .width(look::EDGE_WIDTH)
+                .height(look::TAB_LINE)
+                .style(paint.tab_line()),
+        )
+        .center_y(look::TAB_HEIGHT + 2.0 * look::RING_WIDTH)
+        .into()
+    } else {
+        Space::new().into()
+    };
     stack![cell, line].into()
 }
 
 /// What stands in the row, each thing where `strip` says: the bands behind, the labels and the
-/// tabs on them.
+/// tabs on them. Each slides to its new place when the row changes.
 fn list<'a, M: Clone + 'a>(
     paint: Paint,
     tabs: &Tabs<'_>,
@@ -290,49 +344,78 @@ fn list<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let height = look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
     let label_of = |group| tabs.groups.iter().find(|label| label.group == group);
-    let mut layers: Vec<Element<'a, M>> = vec![
-        Space::new()
-            .width(strip.content_width())
-            .height(height)
-            .into(),
-    ];
+    let mut slots: Vec<(Place<Key>, Element<'a, M>)> = Vec::new();
     for band in &strip.bands {
         if let Some(label) = label_of(band.group) {
             let width = band.right - band.left;
-            layers.push(
-                pin(group_view::band(paint, label.colour, width))
-                    .x(band.left)
-                    .y(look::RING_WIDTH - look::GROUP_PAD)
-                    .into(),
-            );
+            slots.push((
+                Place {
+                    key: Key::Band(band.group),
+                    x: band.left,
+                    y: look::RING_WIDTH - look::GROUP_PAD,
+                    width,
+                    height: look::TAB_HEIGHT + 2.0 * look::GROUP_PAD,
+                    clips: true,
+                },
+                group_view::band(paint, label.colour, width),
+            ));
         }
     }
     // The tab in no group that stands right before, which a thin line can part from the next.
     let mut before = None;
     for placed in &strip.items {
-        let cell: Element<'a, M> = match placed.entry {
+        let (key, cell): (Key, Element<'a, M>) = match placed.entry {
             Entry::Label { group, .. } => {
                 before = None;
                 let Some(label) = label_of(group) else {
                     continue;
                 };
-                let keyboard = tabs.label_keyboard == Some(group);
-                group_view::label(paint, label, keyboard, tabs.hints)
+                let marked = tabs.marked == Some(Hit::Label(group));
+                let ringed = tabs.label_keyboard == Some(group) || marked;
+                let paint = paint.with_rings(paint.rings() || marked);
+                (
+                    Key::Label(group),
+                    group_view::label(paint, label, ringed, tabs.hints),
+                )
             },
             Entry::Tab { index, group } => {
                 let flat = group.is_none().then_some(index);
                 let line = flat.is_some() && line_before(before, index, tabs.shown, tabs.pointed);
                 before = flat;
-                tab(paint, tabs, index, placed.width, line, close)
+                (
+                    Key::Tab(tabs.ids[index]),
+                    tab(paint, tabs, index, placed.width, line, close),
+                )
             },
         };
-        layers.push(
-            pin(container(cell).width(placed.width + 2.0 * look::RING_WIDTH))
-                .x(placed.x - look::RING_WIDTH)
-                .into(),
-        );
+        let width = placed.width + 2.0 * look::RING_WIDTH;
+        slots.push((
+            Place {
+                key,
+                x: placed.x - look::RING_WIDTH,
+                y: 0.0,
+                width,
+                height,
+                clips: true,
+            },
+            cell,
+        ));
     }
-    stack(layers).into()
+    Slots::new(
+        slots,
+        Length::Fixed(strip.content_width()),
+        height,
+        tabs.room,
+        paint.motion(),
+    )
+    // A tab leaves a face behind it; a label and a band do not.
+    .ghost(
+        paint.colour(Role::ButtonPressed),
+        look::BUTTON_RADIUS,
+        |key| matches!(key, Key::Tab(_)),
+    )
+    .reach(tabs.room)
+    .into()
 }
 
 /// The row of tabs, and at its end the button that opens one. `strip` is where everything in the
@@ -368,16 +451,20 @@ pub fn tab_row<'a, M: Clone + 'a>(
     let open = ring(
         paint,
         container(tooltip(
-            button(center(Picture::new(
-                Icon::NewTab,
-                look::ICON_NEW_TAB,
-                tabs.scale,
-            )))
-            .width(look::NEW_TAB_TARGET)
-            .height(look::NEW_TAB_TARGET)
-            .padding(0)
-            .style(paint.band_button(Role::ButtonPressed))
-            .on_press(handlers.open.clone()),
+            crate::animate::button(
+                paint,
+                button(center(Picture::new(
+                    Icon::NewTab,
+                    look::ICON_NEW_TAB,
+                    tabs.scale,
+                )))
+                .width(look::NEW_TAB_TARGET)
+                .height(look::NEW_TAB_TARGET)
+                .padding(0)
+                .on_press(handlers.open.clone()),
+                paint.band_button(Role::ButtonPressed),
+                true,
+            ),
             container(text(Command::NewTab.hint()).size(look::SMALL_TEXT))
                 .padding(look::GAP)
                 .style(paint.panel()),
@@ -389,18 +476,54 @@ pub fn tab_row<'a, M: Clone + 'a>(
         tabs.button_keyboard,
     );
     let open = mouse_area(open).on_right_press(handlers.context.clone());
-    // The button follows the last tab until the tabs fill the row (rule TB1).
-    row![container(scrolling).width(strip.seen_width()), open]
-        .width(Length::Fill)
-        .align_y(iced::Center)
-        .into()
+    // The button follows the last tab until the tabs fill the row (rule TB1). It slides there.
+    let height = look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+    let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
+    let button_height = button.max(height);
+    Slots::new(
+        vec![
+            (
+                Place {
+                    key: Key::Row,
+                    x: 0.0,
+                    y: (button_height - height) / 2.0,
+                    width: strip.seen_width(),
+                    height,
+                    clips: false,
+                },
+                scrolling.into(),
+            ),
+            (
+                Place {
+                    key: Key::NewTab,
+                    x: strip.seen_width(),
+                    y: 0.0,
+                    width: button,
+                    height: button_height,
+                    clips: false,
+                },
+                open.into(),
+            ),
+        ],
+        Length::Fill,
+        button_height,
+        tabs.room,
+        paint.motion(),
+    )
+    .into()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use iced::Rectangle;
+    use iced::advanced::graphics::Viewport;
     use iced::advanced::widget::{Tree, tree};
+    use iced::advanced::{Layout, Renderer as _, mouse, renderer};
 
     use super::*;
+    use crate::animate::tests::{Held, shares_of};
     use crate::look::{Colours, Scheme, System, Variant};
 
     /// What kind of widget the one tab of a row is, with this title.
@@ -411,6 +534,7 @@ mod tests {
             &System::default(),
         ));
         let labels = [title.to_owned()];
+        let ids = [1];
         let marks = [Mark {
             icon: Icon::NewTab,
             site: None,
@@ -418,6 +542,8 @@ mod tests {
         }];
         let tabs = Tabs {
             labels: &labels,
+            ids: &ids,
+            room: 500.0,
             shown: 0,
             keyboard: None,
             button_keyboard: false,
@@ -427,10 +553,166 @@ mod tests {
             groups: &[],
             label_keyboard: None,
             hints,
+            marked: None,
         };
         let close: fn(usize) = |_| ();
         let element: Element<'_, ()> = tab(paint, &tabs, 0, look::TAB_MIN_WIDTH, false, &close);
-        Tree::new(&element).tag
+        // The stack, in it the ring and the fade, and in that the face or its tooltip.
+        Tree::new(&element).children[0].children[0].tag
+    }
+
+    fn light() -> Paint {
+        Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ))
+    }
+
+    fn mark_of_a_page() -> Mark {
+        Mark {
+            icon: Icon::NewTab,
+            site: None,
+            camera: false,
+        }
+    }
+
+    /// A row of tabs with these numbers, in no group, the one at `shown` shown.
+    fn row_of(
+        ids: &[TabId],
+        shown: usize,
+        pointed: Option<usize>,
+        whole: bool,
+    ) -> Element<'static, u32> {
+        let labels = vec!["a".to_owned(); ids.len()];
+        let marks: Vec<_> = ids.iter().map(|_| mark_of_a_page()).collect();
+        let strip = Strip::new(
+            &crate::group_row::entries(ids.iter().map(|_| None), |_| None),
+            crate::group_row::Sizes {
+                room: 500.0,
+                pad: look::RING_WIDTH,
+                inside: look::GROUP_PAD,
+                least: 40.0,
+                most: 100.0,
+            },
+        );
+        let tabs = Tabs {
+            labels: &labels,
+            ids,
+            room: strip.room(),
+            shown,
+            keyboard: None,
+            button_keyboard: false,
+            scale: 1.0,
+            marks: &marks,
+            pointed,
+            groups: &[],
+            label_keyboard: None,
+            hints: true,
+            marked: None,
+        };
+        let close: fn(usize) -> u32 = |_| 0;
+        if !whole {
+            return list(light(), &tabs, &strip, &close);
+        }
+        tab_row(
+            light(),
+            &tabs,
+            &strip,
+            &Handlers {
+                moved: |_| 0,
+                pressed: 0,
+                released: 0,
+                middle: 0,
+                close,
+                scrolled: |_| 0,
+                open: 0,
+                left: 0,
+                context: 0,
+                tab_context: 0,
+            },
+        )
+    }
+
+    /// A tab with a thin line before it loses the line when the pointer comes onto it, and
+    /// its colour still fades.
+    #[test]
+    fn a_tab_with_a_line_before_it_fades_under_the_pointer() {
+        let start = Instant::now();
+        let millis = Duration::from_millis;
+        let mut held = Held::new(row_of(&[1, 2, 3], 0, None, false));
+        held.picture(start, None);
+        // The third tab: its stack, the ring and the fade in it.
+        let shares = |held: &Held<'_>, now| shares_of(&held.tree.children[2].children[0], now);
+        for (pointed, from) in [(Some(2), 0), (None, 200)] {
+            held = held.view(row_of(&[1, 2, 3], 0, pointed, false));
+            held.picture(start + millis(from + 1), None);
+            let half = shares(&held, start + millis(from + 30));
+            assert!(half[1] > 0.0 && half[1] < 1.0, "{pointed:?}: {half:?}");
+            held.picture(start + millis(from + 199), None);
+        }
+    }
+
+    /// The pixels of the row that have the colour of the shown tab's face, in a line of pixels
+    /// near its top, as their left edges.
+    fn face_of_the_shown_tab(held: &mut Held<'_>) -> Vec<u32> {
+        const WIDE: u32 = 600;
+        const HIGH: u32 = 60;
+        let node = held.layout();
+        let bounds = Rectangle::with_size(iced::Size::new(WIDE as f32, HIGH as f32));
+        held.renderer.reset(bounds);
+        held.element.as_widget().draw(
+            &held.tree,
+            &mut held.renderer,
+            &iced::Theme::Light,
+            &renderer::Style {
+                text_color: iced::Color::BLACK,
+            },
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &bounds,
+        );
+        let mut pixels = tiny_skia::Pixmap::new(WIDE, HIGH).unwrap();
+        let mut mask = tiny_skia::Mask::new(WIDE, HIGH).unwrap();
+        let iced_renderer::fallback::Renderer::Secondary(software) = &mut held.renderer else {
+            panic!("not the software renderer");
+        };
+        software.draw(
+            &mut pixels.as_mut(),
+            &mut mask,
+            &Viewport::with_physical_size(iced::Size::new(WIDE, HIGH), 1.0),
+            &[bounds],
+            iced::Color::BLACK,
+        );
+        // The software renderer writes blue where `tiny_skia` has red.
+        let [red, green, blue, _] = light().colour(Role::Background).into_rgba8();
+        let line = (2.0 * look::RING_WIDTH + 3.0) as u32;
+        (0..WIDE)
+            .filter(|&x| {
+                let pixel = pixels.pixel(x, line).unwrap();
+                [pixel.blue(), pixel.green(), pixel.red()] == [red, green, blue]
+            })
+            .collect()
+    }
+
+    /// The row as a whole, with the part that scrolls, which is as wide as the tabs that are
+    /// left: the tab after one that closed is seen whole while it comes from further right.
+    #[test]
+    fn a_tab_is_whole_while_it_slides_into_the_place_of_a_closed_one() {
+        let start = Instant::now();
+        let millis = Duration::from_millis;
+        let mut held = Held::new(row_of(&[1, 2, 3], 2, None, true));
+        held.picture(start, None);
+        let before = face_of_the_shown_tab(&mut held);
+        assert!(before.len() > 80, "{before:?}");
+        held = held.view(row_of(&[1, 3], 1, None, true));
+        held.picture(start + millis(1), None);
+        let just_after = face_of_the_shown_tab(&mut held);
+        assert!(just_after.len() + 8 > before.len(), "{just_after:?}");
+        held.picture(start + millis(400), None);
+        let after = face_of_the_shown_tab(&mut held);
+        assert!(after.len() + 8 > before.len(), "{after:?}");
+        assert!(after[0] < before[0], "it has moved left");
     }
 
     #[test]

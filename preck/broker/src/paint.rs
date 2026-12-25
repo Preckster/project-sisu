@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::EventLoopWaker;
-use paint_api::display_list::PaintDisplayListInfo;
+use paint_api::display_list::{DisplayListDepth, PaintDisplayListInfo};
 use paint_api::{
     CrossProcessPaintApi, ImageUpdate, PaintMessage, SerializableDisplayListPayload,
     SerializableImageData, UNUSED_KEY_NUMBER, check_image_descriptor,
@@ -36,14 +36,14 @@ use paint_api::{
 use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::{
-    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayListBuilder,
-    DisplayListPayload, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey,
-    PipelineId,
+    BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayItemRef, DisplayListBuilder,
+    DisplayListPayload, ExternalScrollId, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor,
+    ImageKey, PipelineId as WebRenderPipelineId,
 };
 
-use crate::Refused;
 use crate::gpu::interpose;
 use crate::record::{Embedding, MOST_FONT_VARIATIONS, ProcessRecord, Shown};
+use crate::{Refused, display_list};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "paint";
@@ -149,6 +149,22 @@ fn pipeline(
     .asked_by_a_page_if(record.has_gone(pipeline)))
 }
 
+/// That the scroll node which a message names is one of the page that it names. Painting moves
+/// what is drawn by the node's id, whichever page's tree it looked the node up in.
+fn node_of(
+    message: &'static str,
+    page: WebRenderPipelineId,
+    node: ExternalScrollId,
+) -> Result<(), Refused> {
+    if node.1 == page {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named {node:?}, a node of another page than {page:?}"),
+    ))
+}
+
 /// The same for a pipeline that painting names as WebRender does: a namespace and an index. A
 /// process may name any number, so this compares and does not convert (the conversion to a
 /// pipeline of the engine panics for an index of 0).
@@ -233,7 +249,7 @@ fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
 /// keys, pictures and fonts that a page keeps while it is in the session history, the empty first
 /// list of a page, and the word that a page is gone.
 ///
-/// The viewport (how the page is zoomed) is the top page's to say. Of the windows that a
+/// The viewport (how the page is zoomed, and the keys that scroll it) is the top page's to say. Of the windows that a
 /// `GenerateFrame` names this is the one that is shown the least: [`rule`] takes out those that show
 /// no page of the process now, and passes the message on for the others.
 ///
@@ -243,6 +259,9 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         PaintMessage::ScrollNodeByDelta(view, named, ..) => {
             Some(record.shown_numbered_page(named.0, named.1, *view))
         },
+        PaintMessage::ScrollNodeByKey(view, named, ..) |
+        PaintMessage::SmoothScrollNode(view, named, ..) |
+        PaintMessage::StopScrollGlide(view, named, ..) => Some(record.shown_page(*named, *view)),
         PaintMessage::UpdateEpoch {
             webview_id,
             pipeline_id,
@@ -253,8 +272,9 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         },
         // The page that the list is for comes with its data: `with_its_data` asks about it.
         PaintMessage::SendDisplayList { webview_id, .. } => Some(record.shown_in(*webview_id)),
-        PaintMessage::ScrollViewportByDelta(view, _) => Some(record.shown_in(*view)),
-        PaintMessage::Viewport(view, _) => Some(record.shown_at_the_top_of(*view)),
+        PaintMessage::ScrollViewportByKey(view, ..) | PaintMessage::Viewport(view, _) => {
+            Some(record.shown_at_the_top_of(*view))
+        },
         PaintMessage::GenerateFrame(painters) => painters
             .iter()
             .map(|named| record.shown_in_painter(*named))
@@ -325,8 +345,21 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         PaintMessage::SendInitialTransaction(view, named) => {
             numbered_pipeline(record, "SendInitialTransaction", *view, named.0, named.1)
         },
-        PaintMessage::ScrollNodeByDelta(view, named, ..) => {
-            numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)
+        PaintMessage::ScrollNodeByDelta(view, named, _, node) => {
+            numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)?;
+            node_of("ScrollNodeByDelta", *named, *node)
+        },
+        PaintMessage::ScrollNodeByKey(view, named, node, ..) => {
+            pipeline(record, "ScrollNodeByKey", *view, *named)?;
+            node_of("ScrollNodeByKey", (*named).into(), *node)
+        },
+        PaintMessage::SmoothScrollNode(view, named, node, _) => {
+            pipeline(record, "SmoothScrollNode", *view, *named)?;
+            node_of("SmoothScrollNode", (*named).into(), *node)
+        },
+        PaintMessage::StopScrollGlide(view, named, node, _) => {
+            pipeline(record, "StopScrollGlide", *view, *named)?;
+            node_of("StopScrollGlide", (*named).into(), *node)
         },
         PaintMessage::UpdateEpoch {
             webview_id,
@@ -346,8 +379,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         // A web view. `SendDisplayList` names the pipeline that it draws in the information that
         // it sends after the message, on a channel that the message carries: `with_its_data`
         // checks it once it is read.
-        PaintMessage::ScrollViewportByDelta(view, _) => {
-            webview(record, "ScrollViewportByDelta", *view)
+        PaintMessage::ScrollViewportByKey(view, ..) => {
+            webview(record, "ScrollViewportByKey", *view)
         },
         PaintMessage::SendDisplayList { webview_id, .. } => {
             webview(record, "SendDisplayList", *webview_id)
@@ -415,6 +448,22 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
     message.into()
 }
 
+/// Each region of shared memory is a descriptor of the first process while it is held, and the
+/// messages for painting wait in a queue that has no end. So the bytes are copied out of the
+/// regions before a message waits there (#532).
+fn release_memory(message: PaintMessage) -> PaintMessage {
+    match message {
+        PaintMessage::UpdateImages(painter, updates) => PaintMessage::UpdateImages(
+            painter,
+            updates.into_iter().map(ImageUpdate::into_heap).collect(),
+        ),
+        PaintMessage::AddFont(painter, key, data, index) => {
+            PaintMessage::AddFont(painter, key, Arc::new(data.to_heap()), index)
+        },
+        message => message,
+    }
+}
+
 /// How long the data of a display list may take to arrive, each of its two parts. A process that
 /// keeps to the rules sends them right after the message; one that does not send them loses the
 /// display list, and what it sends afterwards waits, and nothing else does.
@@ -464,6 +513,14 @@ pub(crate) fn gate(
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
         CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    // As a gate does (`gate.rs`): the process that sent it is at fault.
+                    record.refuse(CHANNEL, "(unreadable)", error.to_string());
+                    return None;
+                },
+            };
             if carries_channels(&message) &&
                 waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
             {
@@ -564,19 +621,26 @@ fn with_its_data(
         .try_recv_timeout(DISPLAY_LIST_WAIT)
         .map_err(|error| lost("data", error))
         .ok()?;
-    let checked = read_list(
-        record,
-        display_list_data,
-        display_list_descriptor,
-        unreadable,
-    )
-    .and_then(|list| {
-        may_embed(record, &display_list_info, &list.embedded).map(|may| may.then_some(list))
-    });
+    let checked = display_list::information(&display_list_info)
+        .map_err(|what| not_whole("the information of its display list", what))
+        .and_then(|()| {
+            read_list(
+                record,
+                named,
+                display_list_data,
+                display_list_descriptor,
+                unreadable,
+            )
+        })
+        .and_then(|list| {
+            may_embed(record, &display_list_info, &list.depth)
+                .map(|may| may.then_some(list))
+                .map_err(|reason| Refused::new("SendDisplayList", reason))
+        });
     let list = match checked {
         Ok(list) => list?,
-        Err(reason) => {
-            record.refuse(CHANNEL, "SendDisplayList", reason);
+        Err(refused) => {
+            record.turn_away(CHANNEL, &refused);
             return None;
         },
     };
@@ -593,6 +657,7 @@ fn with_its_data(
         );
     }
     let display_list_data = list.data;
+    let display_list_depth = list.depth;
     // Asked last: the page may have been left while its list was on its way (check 44).
     match record.shown_numbered_page(named.0, named.1, webview_id) {
         Shown::Now => {},
@@ -608,104 +673,89 @@ fn with_its_data(
         display_list_descriptor,
         display_list_info: Box::new(display_list_info),
         display_list_data,
+        display_list_depth,
     })
+}
+
+/// The refusal of a display list for `what` is wrong with a `part` of it. A page's script can nest
+/// as deeply as it likes, so a list that is too deep is not one that ends the process (check 50).
+fn not_whole(part: &str, what: &'static str) -> Refused {
+    Refused::new("SendDisplayList", format!("{part} {what}"))
+        .asked_by_a_page_if(what == display_list::TOO_DEEP)
 }
 
 /// What [`read_list`] found in a display list.
 struct ReadList {
-    /// The pages that the items embed, by WebRender's two numbers. WebRender takes them from the
-    /// items and from nowhere else.
-    embedded: Vec<(u32, u32)>,
+    /// How deep it goes, and the pages that its items embed. WebRender takes them from the items
+    /// and from nowhere else.
+    depth: DisplayListDepth,
     /// The data to pass on.
     data: SerializableDisplayListPayload,
     /// How many text items were taken out of it.
     texts_left_out: usize,
 }
 
-/// Read the items of a display list: the pages that they embed, and **check 18, the text**: an
-/// item that draws text with a font instance that the process was not given is taken out of the
-/// data (#1238). The key of no font, which a refused request is answered with, may stay: it
-/// draws nothing. A list that asks for something that layout never makes is refused.
+/// Read a display list for `page`. One that is not as layout makes it is refused
+/// ([`crate::display_list`]). **Check 18, the text**: an item that draws text with a font instance
+/// that the process was not given is taken out of the data (#1238). The key of no font, which a
+/// refused request is answered with, may stay: it draws nothing.
 ///
-/// The reader has no way to answer with an error, so a panic of it is caught. Layout never sends a
-/// list that cannot be read: once a process has sent one (`unreadable`), no other is read.
+/// Layout never sends a list that cannot be read: once a process has sent one (`unreadable`), no
+/// other is read.
 fn read_list(
     record: &ProcessRecord,
+    page: WebRenderPipelineId,
     data: SerializableDisplayListPayload,
     descriptor: BuiltDisplayListDescriptor,
     unreadable: &mut bool,
-) -> Result<ReadList, String> {
+) -> Result<ReadList, Refused> {
     if *unreadable {
-        return Err("it has sent a display list before that cannot be read".to_owned());
+        return Err(Refused::new(
+            "SendDisplayList",
+            "it has sent a display list before that cannot be read".to_owned(),
+        ));
     }
-    let list = BuiltDisplayList::from_data(
+    let mut list = BuiltDisplayList::from_data(
         DisplayListPayload {
             items_data: data.items_data,
             spatial_tree: data.spatial_tree,
         },
         descriptor,
     );
-    let (embedded, has_snapshot, left_out, items_read) = catch_unwind(AssertUnwindSafe(|| {
-        let mut embedded = Vec::new();
-        let mut items_read = 0;
-        let mut has_snapshot = false;
-        // Where in the data the text items are that are to be taken out, in their order.
-        let mut left_out = Vec::new();
-        let start_of_data = list.items_data().as_ptr() as usize;
-        let mut items = list.iter();
-        while let Some(item) = items.next_raw() {
-            items_read += 1;
-            match item.item() {
-                DisplayItem::Iframe(frame) => {
-                    embedded.push((frame.pipeline_id.0, frame.pipeline_id.1));
-                },
-                DisplayItem::PushStackingContext(context) => {
-                    has_snapshot |= context.snapshot.is_some();
-                },
-                DisplayItem::Text(text)
-                    if text.font_key.1 != UNUSED_KEY_NUMBER &&
-                        !record.may_draw_with(&text.font_key) =>
-                {
-                    // In the data: the item, the length of its glyphs in bytes, the glyphs.
-                    let glyphs = item.glyphs();
-                    let glyphs = glyphs.bytes();
-                    let start_of_glyphs = glyphs.as_ptr() as usize - start_of_data;
-                    let start = start_of_glyphs - size_of::<usize>() - written_length(item.item());
-                    left_out.push(start..start_of_glyphs + glyphs.len());
-                },
-                _ => {},
-            }
+    let mut items_read = 0;
+    // Where in the data the text items are that are to be taken out, in their order.
+    let mut left_out = Vec::new();
+    let start_of_data = list.items_data().as_ptr() as usize;
+    let mut depth = read_whole(&list, page, unreadable, |item| {
+        items_read += 1;
+        if let DisplayItem::Text(text) = item.item() &&
+            text.font_key.1 != UNUSED_KEY_NUMBER &&
+            !record.may_draw_with(&text.font_key)
+        {
+            // In the data: the item, the length of its glyphs in bytes, the glyphs.
+            let glyphs = item.glyphs();
+            let glyphs = glyphs.bytes();
+            let start_of_glyphs = glyphs.as_ptr() as usize - start_of_data;
+            let start = start_of_glyphs - size_of::<usize>() - written_length(item.item());
+            left_out.push(start..start_of_glyphs + glyphs.len());
         }
-        (embedded, has_snapshot, left_out, items_read)
-    }))
-    .map_err(|_| {
-        *unreadable = true;
-        "its display list cannot be read".to_owned()
     })?;
-    if has_snapshot {
-        return Err("its display list asks for something that layout never makes".to_owned());
-    }
-    let (mut payload, _) = list.into_data();
     if !left_out.is_empty() {
+        let (mut payload, _) = list.into_data();
         payload.items_data = without(&payload.items_data, &left_out);
-        // The gate reads the list again as painting will read it.
-        let cut = BuiltDisplayList::from_data(payload, descriptor);
-        let read = catch_unwind(AssertUnwindSafe(|| {
-            let mut items = cut.iter();
-            let mut count = 0;
-            while items.next_raw().is_some() {
-                count += 1;
-            }
-            count
-        }));
-        if read.ok() != Some(items_read - left_out.len()) {
+        list = BuiltDisplayList::from_data(payload, descriptor);
+        // The gate reads the list again as painting will read it, and by every rule: an array that
+        // stood before a text belongs to the item after it now.
+        let mut items_left = 0;
+        depth = read_whole(&list, page, unreadable, |_| items_left += 1)?;
+        if items_left != items_read - left_out.len() {
             *unreadable = true;
-            return Err("its display list cannot be read".to_owned());
+            return Err(not_whole("its display list", "cannot be read"));
         }
-        payload = cut.into_data().0;
     }
+    let (payload, _) = list.into_data();
     Ok(ReadList {
-        embedded,
+        depth,
         data: SerializableDisplayListPayload {
             items_data: payload.items_data,
             spatial_tree: payload.spatial_tree,
@@ -714,11 +764,27 @@ fn read_list(
     })
 }
 
+/// [`display_list::read`], which has no way to answer with an error where the bytes make no list,
+/// so a panic of it is caught.
+fn read_whole(
+    list: &BuiltDisplayList,
+    page: WebRenderPipelineId,
+    unreadable: &mut bool,
+    each: impl FnMut(&DisplayItemRef<'_, '_>),
+) -> Result<DisplayListDepth, Refused> {
+    catch_unwind(AssertUnwindSafe(|| display_list::read(list, page, each)))
+        .map_err(|_| {
+            *unreadable = true;
+            not_whole("its display list", "cannot be read")
+        })?
+        .map_err(|what| not_whole("its display list", what))
+}
+
 /// How many bytes `item` takes in the data of a display list: WebRender does not say where an
 /// item starts, so it is written once more and measured. Only for an item that is taken out.
 fn written_length(item: &DisplayItem) -> usize {
     let length = |item: Option<&DisplayItem>| {
-        let mut builder = DisplayListBuilder::new(PipelineId::dummy());
+        let mut builder = DisplayListBuilder::new(WebRenderPipelineId::dummy());
         builder.begin();
         if let Some(item) = item {
             builder.push_item(item);
@@ -746,11 +812,16 @@ fn without(data: &[u8], left_out: &[Range<usize>]) -> Vec<u8> {
 fn may_embed(
     record: &ProcessRecord,
     info: &PaintDisplayListInfo,
-    embedded: &[(u32, u32)],
+    depth: &DisplayListDepth,
 ) -> Result<bool, String> {
     let page = (info.pipeline_id.0, info.pipeline_id.1);
+    let embedded: Vec<_> = depth
+        .embedded
+        .iter()
+        .map(|(named, _)| (named.0, named.1))
+        .collect();
     let mut once = HashSet::new();
-    for named in embedded {
+    for named in &embedded {
         let (namespace, index) = *named;
         if *named == page {
             return Err(format!(
@@ -777,7 +848,7 @@ fn may_embed(
     if embedded.is_empty() {
         return Ok(true);
     }
-    match record.may_embed(page, embedded, DISPLAY_LIST_WAIT) {
+    match record.may_embed(page, &embedded, DISPLAY_LIST_WAIT) {
         Embedding::Allowed => Ok(true),
         Embedding::Late => Ok(false),
         Embedding::Refused(namespace, index) => Err(format!(
@@ -800,10 +871,7 @@ fn may_embed(
 ///
 /// An update of an image that the process has deleted was on its way: it is taken out of its
 /// message, and is no refusal. So is a deleted image that painting is asked to wait for.
-pub fn rule(
-    record: &std::sync::Arc<ProcessRecord>,
-    mut message: PaintMessage,
-) -> Option<PaintMessage> {
+pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
         record.turn_away(CHANNEL, &refused);
         return None;
@@ -820,11 +888,21 @@ pub fn rule(
     }
     match message {
         PaintMessage::GenerateImageKey(view, reply) => {
+            // The router read the message, so nothing has counted the sender that it carries,
+            // which is held until the answer is there (#532). `interpose` counts its own channel.
+            let held = match record.answers().hold_descriptors(1) {
+                Ok(held) => held,
+                Err(reason) => {
+                    record.refuse_asked(CHANNEL, "GenerateImageKey", reason);
+                    return None;
+                },
+            };
             match interpose(
                 record,
                 "GenerateImageKey",
                 reply,
-                |record, key: ImageKey| {
+                move |record, key: ImageKey| {
+                    let _held = held;
                     record.hold_image_keys([key]);
                     Some(key)
                 },
@@ -844,7 +922,7 @@ pub fn rule(
                     let mut passes = passes.into_iter();
                     updates.retain(|_| passes.next().unwrap_or(false));
                     record.note_passed(CHANNEL);
-                    Some(PaintMessage::UpdateImages(painter, updates))
+                    Some(release_memory(PaintMessage::UpdateImages(painter, updates)))
                 },
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
@@ -904,7 +982,7 @@ pub fn rule(
                 _ => {},
             }
             record.note_passed(CHANNEL);
-            Some(message)
+            Some(release_memory(message))
         },
     }
 }

@@ -25,11 +25,15 @@ use fonts_traits::{
     FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage, SystemFontServiceProxySender,
 };
 use ipc_channel::ipc;
-use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
+use paint_api::display_list::{
+    AxesScrollSensitivity, DisplayListDepth, MOST_NESTED, Nesting, PaintDisplayListInfo, ScrollType,
+};
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
 use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
-use preck_broker::{MOST_PENDING_REPLIES, ProcessRecord};
+use preck_broker::{MOST_PENDING_REPLIES, MOST_REFUSALS_IN_WINDOW, ProcessRecord};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use servo_base::Epoch;
 use servo_base::generic_channel::{
     self, GenericCallback, GenericSender, GenericSharedMemory, SendError,
@@ -44,9 +48,10 @@ use stylo_atoms::Atom;
 use webrender_api::units::{LayoutPoint, LayoutRect};
 use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, CommonItemProperties, DisplayItem,
-    DisplayListBuilder, FontInstanceKey, FontInstanceOptions, FontInstancePlatformOptions, FontKey,
-    GlyphInstance, GlyphOptions, IdNamespace, MAX_TEXT_RUN_LENGTH, MixBlendMode, PrimitiveFlags,
-    RasterSpace, SnapshotInfo, SpaceAndClipInfo, StackingContextFlags, TransformStyle,
+    DisplayListBuilder, FilterOp, FontInstanceKey, FontInstanceOptions,
+    FontInstancePlatformOptions, FontKey, GlyphInstance, GlyphOptions, IdNamespace,
+    MAX_TEXT_RUN_LENGTH, MixBlendMode, PrimitiveFlags, RasterSpace, SnapshotInfo, SpaceAndClipInfo,
+    StackingContextFlags, TransformStyle,
 };
 
 #[path = "support/descriptor_limit.rs"]
@@ -176,22 +181,33 @@ fn process(
 /// The process's way to painting as a process that does not keep to `CrossProcessPaintApi` has
 /// it: the sending end, to write any message into.
 fn raw(api: &CrossProcessPaintApi) -> GenericCallback<PaintMessage> {
+    raw_as(api)
+}
+
+/// [`raw`], to write what is a `T`.
+fn raw_as<T: DeserializeOwned + Serialize + Send + 'static>(
+    api: &CrossProcessPaintApi,
+) -> GenericCallback<T> {
     let (sender, receiver) = ipc::channel::<CrossProcessPaintApi>().expect("a channel");
     sender
         .send(api.clone())
         .expect("sending the way to painting");
     receiver
         .to_opaque()
-        .to::<GenericCallback<PaintMessage>>()
+        .to::<GenericCallback<T>>()
         .recv()
         .expect("the sending end")
 }
 
 fn info(process: &Process, epoch: u32) -> PaintDisplayListInfo {
+    info_of(process.page, epoch)
+}
+
+fn info_of(page: PipelineId, epoch: u32) -> PaintDisplayListInfo {
     PaintDisplayListInfo::new(
         ViewportDetails::default(),
         LayoutRect::zero(),
-        process.page.into(),
+        page.into(),
         Epoch(epoch),
         AxesScrollSensitivity {
             x: ScrollType::InputEvents,
@@ -295,6 +311,38 @@ fn a_display_list_without_its_data_does_not_stop_the_window() {
     });
 }
 
+/// Issue #1372: bytes that are no message are refused and counted, as on the other gates, and
+/// count towards ending the process (check 50). The log's bound is the record's, as for every
+/// refusal.
+#[test]
+fn a_message_that_cannot_be_read_is_refused_and_counted() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    // A number where an enum has a few variants.
+    let unreadable = raw_as::<u32>(&process.api);
+    unreadable.send(u32::MAX).expect("sending");
+    refused_within(&process.record, 1, AT_ONCE);
+    let refusal = &process.record.refusals()[0];
+    assert_eq!(
+        (refusal.channel, refusal.message),
+        ("paint", "(unreadable)")
+    );
+    assert_eq!(process.record.why_to_end(LONG), None);
+
+    // The gate goes on, and what it could not read did not get to painting.
+    process
+        .api
+        .update_epoch(process.webview, process.page, Epoch(7));
+    assert_eq!(next(&painted, AT_ONCE), Painted::UpdateEpoch(7));
+
+    // With the first one, the 1,000 refusals that end a process.
+    for _ in 1..1000 {
+        unreadable.send(u32::MAX).expect("sending");
+    }
+    refused_within(&process.record, 1000, LONG);
+    assert!(process.record.why_to_end(LONG).is_some());
+}
+
 /// The form that carries the data is the first process's own: a process that writes it is
 /// refused.
 #[test]
@@ -307,6 +355,7 @@ fn a_content_process_may_not_send_what_the_first_process_makes() {
             display_list_descriptor: descriptor(&process),
             display_list_info: Box::new(info(&process, 1)),
             display_list_data: payload(b"items"),
+            display_list_depth: DisplayListDepth::default(),
         })
         .expect("sending");
     process
@@ -679,8 +728,7 @@ fn send_embedding_as(
     embedded: &[PipelineId],
     in_the_information: &[PipelineId],
 ) {
-    let mut paint_info = info(process, epoch);
-    paint_info.pipeline_id = page.into();
+    let mut paint_info = info_of(page, epoch);
     let node = paint_info.root_scroll_node_id;
     for named in in_the_information {
         paint_info
@@ -989,6 +1037,159 @@ fn a_display_list_that_cannot_be_read_is_refused_and_no_other_is_read() {
     assert_eq!(other.record.refused(), 0);
 }
 
+/// A page's script can nest as deeply as it likes. Its list is refused, but the process, which
+/// other pages may share, does not end for it (check 50), as it does for a list that layout never
+/// makes.
+#[test]
+fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
+    let (process, painted) = process_with_frames();
+    let page = process.page.into();
+    let send = |epoch, pushes: usize, pops: usize| {
+        let mut builder = DisplayListBuilder::new(page);
+        builder.begin();
+        for _ in 0..pushes {
+            builder.push_stacking_context(
+                SpaceAndClipInfo::root_scroll(page).spatial_id,
+                PrimitiveFlags::default(),
+                None,
+                TransformStyle::Flat,
+                MixBlendMode::Normal,
+                &[],
+                &[],
+                RasterSpace::Screen,
+                StackingContextFlags::empty(),
+                None,
+            );
+        }
+        for _ in 0..pops {
+            builder.pop_stacking_context();
+        }
+        let list = builder.end().1;
+        process
+            .api
+            .send_display_list(process.webview, &info(&process, epoch), list);
+        assert!(!is_painted(&process, &painted, epoch));
+    };
+    // One more that counts ends the process.
+    for _ in 1..MOST_REFUSALS_IN_WINDOW {
+        process
+            .record
+            .refuse("paint", "SendDisplayList", "a test".to_owned());
+    }
+    let grace = Duration::from_secs(60);
+    send(1, MOST_NESTED + 1, MOST_NESTED + 1);
+    assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW);
+    assert_eq!(process.record.why_to_end(grace), None);
+    send(2, 0, 1);
+    assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW + 1);
+    assert!(process.record.why_to_end(grace).is_some());
+}
+
+/// Painting adds up how deep the pages in each other go, so the gate tells it how deep each list is
+/// and where in it the embedded pages are.
+#[test]
+fn check_18_painting_is_told_how_deep_a_list_goes() {
+    let (painting, port) = unbounded::<Result<PaintMessage, SendError>>();
+    let process = process(1, &painting);
+    process.record.set_own_namespace(OWN_NAMESPACE);
+    let frame = numbered(OWN_NAMESPACE, 1);
+    process.record.hold_frame(process.page, frame);
+    let page = process.page.into();
+    let place = SpaceAndClipInfo::root_scroll(page);
+    let mut builder = DisplayListBuilder::new(page);
+    builder.begin();
+    for index in 0..3 {
+        if index == 2 {
+            builder.push_iframe(
+                LayoutRect::zero(),
+                LayoutRect::zero(),
+                &place,
+                frame.into(),
+                true,
+            );
+        }
+        builder.push_stacking_context(
+            place.spatial_id,
+            PrimitiveFlags::default(),
+            None,
+            TransformStyle::Flat,
+            MixBlendMode::Normal,
+            &[],
+            &[],
+            RasterSpace::Screen,
+            StackingContextFlags::empty(),
+            None,
+        );
+    }
+    for _ in 0..3 {
+        builder.pop_stacking_context();
+    }
+    let mut paint_info = info(&process, 1);
+    let node = paint_info.root_scroll_node_id;
+    paint_info
+        .iframes
+        .insert(frame.into(), (node, LayoutRect::zero()));
+    process
+        .api
+        .send_display_list(process.webview, &paint_info, builder.end().1);
+    let message = port.recv_timeout(LONG).expect("a message");
+    let Ok(PaintMessage::DisplayListReceived {
+        display_list_depth, ..
+    }) = message
+    else {
+        panic!("not a display list");
+    };
+    // Every page has two spatial nodes of its own.
+    let nested = |stacking_contexts| Nesting {
+        stacking_contexts,
+        spatial_nodes: 2,
+    };
+    let expected = DisplayListDepth {
+        deepest: nested(3),
+        embedded: vec![(frame.into(), nested(2))],
+    };
+    assert_eq!(display_list_depth, expected);
+}
+
+/// A list, or its information, that breaks a rule of its own (issue #1014; each rule is tried in
+/// `src/display_list/tests.rs`) is refused and counted. Its bytes could be read, so the next list
+/// of the process is looked at, and nothing changes for another process.
+#[test]
+fn check_18_a_list_that_is_not_whole_is_refused_and_the_next_is_painted() {
+    let (painting, painted) = window();
+    let broken = process(1, &painting);
+    let other = process(2, &painting);
+    let page = broken.page.into();
+    let mut builder = DisplayListBuilder::new(page);
+    builder.begin();
+    builder.pop_stacking_context();
+    let list = builder.end().1;
+    broken
+        .api
+        .send_display_list(broken.webview, &info(&broken, 1), list);
+    assert!(!is_painted(&broken, &painted, 1));
+    assert_eq!(broken.record.refused(), 1);
+
+    let mut circle = info(&broken, 2);
+    let root = circle.root_reference_frame_id;
+    circle.scroll_tree.nodes[1].children.push(root);
+    broken
+        .api
+        .send_display_list(broken.webview, &circle, list_of(broken.page, 3, &[]));
+    assert!(!is_painted(&broken, &painted, 2));
+    assert_eq!(broken.record.refused(), 2);
+
+    for (process, epoch) in [(&broken, 3), (&other, 4)] {
+        let list = list_of(process.page, 3, &[]);
+        process
+            .api
+            .send_display_list(process.webview, &info(process, epoch), list);
+        assert!(is_painted(process, &painted, epoch));
+    }
+    assert_eq!(broken.record.refused(), 2);
+    assert_eq!(other.record.refused(), 0);
+}
+
 /// Text with a font instance of its own for each entry: the instance, the number of glyphs and
 /// whether the run is drawn with options (which makes its item longer). A rectangle stands before
 /// each run and after the last, so that what stays of the list has to stay whole.
@@ -1168,6 +1369,51 @@ fn check_18_the_gate_reads_a_display_list_again_after_text_was_taken_out() {
     );
 }
 
+/// An array of the list belongs to the item after it. With the text between them taken out it
+/// belongs to another one, so the gate holds the list to its rules (#1014) once more. The next list
+/// of the process is looked at.
+#[test]
+fn check_18_a_display_list_is_whole_after_text_was_taken_out() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    let own = instance_key(1);
+    process.record.hold_font_instance_key(own);
+    let page = process.page.into();
+    let place = SpaceAndClipInfo::root_scroll(page);
+    let bounds = LayoutRect::zero();
+    // More filters than a stacking context may have, before the text and not before the context.
+    let list = |key| {
+        let mut builder = DisplayListBuilder::new(page);
+        builder.begin();
+        builder.push_item(&DisplayItem::SetFilterOps);
+        builder.push_iter(vec![FilterOp::Invert(1.0); MOST_NESTED]);
+        let common = CommonItemProperties::new(bounds, place);
+        let glyphs = [GlyphInstance::default()];
+        builder.push_text(&common, bounds, &glyphs, key, ColorF::BLACK, None);
+        builder.push_stacking_context(
+            place.spatial_id,
+            PrimitiveFlags::default(),
+            None,
+            TransformStyle::Flat,
+            MixBlendMode::Normal,
+            &[],
+            &[],
+            RasterSpace::Screen,
+            StackingContextFlags::empty(),
+            None,
+        );
+        builder.pop_stacking_context();
+        builder.end().1
+    };
+    for (epoch, key, is_whole) in [(1, own, true), (2, instance_key(2), false), (3, own, true)] {
+        process
+            .api
+            .send_display_list(process.webview, &info(&process, epoch), list(key));
+        assert_eq!(is_painted(&process, &painted, epoch), is_whole, "{epoch}");
+    }
+    assert_eq!(process.record.refused(), 1);
+}
+
 /// The instance of a system font is the service's own, and every process that asks for it may
 /// draw with it: one that did not ask may not.
 #[cfg(target_os = "linux")]
@@ -1229,9 +1475,9 @@ fn check_18_a_display_list_keeps_the_text_of_a_system_font_that_its_process_aske
     assert_eq!(did_not.record.refused(), 1);
 }
 
-/// How long the window's thread is busy with taking a display list's data, how long a list takes
-/// from the sender to the window's thread, and how much of that is reading its items for the pages
-/// that they embed. Run by hand, with `--release`:
+/// How long the window's thread is busy with taking a display list's data, and how long a list
+/// takes from the sender to the window's thread. How much of that the gate takes to go through it
+/// is in the figures of `src/display_list/tests.rs`. Run by hand, with `--release`:
 /// `cargo test --release -p preck-broker --test display_list figures -- --ignored --nocapture`
 #[test]
 #[ignore = "prints figures"]
@@ -1265,17 +1511,6 @@ fn figures() {
         };
         let size = list.items_data().len();
         let lists = 300;
-        let mut reading = Vec::new();
-        for _ in 0..lists {
-            let start = Instant::now();
-            let mut items = list.iter();
-            let mut embedded = 0;
-            while let Some(item) = items.next_raw() {
-                embedded += usize::from(matches!(item.item(), DisplayItem::Iframe(_)));
-            }
-            reading.push(start.elapsed());
-            assert_eq!(embedded, 0);
-        }
         let (go, ready) = unbounded::<Instant>();
         let (done, finished) = unbounded::<()>();
         thread::spawn(move || {
@@ -1310,15 +1545,12 @@ fn figures() {
         }
         busy.sort();
         whole.sort();
-        reading.sort();
         println!(
-            "{rectangles} rectangles, {texts} texts (given: {given}), {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th; reading {:?} median, {:?} 95th",
+            "{rectangles} rectangles, {texts} texts (given: {given}), {size} bytes: the window's thread {:?} median, {:?} 95th; sender to window {:?} median, {:?} 95th",
             busy[lists / 2],
             busy[lists * 95 / 100],
             whole[lists / 2],
             whole[lists * 95 / 100],
-            reading[lists / 2],
-            reading[lists * 95 / 100],
         );
     }
 }

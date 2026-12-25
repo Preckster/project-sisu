@@ -35,5 +35,7 @@ The note is the record's own, holds 1,024 answers (`MOST_KEPT_ANSWERS`, the olde
 | 12: the same, for `FetchRedirect` only | the same test |
 | 12: the redirect's address, the redirect taint or the TLS details of an allowed answer are dropped (3 pieces) | `everything_else_that_the_network_says_of_an_allowed_answer_goes_on` (`src/orb.rs`) |
 | 12: the cookie of an allowed answer goes on | the same test, and `an_allowed_answer_is_passed_on_in_order_without_the_cookies_it_set` |
+| 12: the mark for the Cache API stays on a request; the same, for `FetchRedirect` only | `check_12_no_answer_is_kept_for_the_cache_api_while_it_is_off` |
+| 12: the handle of an answer kept for the Cache API goes on | `everything_else_that_the_network_says_of_an_allowed_answer_goes_on` (`src/orb.rs`) |
 | Servo's `Cache.put()` on top, with the gate as it was before | nothing: `preck-broker` compiles |
 | The same, with this gate | `preck-broker` does not compile: the two new fields are not named |

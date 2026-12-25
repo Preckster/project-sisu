@@ -106,6 +106,9 @@ jobs:
       # each start unless the seed is fixed.
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
+      # The runners have no graphics card. Asked for by name, wgpu draws with the system's
+      # stand-in for one, so that the window checks go on trying it (issue #1221).
+      ICED_BACKEND: wgpu
       # The runner's own LLVM (20.1), the version Servo's workflows install.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
@@ -170,7 +173,9 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '3500M' || github.job == 'build' && '2G' || '1800M' }}"
+          # The server would end after 10 minutes without a compile, and the report with it.
+          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_IDLE_TIMEOUT=0'
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev' || github.job == 'build') && '3500M' || '1800M' }}"
           & "$bin\sccache.exe" --version
 
       # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an
@@ -457,11 +462,17 @@ jobs:
           # The runner has no graphics card: Direct3D 12's software adapter stands in (issue #1221).
           if (-not ($said -match 'the window is drawn with wgpu')) { throw 'the window was not drawn with wgpu' }
 
-      # No adapter of Metal exists on Windows, so the GPU renderer cannot start.
+      # Without a card and unasked, the window takes the processor. No adapter of Metal exists on
+      # Windows, so with it the GPU renderer cannot start.
       - name: The window falls back to the processor, and --software chooses it
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
         timeout-minutes: 10
         run: |
+          Remove-Item Env:ICED_BACKEND
+          target\debug\preck-shell.exe --check 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed with only the stand-in' }
+          if (-not ($said -match 'drawn by the processor')) { throw 'the stand-in was not refused' }
+          if (-not ($said -match 'the only adapter is the system')) { throw 'the window did not say why' }
           $env:WGPU_BACKEND = 'metal'
           target\debug\preck-shell.exe --check 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check failed with no GPU renderer' }
@@ -471,10 +482,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --software failed' }
           if (-not ($said -match 'drawn by the processor')) { throw '--software did not choose the processor' }
           # The device is taken away under the window, which must go on with a new one.
+          $env:ICED_BACKEND = 'wgpu'
           target\debug\preck-shell.exe --check --lose-card 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
           if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
           if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
+          # The engine on the system's adapter: the runner's software adapter stands in.
+          target\debug\preck-shell.exe --check --card-for-pages 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --card-for-pages failed' }
+          if (-not ($said -match "pages are drawn on the system's graphics adapter")) { throw 'the pages were not drawn on the adapter' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
@@ -1006,7 +1022,7 @@ jobs:
           # takes as a download into a folder of its own. The button `Downloads` is then after the
           # address field; it is given the keyboard and opened through UI Automation, as a screen
           # reader's user does, and its panel is a window of the same name with a list that has
-          # a row for the file and three buttons, each named for what it does and to which file.
+          # a row for the file and three buttons, each named for the file.
           # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
           # is pressed through UI Automation and the row is gone. After the window has ended, the
           # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
@@ -1028,7 +1044,7 @@ jobs:
               'expect', 'ListItem', 'download-sample.bin',
               'expect', 'Button', 'Open: download-sample.bin',
               'expect', 'Button', 'Show in folder: download-sample.bin',
-              'expect', 'Button', 'Remove from the list: download-sample.bin',
+              'expect', 'Button', 'More for download-sample.bin',
               'expect', 'Button', 'Show all downloads',
               'expect', 'Button', 'Clear the list',
               'invoke', 'Show all downloads', 'sleep', '1500',
@@ -1058,9 +1074,7 @@ jobs:
           # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
           $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
           "the census page: $census"
-          # `--software`, for this window alone, until the mend of issue #1358: with wgpu drawing,
-          # a request to put the keyboard on the link is sometimes lost.
-          Read-Window 'page' @('--software', $census) @(
+          Read-Window 'page' @($census) @(
             'expect-heading', 'Census heading one',
             'expect', 'Hyperlink', 'Skip to the text',
             'expect-heading', 'Form fields',

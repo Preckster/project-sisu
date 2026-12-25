@@ -26,6 +26,9 @@ default = ["aws-lc-rs", "bundled", "clipboard", "default_tooling", "js_jit", "mu
 spidermonkey = ["layout/spidermonkey", "script/spidermonkey"]
 boa = ["layout/boa", "script/boa"]
 
+# Conformance checks of the storage SQL implementation, for development.
+storage-sql-conformance = ["dep:vedro-sql", "dep:vedro-sqlite", "storage/storage-sql-conformance"]
+
 ## Convenience feature groups, to select multiple related features for a sensible
 #  configuration with `--no-default-features` build
 #
@@ -201,8 +204,8 @@ surfman = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true, optional = true }
 url = { workspace = true }
-vedro-sql = { workspace = true }
-vedro-sqlite = { workspace = true }
+vedro-sql = { workspace = true, optional = true }
+vedro-sqlite = { workspace = true, optional = true }
 webgl = { workspace = true, default-features = false, optional = true }
 webgpu = { workspace = true, optional = true }
 webrender = { workspace = true }

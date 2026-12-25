@@ -31,7 +31,7 @@ What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-c
   the reviewer imports a file that Firefox itself exported and one from Chrome.
 - `tests/history_page.rs`: The page test of history (issue #358, [`design/ux/history.md`](../../design/ux/history.md), `preck/shell/tests/history_page.rs`) runs in this command in the same way, with no window and no engine: three pages are visited and found on the page of history and through the suggestions of the address field, one is deleted, a whole site is deleted and both are taken back, the window is started again on the same profile folder after each stage and what was kept is read, a page that is a bookmark is offered once, with the setting "Keep a list of the pages I visit" turned off on the page of settings with the keys of a person a visit changes nothing in the profile folder, and a file that cannot be read is left as it is.
   The tree of the page of history is tested in `access.rs`, against `preck/shell/uia-expected-history-tree.txt`.
-- `tests/other_programs.rs`: the window starts other programs, such as the file manager, with `preck_process::start_program` and not with Rust's `Command` (issue #1066). It reads the source of `download_manager.rs`.
+- `tests/other_programs.rs`: the window starts other programs, such as the file manager, with `preck_process::start_program` and not with Rust's `Command` (issue #1066). It reads the source of `download_manager.rs`. It also reads `main.rs`: the window takes back the default handling of `SIGCHLD` at its start, for the programs that a library starts, such as the file window (issue #1269).
 - `tests/settings_persist.rs`: The test of the page across a restart (`preck/shell/tests/settings_persist.rs`, test ET6 and rule EN3) is part of the same command: a setting is changed on the page with the keys of a person (Tab to it, Enter, Down, Enter), the settings are written to a profile folder, and the folder is read again as the window does at its start.
   The text size is found as it was left, with its mark "Changed by you" and its "Put back: …" button, and "Put back" gives the usual value, which is kept as well.
   A setting that `fixed-settings.json` fixes cannot be changed, and the page says why;
@@ -75,6 +75,12 @@ The same engine then loads a second page of the same server whose head says `<me
 Then come two pages with a frame whose address the lists stop (issue #853), one from the start and one that the page sends its frame on to while it loads: each page finishes loading and gets its `load` event, the frame keeps the document it had, and the address never reaches the server.
 It needs no display, since the engine draws in software, and no network beyond the loopback address.
 It runs on Linux only: the engine's build for it is the one the window's step has made, and the loopback server is the only part that would differ on Windows.
+
+## `cargo test -p preck-shell --test keep_awake`
+
+What the window asks of a Linux desktop while a page holds a screen wake lock (issue #1152, `preck/shell/tests/keep_awake.rs`), against a screen saver that stands in, on a message bus of the test's own (`dbus-daemon`).
+Without a screen saver on the bus there is nothing to give the engine; with one, a lock holds it off, the end of the lock gives it back, and so does the end of the engine.
+It needs no display.
 
 ## `cargo test -p preck-shell --test kept_page`
 

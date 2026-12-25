@@ -1,0 +1,14 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <linearGradient id="base"><stop stop-color="#00aa00"/></linearGradient>
+  <linearGradient id="paint" href="#base"/>
+  <symbol id="variable" viewBox="0 0 10 10"><rect style="fill: var(--icon, red)" width="10" height="10"/></symbol>
+  <symbol id="nested" viewBox="0 0 10 10"><use style="--icon: #00aa00" xlink:href="#variable"/></symbol>
+  <symbol id="page-class" viewBox="0 0 10 10"><rect class="page-class" fill="#00aa00" width="10" height="10"/></symbol>
+  <symbol id="painted" viewBox="0 0 10 10"><linearGradient id="inner" href="#base"/><rect style="fill: url(#paint)" width="5" height="10"/><rect x="5" fill="url(#inner)" width="5" height="10"/></symbol>
+  <symbol id="around" viewBox="0 0 10 10"><g id="group"><rect width="10" height="10"/><use style="fill: red" href="#group"/></g></symbol>
+</svg>

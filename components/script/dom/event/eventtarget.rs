@@ -142,6 +142,7 @@ fn report_compile_error(cx: &mut CurrentRealm, parse_error: Option<js::rust::Err
             filename: parse_error.filename,
             lineno: parse_error.line,
             column: parse_error.col,
+            muted: false,
         };
         GlobalScope::from_current_realm(cx).report_an_error(cx, error_info, value.handle());
     }
@@ -234,19 +235,22 @@ pub(crate) enum CompiledEventListener {
 impl js::gc::Rootable for CompiledEventListener {}
 
 impl CompiledEventListener {
+    /// The global of the listener's realm, whose current event is set while it runs. For a window proxy (another
+    /// window, given as the listener) that is the global of whoever gave it, on Boa: the proxy's own window is
+    /// not told of this page's events.
     #[expect(unsafe_code)]
     pub(crate) fn associated_global(&self) -> DomRoot<GlobalScope> {
         let obj = match self {
             CompiledEventListener::Listener(listener) => listener.callback_holder().realm_object(),
             CompiledEventListener::Handler(CommonEventHandler::EventHandler(handler)) => {
-                handler.callback()
+                handler.callback_holder().realm_object()
             },
             CompiledEventListener::Handler(CommonEventHandler::ErrorEventHandler(handler)) => {
-                handler.callback()
+                handler.callback_holder().realm_object()
             },
             CompiledEventListener::Handler(CommonEventHandler::BeforeUnloadEventHandler(
                 handler,
-            )) => handler.callback(),
+            )) => handler.callback_holder().realm_object(),
         };
         unsafe { GlobalScope::from_object(obj) }
     }

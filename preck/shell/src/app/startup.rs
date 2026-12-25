@@ -69,6 +69,7 @@ impl App {
         ) {
             Ok(engine) => {
                 limit::step("opening the window");
+                engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();
@@ -161,9 +162,9 @@ impl App {
             report_text: text_editor::Content::new(),
             load: Load::default(),
             load_began_at: 0,
-            load_phase: 0.0,
             loaded_at: None,
             less_motion: appearance::reduced_motion(),
+            surfaces: Default::default(),
             blocker_failed,
             panel_closed_by_page: false,
             focus: Focus::default(),
@@ -195,6 +196,7 @@ impl App {
             notifications: Notifications::new(),
             new_document: false,
             question_from: Focus::Page,
+            question_shown: None,
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
@@ -205,6 +207,7 @@ impl App {
             tabs_said: None,
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
+            drag: Default::default(),
             tab_scroll: 0.0,
             restore: None,
             after_restart: None,
@@ -219,6 +222,8 @@ impl App {
                 Arc::new(wake),
             ),
             downloads_open: false,
+            downloads_menu: None,
+            downloads_search: String::new(),
             menu: menu::MenuState::default(),
             tab_menu: None,
             downloads_said: None,

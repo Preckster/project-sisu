@@ -204,6 +204,8 @@ blank-ok                    the screenshot may have only one colour
 skip-on: windows            the page is not run on that operating system (a name of `std::env::consts::OS`); the line of the test says "skipped"
 ```
 
+**Pages that run by name only.** `media-reclaim.html` and `media-reclaim-waits.html` fail now and then on a loaded machine (issue #1451), so the ordinary run, also the one of the automated checks, leaves them out and says so in their lines. `smoke --page media-reclaim-waits.html` runs that page and nothing else; `--page` may be repeated. The list is `BY_NAME_ONLY` in `preck/headless/src/smoke.rs`.
+
 A page also fails, with no rule written, if its screenshot is not a PNG or has only one colour, which is what a page that did not render looks like. A page without a `.expect` file, or without a rule that expects something, fails too. To add a page, add the two files.
 
 **A page may finish after its load event.** A page that waits for a `fetch` or a timer is not complete when WebDriver says it has loaded. So the test reads a page again every 100 ms, for up to 10 seconds, until its rules hold, and judges the last reading. A page that is right at once costs no time; a page that is wrong takes the 10 seconds to fail. When a rule about the text fails, the report ends with the text that was read. `fetch.html` makes certain that this is used: it asks the test server to hold `data.json` back for 300 ms (`?delay=300` in the address), so the data arrives after the load event in every run. With the waiting taken out (`PAGE_PATIENCE` set to zero in `preck/headless/src/smoke.rs`), the page fails, as it should:

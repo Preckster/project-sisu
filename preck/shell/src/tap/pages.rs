@@ -338,9 +338,23 @@ fn a_row_of_downloads_acts_at_the_lift() {
             started: 0,
         });
     }
-    let screen = Screen::page(&list);
-    let make =
-        || crate::download_view::page(paint(), &screen, None, |stop| format!("{stop:?}"), None);
+    let zone = jiff::tz::TimeZone::system();
+    let screen = Screen::page(&list).arranged("", &zone, crate::history::now());
+    let make = || {
+        let around = crate::download_view::Around {
+            narrow: false,
+            scale: 1.0,
+            close: String::new(),
+        };
+        crate::download_view::page(
+            paint(),
+            &screen,
+            None,
+            |stop| format!("{stop:?}"),
+            None,
+            around,
+        )
+    };
     check(make, WIDE, any);
 }
 
@@ -355,6 +369,8 @@ fn a_row_of_the_sidebar_beside_a_page_acts_at_the_lift() {
             1.0,
             |entry| format!("side {entry:?}"),
             Space::new().into(),
+            std::time::Duration::ZERO,
+            None,
         )
     };
     check(make, WIDE, of_the_sidebar);

@@ -101,7 +101,8 @@ pub enum Which {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Screen {
     pub which: Which,
-    /// Names the trouble and the host. It is also the tab's title and the window's (NA5).
+    /// Names the trouble and the host. It is also the tab's title and the window's (NA5), but for
+    /// a page whose process ended ([`Screen::title`]).
     pub heading: String,
     /// The sentences above the buttons, in order: what happened and what to try, or the lines of
     /// a warning.
@@ -116,6 +117,17 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// Whether the page is the one for a page whose process ended.
+    pub fn is_crash(&self) -> bool {
+        self.which == Which::Failure(Kind::Crash)
+    }
+
+    /// The title that the page gives the tab and the window (NA5): its heading. A page whose
+    /// process ended gives none, and the tab keeps the name it had.
+    pub fn title(&self) -> Option<&str> {
+        (!self.is_crash()).then_some(self.heading.as_str())
+    }
+
     /// Every sentence of the page, for the description that a screen reader is given (NA2).
     pub fn description(&self) -> String {
         self.sentences.join(" ")
@@ -214,6 +226,38 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
             let full = certificate_warning(&input(true));
             from_warning(Which::Certificate, &closed, &full, open)
         },
+    }
+}
+
+/// The page of ours for a page whose process ended, at `address`: "This page stopped working".
+/// It has no "Details".
+fn crash_screen(address: &str) -> Screen {
+    let host = Url::parse(address)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    let page = failure::page(
+        Kind::Crash,
+        &Facts {
+            host,
+            ..Facts::default()
+        },
+    );
+    Screen {
+        which: Which::Failure(Kind::Crash),
+        heading: page.heading,
+        sentences: vec![page.happened, page.to_try],
+        buttons: page
+            .buttons
+            .iter()
+            .filter_map(|button| match button {
+                failure::Button::TryAgain => Some(Action::TryAgain),
+                failure::Button::Report => REPORT_PAGE_EXISTS.then_some(Action::Report),
+                failure::Button::Details => None,
+            })
+            .collect(),
+        under: Vec::new(),
+        open: false,
     }
 }
 
@@ -416,9 +460,13 @@ impl State {
         url
     }
 
-    /// The page of ours for the engine's page, if the engine's page is one for a failed load of
-    /// the address that is on screen.
+    /// The page of ours for the engine's page: the one for a page whose process ended, or, if the
+    /// engine's page is one for a failed load of the address that is on screen, the one for that.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
+        // The engine's reason is what the crash left behind, which is for no page (NR12).
+        if page.crashed.is_some() {
+            return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
+        }
         let failure = page.failure.as_ref()?;
         if page.url.as_deref() != Some(failure.address.as_str()) {
             return None;
@@ -545,6 +593,37 @@ mod tests {
             failure,
             ..PageState::default()
         }
+    }
+
+    #[test]
+    fn a_page_whose_process_ended_has_the_page_for_a_crash_and_no_title_of_it() {
+        let mut state = State::default();
+        // The crash takes the place of what else is known of the page, and says nothing of what
+        // it left behind.
+        let mut page = page_at(
+            "https://example.org/form",
+            Some(error("https://example.org/form", CONNECT)),
+        );
+        page.crashed = Some("what the crash left".to_owned());
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.which, Which::Failure(Kind::Crash));
+        assert_eq!(screen.heading, "This page stopped working");
+        assert_eq!(words_of(&screen), ["Try again", "Report this site"]);
+        assert!(screen.under.is_empty());
+        assert!(!format!("{screen:?}").contains("what the crash left"));
+        assert_eq!(screen.first_stop(), Some(0));
+        // The tab keeps the name it had.
+        assert_eq!(screen.title(), None);
+        assert_eq!(
+            state.press(&screen, 0, "https://example.org/form"),
+            Pressed::TryAgain
+        );
+
+        // Another failure's page gives its heading.
+        page.crashed = None;
+        let failed = state.screen(&page).expect("a page of ours");
+        assert!(!failed.is_crash());
+        assert_eq!(failed.title(), Some(failed.heading.as_str()));
     }
 
     #[test]

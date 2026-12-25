@@ -222,6 +222,9 @@ impl App {
         if self.history_has_the_keyboard() {
             return self.history_input(input);
         }
+        if self.downloads_search_has_the_keyboard() {
+            return self.downloads_input(input);
+        }
         if !self.settings_has_the_keyboard() {
             return Task::none();
         }
@@ -283,6 +286,7 @@ impl App {
         // browser") are not on a page of this build (rule EE10).
         let pressed = page.take_pressed();
         let profile = page.profile.clone();
+        let text_scale = self.text_scale;
         if profile != self.loaded.profile {
             self.apply_profile(&profile);
             let facts = self.settings_facts();
@@ -290,6 +294,12 @@ impl App {
                 page.facts = facts;
             }
         }
+        // A larger text size needs a wider window.
+        let fit = if self.text_scale == text_scale {
+            Task::none()
+        } else {
+            self.fit_window()
+        };
         if pressed.contains(&settings_window::LICENCES) {
             self.open_licences();
         }
@@ -301,10 +311,10 @@ impl App {
         }
         // "Clear browsing data" opens the form on the history page (rule CL1 of the history page).
         if pressed.contains(&settings_window::CLEAR_DATA) {
-            return self.open_clearing();
+            return Task::batch([fit, self.open_clearing()]);
         }
         self.refresh_settings();
-        self.scroll_settings_to_keyboard()
+        Task::batch([fit, self.scroll_settings_to_keyboard()])
     }
 
     /// The part that scrolls shows the stop that has the keyboard (rule EO5). The row of the

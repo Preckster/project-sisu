@@ -52,6 +52,9 @@ const CHARACTER: u64 = 64;
 const LAYOUT: u64 = 20;
 /// What a character that has a place of its own costs beside that.
 const PLACED_CHARACTER: u64 = 256;
+/// What a byte of a path costs beside itself if the element has a `pathLength`: `usvg` measures the
+/// path to stretch its dashes, and halves a curve until the result is good.
+const MEASURED_BYTE: u64 = 20;
 /// Values up to this length are not counted again for each element that inherits them.
 const SHORT_VALUE: usize = 64;
 /// How many levels of elements a resource inside of another one counts for. `usvg` calls itself for
@@ -957,6 +960,14 @@ impl<'a, 'input: 'a> Walk<'a, 'input> {
         self.take(style.ancestors + style.long_values)?;
         if state.in_clip_path {
             return Ok(());
+        }
+        if attribute(node, "pathLength").is_some() {
+            let length: usize = ["d", "points"]
+                .into_iter()
+                .filter_map(|name| attribute(node, name))
+                .map(str::len)
+                .sum();
+            self.take(length as u64 * MEASURED_BYTE)?;
         }
         self.paint(style.paints(), 1, 1, state, depth)?;
 
@@ -2252,6 +2263,15 @@ mod test {
         };
         assert!(group(10_000) > 1000 * 20_000);
         assert!(group(10) < 1000 * 500);
+    }
+
+    #[test]
+    fn a_path_that_is_measured_counts_more() {
+        let path = |attributes: &str| {
+            let data = long_path(10_000);
+            work("", &format!(r#"<path d="{data}" {attributes}/>"#))
+        };
+        assert!(path(r#"pathLength="1""#) >= path("") + 20_000 * MEASURED_BYTE);
     }
 
     #[test]

@@ -7,7 +7,9 @@
 //! What draws the window: the graphics card (Iced's `wgpu` renderer), or else the processor
 //! (its `tiny-skia` renderer). Issue #1221.
 //!
-//! Iced tries the first and takes the second by itself when the first cannot start. It reads
+//! Iced tries the first and takes the second by itself when the first cannot start, or finds
+//! only the system's stand-in for a card, which runs on the processor and is slower than
+//! `tiny-skia` (`third_party/iced_wgpu`; `ICED_BACKEND=wgpu` takes the stand-in). It reads
 //! what it is to try from the environment, which is set here before the window starts. A value
 //! that a person has set there already is left as it is.
 
@@ -57,6 +59,33 @@ pub fn variables(
         .into_iter()
         .filter(|(name, _)| !is_set(name))
         .collect()
+}
+
+/// Makes what the pages are drawn into on the card, and where that fails, on the processor. The
+/// second value says whether it is the card's.
+///
+/// A panic (surfman asserts on some failures of the driver) is caught and the processor is tried
+/// too, but that is not certain to work. surfman does not destroy a context while the thread
+/// panics, so the card's half-made one may stay alive (nothing draws into it). And a panic inside
+/// the making of the context itself poisons surfman's lock: the processor's attempt then panics
+/// as well, and the program ends, as it would without this.
+pub fn card_or_processor<T, E: std::fmt::Debug>(
+    card: impl FnOnce() -> Result<T, E>,
+    processor: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, bool), E> {
+    let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(card)) {
+        Ok(Ok(made)) => return Ok((made, true)),
+        Ok(Err(error)) => format!("{error:?}"),
+        Err(_) => "the driver failed".to_string(),
+    };
+    eprintln!("preck-shell: the card cannot draw the pages ({why}); the processor draws them");
+    processor().map(|made| (made, false))
+}
+
+/// Whether the system's graphics settings give this program the fast card.
+#[cfg(feature = "window")]
+pub fn fast_card_preferred() -> bool {
+    system_preference() == Preference::HighPerformance
 }
 
 /// Sets the environment for the window that is about to start.
@@ -128,6 +157,31 @@ impl Drawer {
             Drawer::Processor => "preck-shell: the window is drawn by the processor (tiny-skia)",
         }
     }
+}
+
+/// What `wgpu` draws with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adapter {
+    /// The name that the system gives it.
+    pub name: String,
+    /// The system's stand-in for a graphics card, which runs on the processor.
+    pub stand_in: bool,
+}
+
+#[cfg(feature = "window")]
+impl Adapter {
+    fn of(name: String, kind: iced_wgpu::wgpu::DeviceType) -> Adapter {
+        Adapter {
+            name,
+            stand_in: kind == iced_wgpu::wgpu::DeviceType::Cpu,
+        }
+    }
+}
+
+/// The adapter that `wgpu` took last, if it has taken one.
+#[cfg(feature = "window")]
+pub fn adapter() -> Option<Adapter> {
+    iced_wgpu::adapter_info().map(|info| Adapter::of(info.name, info.device_type))
 }
 
 /// A renderer that can say which it is.
@@ -218,6 +272,47 @@ mod tests {
             [("WGPU_POWER_PREF", "low")]
         );
         assert_eq!(variables(false, true, Preference::NotSaid, |_| true), []);
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn only_an_adapter_on_the_processor_is_a_stand_in() {
+        use iced_wgpu::wgpu::DeviceType;
+
+        for (kind, stand_in) in [
+            (DeviceType::Cpu, true),
+            (DeviceType::DiscreteGpu, false),
+            (DeviceType::IntegratedGpu, false),
+            (DeviceType::VirtualGpu, false),
+            (DeviceType::Other, false),
+        ] {
+            assert_eq!(
+                Adapter::of("name".to_string(), kind).stand_in,
+                stand_in,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pages_are_drawn_on_the_processor_where_the_card_cannot_start() {
+        let processor = || Ok::<_, &str>("processor");
+        assert_eq!(
+            card_or_processor(|| Ok("card"), processor),
+            Ok(("card", true))
+        );
+        assert_eq!(
+            card_or_processor(|| Err("no adapter"), processor),
+            Ok(("processor", false))
+        );
+        assert_eq!(
+            card_or_processor(|| panic!("the driver"), processor),
+            Ok(("processor", false))
+        );
+        assert_eq!(
+            card_or_processor(|| Err::<&str, _>("no adapter"), || Err("nor this")),
+            Err("nor this")
+        );
     }
 
     #[test]

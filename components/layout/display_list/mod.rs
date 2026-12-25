@@ -15,7 +15,7 @@ use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Ve
 use fonts::{FontMetrics, ShapedTextSlice, TypographicMode};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
-use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
+use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo, TouchAction};
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
@@ -126,13 +126,15 @@ struct HitTestItemDetails {
     clip_chain_id: ClipChainId,
     spatial_id: ScrollTreeNodeId,
     scrollable_node_tag: ExternalScrollId,
+    touch_action: TouchAction,
 }
 
 impl HitTestItemDetails {
     fn fully_contains(&self, other: &Self) -> bool {
         if self.clip_chain_id != other.clip_chain_id ||
             self.spatial_id != other.spatial_id ||
-            self.scrollable_node_tag != other.scrollable_node_tag
+            self.scrollable_node_tag != other.scrollable_node_tag ||
+            self.touch_action != other.touch_action
         {
             return false;
         }
@@ -144,7 +146,8 @@ impl HitTestItemDetails {
     /// older item. For instance, if this item intersects `details`, but has a different spatial id,
     /// then it is likely that `details` is not redundant and needs to be added to the display list.
     fn prevents_looking_at_older_items(&self, details: &HitTestItemDetails) -> bool {
-        self.scrollable_node_tag != details.scrollable_node_tag &&
+        (self.scrollable_node_tag != details.scrollable_node_tag ||
+            self.touch_action != details.touch_action) &&
             (self.spatial_id != details.spatial_id || self.rect.intersects(&details.rect))
     }
 }
@@ -518,9 +521,18 @@ impl DisplayListBuilder<'_> {
         };
 
         let style = fragment.style();
-        let transform_style = style
-            .used_transform_style(fragment.base.flags)
-            .to_webrender();
+        // The root element is never a blend container, so that its children also blend with the
+        // root background, which is painted below it. WebRender does not blend the stacking
+        // contexts directly in a 3D rendering context, so the root element must not start one then.
+        let transform_style = if fragment.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT) &&
+            stacking_context.has_child_with_mix_blend_mode()
+        {
+            TransformStyle::Flat
+        } else {
+            style
+                .used_transform_style(fragment.base.flags)
+                .to_webrender()
+        };
 
         if !style.has_effective_transform_or_perspective(FragmentFlags::empty()) &&
             (transform_style == TransformStyle::Flat &&
@@ -592,11 +604,7 @@ impl DisplayListBuilder<'_> {
             return 0;
         }
 
-        let mut is_blend_container = stacking_context.children.iter().any(|child| {
-            child.fragment().is_some_and(|fragment| {
-                fragment.style().get_mix_blend_mode() != &ComputedMixBlendMode::Normal
-            })
-        });
+        let mut is_blend_container = stacking_context.has_child_with_mix_blend_mode();
 
         let mix_blend_mode;
         let mut filters: Vec<_>;
@@ -965,6 +973,7 @@ impl DisplayListBuilder<'_> {
         spatial_id_for_tag: ScrollTreeNodeId,
         clip_override: Option<ClipChainId>,
         rect: LayoutRect,
+        touch_action: TouchAction,
     ) {
         if rect.is_empty() {
             return;
@@ -982,6 +991,7 @@ impl DisplayListBuilder<'_> {
             clip_chain_id: common.clip_chain_id,
             spatial_id: state.spatial_id,
             scrollable_node_tag: external_scroll_node_id,
+            touch_action,
         };
         if self.is_redundant_hit_test_item(&details) {
             return;
@@ -993,7 +1003,7 @@ impl DisplayListBuilder<'_> {
             common.clip_chain_id,
             common.spatial_id,
             common.flags,
-            (external_scroll_node_id.0, 0), /* tag */
+            (external_scroll_node_id.0, touch_action.encode()),
         );
     }
 }
@@ -1433,6 +1443,7 @@ impl Fragment {
                 state.spatial_id,
                 None, /* clip_override */
                 rect.to_webrender(),
+                state.touch_action,
             );
         }
 
@@ -1794,12 +1805,15 @@ impl<'a> BuilderForBoxFragment<'a> {
                 .unwrap_or(state.spatial_id);
 
             let clip_override = self.border_edge_clip(builder, state, false);
+            let touch_action = style
+                .effective_touch_action(self.fragment.box_fragment.base.flags, state.touch_action);
             builder.push_hit_test(
                 state,
                 style,
                 spatial_id_for_tag,
                 clip_override,
                 self.border_rect,
+                touch_action,
             );
         }
     }

@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use embedder_traits::{AnimationState, FocusSequenceNumber};
+use embedder_traits::{AnimationState, FocusSequenceNumber, LoadStatus};
 use layout_api::ScriptThreadFactory;
 use log::{debug, error, warn};
 use paint_api::{CompositionPipeline, PaintMessage, PaintProxy};
@@ -16,7 +16,7 @@ use script_traits::{
 use servo_base::generic_channel::SendError;
 use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
 use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
-use servo_url::ServoUrl;
+use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 
 use crate::Constellation;
 use crate::event_loop::EventLoop;
@@ -81,8 +81,8 @@ pub struct Pipeline {
 
     /// The most recently loaded URL in this pipeline.
     /// Note that this URL can change, for example if the page navigates
-    /// to a hash URL.
-    pub url: ServoUrl,
+    /// to a hash URL. Written by [`Pipeline::set_url`] alone, which tells the first process too.
+    url: ServoUrl,
 
     /// Whether this is an iframe of another page.
     is_frame: bool,
@@ -110,6 +110,11 @@ pub struct Pipeline {
     /// The Load Data used to create this pipeline.
     pub load_data: LoadData,
 
+    /// The origin and the internal ancestor origin objects list of this pipeline's document, as
+    /// its script thread said them. `None` until it has a document. A page below this one is
+    /// answered from here, so that its script thread does not wait for this one's (#1260).
+    pub document_origin_details: Option<(OriginSnapshot, Vec<ImmutableOrigin>)>,
+
     /// The active history state for this pipeline.
     pub history_state_id: Option<HistoryStateId>,
 
@@ -122,6 +127,10 @@ pub struct Pipeline {
 
     /// Has this pipeline reported the end of its load? (No matter aborted or not)
     pub load_finished: bool,
+
+    /// How far the load of this page is, if it is the page of a tab. It is kept while another
+    /// page is shown, and told to the embedder when this one is shown again (issue #1245).
+    pub load_status: LoadStatus,
 
     /// The title of this pipeline's document.
     pub title: String,
@@ -231,10 +240,12 @@ impl Pipeline {
             worker_callbacks_active: FxHashSet::default(),
             last_callbacks_active_sent_to_paint: false,
             load_data,
+            document_origin_details: None,
             history_state_id: None,
             sandboxing_flags: SandboxingFlagSet::empty(),
             completely_loaded: false,
             load_finished: false,
+            load_status: LoadStatus::Started,
             title: String::new(),
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
@@ -249,6 +260,11 @@ impl Pipeline {
         pipeline.send_webview_hidden(webview_hidden);
 
         pipeline
+    }
+
+    /// The most recently loaded URL in this pipeline.
+    pub(crate) fn url(&self) -> &ServoUrl {
+        &self.url
     }
 
     /// The page is at `url` from now on. The frames of a page at the top of a tab are judged by

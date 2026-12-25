@@ -34,6 +34,17 @@ pub fn install() {
     }
 }
 
+/// Take back the default handling of `SIGCHLD`. A program that is started by one that ignores it
+/// ignores it too, and the kernel then collects servoshell before this program can learn how it
+/// ended (issue #1269). Servoshell is also started with what is set here.
+pub fn default_child_signal() {
+    #[cfg(unix)]
+    // SAFETY: the default handling runs no code of this program.
+    unsafe {
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+    }
+}
+
 /// Whether the program was asked to stop since [`install`] was called.
 pub fn requested() -> bool {
     STOP.load(Ordering::SeqCst)

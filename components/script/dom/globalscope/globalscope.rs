@@ -429,13 +429,7 @@ impl GlobalScope {
         if let Some(window) = self.downcast::<Window>() {
             return Some(window.webview_id());
         }
-        if let Some(worker) = self.downcast::<DedicatedWorkerGlobalScope>() {
-            return Some(worker.webview_id());
-        }
-        if let Some(worker) = self.downcast::<SharedWorkerGlobalScope>() {
-            return Some(worker.webview_id());
-        }
-        if let Some(worker) = self.downcast::<ServiceWorkerGlobalScope>() {
+        if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
             return Some(worker.webview_id());
         }
         None
@@ -622,7 +616,7 @@ impl GlobalScope {
         // Step 2.9
         self.registration_map
             .borrow_mut()
-            .insert(registration_id, Dom::from_ref(&*new_registration));
+            .insert(registration_id, new_registration.as_traced());
 
         // Step 3
         new_registration
@@ -643,7 +637,7 @@ impl GlobalScope {
     /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
     pub(crate) fn update_service_worker_state(
         &self,
-        cx: &mut js::context::JSContext,
+        cx: &mut JSContext,
         state: ServiceWorkerState,
         worker_id: ServiceWorkerId,
     ) {
@@ -664,6 +658,42 @@ impl GlobalScope {
         worker.upcast().fire_event(cx, atom!("statechange"));
 
         self.send_service_worker_state_update_done(worker_id);
+    }
+
+    /// Step 8 of <https://w3c.github.io/ServiceWorker/#install>
+    pub(crate) fn fire_update_found(
+        &self,
+        cx: &mut JSContext,
+        registration_id: ServiceWorkerRegistrationId,
+    ) {
+        // Step 8.1. Let registrationObjects be every ServiceWorkerRegistration
+        // object in settingsObject’s realm, whose service worker registration is registration.
+        //
+        // For dedicated workers we need to pass it on to the relevant dedicatedworker and
+        // fire the event in the globalscope there
+        //
+        // The "whose service worker registration is registration" is done as lookup in `registration_map`
+        for worker in &*self.list_auto_close_worker.borrow() {
+            if worker
+                .control_sender
+                .send(DedicatedWorkerControlMsg::ServiceWorkerUpdateFound(
+                    registration_id,
+                ))
+                .is_err()
+            {
+                warn!("Failed to forward service worker update found from globalscope to worker.");
+            }
+        }
+        let registration_objects = self.registration_map.borrow();
+
+        // Step 8.2. For each registrationObject of registrationObjects,
+        // fire an event on registrationObject named updatefound.
+        let Some(registration) = registration_objects.get(&registration_id) else {
+            return;
+        };
+        registration
+            .upcast::<EventTarget>()
+            .fire_event(cx, atom!("updatefound"));
     }
 
     /// <https://w3c.github.io/ServiceWorker/#get-the-service-worker-object>
@@ -1775,7 +1805,10 @@ impl GlobalScope {
                         let range = rel_pos.to_abs_range(bytes.len());
                         BlobResult::Bytes(bytes.index(range).to_vec())
                     },
-                    res => res,
+                    BlobResult::File(id, _, size) => {
+                        let len = rel_pos.to_abs_range(size).len();
+                        BlobResult::File(id, rel_pos, len)
+                    },
                 }
             },
             None => self.get_blob_bytes_non_sliced_or_file_id(blob_id),
@@ -1791,7 +1824,9 @@ impl GlobalScope {
         match *self.get_blob_data(blob_id) {
             BlobData::File(ref f) => match f.get_cache() {
                 Some(bytes) => BlobResult::Bytes(bytes.to_vec()),
-                None => BlobResult::File(f.get_id(), f.get_size() as usize),
+                None => {
+                    BlobResult::File(f.get_id(), RelativePos::full_range(), f.get_size() as usize)
+                },
             },
             BlobData::Memory(ref s) => BlobResult::Bytes(s.to_vec()),
             BlobData::Sliced(_, _) => panic!("This blob doesn't have a parent."),
@@ -1835,6 +1870,7 @@ impl GlobalScope {
     }
 
     pub(crate) fn get_blob_url_id(&self, blob_id: &BlobId) -> Uuid {
+        let size = self.get_blob_size(blob_id);
         let mut blob_state = self.blob_state.borrow_mut();
         let parent = {
             let blob_info = blob_state
@@ -1855,16 +1891,10 @@ impl GlobalScope {
                     .get_mut(&parent_id)
                     .expect("Parent of blob whose url is requested is unknown.");
                 let parent_file_id = self.promote(parent_info, /* set_valid is */ false);
-                let parent_size = match parent_info.blob_impl.blob_data() {
-                    BlobData::File(f) => f.get_size(),
-                    BlobData::Memory(v) => v.len() as u64,
-                    BlobData::Sliced(_, _) => panic!("Blob ancestry should be only one level."),
-                };
-                let parent_size = rel_pos.to_abs_range(parent_size as usize).len() as u64;
                 let blob_info = blob_state
                     .get_mut(blob_id)
                     .expect("Blob whose url is requested is unknown.");
-                self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, parent_size)
+                self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, size)
             },
             None => {
                 let blob_info = blob_state
@@ -1881,7 +1911,7 @@ impl GlobalScope {
         blob_info: &mut BlobInfo,
         parent_file_id: &Uuid,
         rel_pos: &RelativePos,
-        parent_len: u64,
+        size: u64,
     ) -> Uuid {
         match self.resource_threads().add_sliced_blob_url_entry(
             *parent_file_id,
@@ -1891,12 +1921,8 @@ impl GlobalScope {
             self.time_profiler_chan().clone(),
         ) {
             Some(new_id) => {
-                *blob_info.blob_impl.blob_data_mut() = BlobData::File(FileBlob::new(
-                    new_id,
-                    None,
-                    None,
-                    rel_pos.to_abs_range(parent_len as usize).len() as u64,
-                ));
+                *blob_info.blob_impl.blob_data_mut() =
+                    BlobData::File(FileBlob::new(new_id, None, None, size));
 
                 // Return the indirect id reference
                 new_id
@@ -1997,12 +2023,12 @@ impl GlobalScope {
         cx: &mut JSContext,
         blob_id: &BlobId,
     ) -> Fallible<DomRoot<ReadableStream>> {
-        let (file_id, size) = match self.get_blob_bytes_or_file_id(blob_id) {
+        let (file_id, rel_pos, size) = match self.get_blob_bytes_or_file_id(blob_id) {
             BlobResult::Bytes(bytes) => {
                 // If we have all the bytes in memory, queue them and close the stream.
                 return ReadableStream::new_from_bytes_with_byte_reading_support(cx, self, bytes);
             },
-            BlobResult::File(id, size) => (id, size),
+            BlobResult::File(id, rel_pos, size) => (id, rel_pos, size),
         };
 
         let stream = ReadableStream::new_with_external_underlying_byte_source(
@@ -2024,7 +2050,7 @@ impl GlobalScope {
         })
         .expect("Couldn't create get_blob_stream callback");
 
-        self.send_msg(file_id, chan);
+        self.send_msg(file_id, rel_pos, chan);
 
         Ok(stream)
     }
@@ -2049,17 +2075,18 @@ impl GlobalScope {
         })
         .expect("Couldn't create read_file_async callback");
 
-        self.send_msg(id, chan);
+        self.send_msg(id, RelativePos::full_range(), chan);
     }
 
     fn send_msg(
         &self,
         id: Uuid,
+        rel_pos: RelativePos,
         chan: profile_generic_callback::GenericCallback<FileManagerResult<ReadFileProgress>>,
     ) {
         let resource_threads = self.resource_threads();
         let origin = self.origin().immutable().clone();
-        let msg = FileManagerThreadMsg::ReadFile(chan, id, origin);
+        let msg = FileManagerThreadMsg::ReadFile(chan, id, rel_pos, origin);
         let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
     }
 
@@ -2643,13 +2670,6 @@ impl GlobalScope {
         // Step 2. Let errorInfo be the result of extracting error information from exception.
         let error_info = ErrorInfo::from_value(cx, error);
 
-        // Step 3. Let script be a script found in an implementation-defined way, or null.
-        // This should usually be the running script (most notably during run a classic script).
-        // Step 4. If script is a classic script and script's muted errors is true, then set
-        // errorInfo[error] to null, errorInfo[message] to "Script error.", errorInfo[filename]
-        // to the empty string, errorInfo[lineno] to 0, and errorInfo[colno] to 0.
-        // Note: This is handled in 'run_a_classic_script'.
-
         // Step 5. If omitError is true, then set errorInfo[error] to null.
         //
         // `omitError` defaults to `false`
@@ -2686,6 +2706,24 @@ impl GlobalScope {
 
         // Step 1. Let notHandled be true.
         let mut not_handled = true;
+
+        // Step 3. Let script be a script found in an implementation-defined way, or null.
+        // This should usually be the running script (most notably during run a classic script).
+        //
+        // Step 4. If script is a classic script and script's muted errors is true, then set
+        // errorInfo[error] to null, errorInfo[message] to "Script error.", errorInfo[filename]
+        // to the empty string, errorInfo[lineno] to 0, and errorInfo[colno] to 0.
+        let (error_info, value) = if error_info.muted {
+            (
+                ErrorInfo {
+                    message: String::from("Script error."),
+                    ..Default::default()
+                },
+                HandleValue::null(),
+            )
+        } else {
+            (error_info, value)
+        };
 
         // Step 6. If global is not in error reporting mode:
         if !self.in_error_reporting_mode.get() {
@@ -2795,12 +2833,8 @@ impl GlobalScope {
     pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
         if let Some(window) = self.downcast::<Window>() {
             window.window_proxy().browsing_context_id()
-        } else if let Some(dedicated) = self.downcast::<DedicatedWorkerGlobalScope>() {
-            dedicated.browsing_context_id()
-        } else if let Some(shared_worker) = self.downcast::<SharedWorkerGlobalScope>() {
-            shared_worker.browsing_context_id()
-        } else if let Some(service_worker) = self.downcast::<ServiceWorkerGlobalScope>() {
-            service_worker.browsing_context_id()
+        } else if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
+            worker.browsing_context_id()
         } else {
             unreachable!(
                 "Tried to access browsing context id for incompatible \
@@ -2883,6 +2917,7 @@ impl GlobalScope {
                         filename: parse_error.filename.clone(),
                         lineno: parse_error.line,
                         column: parse_error.col,
+                        muted: false,
                     };
                     GlobalScope::from_current_realm(cx).report_an_error(
                         cx,

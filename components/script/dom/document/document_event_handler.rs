@@ -84,6 +84,7 @@ use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::layout_image::fetch_image_for_layout;
 use crate::dom::links::htmlhyperlinkelementutils::HyperlinkElement;
+use crate::dom::links::relations::can_open_in_new_webview;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::pointerevent::{PointerEvent, PointerId};
@@ -91,7 +92,9 @@ use crate::dom::types::{
     Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLImageElement,
     HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList, WheelEvent, Window,
 };
-use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement, ScrollingBoxAxis};
+use crate::dom::window::scrolling_box::{
+    ScrollAxisState, ScrollRequirement, ScrollingBoxAxis, ScrollingBoxSource,
+};
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
 use crate::navigation::navigate;
@@ -2635,7 +2638,11 @@ impl DocumentEventHandler {
     }
 
     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
-    pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
+    pub(crate) fn handle_embedder_scroll_event(
+        &self,
+        scrolled_node: ExternalScrollId,
+        unfinished: bool,
+    ) {
         // If it is a viewport scroll.
         let document = self.window.Document();
         if scrolled_node.is_root() {
@@ -2656,6 +2663,11 @@ impl DocumentEventHandler {
             };
 
             element.handle_scroll_event();
+            if unfinished {
+                element
+                    .owner_document()
+                    .expect_more_scrolling(element.upcast());
+            }
         }
     }
 
@@ -2782,11 +2794,16 @@ impl DocumentEventHandler {
             return input_event_result;
         }
 
-        self.do_keyboard_scroll(cx, scroll);
+        self.do_keyboard_scroll(cx, scroll, event.repeat);
         input_event_result | InputEventResult::Consumed
     }
 
-    pub(crate) fn do_keyboard_scroll(&self, cx: &mut JSContext, scroll: KeyboardScroll) {
+    pub(crate) fn do_keyboard_scroll(
+        &self,
+        cx: &mut JSContext,
+        scroll: KeyboardScroll,
+        repeat: bool,
+    ) {
         // The page's own handler may have removed the frame before the default action runs.
         if !self.window.Document().is_fully_active() {
             return;
@@ -2819,43 +2836,40 @@ impl DocumentEventHandler {
             scrolling_box = parent;
         }
 
-        let calculate_current_scroll_offset_and_delta = |cx: &mut JSContext| {
+        let calculate_delta = |cx: &mut JSContext| {
             const LINE_HEIGHT: f32 = 76.0;
             const LINE_WIDTH: f32 = 76.0;
+            // Farther than any page goes: the area's end stops it, wherever the node is on
+            // its way now.
+            const TO_THE_END: f32 = 1e9;
 
-            let current_scroll_offset = scrolling_box.scroll_position(cx);
-            (
-                current_scroll_offset,
-                match scroll {
-                    KeyboardScroll::Home => Vector2D::new(0.0, -current_scroll_offset.y),
-                    KeyboardScroll::End => Vector2D::new(
-                        0.0,
-                        -current_scroll_offset.y + scrolling_box.content_size(cx).height -
-                            scrolling_box.size(cx).height,
-                    ),
-                    KeyboardScroll::PageDown => {
-                        Vector2D::new(0.0, scrolling_box.size(cx).height - 2.0 * LINE_HEIGHT)
-                    },
-                    KeyboardScroll::PageUp => {
-                        Vector2D::new(0.0, 2.0 * LINE_HEIGHT - scrolling_box.size(cx).height)
-                    },
-                    KeyboardScroll::Up => Vector2D::new(0.0, -LINE_HEIGHT),
-                    KeyboardScroll::Down => Vector2D::new(0.0, LINE_HEIGHT),
-                    KeyboardScroll::Left => Vector2D::new(-LINE_WIDTH, 0.0),
-                    KeyboardScroll::Right => Vector2D::new(LINE_WIDTH, 0.0),
+            match scroll {
+                KeyboardScroll::Home => Vector2D::new(0.0, -TO_THE_END),
+                KeyboardScroll::End => Vector2D::new(0.0, TO_THE_END),
+                KeyboardScroll::PageDown => {
+                    Vector2D::new(0.0, scrolling_box.size(cx).height - 2.0 * LINE_HEIGHT)
                 },
-            )
+                KeyboardScroll::PageUp => {
+                    Vector2D::new(0.0, 2.0 * LINE_HEIGHT - scrolling_box.size(cx).height)
+                },
+                KeyboardScroll::Up => Vector2D::new(0.0, -LINE_HEIGHT),
+                KeyboardScroll::Down => Vector2D::new(0.0, LINE_HEIGHT),
+                KeyboardScroll::Left => Vector2D::new(-LINE_WIDTH, 0.0),
+                KeyboardScroll::Right => Vector2D::new(LINE_WIDTH, 0.0),
+            }
         };
 
         // If trying to scroll the viewport of this `Window` and this is the root `Document`
         // of the `WebView`, then send the srolling operation to the renderer, so that it
         // can properly pan any pinch zoom viewport.
         let parent_pipeline = self.window.parent_info();
-        if scrolling_box.is_viewport() && parent_pipeline.is_none() {
-            let (_, delta) = calculate_current_scroll_offset_and_delta(cx);
+        let viewport_of_webview = scrolling_box.is_viewport() && parent_pipeline.is_none();
+        if viewport_of_webview {
+            let delta = calculate_delta(cx);
+            self.window.viewport_scrolled_by_key();
             self.window
                 .paint_api()
-                .scroll_viewport_by_delta(self.window.webview_id(), delta);
+                .scroll_viewport_by_key(self.window.webview_id(), delta, repeat);
         }
 
         // If this is the viewport and we cannot scroll, try to ask a parent viewport to scroll,
@@ -2873,20 +2887,39 @@ impl DocumentEventHandler {
                 iframe_window
                     .Document()
                     .event_handler()
-                    .do_keyboard_scroll(cx, scroll);
+                    .do_keyboard_scroll(cx, scroll, repeat);
             } else if let Some(parent_pipeline) = parent_pipeline {
                 // Otherwise, if we have a parent (presumably from a different origin)
                 // asynchronously ask the Constellation to forward the event to the parent
                 // pipeline, if we have one.
                 document.window().send_to_constellation(
-                    ScriptToConstellationMessage::ForwardKeyboardScroll(parent_pipeline, scroll),
+                    ScriptToConstellationMessage::ForwardKeyboardScroll(
+                        parent_pipeline,
+                        scroll,
+                        repeat,
+                    ),
                 );
             };
             return;
         }
 
-        let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta(cx);
-        scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
+        // The renderer has the viewport of the `WebView` already.
+        if viewport_of_webview {
+            return;
+        }
+
+        // Where the page is drawn, the box glides there.
+        let delta = calculate_delta(cx);
+        match scrolling_box.target() {
+            ScrollingBoxSource::Element(element) => {
+                element
+                    .owner_window()
+                    .scroll_by_key(cx, Some(element), delta, repeat);
+            },
+            ScrollingBoxSource::Viewport(document) => {
+                document.window().scroll_by_key(cx, None, delta, repeat);
+            },
+        }
     }
 
     /// Get or create a pointer ID for the given touch identifier.
@@ -3560,6 +3593,10 @@ impl DocumentEventHandler {
     ///
     /// TODO: This should be sending a referrer and not setting `noopener`.
     pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
+        // Asked before a WebView is, so that no empty one is left behind.
+        if !can_open_in_new_webview(&url) {
+            return;
+        }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {
             return;
@@ -3580,9 +3617,10 @@ impl DocumentEventHandler {
 
         let target_window = target_document.window();
         let target = Trusted::new(target_window);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        let load_data = LoadData::new_for_no_page(url);
         let task = task!(open_link_in_new_webview: move |cx| {
-            navigate(cx, &target.root(), NavigationHistoryBehavior::Replace, false, load_data);
+            let window = target.root();
+            let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);
         });
         target_document
             .owner_global()

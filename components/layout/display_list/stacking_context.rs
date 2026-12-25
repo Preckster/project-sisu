@@ -20,6 +20,7 @@ use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_geometry::{MaxRect, au_rect_to_f32_rect};
 use style::Zero;
 use style::color::AbsoluteColor;
+use style::computed_values::mix_blend_mode::T as ComputedMixBlendMode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
@@ -125,6 +126,11 @@ pub(crate) struct StackingContextParentInfo {
     perspective_node: Option<ScrollTreeNodeId>,
     /// The [`ContainerTimingRoots`] established by the parent box.
     container_timing_roots: ContainerTimingRoots,
+    /// The `touch-action` restriction that applies to this box's children: the
+    /// intersection of the values of the boxes above it, restarting at the nearest
+    /// box that can be panned by touch.
+    /// <https://w3c.github.io/pointerevents/#determining-supported-direct-manipulation-behavior>
+    touch_action: TouchAction,
 }
 
 impl StackingContextParentInfo {
@@ -202,6 +208,7 @@ impl StackingContextParentInfo {
                 &self.container_timing_roots,
                 &fragment.base,
             ),
+            touch_action: style.effective_touch_action(fragment.base.flags, self.touch_action),
         }
     }
 }
@@ -502,6 +509,10 @@ pub struct StackingContext {
     #[conditional_malloc_size_of]
     pub(crate) container_timing_roots: ContainerTimingRoots,
 
+    /// The `touch-action` restriction that applies to this [`StackingContext`]'s
+    /// root fragment, captured while building the stacking context tree.
+    pub(crate) touch_action: TouchAction,
+
     /// If this [`StackingContext`] also created a WebRender reference frame, this field
     /// holds information about that reference frame.
     pub(crate) reference_frame_info: Option<StackingContextReferenceFrameInfo>,
@@ -523,6 +534,7 @@ impl StackingContext {
             z_index: 0,
             text_decorations: Default::default(),
             container_timing_roots: None,
+            touch_action: TouchAction::Auto,
             reference_frame_info: None,
             participates_in_a_3d_rendering_context: false,
         }
@@ -552,6 +564,7 @@ impl StackingContext {
             z_index,
             text_decorations: parent_info.text_decorations.clone(),
             container_timing_roots: parent_info.container_timing_roots.clone(),
+            touch_action: parent_info.touch_action,
             reference_frame_info,
             participates_in_a_3d_rendering_context: parent_info
                 .participates_in_a_3d_rendering_context,
@@ -563,6 +576,15 @@ impl StackingContext {
             StackingContextFragments::Root => None,
             StackingContextFragments::Fragment(box_fragment) => Some(box_fragment),
         }
+    }
+
+    /// Whether a direct child of this [`StackingContext`] blends with what is painted before it.
+    pub(crate) fn has_child_with_mix_blend_mode(&self) -> bool {
+        self.children.iter().any(|child| {
+            child.fragment().is_some_and(|fragment| {
+                fragment.style().get_mix_blend_mode() != &ComputedMixBlendMode::Normal
+            })
+        })
     }
 
     fn sort(&mut self) {

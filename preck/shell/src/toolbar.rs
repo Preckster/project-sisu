@@ -20,6 +20,42 @@ pub fn has_download_words(width: f32) -> bool {
     width >= DOWNLOAD_WORDS
 }
 
+/// The smallest window that a person can make, in the pixels of the system, which the text size
+/// does not count in (issue #1188). The width is the one of `docs/design/ux/main-window.md`; the
+/// height is that of a screen of 720 pixels drawn at 200%.
+pub const MIN_WINDOW: (f32, f32) = (600.0, 360.0);
+
+/// The fewest logical pixels of width that hold, in the toolbar, "Not secure" in the site button,
+/// the picture of a label, the star and some of the address.
+const MIN_LOGICAL_WIDTH: f32 = 400.0;
+
+/// The smallest window at a text size, in the pixels of the system: a large text size needs a
+/// wider one.
+pub fn min_window(text_scale: f32) -> (f32, f32) {
+    (
+        MIN_WINDOW.0.max(MIN_LOGICAL_WIDTH * text_scale),
+        MIN_WINDOW.1,
+    )
+}
+
+/// From this width a label beside the site button has its words. Below it, it is a picture
+/// (issue #1188), so that the address keeps room.
+const LABEL_WORDS: f32 = 640.0;
+
+/// Whether a label beside the site button has its words in a window of this width.
+pub fn has_label_words(width: f32) -> bool {
+    width >= LABEL_WORDS
+}
+
+/// Below this height a site's question hangs over the line and the find bar as well as over the
+/// page, because what is left of the page under them may not hold one answer.
+const LOW_WINDOW: f32 = 480.0;
+
+/// Whether a window of this height (in logical pixels) is low.
+pub fn is_low(height: f32) -> bool {
+    height < LOW_WINDOW
+}
+
 /// From this width the find bar is one row, with words on its buttons. Below it the words give
 /// way to signs; above it only the field gets narrower.
 const FIND_WORDS: f32 = 640.0;
@@ -82,6 +118,21 @@ mod tests {
         assert_eq!(find_shape(359.0), FindShape::TwoRows);
         assert!(!rows_are_stacked(480.0));
         assert!(rows_are_stacked(479.0));
+    }
+
+    #[test]
+    fn the_labels_and_the_question_change_where_it_says() {
+        assert!(has_label_words(640.0));
+        assert!(!has_label_words(639.0));
+        assert!(is_low(479.0));
+        assert!(!is_low(480.0));
+    }
+
+    #[test]
+    fn the_smallest_window_is_wider_at_a_large_text_size() {
+        assert_eq!(min_window(1.0), (600.0, 360.0));
+        assert_eq!(min_window(1.5), (600.0, 360.0));
+        assert_eq!(min_window(2.0), (800.0, 360.0));
     }
 
     #[test]

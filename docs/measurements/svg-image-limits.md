@@ -128,12 +128,12 @@ A picture that is quick to read can take minutes to draw. `resvg` makes a layer 
 
 | Part | What is counted |
 | --- | --- |
-| Layers | All their pixels, for each group that needs one. A layer can be five times as wide and as high as the picture. |
+| Layers | All their pixels, for each group that needs one. A layer with a filter can be five times as wide and as high as the picture, any other is not larger than what it is drawn on. |
 | Clip paths, masks | A layer more, and their content, for each element that has them. A clip path that has a clip path itself counts more, because its layer is kept until the other one is drawn. |
 | Patterns | The pixels of the tile, and its content, for each shape. A very large tile could otherwise ask for more memory than the machine has. |
-| Shapes | Their lines, their rows and columns, the rows that each line crosses, the lines that may cross each other, and the pixels inside. Gradients count their stops too. |
+| Shapes | Their lines, their rows and columns, the rows that each line crosses, the lines that may cross each other, and the pixels inside. Gradients count their stops too, with those that `resvg` adds between linear colours: up to 255 for each two. |
 | Lines | Their outline, which is made for the count, and their dashes. The list of dashes counts once for each shape and again for each contour, and a curve with dashes counts the pieces that it is cut into, at most 2,097,152. Lines of one pixel or less count by their length. |
-| Filters | The pixels of the region for each part and each input, and what the values of a part ask for: the size of a matrix, the radius of `feMorphology`, the octaves of `feTurbulence`. The names of the parts count too. |
+| Filters | The pixels of the region for each part and each input, and what the values of a part ask for: the size of a matrix, the tables of `feComponentTransfer`, the octaves of `feTurbulence` (at most 24). The radius of `feMorphology` does not matter since `resvg` 0.51. |
 | Images inside | Their pixels, their bytes and the scans of a JPEG, each time they are used. SVG pictures inside count with all their own work. |
 
 **The count is work too.** It makes the outlines and the dashes, and keeps some numbers for each row and column of a shape. So each of these is charged before it is made. A shape with more than 1,000,000 rows or columns is refused: only the tile of a pattern, or a layer inside of many others, can be that large, and a tile that is one pixel wide would otherwise need gigabytes for the count alone.
@@ -173,9 +173,10 @@ Measured on a shared build machine (release build, 24 December 2026), in process
 | PNG picture of 17,000 x 17,000 pixels | 3.48 | 1.64 | 1.11 GB |
 | 100,000 round dashes on one line | 79 | 4.28 | 218 MB |
 
+- **The rows about filters are out of date.** All this was measured with `resvg` 0.50. Version 0.51 draws filters with other code (`filtra`), so their weights are again the higher ones from before the measurement, and "Counted" is higher than the table says. A number of the matrix of `feConvolveMatrix` counts 110, not the 75 behind the table. The new weights (linear colours in gradients and masks, tables, a path with a `pathLength`) are estimates from reading the code. Measuring them is left for issue #1346.
 - **Too little** by more than 1.5 times is counted for none of the 151 cases. The lowest is a drawing of very long curves, at 0.77 of its time. Masks, `feConvolveMatrix` with `edgeMode="wrap"` and lossless WebP pictures counted 0.56 to 0.58 of their time over nine passes, so their weights were raised afterwards. The figures above have the new weights, calculated from what was counted in the measurement.
 - **Too much** is counted where the count takes an upper bound: lines that lie on top of each other (up to two thousand times, for 20,000 short lines in one place), the box round a shape instead of the shape, and a pattern that is not scaled (about twelve times: a scaled one takes that long). No real drawing was found that this refuses.
-- **More than the time, on purpose:** the parts of a filter, the tile of a pattern and a chain of clip paths. `resvg` keeps the results of all parts of a filter until its end, the whole tile, and a layer for each clip path of the chain. That is quick but takes much memory, so the limit on the work has to bound the memory too.
+- **More than the time, on purpose:** the tile of a pattern and a chain of clip paths. `resvg` keeps the whole tile, and a layer for each clip path of the chain. That is quick but takes much memory, so the limit on the work has to bound the memory too.
 - **Memory just below the limit:** the most that was measured is 1.27 GB, for the 12 clip paths. A chain of 13 is refused.
 - The count itself takes under 1% of the time of most heavy cases, and at most 0.2 s for the largest file, `SierpinskiCarpet.svg`.
 

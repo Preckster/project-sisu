@@ -13,6 +13,7 @@ What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-c
 - `src/`: A unit test of the launcher's own two channels (issue #271): a program of Windows that ends at once is started in a child's place with the three handles inherited, and once it has ended the launcher can no longer write to the channel on which a child is told things, and the channel on which a child reports has closed, each within 5 seconds;
   so the launcher holds neither of the child's ends.
   Another (issue #772): what the launcher sends a child on the first channel is on that child's account, so that shared memory which the child does not take is refused beyond the bound of the `ipc-channel` fork.
+- `tests/child_signal.rs` (Linux, issue #1269): the test program is run again with `SIGCHLD` ignored, and a child of the launcher and a program of `start_program` are still there to be collected when they have ended. A handler that an embedder has set stays, unless it asks the kernel to collect the children (`SA_NOCLDWAIT`).
 - `tests/descriptors.rs`: a content process cannot use up the descriptors in flight that the first process needs (F37, issue #511).
 - `tests/first_process_limit.rs`: the first process raises its own limit on open descriptors to what its bounds assume (F37, issue #511).
 - `tests/launch.rs`: It starts a real child, a small program of its own, and tests: that a lockdown's hooks run before the child receives its channels, in a fixed order (the log of the two processes is compared line by line);
@@ -72,6 +73,8 @@ What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-c
   a child of its own that asks about a handle that is not one, or waits for it, is ended by Windows;
   and handles pass both ways and the child hears on a channel that it made.
   A requirement that is not met is printed on a line that begins `probe-requirement|`, with the piece's name.
+  Since issue #1426 the child tries for half a second to open the clipboard, because only one program at a time has it open:
+  it is required that a child opens a clipboard that the test holds for a moment, and that one held until the child has ended, and the job's limits (`low,job,job-ui`), still refuse it.
   Since issue #271 also, of the start (section 5.11 of that note): the launcher makes the channel on which a child is told things and the child inherits it, so that a child makes no channel in order to start.
   Two children show it: the launcher starts the child under `restricted`, and it starts a child under `lockdown` that takes the starting token off its thread before step 2 of the start, says that the thread had none when the step was done (Windows' error 1008), and puts it back for the lockdown to give up.
   Each is required to say that it had made no channel and had asked the first process for none when step 2 was done (since issue #272 a child can ask for one, so that it is the count that says that the start needs none).

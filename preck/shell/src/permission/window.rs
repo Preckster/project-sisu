@@ -430,6 +430,14 @@ impl Permissions {
         outcome
     }
 
+    /// A page's read of the clipboard that the engine refused for want of an act of the user
+    /// (pages in content processes): what the panel and the label show of it is what they show
+    /// of a read with no click.
+    pub fn refused_read(&mut self) -> Outcome {
+        self.now();
+        self.world.refused_read(self.tab)
+    }
+
     /// The page was given what it asked for, which is use (rule PU3).
     pub fn used(&mut self, kinds: &[Kind]) {
         self.now();

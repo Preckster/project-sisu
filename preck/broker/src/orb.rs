@@ -414,6 +414,9 @@ fn what_goes_on(metadata: Metadata) -> Metadata {
         redirected,
         tls_security_info,
         redirect_taint,
+        // The handle of an answer that is kept for the Cache API: with it the process would ask
+        // for the body itself, past this filter (section 6.0a).
+        cache_response: _,
     } = metadata;
     if let Some(headers) = &mut headers {
         headers.0.remove(SET_COOKIE);
@@ -432,6 +435,7 @@ fn what_goes_on(metadata: Metadata) -> Metadata {
         redirected,
         tls_security_info,
         redirect_taint,
+        cache_response: None,
     }
 }
 
@@ -1163,8 +1167,18 @@ mod tests {
             ..Default::default()
         });
         said.redirect_taint = net_traits::response::RedirectTaint::CrossSite;
+        // This is what does not go on, beside the cookie.
+        said.cache_response = Some(Box::new(net_traits::CacheResponseMetadata {
+            url_list: vec![address("https://bank.example/")],
+            cors_exposed_header_name_list: Vec::new(),
+            range_requested: false,
+            request_includes_credentials: true,
+            cache_state: net_traits::response::CacheState::None,
+            opaque_body: None,
+        }));
 
         let mut expected = said.clone();
+        expected.cache_response = None;
         expected.headers.as_mut().unwrap().0.remove(SET_COOKIE);
         assert_eq!(format!("{:?}", what_goes_on(said)), format!("{expected:?}"));
     }

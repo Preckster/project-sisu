@@ -68,12 +68,16 @@ pub fn star<'a, M: Clone + 'static>(
     press: M,
 ) -> Element<'a, M> {
     let picture = Picture::new(Icon::Bookmark, look::ICON_STAR, scale).filled(kept);
-    let face = button(center(picture))
-        .width(look::FIELD_BUTTON)
-        .height(look::FIELD_BUTTON)
-        .padding(0)
-        .style(paint.tool_button(look::SMALL_RADIUS))
-        .on_press_maybe(available.then_some(press));
+    let face = crate::animate::button(
+        paint,
+        button(center(picture))
+            .width(look::FIELD_BUTTON)
+            .height(look::FIELD_BUTTON)
+            .padding(0)
+            .on_press_maybe(available.then_some(press)),
+        paint.tool_button(look::SMALL_RADIUS),
+        available,
+    );
     container(
         container(face)
             .padding(look::RING_WIDTH + look::RING_GAP)
@@ -134,13 +138,17 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
 
     /// A button of a form.
     fn worded(&self, index: usize) -> Element<'a, M> {
-        let face = button(
-            container(text(self.items[index].label.clone()).size(look::TEXT)).center_y(Fill),
-        )
-        .height(look::LIST_BUTTON)
-        .padding([0.0, look::BUTTON_SIDE])
-        .style(self.paint.button())
-        .on_press(self.press(index));
+        let face = crate::animate::button(
+            self.paint,
+            button(
+                container(text(self.items[index].label.clone()).size(look::TEXT)).center_y(Fill),
+            )
+            .height(look::LIST_BUTTON)
+            .padding([0.0, look::BUTTON_SIDE])
+            .on_press(self.press(index)),
+            self.paint.button(),
+            true,
+        );
         self.placed(
             index,
             sidebar_view::ringed(self.paint, face, self.keyboard(index)),
@@ -298,11 +306,15 @@ impl<'a, M: Clone + 'static> Draw<'a, '_, M> {
             // The row is the button, so the ring goes round the row. Its dots keep their
             // presses.
             Some(open) => {
-                let face = button(line)
-                    .width(Fill)
-                    .padding(0)
-                    .style(self.paint.menu_row(self.keyboard(open)))
-                    .on_press(self.press(open));
+                let face = crate::animate::button(
+                    self.paint,
+                    button(line)
+                        .width(Fill)
+                        .padding(0)
+                        .on_press(self.press(open)),
+                    self.paint.menu_row(self.keyboard(open)),
+                    true,
+                );
                 self.placed(open, face)
             },
             None => line.into(),

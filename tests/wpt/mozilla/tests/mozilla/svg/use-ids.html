@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>The ids in what a use element shows</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .red { color: red; }
+  .green { color: #00aa00; }
+</style>
+<!-- The rules of a style element in the SVG ask for the id of the original. -->
+<svg viewBox="0 0 10 10"><style>#shape { fill: #00aa00 }</style><defs><rect id="shape" fill="red" width="10" height="10"/></defs><use href="#shape"/></svg>
+<svg viewBox="0 0 10 10"><style>#symbol rect { fill: #00aa00 }</style><symbol id="symbol" viewBox="0 0 10 10"><rect fill="red" width="10" height="10"/></symbol><use href="#symbol"/></svg>
+<!-- Two copies with different styles need the same gradient. The first one is covered by red. -->
+<svg viewBox="0 0 10 10"><use class="green" href="#gradient"/><rect fill="red" width="10" height="10"/><use class="red" href="#gradient"/></svg>
+<!-- The SVG itself has an element with the same id as one in the symbol, and is the first to have it. -->
+<svg viewBox="0 0 10 10"><linearGradient id="twice"><stop stop-color="#00aa00"/></linearGradient><use href="#with-id"/><rect fill="url(#twice)" width="10" height="10"/></svg>
+<!-- The gradient has the color of the copy that it is in. Only the first copy keeps the id. The second one is outside of the picture. -->
+<svg viewBox="0 0 10 10"><use class="green" href="#of-color"/><use class="red" x="20" href="#of-color"/></svg>
+<!-- The size of the use element is for an SVG (left half) and for a symbol (right half). -->
+<svg viewBox="0 0 20 10" preserveAspectRatio="none"><defs><svg id="svg" width="1" height="1" viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg></defs><use href="#svg" width="10" height="10"/><use href="#gradient" x="10" width="10" height="10"/></svg>
+
+<svg class="sprite">
+  <symbol id="gradient" viewBox="0 0 10 10"><linearGradient id="inner"><stop stop-color="#00aa00"/></linearGradient><rect fill="url(#inner)" width="10" height="10"/></symbol>
+  <symbol id="of-color" viewBox="0 0 10 10"><linearGradient id="inner-color"><stop stop-color="currentColor"/></linearGradient><rect fill="url(#inner-color)" width="10" height="10"/></symbol>
+  <symbol id="with-id" viewBox="0 0 10 10"><linearGradient id="twice"><stop stop-color="red"/></linearGradient></symbol>
+</svg>

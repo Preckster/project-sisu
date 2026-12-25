@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::time::Instant;
@@ -10,8 +10,8 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 use embedder_traits::{
     AnimationState, InputEvent, InputEventAndId, InputEventId, InputEventResult,
-    PaintHitTestResult, Scroll, TouchEvent, TouchEventType, ViewportDetails, WebViewPoint,
-    WheelEvent,
+    PaintHitTestResult, Scroll, TouchAction, TouchEvent, TouchEventType, ViewportDetails,
+    WebViewPoint, WheelEvent,
 };
 use euclid::{Box2D, Rect, Scale, Size2D, Vector2D};
 use log::{debug, warn};
@@ -21,7 +21,7 @@ use paint_api::viewport_description::{
     DEFAULT_PAGE_ZOOM, MAX_PAGE_ZOOM, MIN_PAGE_ZOOM, ViewportDescription,
 };
 use paint_api::{PipelineExitSource, SendableFrameTree, WebViewTrait};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::id::{PipelineId, WebViewId};
 use servo_config::pref;
 use servo_constellation_traits::{
@@ -42,7 +42,7 @@ use crate::painter::Painter;
 use crate::pinch_zoom::PinchZoom;
 use crate::pipeline_details::PipelineDetails;
 use crate::refresh_driver::BaseRefreshDriver;
-use crate::scroll_glide::{GlideRefreshDriverObserver, ScrollGlides};
+use crate::scroll_glide::{GlideRefreshDriverObserver, ScrollGlides, Source};
 use crate::touch::{
     MoveDispatch, PanPolicyInput, PendingTouchInputEvent, TouchHandler, TouchIdMoveTracking,
     TouchMoveAllowed, TouchSequenceState,
@@ -88,6 +88,12 @@ pub(crate) enum PinchZoomResult {
     DidNotPinchZoom,
 }
 
+/// Whether steps of the wheel and of keys glide: neither the setting for websites nor the
+/// system asks for less motion.
+fn scroll_glides_allowed() -> bool {
+    pref!(layout_scroll_glide_enabled) && !pref!(layout_prefers_reduced_motion)
+}
+
 /// A renderer for a libservo `WebView`. This is essentially the [`ServoRenderer`]'s interface to a
 /// libservo `WebView`, but the code here cannot depend on libservo in order to prevent circular
 /// dependencies, which is why we store a `dyn WebViewTrait` here instead of the `WebView` itself.
@@ -100,6 +106,9 @@ pub(crate) struct WebViewRenderer {
     pub webview: Box<dyn WebViewTrait>,
     /// The root [`PipelineId`] of the currently displayed page in this WebView.
     pub root_pipeline_id: Option<PipelineId>,
+    /// Pipelines that were in the frame tree and are no longer, because another page took their
+    /// place or they are closing. What they draw next may never arrive.
+    pub left_pipelines: FxHashSet<PipelineId>,
     /// The rectangle of the [`WebView`] in device pixels, which is the viewport.
     pub rect: DeviceRect,
     /// Tracks details about each active pipeline that `Paint` knows about.
@@ -114,6 +123,9 @@ pub(crate) struct WebViewRenderer {
     scroll_glides: ScrollGlides,
     /// Whether the [`BaseRefreshDriver`] has an observer that moves them on.
     observing_scroll_glides: bool,
+    /// The nodes of which script last heard that they are still on their way. It waits for
+    /// one more report before it says that their scroll ended.
+    told_unfinished: RefCell<Vec<(PipelineId, ExternalScrollId)>>,
     /// Touch input state machine
     touch_handler: TouchHandler,
     /// "Desktop-style" zoom that resizes the viewport to fit the window.
@@ -168,6 +180,7 @@ impl WebViewRenderer {
             id: webview_id,
             webview: renderer_webview,
             root_pipeline_id: None,
+            left_pipelines: Default::default(),
             rect,
             pipelines: Default::default(),
             touch_handler: TouchHandler::new(webview_id),
@@ -175,6 +188,7 @@ impl WebViewRenderer {
             pending_wheel_events: Default::default(),
             scroll_glides: Default::default(),
             observing_scroll_glides: false,
+            told_unfinished: Default::default(),
             page_zoom: DEFAULT_PAGE_ZOOM,
             pinch_zoom: PinchZoom::new(rect),
             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
@@ -254,6 +268,7 @@ impl WebViewRenderer {
         };
 
         pipeline.get_mut().exited.insert(source);
+        self.left_pipelines.insert(pipeline_id);
 
         // Do not remove pipeline details until both the Constellation and Script have
         // finished processing the pipeline shutdown. This prevents any followup messges
@@ -270,6 +285,7 @@ impl WebViewRenderer {
     }
 
     pub(crate) fn set_frame_tree(&mut self, frame_tree: &SendableFrameTree) {
+        let before = self.connected_pipeline_ids();
         let pipeline_id = frame_tree.pipeline.id;
         let old_pipeline_id = self.root_pipeline_id.replace(pipeline_id);
 
@@ -281,6 +297,17 @@ impl WebViewRenderer {
         }
 
         self.set_frame_tree_on_pipeline_details(frame_tree, None);
+
+        let now = self.connected_pipeline_ids();
+        note_frame_tree_change(&mut self.left_pipelines, &before, &now);
+    }
+
+    fn connected_pipeline_ids(&self) -> FxHashSet<PipelineId> {
+        let mut ids = FxHashSet::default();
+        self.for_each_connected_pipeline(&mut |details| {
+            ids.extend(details.pipeline.as_ref().map(|pipeline| pipeline.id));
+        });
+        ids
     }
 
     pub(crate) fn send_scroll_positions_to_layout_for_pipeline(
@@ -288,18 +315,37 @@ impl WebViewRenderer {
         pipeline_id: PipelineId,
         scrolled_node: ExternalScrollId,
     ) {
-        let Some(details) = self.pipelines.get(&pipeline_id) else {
-            return;
-        };
+        self.send_scroll_report(pipeline_id, scrolled_node, false);
+    }
 
-        let offsets = details.scroll_tree.scroll_offsets();
+    /// Tell script where this node is. With `stopped`, this answers its stopping a glide,
+    /// which it waits for, so it is sent also when the node is gone.
+    fn send_scroll_report(
+        &self,
+        pipeline_id: PipelineId,
+        scrolled_node: ExternalScrollId,
+        stopped: bool,
+    ) {
+        let mut offsets = self
+            .pipelines
+            .get(&pipeline_id)
+            .map(|details| details.scroll_tree.scroll_offsets())
+            .unwrap_or_default();
 
         // This might be true if we have not received a display list from the layout
         // associated with this pipeline yet. In that case, the layout is not ready to
         // receive scroll offsets anyway, so just save time and prevent other issues by
         // not sending them.
-        if offsets.is_empty() {
+        if offsets.is_empty() && !stopped {
             return;
+        }
+        offsets.retain(|&node, _| node == scrolled_node);
+
+        let unfinished = self.scroll_glides.is_moving(pipeline_id, scrolled_node);
+        let mut told_unfinished = self.told_unfinished.borrow_mut();
+        told_unfinished.retain(|&told| told != (pipeline_id, scrolled_node));
+        if unfinished {
+            told_unfinished.push((pipeline_id, scrolled_node));
         }
 
         let _ = self.embedder_to_constellation_sender.send(
@@ -308,9 +354,25 @@ impl WebViewRenderer {
                 ScrollStateUpdate {
                     scrolled_node,
                     offsets,
+                    unfinished,
+                    stopped,
                 },
             ),
         );
+    }
+
+    /// A glide can end without a last move: something stopped it, it had no way to go, or its
+    /// area has ended. Script heard that its node was on its way, so say that it stands.
+    fn report_stopped_glides(&self) {
+        let (moving, stopped): (Vec<_>, Vec<_>) = self
+            .told_unfinished
+            .take()
+            .into_iter()
+            .partition(|&(pipeline_id, node)| self.scroll_glides.is_moving(pipeline_id, node));
+        self.told_unfinished.replace(moving);
+        for (pipeline_id, node) in stopped {
+            self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, node);
+        }
     }
 
     pub(crate) fn set_frame_tree_on_pipeline_details(
@@ -460,9 +522,9 @@ impl WebViewRenderer {
             None => None,
         };
 
-        // For touch-down, capture the hit node's `touch-action` and scrollable
-        // axes from the scroll tree so the pan axis-lock policy can be decided
-        // at pan-start.
+        // For touch-down, capture the hit node's `touch-action` and scrollable axes
+        // from the scroll tree, intersected with the hit test item's restriction, so
+        // the pan axis-lock policy can be decided at pan-start.
         if is_touch_down && let Some(hit) = &hit_test_result {
             let policy_input = self
                 .pipelines
@@ -474,7 +536,7 @@ impl WebViewRenderer {
                 })
                 .map(
                     |(touch_action, scrollable_x, scrollable_y)| PanPolicyInput {
-                        touch_action,
+                        touch_action: touch_action.intersect(hit.touch_action),
                         scrollable_x,
                         scrollable_y,
                     },
@@ -573,6 +635,7 @@ impl WebViewRenderer {
             .as_device_point(self.device_pixels_per_page_pixel());
         // A finger on the page holds it where it is.
         self.scroll_glides.clear();
+        self.report_stopped_glides();
         self.touch_handler.on_touch_down(event.touch_id, point);
         self.send_touch_event(render_api, event, id)
     }
@@ -899,9 +962,10 @@ impl WebViewRenderer {
             )
         }
 
-        // What scrolls at once takes the page over from a glide.
+        // What scrolls at once takes over from the person's glides, and from a smooth scroll
+        // of the node that it moves.
         if combined_scroll_event.is_some() {
-            self.scroll_glides.clear();
+            self.scroll_glides.drop_steps();
         }
 
         let scroll_result = combined_scroll_event.and_then(|combined_event| {
@@ -913,6 +977,10 @@ impl WebViewRenderer {
             )
         });
         if let Some(ref scroll_result) = scroll_result {
+            self.scroll_glides.cancel(
+                scroll_result.hit_test_result.pipeline_id,
+                scroll_result.external_scroll_id,
+            );
             self.send_scroll_positions_to_layout_for_pipeline(
                 scroll_result.hit_test_result.pipeline_id,
                 scroll_result.external_scroll_id,
@@ -920,6 +988,7 @@ impl WebViewRenderer {
         } else {
             self.touch_handler.stop_fling_if_needed();
         }
+        self.report_stopped_glides();
 
         // Additionally notify pinch zoom update to the script.
         let pinch_zoom_result = self.set_pinch_zoom(new_pinch_zoom);
@@ -954,7 +1023,7 @@ impl WebViewRenderer {
         };
         let scale = self.device_pixels_per_page_pixel();
         let delta: LayoutVector2D = (delta.as_device_vector(scale) / scale).cast_unit();
-        self.scroll_glides.turn_back(delta);
+        self.scroll_glides.turn_back(delta, None);
 
         let mut previous_pipeline_id = None;
         for hit_test_result in self.hit_test(render_api, step.point) {
@@ -1004,6 +1073,8 @@ impl WebViewRenderer {
             });
             if let Some((node, sideways, up_and_down)) = found {
                 self.scroll_glides.drive(pipeline_id, node, Instant::now());
+                // The glides that this stopped stand now.
+                self.report_stopped_glides();
                 return Some((sideways, up_and_down));
             }
         }
@@ -1027,7 +1098,7 @@ impl WebViewRenderer {
         let pipelines = &mut self.pipelines;
         let mut scroll_results = Vec::new();
         self.scroll_glides
-            .advance(now, |pipeline_id, node, change| {
+            .advance(now, |pipeline_id, node, change, source| {
                 let Some(details) = pipelines.get_mut(&pipeline_id) else {
                     return false;
                 };
@@ -1037,7 +1108,11 @@ impl WebViewRenderer {
                         .set_scroll_offset_for_node_with_external_scroll_id(
                             node,
                             change.applied_to(offset),
-                            ScrollType::InputEvents,
+                            // A script may scroll what the person may not.
+                            match source {
+                                Source::Person => ScrollType::InputEvents,
+                                Source::Script => ScrollType::Script,
+                            },
                         )
                 }) else {
                     return false;
@@ -1047,6 +1122,8 @@ impl WebViewRenderer {
                         pipeline_id,
                         point_in_viewport: Default::default(),
                         external_scroll_id: node,
+                        // Nothing was touched. No restriction.
+                        touch_action: TouchAction::Auto,
                     },
                     external_scroll_id: node,
                     offset,
@@ -1059,7 +1136,179 @@ impl WebViewRenderer {
                 scroll_result.external_scroll_id,
             );
         }
+        self.report_stopped_glides();
         scroll_results
+    }
+
+    /// A scrolling key moves this node by `delta`, as far as it can go. It glides there,
+    /// unless the person asks for less motion.
+    pub(crate) fn scroll_node_by_key(
+        &mut self,
+        pipeline_id: PipelineId,
+        node: ExternalScrollId,
+        delta: LayoutVector2D,
+        repeat: bool,
+        now: Instant,
+    ) -> Vec<ScrollResult> {
+        // A content process chooses these numbers, and one that is not finite would never
+        // arrive.
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return vec![];
+        }
+        // Where the node is now, not where the last picture had it.
+        let mut scroll_results = self.advance_scroll_glides(now);
+        // A key for a node that is not there turns nothing back.
+        let found = self
+            .pipelines
+            .get(&pipeline_id)
+            .and_then(|details| details.scroll_tree.scroll_offset(node));
+        if found.is_none() {
+            return scroll_results;
+        }
+        self.scroll_glides.turn_back(delta, Some(pipeline_id));
+        let pending = self.scroll_glides.destination(pipeline_id, node);
+        let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
+            return scroll_results;
+        };
+        let tree = &mut details.scroll_tree;
+        let Some(offset) = tree.scroll_offset(node) else {
+            return scroll_results;
+        };
+        let Some((_, destination)) = tree.reachable_offset(
+            node,
+            pending.unwrap_or(offset) + delta,
+            ScrollType::InputEvents,
+        ) else {
+            return scroll_results;
+        };
+
+        if scroll_glides_allowed() {
+            self.scroll_glides
+                .go_by_key(pipeline_id, node, offset, destination, repeat, now);
+            // The first picture moves already.
+            scroll_results.extend(self.advance_scroll_glides(now));
+            self.observe_scroll_glides();
+            return scroll_results;
+        }
+
+        self.scroll_glides.cancel(pipeline_id, node);
+        let moved = tree.set_scroll_offset_for_node_with_external_scroll_id(
+            node,
+            destination,
+            ScrollType::InputEvents,
+        );
+        if moved.is_some() {
+            self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, node);
+        }
+        self.report_stopped_glides();
+        let Some(offset) = moved else {
+            return scroll_results;
+        };
+        scroll_results.push(ScrollResult {
+            hit_test_result: PaintHitTestResult {
+                pipeline_id,
+                point_in_viewport: Default::default(),
+                external_scroll_id: node,
+                // Nothing was touched. No restriction.
+                touch_action: TouchAction::Auto,
+            },
+            external_scroll_id: node,
+            offset,
+        });
+        scroll_results
+    }
+
+    /// A scrolling key moves the viewport of the `WebView`. A page that is zoomed in with two
+    /// fingers jumps, as a scroll first moves what of it is looked at.
+    pub(crate) fn scroll_viewport_by_key(
+        &mut self,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) -> (PinchZoomResult, Vec<ScrollResult>) {
+        match self.root_pipeline_id {
+            Some(root) if scroll_glides_allowed() && self.pinch_zoom.zoom_factor().0 == 1.0 => {
+                let scroll_results = self.scroll_node_by_key(
+                    root,
+                    root.root_scroll_id(),
+                    delta,
+                    repeat,
+                    Instant::now(),
+                );
+                (PinchZoomResult::DidNotPinchZoom, scroll_results)
+            },
+            _ => {
+                let results = self.scroll_viewport_by_delta(delta);
+                self.report_stopped_glides();
+                results
+            },
+        }
+    }
+
+    /// Send this node on its way to where a smooth scroll of a script wants it.
+    pub(crate) fn smooth_scroll_node(
+        &mut self,
+        pipeline_id: PipelineId,
+        node: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Vec<ScrollResult> {
+        // As in `scroll_node_by_key`.
+        if !to.x.is_finite() || !to.y.is_finite() {
+            return vec![];
+        }
+        let Some((offset, destination)) = self.pipelines.get(&pipeline_id).and_then(|details| {
+            details
+                .scroll_tree
+                .reachable_offset(node, to, ScrollType::Script)
+        }) else {
+            return vec![];
+        };
+        let now = Instant::now();
+        self.scroll_glides
+            .go_for_script(pipeline_id, node, offset, destination, now);
+        let scroll_results = self.advance_scroll_glides(now);
+        self.observe_scroll_glides();
+        scroll_results
+    }
+
+    /// A script put this node at `offset` at once, and it may have been gliding. Reports
+    /// of the glide may still be on their way to script, so say where the node is after them.
+    pub(crate) fn stop_scroll_glide(
+        &mut self,
+        pipeline_id: PipelineId,
+        node: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) -> Vec<ScrollResult> {
+        self.scroll_glides.cancel(pipeline_id, node);
+        // A number that is not finite moves nothing, and painting may not know the page.
+        // Script waits for an answer all the same: without one it takes no later report.
+        let offset = self
+            .pipelines
+            .get_mut(&pipeline_id)
+            .filter(|_| offset.x.is_finite() && offset.y.is_finite())
+            .and_then(|details| {
+                let tree = &mut details.scroll_tree;
+                let moved = tree.set_scroll_offset_for_node_with_external_scroll_id(
+                    node,
+                    offset,
+                    ScrollType::Script,
+                );
+                moved.or_else(|| tree.scroll_offset(node))
+            });
+        self.send_scroll_report(pipeline_id, node, true);
+        let Some(offset) = offset else {
+            return vec![];
+        };
+        vec![ScrollResult {
+            hit_test_result: PaintHitTestResult {
+                pipeline_id,
+                point_in_viewport: Default::default(),
+                external_scroll_id: node,
+                // Nothing was touched. No restriction.
+                touch_action: TouchAction::Auto,
+            },
+            external_scroll_id: node,
+            offset,
+        }]
     }
 
     fn observe_scroll_glides(&mut self) {
@@ -1092,6 +1341,9 @@ impl WebViewRenderer {
     /// Script put this node somewhere: it stays there.
     pub(crate) fn cancel_scroll_glide(&mut self, pipeline_id: PipelineId, node: ExternalScrollId) {
         self.scroll_glides.cancel(pipeline_id, node);
+        self.told_unfinished
+            .borrow_mut()
+            .retain(|&told| told != (pipeline_id, node));
     }
 
     /// Perform a hit test at the given [`DevicePoint`] and apply the [`Scroll`]
@@ -1157,14 +1409,14 @@ impl WebViewRenderer {
         None
     }
 
-    /// Scroll the viewport (root pipeline, root scroll node) of this WebView, but first
-    /// attempting to pan the pinch zoom viewport. This is called when processing
-    /// key-based scrolling from script.
-    pub(crate) fn scroll_viewport_by_delta(
+    /// Scroll the viewport (root pipeline, root scroll node) of this WebView at once, but
+    /// first attempting to pan the pinch zoom viewport.
+    fn scroll_viewport_by_delta(
         &mut self,
         delta: LayoutVector2D,
     ) -> (PinchZoomResult, Vec<ScrollResult>) {
-        self.scroll_glides.clear();
+        // As in `process_pending_scroll_and_pinch_zoom_events`.
+        self.scroll_glides.drop_steps();
         let device_pixels_per_page_pixel = self.device_pixels_per_page_pixel();
         let delta_in_device_pixels = delta.cast_unit() * device_pixels_per_page_pixel;
         let remaining = self.pinch_zoom.pan_with_device_scroll(
@@ -1203,8 +1455,12 @@ impl WebViewRenderer {
             // all the way through script and back here.
             point_in_viewport: Default::default(),
             external_scroll_id,
+            // No display list hit test item. No restriction.
+            touch_action: TouchAction::Auto,
         };
 
+        self.scroll_glides
+            .cancel(root_pipeline_id, external_scroll_id);
         self.send_scroll_positions_to_layout_for_pipeline(root_pipeline_id, external_scroll_id);
 
         if pinch_zoom_result == PinchZoomResult::DidPinchZoom {
@@ -1403,7 +1659,7 @@ impl WebViewRenderer {
             // With less motion the page jumps. So does a page that is zoomed in with two
             // fingers, where a scroll first moves what of it is looked at.
             if wheel_event.glide &&
-                !pref!(layout_prefers_reduced_motion) &&
+                scroll_glides_allowed() &&
                 self.pinch_zoom.zoom_factor().0 == 1.0
             {
                 let point = wheel_event
@@ -1501,3 +1757,288 @@ impl WebViewRenderer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnknownWebView(pub WebViewId);
+
+/// Brings `left` up to date when the pipelines in a frame tree change from `before` to `now`.
+/// One that comes back, as with Back, is no longer left.
+pub(crate) fn note_frame_tree_change(
+    left: &mut FxHashSet<PipelineId>,
+    before: &FxHashSet<PipelineId>,
+    now: &FxHashSet<PipelineId>,
+) {
+    left.extend(before.difference(now));
+    left.retain(|pipeline_id| !now.contains(pipeline_id));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, LazyCell};
+
+    use embedder_traits::{EventLoopWaker, RefreshDriver, ScreenGeometry};
+    use paint_api::display_list::{
+        AxesScrollSensitivity, ScrollableNodeInfo, SpatialTreeNodeInfo, TouchAction,
+    };
+    use servo_base::id::TEST_WEBVIEW_ID;
+    use webrender_api::units::LayoutSize;
+    use webrender_api::{IdNamespace, PipelineId as WebRenderPipelineId};
+
+    use super::*;
+
+    struct Nothing;
+
+    impl WebViewTrait for Nothing {
+        fn id(&self) -> WebViewId {
+            TEST_WEBVIEW_ID
+        }
+
+        fn screen_geometry(&self) -> Option<ScreenGeometry> {
+            None
+        }
+
+        fn set_animating(&self, _: bool) {}
+
+        fn notify_viewport_updated(&self) {}
+    }
+
+    impl EventLoopWaker for Nothing {
+        fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+            Box::new(Nothing)
+        }
+
+        fn wake(&self) {}
+    }
+
+    impl RefreshDriver for Nothing {
+        fn observe_next_frame(&self, _: Box<dyn Fn() + Send + 'static>) {}
+    }
+
+    const START: LayoutVector2D = LayoutVector2D::new(100.0, 100.0);
+
+    fn page(number: u32) -> PipelineId {
+        PipelineId::from(WebRenderPipelineId(1, number))
+    }
+
+    fn node(page: PipelineId) -> ExternalScrollId {
+        ExternalScrollId(0, page.into())
+    }
+
+    /// A renderer with two pages, each with a node at [`START`] that can scroll both ways.
+    fn renderer() -> WebViewRenderer {
+        let (renderer, heard) = renderer_and_what_it_says();
+        // Kept open, so that what the renderer says can be sent.
+        std::mem::forget(heard);
+        renderer
+    }
+
+    fn renderer_and_what_it_says() -> (
+        WebViewRenderer,
+        crossbeam_channel::Receiver<EmbedderToConstellationMessage>,
+    ) {
+        let (constellation, heard) = crossbeam_channel::unbounded();
+        let refresh_driver = BaseRefreshDriver::new(
+            Box::new(Nothing),
+            Some(Rc::new(Nothing)),
+            &LazyCell::new(|| unreachable!()),
+        );
+        let mut renderer = WebViewRenderer::new(
+            Box::new(Nothing),
+            ViewportDetails::default(),
+            constellation,
+            Rc::new(refresh_driver),
+            DocumentId::new(IdNamespace(1), 1),
+            PropertyBindingKey::new(1),
+            DrawingWatch::new(Box::new(Nothing)),
+        );
+        for page in [page(1), page(2)] {
+            renderer
+                .ensure_pipeline_details(page)
+                .scroll_tree
+                .add_scroll_tree_node(
+                    None,
+                    SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
+                        external_id: node(page),
+                        content_rect: LayoutSize::new(1000.0, 1000.0).into(),
+                        clip_rect: LayoutSize::new(100.0, 100.0).into(),
+                        scroll_sensitivity: AxesScrollSensitivity {
+                            x: ScrollType::Script | ScrollType::InputEvents,
+                            y: ScrollType::Script | ScrollType::InputEvents,
+                        },
+                        touch_action: TouchAction::Auto,
+                        offset: START,
+                        offset_changed: Cell::new(false),
+                    }),
+                );
+        }
+        (renderer, heard)
+    }
+
+    /// Whether the node of each report that was heard since the last call is still on its way.
+    fn unfinished(
+        heard: &crossbeam_channel::Receiver<EmbedderToConstellationMessage>,
+    ) -> Vec<bool> {
+        heard
+            .try_iter()
+            .filter_map(|message| match message {
+                EmbedderToConstellationMessage::SetScrollStates(_, update) => {
+                    Some(update.unfinished)
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_smooth_scroll_to_where_the_node_is_reports_that_it_stands() {
+        let (mut renderer, heard) = renderer_and_what_it_says();
+        let far = START + LayoutVector2D::new(0.0, 500.0);
+        renderer.smooth_scroll_node(page(1), node(page(1)), far);
+        assert_eq!(unfinished(&heard), [true]);
+
+        let here = offset(&renderer, page(1)).unwrap();
+        renderer.smooth_scroll_node(page(1), node(page(1)), here);
+        assert_eq!(unfinished(&heard), [false]);
+
+        // Nothing was on its way: nothing to say.
+        renderer.smooth_scroll_node(page(1), node(page(1)), here);
+        assert!(unfinished(&heard).is_empty());
+    }
+
+    fn offset(renderer: &WebViewRenderer, page: PipelineId) -> Option<LayoutVector2D> {
+        renderer.pipelines[&page]
+            .scroll_tree
+            .scroll_offset(node(page))
+    }
+
+    /// What each report that was heard since the last call says: the nodes whose offsets it
+    /// holds, and whether it answers a stop.
+    fn told(
+        heard: &crossbeam_channel::Receiver<EmbedderToConstellationMessage>,
+    ) -> Vec<(Vec<ExternalScrollId>, bool)> {
+        heard
+            .try_iter()
+            .filter_map(|message| match message {
+                EmbedderToConstellationMessage::SetScrollStates(_, update) => {
+                    Some((update.offsets.keys().copied().collect(), update.stopped))
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_report_holds_only_the_node_that_it_is_for_and_a_stop_is_always_answered() {
+        let (mut renderer, heard) = renderer_and_what_it_says();
+        let other = ExternalScrollId(7, page(1).into());
+        renderer
+            .ensure_pipeline_details(page(1))
+            .scroll_tree
+            .add_scroll_tree_node(
+                None,
+                SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
+                    external_id: other,
+                    content_rect: LayoutSize::new(1000.0, 1000.0).into(),
+                    clip_rect: LayoutSize::new(100.0, 100.0).into(),
+                    scroll_sensitivity: AxesScrollSensitivity {
+                        x: ScrollType::Script | ScrollType::InputEvents,
+                        y: ScrollType::Script | ScrollType::InputEvents,
+                    },
+                    touch_action: TouchAction::Auto,
+                    offset: START,
+                    offset_changed: Cell::new(false),
+                }),
+            );
+
+        renderer.smooth_scroll_node(page(1), node(page(1)), LayoutVector2D::zero());
+        assert_eq!(told(&heard), [(vec![node(page(1))], false)]);
+
+        renderer.stop_scroll_glide(page(1), node(page(1)), START);
+        assert_eq!(told(&heard), [(vec![node(page(1))], true)]);
+
+        let gone = ExternalScrollId(9, page(1).into());
+        renderer.stop_scroll_glide(page(1), gone, START);
+        assert_eq!(told(&heard), [(vec![], true)]);
+
+        // A page that painting does not know.
+        renderer.stop_scroll_glide(page(3), node(page(3)), START);
+        assert_eq!(told(&heard), [(vec![], true)]);
+    }
+
+    #[test]
+    fn a_key_turns_back_only_the_glides_of_its_page() {
+        let mut renderer = renderer();
+        let now = Instant::now();
+        let down = LayoutVector2D::new(0.0, 500.0);
+        renderer.scroll_node_by_key(page(1), node(page(1)), down, false, now);
+        renderer.scroll_node_by_key(page(2), node(page(2)), down, false, now);
+        let moving = |renderer: &WebViewRenderer, number| {
+            renderer
+                .scroll_glides
+                .is_moving(page(number), node(page(number)))
+        };
+
+        // A node that is not there.
+        let missing = ExternalScrollId(7, page(1).into());
+        renderer.scroll_node_by_key(page(1), missing, -down, false, now);
+        assert!(moving(&renderer, 1) && moving(&renderer, 2));
+
+        // A node of the first page, the other way: its glide turns, the other one goes on.
+        renderer.scroll_node_by_key(page(1), node(page(1)), -down, false, now);
+        assert!(moving(&renderer, 2));
+        assert!(
+            renderer
+                .scroll_glides
+                .destination(page(1), node(page(1)))
+                .is_some_and(|destination| destination.y < START.y)
+        );
+    }
+
+    /// Numbers that are not finite, one in each direction.
+    const NOT_FINITE: [LayoutVector2D; 4] = [
+        LayoutVector2D::new(f32::NAN, 0.0),
+        LayoutVector2D::new(0.0, f32::NAN),
+        LayoutVector2D::new(f32::INFINITY, 0.0),
+        LayoutVector2D::new(0.0, f32::INFINITY),
+    ];
+
+    fn assert_nothing_happened(renderer: &WebViewRenderer, results: Vec<ScrollResult>) {
+        assert!(results.is_empty());
+        assert!(renderer.scroll_glides.is_empty());
+        assert_eq!(offset(renderer, page(1)), Some(START));
+    }
+
+    #[test]
+    fn a_key_by_a_number_that_is_not_finite_does_nothing() {
+        for delta in NOT_FINITE {
+            let mut renderer = renderer();
+            let results =
+                renderer.scroll_node_by_key(page(1), node(page(1)), delta, false, Instant::now());
+            assert_nothing_happened(&renderer, results);
+        }
+    }
+
+    #[test]
+    fn a_smooth_scroll_to_a_number_that_is_not_finite_does_nothing() {
+        for to in NOT_FINITE {
+            let mut renderer = renderer();
+            let results = renderer.smooth_scroll_node(page(1), node(page(1)), to);
+            assert_nothing_happened(&renderer, results);
+        }
+    }
+
+    #[test]
+    fn stopping_at_a_number_that_is_not_finite_moves_nothing_and_is_answered() {
+        for at in NOT_FINITE {
+            let (mut renderer, heard) = renderer_and_what_it_says();
+            // A glide of the node, which the stop ends before its first move.
+            renderer.scroll_glides.go_for_script(
+                page(1),
+                node(page(1)),
+                START,
+                LayoutVector2D::zero(),
+                Instant::now(),
+            );
+            let results = renderer.stop_scroll_glide(page(1), node(page(1)), at);
+            assert_nothing_happened(&renderer, results);
+            assert_eq!(told(&heard), [(vec![node(page(1))], true)]);
+        }
+    }
+}

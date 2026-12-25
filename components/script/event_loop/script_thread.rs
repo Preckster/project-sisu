@@ -44,8 +44,8 @@ use devtools_traits::{
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
-    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, LoadStatus,
-    MediaSessionActionType, ViewportDetails, WebDriverScriptCommand,
+    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, MediaSessionActionType,
+    ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
 use euclid::Rect;
@@ -93,10 +93,9 @@ use script_traits::{
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PipelineId, PipelineNamespace, ScriptEventLoopId,
-    ServiceWorkerId, WebViewId, WorkerId,
+    ServiceWorkerId, ServiceWorkerRegistrationId, WebViewId, WorkerId,
 };
 use servo_base::threadboost::{BoostAffinity, ThreadPriority};
 use servo_base::{Epoch, generic_channel};
@@ -199,6 +198,13 @@ pub(crate) struct RealmPrerequisites {
     pub(crate) layout_config: LayoutConfig,
     pub(crate) image_cache: Arc<dyn ImageCache>,
 }
+
+/// How long the pages of a closed tab have for their synchronous requests: as long as the hang
+/// monitor gives a thread that is told to end.
+const CLOSED_TAB_WAIT: Duration = Duration::from_secs(3);
+
+/// What a synchronous request has, also one that is made when that time has passed.
+const LATE_REQUEST_WAIT: Duration = Duration::from_millis(500);
 
 thread_local!(static SCRIPT_THREAD_ROOT: Cell<Option<*const ScriptThread>> = const { Cell::new(None) });
 
@@ -373,6 +379,11 @@ pub struct ScriptThread {
     background_hang_monitor: Box<dyn BackgroundHangMonitor>,
     /// A flag set to `true` by the BHM on exit, and checked from within the interrupt handler.
     closing: Arc<AtomicBool>,
+
+    /// The tabs that the browser has closed and whose pages may still be here, each with the
+    /// time when its synchronous requests end.
+    #[no_trace]
+    closed_tabs: RefCell<FxHashMap<WebViewId, Instant>>,
 
     /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
     /// in the [`ScriptThread`] event loop.
@@ -638,6 +649,22 @@ impl ScriptThread {
 
     pub(crate) fn can_continue_running() -> bool {
         with_script_thread(|script_thread| script_thread.can_continue_running_inner())
+    }
+
+    /// Whether a synchronous request of a page of the tab `webview_id`, started at `started`,
+    /// is waited for no longer: the tab has had its time since it was closed, or the thread is
+    /// told to end. A request that a last handler makes after that still gets a moment.
+    pub(crate) fn synchronous_request_is_over(webview_id: WebViewId, started: Instant) -> bool {
+        with_script_thread(|script_thread| {
+            let now = Instant::now();
+            let tab_is_over = script_thread
+                .closed_tabs
+                .borrow()
+                .get(&webview_id)
+                .is_some_and(|end| now >= *end);
+            (tab_is_over || !script_thread.can_continue_running_inner()) &&
+                now >= started + LATE_REQUEST_WAIT
+        })
     }
 
     pub(crate) fn prepare_for_shutdown() {
@@ -1085,6 +1112,7 @@ impl ScriptThread {
                     task_queue,
                     background_hang_monitor,
                     closing,
+                    closed_tabs: Default::default(),
                     timer_scheduler: Default::default(),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
@@ -1161,31 +1189,8 @@ impl ScriptThread {
 
     /// What the constellation's `ExitScriptThread` does here, for `boa/test_window.rs`: every pipeline exits and
     /// layout shuts down.
-    ///
-    /// The constellation exits each pipeline with a message of its own before it tells the thread to exit (and
-    /// `handle_exit_script_thread_msg` itself ends only the first it finds), so a test that holds several pages
-    /// does the same: every pipeline, then the thread.
     #[cfg(all(feature = "boa", not(feature = "spidermonkey")))]
     pub(crate) fn exit_for_a_test(&self, cx: &mut JSContext) {
-        loop {
-            let next = self
-                .incomplete_loads
-                .borrow()
-                .iter()
-                .next()
-                .map(|load| (load.webview_id(), load.pipeline_id))
-                .or_else(|| {
-                    self.documents
-                        .borrow()
-                        .iter()
-                        .next()
-                        .map(|(pipeline_id, document)| (document.webview_id(), pipeline_id))
-                });
-            let Some((webview_id, pipeline_id)) = next else {
-                break;
-            };
-            self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, DiscardBrowsingContext::Yes);
-        }
         self.handle_exit_script_thread_msg(cx);
     }
 
@@ -2145,8 +2150,42 @@ impl ScriptThread {
             .queue(task);
     }
 
+    /// <https://w3c.github.io/ServiceWorker/#install>
+    fn handle_service_worker_update_found(
+        &self,
+        pipeline_id: PipelineId,
+        registration_id: ServiceWorkerRegistrationId,
+    ) {
+        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
+            log::warn!(
+                "Received update sw worker state for unknown pipeline: {:?}",
+                pipeline_id
+            );
+            return;
+        };
+
+        let trusted_global = Trusted::new(&*global);
+
+        // Step 4. For each settingsObject of settingsObjects,
+        // queue a task on settingsObject’s responsible event loop in the
+        // DOM manipulation task source to run the following steps:
+        let task = task!(fire_update_found: move |cx| {
+            trusted_global.root().fire_update_found(cx, registration_id);
+        });
+        global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue(task);
+    }
+
     fn handle_msg_from_constellation(&self, cx: &mut JSContext, msg: ScriptThreadMessage) {
         match msg {
+            ScriptThreadMessage::ServiceWorkerUpdateFound {
+                pipeline_id,
+                registration_id,
+            } => {
+                self.handle_service_worker_update_found(pipeline_id, registration_id);
+            },
             ScriptThreadMessage::UpdateServiceWorkerState {
                 pipeline_id,
                 state,
@@ -2185,12 +2224,6 @@ impl ScriptThread {
             },
             ScriptThreadMessage::UpdateWebViewState(state) => {
                 self.handle_update_webview_state(cx, state);
-            },
-            ScriptThreadMessage::GetDocumentOrigin(pipeline_id, result_sender) => {
-                self.handle_get_document_origin(pipeline_id, result_sender);
-            },
-            ScriptThreadMessage::GetDocumentOriginDetails(pipeline_id, result_sender) => {
-                self.handle_get_origin_details(pipeline_id, result_sender);
             },
             ScriptThreadMessage::GetTitle(pipeline_id) => self.handle_get_title_msg(pipeline_id),
             ScriptThreadMessage::SetDocumentActivity(pipeline_id, activity) => {
@@ -2300,12 +2333,24 @@ impl ScriptThread {
             ScriptThreadMessage::Resize(id, size, size_type) => {
                 self.handle_resize_message(id, size, size_type);
             },
+            ScriptThreadMessage::CloseTab(webview_id) => {
+                self.closed_tabs
+                    .borrow_mut()
+                    .entry(webview_id)
+                    .or_insert_with(|| Instant::now() + CLOSED_TAB_WAIT);
+            },
+            ScriptThreadMessage::FireBeforeUnload(pipeline_id) => {
+                self.handle_fire_before_unload(cx, pipeline_id)
+            },
             ScriptThreadMessage::ExitPipeline(
                 webview_id,
                 pipeline_id,
                 discard_browsing_context,
             ) => {
                 self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, discard_browsing_context)
+            },
+            ScriptThreadMessage::SeverBrowsingContext(webview_id) => {
+                self.window_proxies.sever(cx, webview_id)
             },
             ScriptThreadMessage::PaintMetric(pipeline_id, event) => {
                 self.handle_paint_metric(cx, pipeline_id, event)
@@ -2378,9 +2423,11 @@ impl ScriptThread {
                     document.window().refresh_reduced_motion();
                 }
             },
-            ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
+            ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
-                    document.event_handler().do_keyboard_scroll(cx, scroll);
+                    document
+                        .event_handler()
+                        .do_keyboard_scroll(cx, scroll, repeat);
                 }
             },
             ScriptThreadMessage::RequestScreenshotReadiness(webview_id, pipeline_id) => {
@@ -2406,11 +2453,6 @@ impl ScriptThread {
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
             },
-            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
-                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
-                    document.report_load_status_again();
-                }
-            },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
@@ -2433,6 +2475,10 @@ impl ScriptThread {
             warn!("Received scroll states for closed pipeline {pipeline_id}");
             return;
         };
+
+        if !window.hears_scroll_report(scroll_states.scrolled_node, scroll_states.stopped) {
+            return;
+        }
 
         self.profile_event(
             ScriptThreadEventCategory::SetScrollState,
@@ -2458,7 +2504,7 @@ impl ScriptThread {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_states.scrolled_node);
+            .handle_embedder_scroll_event(scroll_states.scrolled_node, scroll_states.unfinished);
     }
 
     #[cfg(feature = "webgpu")]
@@ -3229,36 +3275,6 @@ impl ScriptThread {
         }
     }
 
-    fn handle_get_document_origin(
-        &self,
-        id: PipelineId,
-        result_sender: GenericSender<Option<OriginSnapshot>>,
-    ) {
-        let _ = result_sender.send(
-            self.documents
-                .borrow()
-                .find_document(id)
-                .map(|document| document.origin().snapshot()),
-        );
-    }
-
-    fn handle_get_origin_details(
-        &self,
-        id: PipelineId,
-        result_sender: GenericSender<Option<(OriginSnapshot, Vec<ImmutableOrigin>)>>,
-    ) {
-        let origin_details = self.documents.borrow().find_document(id).map(|document| {
-            (
-                document.origin().snapshot(),
-                document
-                    .internal_ancestor_origin_objects_list()
-                    .clone()
-                    .unwrap_or_default(),
-            )
-        });
-        let _ = result_sender.send(origin_details);
-    }
-
     // exit_fullscreen creates a new JS promise object, so we need to have entered a realm
     fn handle_exit_fullscreen(&self, cx: &mut JSContext, id: PipelineId) {
         let document = self.documents.borrow().find_document(id);
@@ -3568,6 +3584,14 @@ impl ScriptThread {
         }
     }
 
+    /// What the document asks for is not heard: see `check_if_unloading_is_cancelled`.
+    fn handle_fire_before_unload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        let document = self.documents.borrow().find_document(pipeline_id);
+        if let Some(document) = document.filter(|document| document.is_fully_active()) {
+            document.fire_beforeunload(cx);
+        }
+    }
+
     fn handle_update_pipeline_id(
         &self,
         cx: &mut JSContext,
@@ -3791,7 +3815,13 @@ impl ScriptThread {
 
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
-        let document = self.documents.borrow_mut().remove(pipeline_id);
+        // The document stays in the list while its last handlers run: a task of a page that is
+        // not in it is dropped, and a synchronous request would never be answered.
+        // One whose window has a new document by now has to leave the list too.
+        let document = self
+            .documents
+            .borrow()
+            .find_document_even_if_detached(pipeline_id);
         if let Some(document) = document {
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
@@ -3817,9 +3847,13 @@ impl ScriptThread {
                 // layout information as well such as `getBoundingClientRect`
                 if discard_browsing_context == DiscardBrowsingContext::Yes && window.is_top_level()
                 {
-                    window.close(cx);
+                    window.close_by_the_browser(cx);
                 }
+            }
 
+            self.documents.borrow_mut().remove(pipeline_id);
+
+            if !document.window_detached() {
                 debug!("{pipeline_id}: Shutting down layout");
                 document.window().layout_mut().exit_now();
             }
@@ -3890,23 +3924,26 @@ impl ScriptThread {
     fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
         debug!("Exiting script thread.");
 
-        let mut webview_and_pipeline_ids = Vec::new();
-        webview_and_pipeline_ids.extend(
-            self.incomplete_loads
+        // Every page that is left, not only one. The constellation does not know of all of them:
+        // a frame that a page makes while it is being closed is never exited by a message of its
+        // own. A `Window` that is not exited keeps the JavaScript runtime, and the process then
+        // waits for ever for the engine to be given back (issue #1210).
+        loop {
+            let load = self
+                .incomplete_loads
                 .borrow()
-                .iter()
-                .next()
-                .map(|load| (load.webview_id(), load.pipeline_id)),
-        );
-        webview_and_pipeline_ids.extend(
-            self.documents
-                .borrow()
-                .iter()
-                .next()
-                .map(|(pipeline_id, document)| (document.webview_id(), pipeline_id)),
-        );
-
-        for (webview_id, pipeline_id) in webview_and_pipeline_ids {
+                .first()
+                .map(|load| (load.webview_id(), load.pipeline_id));
+            let next = load.or_else(|| {
+                self.documents
+                    .borrow()
+                    .iter()
+                    .next()
+                    .map(|(pipeline_id, document)| (document.webview_id(), pipeline_id))
+            });
+            let Some((webview_id, pipeline_id)) = next else {
+                break;
+            };
             self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, DiscardBrowsingContext::Yes);
         }
 
@@ -4300,6 +4337,9 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+        // A frame below this page may ask for its origin before the list is set, and for good
+        // where nothing is parsed (an initial `about:blank`).
+        document.tell_constellation_origin_details();
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
         window.set_webview_hidden(incomplete.webview_hidden);
@@ -4351,13 +4391,6 @@ impl ScriptThread {
                 refresh_val.as_bytes(),
                 /* from_meta_element */ false,
             );
-        }
-
-        // The activation reports the new address to the embedder, which may still hold
-        // "complete" for the page before. The document is only initialized once enough of the
-        // body has come, so say here already that a load is under way (issue #1112).
-        if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            document.report_load_status(LoadStatus::Started);
         }
 
         self.senders
@@ -4669,7 +4702,9 @@ impl ScriptThread {
                 LoadOrigin::Script(ref snapshot) => {
                     Some(MutableOrigin::from_snapshot(snapshot.clone()))
                 },
-                _ => None,
+                // Step 3 of <https://html.spec.whatwg.org/multipage/#navigate>.
+                // Step 6.3 doesn't apply, as no document started this load.
+                _ => Some(MutableOrigin::new(ImmutableOrigin::new_opaque())),
             }
         };
 
@@ -4783,7 +4818,7 @@ impl ScriptThread {
             FetchResponseMsg::ProcessCspViolations(request_id, violations) => {
                 self.handle_csp_violations(cx, pipeline_id, request_id, violations)
             },
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessContentLength(_request_id, _size) => {},
         }
     }
@@ -5090,7 +5125,7 @@ impl ScriptThread {
                     document.webview_id(),
                     pipeline_id,
                     ScriptToConstellationMessage::LoadUrl(
-                        LoadData::new_for_new_unrelated_webview(url),
+                        LoadData::new_for_no_page(url),
                         NavigationHistoryBehavior::Push,
                         TargetSnapshotParams::default(),
                     ),
@@ -5129,16 +5164,11 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        // A page that was to take this one's place may have said that it loads just before it
-        // was told to exit, after the embedder asked to stop. So this page says its own status
-        // once more, or the tab would load for good (issue #1245).
-        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
-        let window = self.documents.borrow().find_window(pipeline_id);
-        if let Some(window) = window {
+        if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.Location(cx).reload_without_origin_check(cx, &window);
         }
     }

@@ -10,6 +10,7 @@ use layout_api::ReflowPhasesRun;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::DomRoot;
+use servo_constellation_traits::ScriptToConstellationMessage;
 use time::Duration;
 use webrender_api::ExternalScrollId;
 
@@ -18,6 +19,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
 use crate::dom::node::Node;
 use crate::dom::types::AccessibilityUpdateResult;
+use crate::navigation::state_no_sandboxing_flags;
 
 pub(crate) struct ServoTestUtils;
 
@@ -71,6 +73,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         println!("Current Rust stack:\n{:?}", rust_stack);
     }
 
+    fn StateNoSandboxingFlags(_: &GlobalScope) {
+        state_no_sandboxing_flags();
+    }
+
     fn Panic(_: &GlobalScope) {
         panic!("explicit panic from script")
     }
@@ -85,7 +91,13 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_id);
+            .handle_embedder_scroll_event(scroll_id, false);
+    }
+
+    fn FireBeforeUnloadInFrames(global: &GlobalScope) {
+        global
+            .as_window()
+            .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
     }
 
     fn LcpCandidateCount(global: &GlobalScope) -> u32 {
