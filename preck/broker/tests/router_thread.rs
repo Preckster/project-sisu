@@ -18,7 +18,7 @@
 #![cfg(target_os = "linux")]
 
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,9 +46,10 @@ fn threads_named(prefix: &str) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// The threads of this program that are the router of a `RouterProxy`.
+/// The threads of this program that are the router of a `RouterProxy`, without the one of
+/// `ipc_channel::router::ROUTER`, which never ends.
 fn router_threads() -> usize {
-    threads_named("router-proxy").len()
+    threads_named("router-proxy").len().saturating_sub(1)
 }
 
 fn descriptors() -> usize {
@@ -155,6 +156,12 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
         multiprocess: true,
         ..Opts::default()
     });
+    // The router that the whole program shares: the callback that the network answers a prefetch
+    // into is read there. It is made first, and waited for, as `router_threads` leaves it out.
+    LazyLock::force(&ipc_channel::router::ROUTER);
+    wait_until("the shared router to run", || {
+        threads_named("router-proxy").len() == 1
+    });
     // Once, in the order that was always right (the sender first), so that what the program
     // makes only once is made before the descriptors are counted.
     {
@@ -204,7 +211,7 @@ fn check_f31_the_router_of_a_process_ends_with_it_and_never_waits_for_itself() {
     let scope = record.answers().scope_of("resource");
     let (ours, ends) = ipc_channel::ipc::channel::<u32>().expect("a channel");
     let held = Arc::clone(&scope);
-    scope.router().add_typed_route(
+    scope.router().expect("a router").add_typed_route(
         ends,
         Box::new(move |_| {
             let _ = &held;

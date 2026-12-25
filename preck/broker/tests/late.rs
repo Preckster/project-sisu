@@ -488,6 +488,26 @@ fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
     record.close();
     gate.send(CoreResourceMsg::Cancel(vec![id]))
         .expect("the gate takes it");
+    // The first is the close's own, the second the process's.
+    assert_eq!(cancelled(&port), [id, id]);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// A fetch that was read while the record was open, and dropped because the record was closed
+/// before the rule looked: the `Cancel` that follows is not counted.
+#[test]
+fn a_fetch_read_before_the_close_and_its_cancel_are_not_counted() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = preck_broker::resource::gate(&record, to_network, |record, message| {
+        if matches!(message, CoreResourceMsg::Fetch(..)) {
+            record.close();
+        }
+        preck_broker::resource::rule(record, message)
+    });
+    let id = send_fetch(&gate, fetch_builder(webview, RequestMode::NoCors));
+    gate.send(CoreResourceMsg::Cancel(vec![id]))
+        .expect("the gate takes it");
     assert_eq!(cancelled(&port), [id]);
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
