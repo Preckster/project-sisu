@@ -85,6 +85,7 @@ use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::layout_image::fetch_image_for_layout;
 use crate::dom::links::htmlhyperlinkelementutils::HyperlinkElement;
+use crate::dom::links::relations::can_open_in_new_webview;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::pointerevent::{PointerEvent, PointerId};
@@ -3567,6 +3568,10 @@ impl DocumentEventHandler {
     ///
     /// TODO: This should be sending a referrer and not setting `noopener`.
     pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
+        // Asked before a WebView is, so that no empty one is left behind.
+        if !can_open_in_new_webview(&url) {
+            return;
+        }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {
             return;
