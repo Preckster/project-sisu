@@ -81,8 +81,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
     let mut page: Element<'_, Message> = column![element].padding(look::GAP).width(Fill).into();
     let renderer = crate::drawing::processor_renderer(crate::fonts::REGULAR, Pixels(16.0));
     let mut tree = Tree::new(&page);
-    // The window's edge, where it draws its own title bar.
-    let room = Size::new(width - 2.0 * look::EDGE_WIDTH, 2000.0);
+    let room = Size::new(width, 2000.0);
     let node =
         page.as_widget_mut()
             .layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, room));
@@ -94,7 +93,7 @@ fn laid_out(width: f32, element: Element<'_, Message>) -> Places {
 
 /// The control is in the window, with the panel's room to its right.
 fn inside(width: f32, place: Rectangle, what: &str) {
-    let right = width - 2.0 * look::EDGE_WIDTH - look::GAP - look::PANEL_PADDING;
+    let right = width - look::GAP - look::PANEL_PADDING;
     assert!(
         place.x >= look::GAP && place.x + place.width <= right + 0.5,
         "{what} at {width}: {place:?} ends after {right}"
@@ -233,6 +232,7 @@ fn the_question_of_a_site_is_in_the_window() {
             question_view::card(
                 paint(),
                 &question,
+                1.0,
                 Focus::Page,
                 |_| Message::CloseMenu,
                 stacked,
@@ -240,8 +240,7 @@ fn the_question_of_a_site_is_in_the_window() {
         );
         let card = places.of(Id::new(question_view::QUESTION_ID));
         assert!(
-            card.x + card.width <= width - 2.0 * look::EDGE_WIDTH - look::GAP + 0.5 &&
-                card.width <= look::QUESTION_WIDTH,
+            card.x + card.width <= width - look::GAP + 0.5 && card.width <= look::QUESTION_WIDTH,
             "the question at {width}: {card:?}"
         );
         for answer in Answer::ALL {

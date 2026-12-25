@@ -21,7 +21,7 @@ const LEAVES_WITH_THE_SYSTEMS_SERVICE: &str = if cfg!(windows) {
     location_words::SET_LEAVES_LINUX
 };
 
-pub static THINGS: [Thing; 47] = [
+pub static THINGS: [Thing; 48] = [
     Thing {
         id: "startup.open",
         cat: Cat::General,
@@ -139,6 +139,29 @@ pub static THINGS: [Thing; 47] = [
         leaves: "Nothing",
         sent: false,
         words: &["count", "counter", "statistics", "hide"],
+        back: Back::Usual,
+        hidden: false,
+        check: false,
+    },
+    Thing {
+        id: "scrolling.middle_button",
+        cat: Cat::General,
+        group: "Scrolling",
+        kind: Kind::Setting,
+        control: Control::Switch,
+        name: "Scroll with the middle button",
+        says: "A click with the middle mouse button on a page shows a sign, and the page moves the way you move the pointer from it.",
+        extra: &[],
+        always: &[],
+        folded: &[],
+        values: &[("on", "On"), ("off", "Off")],
+        // On Linux the middle button usually pastes (issue #1227).
+        usual: Usual::Same(if cfg!(windows) { "on" } else { "off" }),
+        no_usual: false,
+        free: false,
+        leaves: "Nothing",
+        sent: false,
+        words: &["autoscroll", "scroll", "mouse", "wheel", "middle click"],
         back: Back::Usual,
         hidden: false,
         check: false,

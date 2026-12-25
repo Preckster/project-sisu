@@ -4,6 +4,7 @@
 
 use app_units::Au;
 use euclid::Size2D;
+use paint_api::display_list::MOST_GRADIENT_STOPS;
 use style::Zero;
 use style::color::mix::{ColorInterpolationMethod, ColorMixItem, HueInterpolationMethod, mix_many};
 use style::color::{AbsoluteColor, ColorSpace};
@@ -463,15 +464,34 @@ fn create_webrender_stops(
 ) -> Vec<wr::GradientStop> {
     let stops = fixup_stops(stops);
     if interpolation_method.space != ColorSpace::Srgb {
-        return interpolate_gradient_stop_colors(&stops, interpolation_method, extend_mode);
+        return as_many_as_webrender_draws(interpolate_gradient_stop_colors(
+            &stops,
+            interpolation_method,
+            extend_mode,
+        ));
     }
 
-    stops
-        .iter()
-        .map(|stop| wr::GradientStop {
-            color: super::rgba(stop.color),
-            offset: stop.position,
-        })
+    as_many_as_webrender_draws(
+        stops
+            .iter()
+            .map(|stop| wr::GradientStop {
+                color: super::rgba(stop.color),
+                offset: stop.position,
+            })
+            .collect(),
+    )
+}
+
+/// Of more stops than [`MOST_GRADIENT_STOPS`], that many, spread evenly over the list, the first
+/// and the last among them. Most of such a list are stops that layout added between two colors, and
+/// those hardly differ from their neighbors. Of colors that the page itself wrote, some are lost.
+fn as_many_as_webrender_draws(stops: Vec<wr::GradientStop>) -> Vec<wr::GradientStop> {
+    if stops.len() <= MOST_GRADIENT_STOPS {
+        return stops;
+    }
+    let last = stops.len() - 1;
+    (0..MOST_GRADIENT_STOPS)
+        .map(|index| stops[index * last / (MOST_GRADIENT_STOPS - 1)])
         .collect()
 }
 
@@ -654,4 +674,63 @@ fn interpolate_gradient_stop_colors(
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stops of a gradient from white to black with `count` colors.
+    fn stops(count: usize, space: ColorSpace) -> Vec<wr::GradientStop> {
+        let mut stops: Vec<_> = (0..count)
+            .map(|index| ColorStop {
+                color: if index == 0 {
+                    AbsoluteColor::WHITE
+                } else {
+                    AbsoluteColor::BLACK
+                },
+                position: None,
+            })
+            .collect();
+        let method = ColorInterpolationMethod {
+            space,
+            hue: HueInterpolationMethod::Shorter,
+        };
+        create_webrender_stops(&mut stops, &method, ExtendMode::Clamp)
+    }
+
+    fn assert_goes_from_white_to_black(stops: &[wr::GradientStop]) {
+        let is = |one: f32, other: f32| (one - other).abs() < 0.001;
+        let (first, last) = (stops.first().unwrap(), stops.last().unwrap());
+        assert!(is(first.offset, 0.0) && is(first.color.r, 1.0), "{first:?}");
+        assert!(is(last.offset, 1.0) && is(last.color.r, 0.0), "{last:?}");
+        for pair in stops.windows(2) {
+            assert!(pair[0].offset <= pair[1].offset + 0.001, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_gradient_has_no_more_stops_than_webrender_draws() {
+        for count in [2, MOST_GRADIENT_STOPS - 1, MOST_GRADIENT_STOPS] {
+            let stops = stops(count, ColorSpace::Srgb);
+            assert_eq!(stops.len(), count);
+            assert_goes_from_white_to_black(&stops);
+        }
+        for count in [MOST_GRADIENT_STOPS + 1, 5000] {
+            let stops = stops(count, ColorSpace::Srgb);
+            assert_eq!(stops.len(), MOST_GRADIENT_STOPS);
+            assert_goes_from_white_to_black(&stops);
+        }
+    }
+
+    /// In another color space, stops are added between the colors: up to 128 for each pair.
+    #[test]
+    fn a_gradient_in_another_color_space_has_no_more_stops_than_webrender_draws() {
+        assert!(stops(4, ColorSpace::Oklab).len() < MOST_GRADIENT_STOPS);
+        for count in [12, 100] {
+            let stops = stops(count, ColorSpace::Oklab);
+            assert_eq!(stops.len(), MOST_GRADIENT_STOPS);
+            assert_goes_from_white_to_black(&stops);
+        }
+    }
 }

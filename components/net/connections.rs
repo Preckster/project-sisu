@@ -1666,7 +1666,7 @@ mod tests {
                 held.push(connection);
             }
             // The pool put a request of tab two on the oldest.
-            let _guest = held[0].handle().begin_request(of("two"));
+            let _guests = [0; 3].map(|_| held[0].handle().begin_request(of("two")));
             let handles = [1, 2, 3].map(|index| held[index].handle());
             let _own = handles.map(|handle| handle.begin_request(of("one")));
             let waiting = tokio::spawn(limits.clone().place_for("e".into(), of("three")));
