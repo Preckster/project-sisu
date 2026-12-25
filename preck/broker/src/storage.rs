@@ -12,14 +12,17 @@
 use std::sync::Arc;
 use std::thread;
 
-use servo_base::generic_channel::{self, GenericSender};
+use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
 };
-use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
+use storage_traits::indexeddb::{
+    AsyncSchemaOperation, BackendError, ConnectionMsg, IndexedDBThreadMsg, SyncOperation,
+    TxnCompleteMsg,
+};
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 
 use crate::Refused;
@@ -264,6 +267,22 @@ pub fn indexed_db_rule(
     message: IndexedDBThreadMsg,
 ) -> Option<IndexedDBThreadMsg> {
     match check_indexed_db(record, &message) {
+        // A request beyond what the gate may hold open is answered at once (#1628). The sender
+        // is the first process's own here, so this thread does not wait for the process.
+        Ok(())
+            if matches!(message, IndexedDBThreadMsg::Async(..)) &&
+                record.answers().channel(INDEXED_DB).nearly_full() =>
+        {
+            if let IndexedDBThreadMsg::Async(.., operation) = message {
+                operation.notify_error(BackendError::QuotaExceeded);
+            }
+            record.refuse_asked(
+                INDEXED_DB,
+                "Async",
+                "it has too many IndexedDB requests under way at once".to_owned(),
+            );
+            None
+        },
         Ok(()) => Some(message),
         // Dropped: the reply channel in the message closes, and what waits for it sees that.
         Err(refused) => {
@@ -271,6 +290,71 @@ pub fn indexed_db_rule(
             None
         },
     }
+}
+
+/// What the process is owed for an IndexedDB message that was turned away (#1628): an error for
+/// whatever waits, as nothing else tells a page that no answer is coming. The senders are the
+/// ones that the process wrote, so the job is for the thread that writes its answers.
+pub fn answer_indexed_db_turned_away(message: IndexedDBThreadMsg, _: &str) -> Option<AnswerJob> {
+    let error = BackendError::QuotaExceeded;
+    let operation = match message {
+        IndexedDBThreadMsg::Sync(operation) => operation,
+        IndexedDBThreadMsg::Async(.., operation) => {
+            return Some(Box::new(move || operation.notify_error(error)));
+        },
+        IndexedDBThreadMsg::AsyncSchemaOperation { operation, .. } => {
+            return Some(Box::new(move || match &operation {
+                // These have no answer but an error, which `notify_error` leaves out.
+                AsyncSchemaOperation::CreateIndex { callback, .. } |
+                AsyncSchemaOperation::RenameIndex { callback, .. } |
+                AsyncSchemaOperation::DeleteIndex { callback, .. } => {
+                    let _ = callback.send(error);
+                },
+                _ => operation.notify_error(error),
+            }));
+        },
+        IndexedDBThreadMsg::EndPrivateSession |
+        IndexedDBThreadMsg::EngineTxnBatchComplete { .. } |
+        IndexedDBThreadMsg::CollectMemoryReport(_) => return None,
+    };
+    Some(Box::new(move || match operation {
+        SyncOperation::GetDatabases(sender, _) => {
+            let _ = sender.send(Err(error));
+        },
+        SyncOperation::UpgradeVersion(sender, ..) | SyncOperation::Version(sender, ..) => {
+            let _ = sender.send(Err(error));
+        },
+        SyncOperation::GetObjectStore(sender, ..) => {
+            let _ = sender.send(Err(error));
+        },
+        SyncOperation::Commit(sender, origin, db_name, txn) |
+        SyncOperation::Abort(sender, origin, db_name, txn) => {
+            let _ = sender.send(TxnCompleteMsg {
+                origin,
+                db_name,
+                txn,
+                result: Err(error),
+            });
+        },
+        SyncOperation::CreateTransaction { sender, .. } => {
+            let _ = sender.send(Err(error));
+        },
+        SyncOperation::OpenDatabase(sender, _, name, _, id, _) => {
+            let _ = sender.send(ConnectionMsg::DatabaseError { name, id, error });
+        },
+        SyncOperation::DeleteDatabase(sender, ..) => {
+            let _ = sender.send(Err(error));
+        },
+        // Nothing waits for these.
+        SyncOperation::UpgradeTransactionFinished { .. } |
+        SyncOperation::RequestHandled { .. } |
+        SyncOperation::TxnMaybeCommit { .. } |
+        SyncOperation::TransactionFinished { .. } |
+        SyncOperation::CloseDatabase(..) |
+        SyncOperation::AbortPendingUpgrades { .. } |
+        SyncOperation::NotifyEndOfVersionChange { .. } |
+        SyncOperation::Exit(_) => {},
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------

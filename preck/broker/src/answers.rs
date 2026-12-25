@@ -50,6 +50,9 @@
 //!   message to its end (every descriptor in it is taken out), and then refuses it
 //!   ([`ChannelAnswers::refuse_whole`]); a message that is owed an answer (a fetch) is answered
 //!   with the refusal, through the queue, never by the gate's own thread.
+//! * **An IndexedDB request is never left without an answer** (#1628). A page may have any number
+//!   of them under way: from three quarters of the gate's bound a request is answered with an
+//!   error (`QuotaExceededError`), and the rest of the gate is for commits, aborts and the like.
 //!
 //! Windows: a send into a pipe whose buffer is full waits as one into a socket does, and the gates
 //! read and replace in the same way (since #510). The handles of a message that no gate has read
@@ -596,6 +599,15 @@ impl ChannelAnswers {
     pub fn reading(&self) -> AnswerScopeGuard {
         let scope: Arc<dyn AnswerScope> = Arc::clone(&self.0) as Arc<dyn AnswerScope>;
         read_answers_through(&scope)
+    }
+
+    /// Whether the senders that the first process answers into for this gate, the one of the
+    /// message in hand with them, leave less than a quarter of [`AnswerBounds::per_channel`] free.
+    /// A rule then answers a request with an error, so that the messages that end what the
+    /// requests belong to (a commit, an abort) still find room.
+    pub(crate) fn nearly_full(&self) -> bool {
+        let most = self.0.answers.bounds.per_channel;
+        self.0.count.load(Ordering::Relaxed) > most - most / 4
     }
 
     /// The process's answers, for what a rule answers (a refusal).

@@ -42,7 +42,7 @@ use crate::dom::indexeddb::idbcursor::{IterationParam, iterate_cursor};
 use crate::dom::indexeddb::idbcursorwithvalue::IDBCursorWithValue;
 use crate::dom::indexeddb::idbobjectstore::IDBObjectStore;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
-use crate::dom::indexeddb::key::key_type_to_jsval;
+use crate::dom::indexeddb::key::{key_type_to_jsval, map_backend_error_to_dom_error};
 use crate::realms::enter_auto_realm;
 
 fn unreadable_record() -> Error {
@@ -337,15 +337,16 @@ impl RequestListener {
 
             Self::send_request_handled(cx, &transaction, self.request_id);
         } else {
-            // FIXME:(arihant2math) dispatch correct error
+            // FIXME:(arihant2math) dispatch correct error for what an engine reports
+            let error = match result {
+                // Too many requests at once, or the transaction was aborted before the
+                // request was run.
+                Err(error @ BackendError::QuotaExceeded) => map_backend_error_to_dom_error(error),
+                Err(BackendError::Abort) => Error::Abort(None),
+                _ => Error::Data(None),
+            };
             // Substep 2
-            Self::handle_async_request_error(
-                &global,
-                cx,
-                request,
-                Error::Data(None),
-                self.request_id,
-            );
+            Self::handle_async_request_error(&global, cx, request, error, self.request_id);
         }
     }
 

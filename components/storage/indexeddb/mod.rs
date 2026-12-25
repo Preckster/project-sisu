@@ -505,12 +505,23 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
         candidates.into_iter().map(|(txn, _)| txn).collect()
     }
 
+    /// Forget the requests of a transaction that has ended, and answer each one that has not
+    /// run: a request that no engine will see still has a page waiting for it.
+    fn drop_transaction_requests(&mut self, txn: u64) {
+        let Some(transaction) = self.transactions.remove(&txn) else {
+            return;
+        };
+        for request in transaction.requests {
+            request.operation.notify_error(BackendError::Abort);
+        }
+    }
+
     fn finish_transaction(&mut self, txn: u64) {
         if let Some(info) = self.txn_info.get_mut(&txn) {
             info.live = false;
         }
         self.txn_info.remove(&txn);
-        self.transactions.remove(&txn);
+        self.drop_transaction_requests(txn);
         self.queued_readonly.retain(|queued| *queued != txn);
         self.queued_readwrite.retain(|queued| *queued != txn);
         self.queued_readonly_set.remove(&txn);
@@ -549,7 +560,7 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
 
         // Keep scheduling metadata until script reports TransactionFinished.
         // https://w3c.github.io/IndexedDB/#transaction-lifetime
-        self.transactions.remove(&txn);
+        self.drop_transaction_requests(txn);
         self.queued_readonly.retain(|queued| *queued != txn);
         self.queued_readwrite.retain(|queued| *queued != txn);
         self.queued_readonly_set.remove(&txn);
