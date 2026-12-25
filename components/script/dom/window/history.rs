@@ -186,9 +186,20 @@ impl History {
 
     /// The structured data of a state, as it was stored.
     fn decode_state(stored: &[u8]) -> Option<StructuredSerializedData> {
-        postcard::from_bytes(stored)
+        let data: StructuredSerializedData = postcard::from_bytes(stored)
             .inspect_err(|error| warn!("Could not decode a stored history state: {error}"))
-            .ok()
+            .ok()?;
+        // A state is stored without a transfer list, so one that carries transferred objects is
+        // not one that was stored here.
+        if data.ports.is_some() ||
+            data.transform_streams.is_some() ||
+            data.transferred_image_bitmaps.is_some() ||
+            data.offscreen_canvases.is_some()
+        {
+            warn!("Refusing a stored history state that carries transferred objects");
+            return None;
+        }
+        Some(data)
     }
 
     /// Set `history.state` from `data`. It is `null` if there is no data or it cannot be read.

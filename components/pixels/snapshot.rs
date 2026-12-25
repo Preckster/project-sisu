@@ -519,6 +519,8 @@ pub mod by_value {
     #[derive(Deserialize, Serialize)]
     struct ByValue<'a> {
         size: Size2D<u32>,
+        // As one byte string, which is copied whole and not byte by byte.
+        #[serde(borrow, with = "serde_bytes")]
         memory: Cow<'a, [u8]>,
         byte_range: Range<usize>,
         format: SnapshotPixelFormat,
@@ -556,6 +558,39 @@ pub mod by_value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn by_value_writes_the_pixels_as_one_byte_string() {
+        #[derive(Deserialize, Serialize)]
+        struct Stored(#[serde(with = "by_value")] SharedSnapshot);
+
+        // Long enough for a length of more than one byte.
+        let pixels: Vec<u8> = (0..=255).cycle().take(400).collect();
+        let size: Size2D<u32> = Size2D::new(10, 10);
+        let format = SnapshotPixelFormat::RGBA;
+        let alpha_mode = SnapshotAlphaMode::Opaque;
+        let stored = Stored(SharedSnapshot {
+            size,
+            data: Arc::new(GenericSharedMemory::from_vec(pixels.clone())),
+            byte_range: 0..400,
+            format,
+            alpha_mode,
+        });
+        let written = postcard::to_stdvec(&stored).expect("Could not serialize");
+
+        let memory = serde_bytes::Bytes::new(&pixels);
+        let as_byte_string = postcard::to_stdvec(&(size, memory, 0..400usize, format, alpha_mode))
+            .expect("Could not serialize");
+        assert_eq!(written, as_byte_string);
+
+        // What was stored as a sequence of bytes reads back.
+        let as_sequence =
+            postcard::to_stdvec(&(size, pixels.as_slice(), 0..400usize, format, alpha_mode))
+                .expect("Could not serialize");
+        let read: Stored = postcard::from_bytes(&as_sequence).expect("Could not deserialize");
+        assert_eq!(&read.0.data[..], &pixels[..]);
+        assert_eq!(read.0.byte_range, 0..400);
+    }
 
     fn shared(width: u32, height: u32, bytes: usize, byte_range: Range<usize>) -> SharedSnapshot {
         SharedSnapshot {

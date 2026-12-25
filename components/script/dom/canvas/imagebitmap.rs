@@ -708,6 +708,11 @@ impl Transferable for ImageBitmap {
         _: ImageBitmapId,
         transferred: SerializableImageBitmap,
     ) -> Result<DomRoot<Self>, ()> {
+        // As in `deserialize`: the data may be a stored record.
+        if !transferred.bitmap_data.is_whole() {
+            return Err(());
+        }
+
         // Step 1. Set value's bitmap data to serialized.[[BitmapData]].
         Ok(ImageBitmap::new(
             cx,
