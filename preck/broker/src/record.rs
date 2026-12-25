@@ -116,6 +116,9 @@ const MOST_RELEASED_PIPELINES: usize = 1024;
 /// counts.
 const MOST_GONE_PIPELINES: usize = 16_384;
 
+/// The `keepalive` requests of one process that are passed on after its record was closed.
+const MOST_PASSED_AFTER_CLOSE: u32 = 64;
+
 /// How many web views a record remembers that a page of the process has left (check 42). The
 /// oldest is forgotten first, and a request that names it is then refused. The constellation puts
 /// the pages into the process, so this is not a way to fill the record.
@@ -512,11 +515,17 @@ struct Inputs {
     activation: Option<Stamp>,
     paste: Option<Stamp>,
     command: Option<Instant>,
+    /// When the window was last told that a read of the clipboard by the page was refused.
+    refused_read_told: Option<Instant>,
     /// The activations that no middle-clicked link has used, oldest first. Kept apart from
     /// `activation`: a link must not take the page's read of the clipboard, nor the reverse, and
     /// a busy page says two links after both clicks.
     link_acts: VecDeque<Instant>,
 }
+
+/// How long after the window was told of a page's refused read of the clipboard it is not told
+/// again: a process that reads without end fills the window's queue no faster than this.
+pub(crate) const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// How many activations of one page are kept for middle-clicked links.
 const MOST_LINK_ACTS: usize = 8;
@@ -736,6 +745,8 @@ struct Held {
     recent_refusals: VecDeque<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
+    /// How many requests were passed on after the record was closed (#1061).
+    passed_after_close: u32,
     /// The process's media process (check 19).
     media: Media,
     /// How many media processes the process has been given, and when the last of them were,
@@ -829,6 +840,10 @@ struct Held {
     request_set: HashSet<RequestId>,
     /// Those of them that are `keepalive`, which may outlive the process for a moment.
     keepalive_requests: HashSet<RequestId>,
+    /// The `keepalive` requests that were passed on too late for the list of the close, and
+    /// wait for their `Cancel` ([`ProcessRecord::cancel_late`]). Shared with the thread that
+    /// sends it, which so does not keep the record alive.
+    cancelled_later: Arc<Mutex<Vec<RequestId>>>,
     /// Where the requests went, so that they are cancelled when the process ends.
     network: Option<GenericSender<CoreResourceMsg>>,
     /// Whether what a page can fill has had to forget something, or turn something away
@@ -2574,6 +2589,35 @@ impl ProcessRecord {
         }
     }
 
+    /// Whether the window is to be told now that a read of the clipboard by `pipeline`, a page
+    /// that the process holds, was refused: not if it was told less than [`TOLD_AGAIN_AFTER`]
+    /// ago.
+    pub(crate) fn tell_of_a_refused_read(&self, pipeline: PipelineId) -> bool {
+        let mut held = self.held();
+        // A page that has left is not given an entry that nothing would remove.
+        if !held.pipelines.contains_key(&pipeline) {
+            return false;
+        }
+        let now = Instant::now();
+        let told = &mut held.inputs.entry(pipeline).or_default().refused_read_told;
+        if told.is_some_and(|at| now.saturating_duration_since(at) < TOLD_AGAIN_AFTER) {
+            return false;
+        }
+        *told = Some(now);
+        true
+    }
+
+    /// Whether one more request of a record that is closed may be passed on, and if so counts
+    /// it (#1061): none for a process that was ended for breaking the rules (check 50).
+    pub(crate) fn admit_after_close(&self) -> bool {
+        let mut held = self.held();
+        if held.broke_the_rules || held.passed_after_close >= MOST_PASSED_AFTER_CLOSE {
+            return false;
+        }
+        held.passed_after_close += 1;
+        true
+    }
+
     /// The person's read of the clipboard: whether a page of `webview` was given a paste command
     /// within `window` before now that no read has used yet, and then uses it up (check 5).
     pub fn use_paste(&self, webview: WebViewId, window: Duration) -> bool {
@@ -3060,6 +3104,40 @@ impl ProcessRecord {
                  {error}",
                 self.label
             );
+        }
+    }
+
+    /// The `keepalive` request `id` went to `network` after the record was closed, so it is not
+    /// on the list that the close cancels. It is cancelled [`KEEPALIVE_AFTER_CLOSE`] later, so
+    /// that a site cannot end and come back to a fresh share (#532). One thread for the record
+    /// takes all that are listed by then; without a thread they are cancelled at once.
+    pub(crate) fn cancel_late(&self, network: &GenericSender<CoreResourceMsg>, id: RequestId) {
+        let list = Arc::clone(&self.held().cancelled_later);
+        {
+            let mut ids = list.lock().unwrap_or_else(PoisonError::into_inner);
+            ids.push(id);
+            if ids.len() > 1 {
+                return;
+            }
+        }
+        let take = |list: &Mutex<Vec<RequestId>>| {
+            std::mem::take(&mut *list.lock().unwrap_or_else(PoisonError::into_inner))
+        };
+        let (later, listed) = (network.clone(), Arc::clone(&list));
+        let spawned = std::thread::Builder::new()
+            .name(format!("Gate:keepalive:{}", self.label))
+            .spawn(move || {
+                std::thread::sleep(KEEPALIVE_AFTER_CLOSE);
+                // A network that is gone has no request left.
+                let _ = later.send(CoreResourceMsg::Cancel(take(&listed)));
+            });
+        if let Err(error) = spawned {
+            eprintln!(
+                "preck-broker: content process {}: no thread to cancel its keepalive requests \
+                 later: {error}",
+                self.label
+            );
+            let _ = network.send(CoreResourceMsg::Cancel(take(&list)));
         }
     }
 

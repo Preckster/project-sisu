@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use embedder_traits::ClipboardReader;
+use embedder_traits::{ClipboardReader, PermissionSource};
 use servo_base::generic_channel::GenericCallback;
 
 use crate::WebView;
@@ -69,6 +69,12 @@ pub trait ClipboardDelegate {
     /// retrieved the embedder should call [`StringRequest::success`] with the text or
     /// [`StringRequest::failure`] with a failure message.
     fn get_text(&self, _webview: WebView, _request: StringRequest) {}
+
+    /// The engine refused a read of the clipboard by the document `source`, and the page has
+    /// been told so: there is nothing to answer. With pages in content processes the first
+    /// process refuses a read that no act of the user bears out, so that
+    /// [`get_text`](ClipboardDelegate::get_text) is not called for it.
+    fn read_refused(&self, _webview: WebView, _source: PermissionSource) {}
 
     /// A request to set the text contents of the system clipboard to `new_contents`.
     fn set_text(&self, _webview: WebView, _new_contents: String) {}
