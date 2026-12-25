@@ -28,7 +28,7 @@
     scrollBy(0, frame < 150 ? 90 : -130);
     document.getElementById("inner").scrollTop += 17;
     if (frame < 220) requestAnimationFrame(step);
-    else document.documentElement.className = "";
+    else finished();
   });
 </script>
 </html>

@@ -16,3 +16,10 @@ const sentence = (n) => {
   return text + ".";
 };
 const many = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join("");
+
+// The last frame of a page that works in animation frames. servoshell waits for the class to go. The window does
+// not know it, so `build.py` opens these pages from its server and is told here that they came to their end.
+function finished() {
+  document.documentElement.className = "";
+  if (location.protocol === "http:") fetch("done-" + document.title);
+}

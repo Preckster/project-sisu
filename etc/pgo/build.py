@@ -18,7 +18,9 @@ own. The second build is told the counts. PROGRAM is the result; the counts are 
     --profile FILE   do not record: build once, with this file (to make the same program again, give the same --work)
 
 What the training does not run, the compiler takes for rare. So two of the pages are opened over HTTP as well,
-from a server on 127.0.0.1, and the window is drawn both by the processor and by `wgpu`.
+from a server on 127.0.0.1, and the window is drawn both by the processor and by `wgpu`. Three pages work in
+animation frames; the window stays on each of them for more than ten seconds, and the training fails if the page has
+not told the server by then that it is done.
 
 Only Rust code is counted. DIR must be empty or not there, and its path must hold no space.
 The training needs what the program needs: preck-shell wants a desktop.
@@ -47,6 +49,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 PAGES = HERE / "pages"
 PAGE_LIMIT = 170  # seconds for one page with the counting program, which is several times slower
 OVER_HTTP = ("script", "text")  # the pages that are opened over HTTP too
+IN_FRAMES = ("changes", "paint", "scroll")  # the pages that work in animation frames, and say when they are done
 MOST_IN_ONE_PLACE = 0.5  # of all counts; see `check`
 SAID = re.compile(r"training script: (\d+) parts ran, (\d+) failed.*")
 
@@ -86,11 +89,12 @@ def prepare(folder: pathlib.Path) -> None:
 
 
 class Server(http.server.ThreadingHTTPServer):
-    """Sends the files of one folder and remembers their names."""
+    """Sends the files of one folder and remembers their names, and when a page said that it was done."""
 
     def __init__(self, folder: pathlib.Path) -> None:
         super().__init__(("127.0.0.1", 0), functools.partial(Handler, directory=str(folder)))
         self.sent: set[str] = set()
+        self.done: dict[str, float] = {}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -100,6 +104,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     server: Server
 
     def do_GET(self) -> None:
+        if self.path.startswith("/done-"):
+            self.server.done.setdefault(self.path.removeprefix("/done-"), time.monotonic())
+            self.send_response(204)
+            self.end_headers()
+            return
         file = pathlib.Path(self.translate_path(self.path))
         if not file.is_file():
             self.send_error(404)
@@ -145,13 +154,16 @@ def runs(kind: str, program: str, folder: pathlib.Path, site: str) -> list[tuple
     pages += [(f"http-{name}", f"{site}/{name}.html") for name in OVER_HTTP]
     if kind == "servoshell":
         common = [program, "--headless", "--exit", "--output"]
-        return [(name, [*common, str(folder / f"{name}.png"), address], {}) for name, address in pages]
+        return [(name, [*common, str((folder / name).with_suffix(".png")), address], {}) for name, address in pages]
     # The window: each page until it is drawn, then a page that is scrolled for ten seconds, and the self-check.
-    # Where there is a graphics card the window is drawn by `wgpu`, so the last two run with it as well.
+    # Where there is a graphics card the window is drawn by `wgpu`, so these two run with it as well.
+    # `--screenshot` ends ten pictures after the load, long before the pages of IN_FRAMES are done. `--check-smooth`
+    # stays for more than ten seconds.
     common = [program, "--no-profile"]
     smooth = [program, "--check-smooth", (folder / "boxes.html").as_uri()]  # keeps nothing; refuses --no-profile
     return [
-        *((name, [*common, "--screenshot", str(folder / f"{name}.png"), address], {}) for name, address in pages),
+        *((name, [*common, "--screenshot", str((folder / name).with_suffix(".png")), address], {}) for name, address in pages),
+        *((f"whole-{name}", [program, "--check-smooth", f"{site}/{name}.html"], {}) for name in IN_FRAMES),
         ("smooth", smooth, {}),
         ("check", [*common, "--check"], {}),
         ("smooth-wgpu", smooth, {"ICED_BACKEND": "wgpu"}),
@@ -167,13 +179,20 @@ def train(kind: str, program: str, work: pathlib.Path) -> None:
     with served(folder) as server:
         for name, command, own in runs(kind, program, folder, f"http://127.0.0.1:{server.server_port}"):
             server.sent.clear()
-            train_once(kind, name, command, env | own, folder)
+            server.done.clear()
+            started = time.monotonic()
+            train_once(name, command, env | own, folder)
             # A page that says "not found" is drawn, too, and ends well.
             if name.startswith("http-") and f"{name.removeprefix('http-')}.html" not in server.sent:
                 sys.exit(f"build.py: training {name} never asked for its page")
+            if name.startswith("whole-"):
+                page = name.removeprefix("whole-")
+                if page not in server.done:
+                    sys.exit(f"build.py: training {name} ended before the page had done all its frames")
+                print(f"  {page}.html was done after {server.done[page] - started:.1f} s", flush=True)
 
 
-def train_once(kind: str, name: str, command: list[str], env: dict[str, str], folder: pathlib.Path) -> None:
+def train_once(name: str, command: list[str], env: dict[str, str], folder: pathlib.Path) -> None:
     started = time.monotonic()
     try:
         done = subprocess.run(
@@ -188,8 +207,7 @@ def train_once(kind: str, name: str, command: list[str], env: dict[str, str], fo
         print(f"  {said[0]}", flush=True)
     if done.returncode != 0 or (said and said[2] != "0"):
         sys.exit(f"build.py: training {name} failed\n{text[-3000:]}")
-    # A window prints nothing of a page, so only the other two can be asked for the line.
-    if name in ("script", "http-script") and kind != "preck-shell" and not said:
+    if name in ("script", "http-script") and not said:
         sys.exit(f"build.py: the training script did not say how it went\n{text[-3000:]}")
 
 

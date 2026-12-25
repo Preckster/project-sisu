@@ -51,7 +51,7 @@
   let frames = 0;
   requestAnimationFrame(function step() {
     if (++frames < 60) requestAnimationFrame(step);
-    else document.documentElement.className = "";
+    else finished();
   });
 </script>
 </html>

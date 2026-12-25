@@ -59,7 +59,7 @@
     ul.children[3].style.cssText = `width: ${50 + frame % 40}%; color: hsl(${frame * 9}, 60%, 40%)`;
     out.textContent = `${frame}: ${Math.round(total)}`;
     if (frame < 120) requestAnimationFrame(step);
-    else document.documentElement.className = "";
+    else finished();
   });
 </script>
 </html>
