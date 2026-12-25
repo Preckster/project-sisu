@@ -53,6 +53,8 @@ use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::settings::proxy;
+#[cfg(windows)]
+use crate::shared_picture::{Picture, Sender, Way};
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
@@ -155,8 +157,9 @@ impl PageWheel {
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    /// `width * height * 4` bytes, RGBA, top row first.
-    pub rgba: Vec<u8>,
+    /// `width * height * 4` bytes, RGBA, top row first. None where the window has the picture
+    /// as a shared texture (`--share-picture`).
+    pub rgba: Option<Vec<u8>>,
     pub timing: FrameTiming,
     /// From the start of the clock's last picture to the start of the engine's drawing.
     pub after_the_clock: Option<Duration>,
@@ -1144,6 +1147,9 @@ pub struct Engine {
     active: usize,
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
+    /// With `--share-picture`: what hands the picture to the window as a shared texture.
+    #[cfg(windows)]
+    shared: Option<SharedPicture>,
     blocker: Option<Hook>,
     /// The pages of the tabs that have been closed, for the blocker.
     closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
@@ -1198,6 +1204,22 @@ static CARD_FOR_PAGES: OnceLock<bool> = OnceLock::new();
 /// that cannot start, the processor draws them. Call it before the engine is started.
 pub fn draw_pages_on_the_card(high_performance: bool) {
     let _ = CARD_FOR_PAGES.set(high_performance);
+}
+
+/// Set if the picture is to be handed to the window as a shared texture.
+static SHARE_PICTURE: OnceLock<()> = OnceLock::new();
+
+/// Has the engine hand its picture to the window as a shared texture and not as a copy through
+/// memory (`--share-picture`, issue #1225; Windows only). Where that cannot be done, the
+/// picture is copied. Call it before the engine is started.
+pub fn share_the_picture() {
+    let _ = SHARE_PICTURE.set(());
+}
+
+#[cfg(windows)]
+struct SharedPicture {
+    sender: RefCell<Sender>,
+    picture: Arc<Picture>,
 }
 
 /// What the engine draws the pages into: in software, unless the card was asked for. Either way
@@ -1411,7 +1433,17 @@ impl Engine {
             servo.set_preference(name, PrefValue::Bool(true));
         }
 
+        #[cfg(windows)]
+        let shared = SHARE_PICTURE.get().map(|()| {
+            let wake = wake.clone();
+            SharedPicture {
+                sender: RefCell::default(),
+                picture: Picture::new(move || wake()),
+            }
+        });
         let mut engine = Engine {
+            #[cfg(windows)]
+            shared,
             views: Vec::new(),
             active: 0,
             servo,
@@ -2120,8 +2152,60 @@ impl Engine {
         (!name.is_empty()).then_some(name)
     }
 
+    /// The picture that the window draws from the graphics card, where it is shared.
+    #[cfg(windows)]
+    pub fn shared_picture(&self) -> Option<Arc<Picture>> {
+        let shared = self.shared.as_ref()?;
+        (!matches!(shared.picture.way(), Way::Copy(_))).then(|| shared.picture.clone())
+    }
+
+    /// How the picture reaches the window, for `--check-smooth`.
+    pub fn picture_way(&self) -> String {
+        #[cfg(windows)]
+        if let Some(shared) = &self.shared {
+            match shared.picture.way() {
+                Way::Shared => return "shared on the graphics card".to_string(),
+                Way::Copy(why) => return format!("copied through memory ({why})"),
+                Way::Untried => {},
+            }
+        }
+        "copied through memory".to_string()
+    }
+
+    /// Hands what was just drawn to the window as a shared texture. `true` if the window needs
+    /// no copy of it.
+    fn share(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(shared) = &self.shared {
+            match crate::drawing::said() {
+                Some(crate::drawing::Drawer::Card) => {
+                    let sent = shared
+                        .sender
+                        .borrow_mut()
+                        .send(&*self.context, &shared.picture);
+                    return sent && shared.picture.way() == Way::Shared;
+                },
+                Some(crate::drawing::Drawer::Processor) => shared
+                    .picture
+                    .give_up("the window is drawn by the processor".to_string()),
+                // The window has not drawn the page yet.
+                None => {},
+            }
+        }
+        false
+    }
+
     /// The next picture of the page, if the engine has drawn something new since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
+        // The window lost the shared picture: it gets one by a copy, though nothing is new.
+        #[cfg(windows)]
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| shared.picture.take_wants_copy())
+        {
+            self.view().shared.frame_ready.set(true);
+        }
         if !self.view().shared.frame_ready.get() {
             return None;
         }
@@ -2151,16 +2235,26 @@ impl Engine {
         let size = self.context.size();
         let area =
             DeviceIntRect::from_size(DeviceIntSize::new(size.width as i32, size.height as i32));
-        let image = self.context.read_to_image(area);
+        let image = if self.share() {
+            None
+        } else {
+            Some(self.context.read_to_image(area))
+        };
         // Servo wants the buffers swapped after every frame it draws.
         self.context.present();
-        let image = image?;
+        let (width, height, rgba) = match image {
+            Some(image) => {
+                let image = image?;
+                (image.width(), image.height(), Some(image.into_raw()))
+            },
+            None => (size.width, size.height, None),
+        };
         let read = Instant::now();
 
         Some(Frame {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.into_raw(),
+            width,
+            height,
+            rgba,
             timing: FrameTiming {
                 paint: painted - started,
                 read_back: read - painted,

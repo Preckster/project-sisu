@@ -32,6 +32,7 @@ default = ["window"]
 # `cargo test -p preck-shell --no-default-features` builds, in seconds and on any system.
 window = [
     "dep:accesskit_windows",
+    "dep:windows_d3d",
     "dep:dpi",
     "dep:euclid",
     "dep:iced",
@@ -176,6 +177,18 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Direct3D 11 and 12 for the shared picture (`src/shared_picture.rs`, issue #1225): the version
+# that `wgpu-hal` takes its Direct3D 12 types from. The lock file gains no new package.
+windows_d3d = { package = "windows", version = "0.58", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+] }
+
 # The rate of the screen that the window is on, on X11 (`src/screen.rs`, issue #1224). The window
 # library already holds it, with the same feature, so the lock file gains no new package.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -193,6 +206,11 @@ tempfile = { workspace = true }
 # The test of the check box (`tests/check_box.rs`) draws it into a picture in memory with Iced's
 # software renderer, which takes this version's types; the lock file gains no new package.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+# The test of the shared picture (`tests/shared_picture.rs`) draws into the engine's context with
+# OpenGL. The engine already holds it, so the lock file gains no new package.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+gleam = { workspace = true }
 
 # The page test of a system that cannot lock a content process down (`tests/no_lockdown_page.rs`)
 # takes the two kernel rules away from itself with a system call filter. The lockdown already
@@ -367,4 +385,9 @@ required-features = ["window"]
 # the area that scrolls.
 [[test]]
 name = "check_box"
+required-features = ["window"]
+
+# The test of the picture handed to the window as a shared texture (issue #1225, Windows).
+[[test]]
+name = "shared_picture"
 required-features = ["window"]

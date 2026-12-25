@@ -324,10 +324,15 @@ impl App {
                     self.pixel_scale(),
                     Message::NoticePressed,
                 ),
-                None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
-                    .input(self.page_input_field())
-                    .autoscroll(self.autoscroll_sign())
-                    .into(),
+                None => {
+                    let page =
+                        PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
+                            .input(self.page_input_field())
+                            .autoscroll(self.autoscroll_sign());
+                    #[cfg(windows)]
+                    let page = page.shared(self.engine.as_ref().and_then(Engine::shared_picture));
+                    page.into()
+                },
             },
             Content::Start(StartPage::NewTab) => start_view::new_tab(
                 paint,
