@@ -27,13 +27,7 @@ impl App {
         let Some(screen) = self.ours() else {
             return Task::none();
         };
-        // The page of a failure can stand a moment longer than its address is the tab's.
-        let page = &self.tabs.active().page;
-        let address = match &page.failure {
-            Some(failure) if page.crashed.is_none() => failure.address.clone(),
-            _ => page.url.clone().unwrap_or_default(),
-        };
-        match self.notice.press(&screen, index, &address) {
+        match self.notice.press(&screen, index, &self.tabs.active().page) {
             // "Details" and "More" open in place, and the keyboard stays on the button (NK3).
             NoticePressed::Nothing => Task::none(),
             // The page is asked for again, as Reload asks. The keyboard goes to the page, which
@@ -63,6 +57,7 @@ impl App {
                 self.set_focus(Focus::Address)
             },
             NoticePressed::Report => self.open_report(report_rules::Kind::Site),
+            NoticePressed::OpenSettings => self.open_settings(OpenAt::Proxy),
             NoticePressed::Load(url) => {
                 let tab = self.tabs.active_mut();
                 tab.address = crate::address::shown_address(url.as_str());

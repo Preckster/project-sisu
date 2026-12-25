@@ -582,6 +582,18 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     shows(&engine, "back to go forward", "came late", &flaky);
     engine.load(Url::parse(&slow).unwrap());
     shows(&engine, "the last page", "came late", &slow);
+
+    // Forward from the page for a failure too: a reload of the page before fails.
+    engine.go_back();
+    shows(&engine, "back before the last page", "came late", &flaky);
+    FLAKY_ASKED.store(false, Ordering::SeqCst);
+    engine.reload();
+    until(&engine, "a reload that fails", |page| {
+        page.failure.is_some()
+    });
+    engine.go_forward();
+    let page = shows(&engine, "forward from the failure", "came late", &slow);
+    assert!(!covered(&page), "{page:?}");
 }
 
 /// Whether the window shows a page of its own in the place of the engine's.

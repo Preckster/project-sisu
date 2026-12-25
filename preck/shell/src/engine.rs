@@ -35,10 +35,10 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PixelFormat, PrefValue, RefreshDriver, RenderingContext,
-    Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
-    WheelEvent, WheelMode,
+    PermissionRequest, PermissionSource, PixelFormat, PrefValue, Preferences, RefreshDriver,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
+    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -50,6 +50,7 @@ use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::settings::proxy;
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
@@ -145,11 +146,6 @@ impl PageWheel {
     /// pixels or, on Windows, parts of a line, and the page follows those at once.
     fn is_a_step(self) -> bool {
         matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
-    }
-
-    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
-    fn glides(self, less_motion: bool) -> bool {
-        !less_motion && self.is_a_step()
     }
 }
 
@@ -877,6 +873,15 @@ fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure>
     })
 }
 
+/// The proxy that the environment names, read as the engine itself reads it.
+pub fn system_proxy() -> Option<proxy::Named> {
+    servo::system_proxy(|name| std::env::var_os(name)).map(|named| proxy::Named {
+        servers: named.servers,
+        unusable: named.unusable,
+        star: named.star,
+    })
+}
+
 /// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
 #[derive(Clone)]
 struct Waker(Arc<dyn Fn() + Send + Sync>);
@@ -1004,6 +1009,7 @@ impl View {
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
+            failure_read: self.shared.failure_read_done.get(),
             icon: self.icon(),
         }
     }
@@ -1074,8 +1080,6 @@ pub struct Engine {
     gather: RefCell<Gather>,
     /// The clock's picture in which the last call for `gather` was made.
     gather_asked: Cell<Option<u64>>,
-    /// Whether the system asks for less motion, as of the last turn of the wheel.
-    wheel_less_motion: Cell<bool>,
     /// A picture that was not drawn because the window is hidden is waited for.
     held: Arc<AtomicBool>,
     /// The folder of what websites keep, where the window keeps it. The last field, so that it
@@ -1172,35 +1176,40 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None, false)
+        Engine::with_blocker(wake, size, scale, url, None, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
     /// every request the engine makes for it, is put to `blocker` before anything is sent
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
-    /// opens at its start is not a way round it. `less_motion` is what
-    /// [`Engine::set_less_motion`] takes, given here so that the first page is told from its
-    /// start.
+    /// opens at its start is not a way round it.
+    ///
+    /// `proxy` is what the window's settings say of the proxy; without it the engine reads the
+    /// environment, as `preck-headless` does. `less_motion` is what [`Engine::set_less_motion`]
+    /// takes, given here so that the first page is told from its start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
     ) -> Result<Self, EngineError> {
-        Engine::with_storage(wake, size, scale, url, blocker, less_motion, None)
+        Engine::with_storage(wake, size, scale, url, blocker, proxy, less_motion, None)
     }
 
     /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
     /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub fn with_storage(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
@@ -1211,6 +1220,7 @@ impl Engine {
             scale,
             url,
             blocker,
+            proxy,
             less_motion,
             storage,
             keeper,
@@ -1228,7 +1238,17 @@ impl Engine {
         less_motion: bool,
         keeper: Option<Box<dyn servo::WakeLockDelegate>>,
     ) -> Result<Self, EngineError> {
-        Engine::build(wake, size, scale, url, blocker, less_motion, None, keeper)
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            None,
+            less_motion,
+            None,
+            keeper,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1238,6 +1258,7 @@ impl Engine {
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
         storage: Option<PathBuf>,
         keeper: Option<Box<dyn servo::WakeLockDelegate>>,
@@ -1253,8 +1274,15 @@ impl Engine {
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
+        let mut preferences = Preferences::default();
+        if let Some(proxy) = proxy {
+            preferences.network_proxy_mode = proxy.mode.to_owned();
+            preferences.network_proxy_url.clone_from(&proxy.url);
+            preferences.network_proxy_bypass.clone_from(&proxy.bypass);
+        }
         let websites = storage.map(websites::Websites::open);
         let mut builder = ServoBuilder::default()
+            .preferences(preferences)
             .opts(Opts {
                 storage_directory: websites
                     .as_ref()
@@ -1312,7 +1340,6 @@ impl Engine {
             clock,
             gather: RefCell::default(),
             gather_asked: Cell::new(None),
-            wheel_less_motion: Cell::new(false),
             held: Arc::default(),
             websites,
         };
@@ -1331,6 +1358,13 @@ impl Engine {
     pub fn set_less_motion(&self, on: bool) {
         self.servo
             .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
+    }
+
+    /// Whether the system asks for less motion: then nothing glides, and the steps of the
+    /// wheel and of keys jump. Pages are not told of this; see [`Engine::set_less_motion`].
+    pub fn set_system_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_scroll_glide_enabled", PrefValue::Bool(!on));
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
@@ -1661,6 +1695,16 @@ impl Engine {
         self.view().shared.requested.borrow().clone()
     }
 
+    /// Changes the proxy while the engine runs. The three preferences change at once, so that no
+    /// address is ever used with the exceptions of another.
+    pub fn set_proxy(&self, proxy: &proxy::Preferences) {
+        self.servo.set_preferences(vec![
+            ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
+            ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
+            ("network_proxy_bypass", PrefValue::Str(proxy.bypass.clone())),
+        ]);
+    }
+
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do
     /// until now (issue #119): this switches the engine's preference `accessibility_enabled` on,
     /// and then the page's tree. Returns the id that the window's own tree must hang the page's
@@ -1805,7 +1849,7 @@ impl Engine {
                     } else {
                         PageWheel::Pixels { x: dx, y: dy }
                     };
-                    self.give_wheel(wheel, x, y, self.wheel_less_motion.get());
+                    self.give_wheel(wheel, x, y);
                 },
             }
         }
@@ -1894,9 +1938,7 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    /// With `less_motion` (what the system says) no step glides.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
-        self.wheel_less_motion.set(less_motion);
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         let (lines, dx, dy) = match wheel {
             PageWheel::Lines { x, y } => (true, x, y),
             PageWheel::Pixels { x, y } => (false, x, y),
@@ -1910,7 +1952,7 @@ impl Engine {
         });
     }
 
-    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
+    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1924,7 +1966,7 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        event.glide = wheel.glides(less_motion);
+        event.glide = wheel.is_a_step();
         let _ = self
             .view()
             .webview
@@ -2207,10 +2249,6 @@ mod wheel_tests {
         assert!(!lines(0.5, 1.0));
         assert!(!lines(1.0, -1.5));
         assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
-
-        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
-        assert!(step.glides(false));
-        assert!(!step.glides(true));
     }
 }
 

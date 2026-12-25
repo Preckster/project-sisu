@@ -12,10 +12,12 @@ use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::dom::UnrootedDom;
+use servo_constellation_traits::ScriptToConstellationMessage;
 use style::selector_parser::PseudoElement;
 use stylo_dom::ElementState;
 
 use crate::dom::activation::Activatable;
+use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLButtonElementBinding::HTMLButtonElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
@@ -518,6 +520,20 @@ impl Validatable for HTMLButtonElement {
     }
 }
 
+impl HTMLButtonElement {
+    /// Ask for the form to be sent again, if this is the button of the page that says that it
+    /// has to be. Only for what the person did: a click, a key, or the press of a screen reader.
+    /// The last two make a click that is not trusted, so they ask here themselves (issue #926).
+    pub(crate) fn resend_the_form_of_a_notice(&self) {
+        let document = self.owner_document();
+        if document.resubmission_notice_takes_a_press() && document.is_fully_active() {
+            document
+                .window()
+                .send_to_constellation(ScriptToConstellationMessage::ResendForm);
+        }
+    }
+}
+
 impl Activatable for HTMLButtonElement {
     fn as_element(&self) -> &Element {
         self.upcast()
@@ -536,7 +552,7 @@ impl Activatable for HTMLButtonElement {
     fn activation_behavior(
         &self,
         cx: &mut js::context::JSContext,
-        _: &Event,
+        event: &Event,
         event_target: &EventTarget,
     ) {
         // Step 1. If element is disabled, then return.
@@ -550,6 +566,15 @@ impl Activatable for HTMLButtonElement {
             .owner_document_unrooted(cx.no_gc())
             .is_fully_active()
         {
+            return;
+        }
+
+        // The button of the page that says that a form has to be sent again. Only the person
+        // presses it: a click that a script makes is not trusted (issue #926).
+        if self.owner_document().is_resubmission_notice() {
+            if event.IsTrusted() {
+                self.resend_the_form_of_a_notice();
+            }
             return;
         }
 

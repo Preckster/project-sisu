@@ -406,6 +406,8 @@ struct PendingScrollEvent {
     /// The kind of event.
     #[no_trace]
     event: Atom,
+    /// Whether this is a `scroll` of a box that is still on its way.
+    unfinished: bool,
 }
 
 impl PendingScrollEvent {
@@ -700,6 +702,10 @@ pub(crate) struct Document {
     status_code: Option<u16>,
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>
     is_initial_about_blank: Cell<bool>,
+    /// Set if this is our page that says that a form has to be sent again (issue #926): since
+    /// when it has been shown.
+    #[no_trace]
+    resubmission_notice: Cell<Option<CrossProcessInstant>>,
     /// <https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>
     allow_declarative_shadow_roots: Cell<bool>,
     /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#insecure-requests-policy>
@@ -1246,6 +1252,11 @@ impl Document {
 
         // Set the document's activity level, reflow if necessary, and suspend or resume timers.
         self.activity.set(activity);
+        // Coming back from the history also hides and shows the document, which restarts the
+        // wait. A notice that was left before its `pageshow` was never hidden: this is for it.
+        if activity == DocumentActivity::FullyActive {
+            self.show_resubmission_notice_anew();
+        }
         let pipeline_id = self.window().pipeline_id();
         let client_context_id =
             ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
@@ -1276,6 +1287,9 @@ impl Document {
         // pictures of its canvases are there: the page would wait for that and never be painted
         // again.
         self.waiting_on_canvas_image_updates.set(false);
+        // The same for a stop of a smooth scroll: until its answer comes, the page takes in
+        // no offset of that node.
+        self.window().forget_scroll_stops();
         self.window().resume(cx);
         if let Some(media) = ServoMedia::try_get() {
             media.resume(&client_context_id);
@@ -1866,7 +1880,8 @@ impl Document {
             .borrow()
             .iter()
             .filter_map(|pending_event| {
-                if &*pending_event.event == "scroll" {
+                // A box that is still on its way has not ended its scroll.
+                if &*pending_event.event == "scroll" && !pending_event.unfinished {
                     Some(pending_event.target.as_rooted())
                 } else {
                     None
@@ -1904,6 +1919,7 @@ impl Document {
             pending_scroll_events.push(PendingScrollEvent {
                 target: target.as_traced(),
                 event: "scrollend".into(),
+                unfinished: false,
             });
         }
 
@@ -1961,12 +1977,14 @@ impl Document {
         // Step 3.
         // > If the element is already in doc’s pending scroll event targets, abort these steps.
         let event = "scroll".into();
-        if self
+        if let Some(existing) = self
             .pending_scroll_events
-            .borrow()
-            .iter()
-            .any(|existing| existing.equivalent(event_target, &event))
+            .borrow_mut()
+            .iter_mut()
+            .find(|existing| existing.equivalent(event_target, &event))
         {
+            // The newest report says whether the box has arrived.
+            existing.unfinished = false;
             return;
         }
 
@@ -1977,7 +1995,22 @@ impl Document {
             .push(PendingScrollEvent {
                 target: Dom::from_ref(event_target),
                 event: "scroll".into(),
+                unfinished: false,
             });
+    }
+
+    /// The box of this pending `scroll` event is still on its way: `scrollend` waits for
+    /// the report that it arrived.
+    pub(crate) fn expect_more_scrolling(&self, event_target: &EventTarget) {
+        let event = "scroll".into();
+        if let Some(pending) = self
+            .pending_scroll_events
+            .borrow_mut()
+            .iter_mut()
+            .find(|pending| pending.equivalent(event_target, &event))
+        {
+            pending.unfinished = true;
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
@@ -4898,6 +4931,7 @@ impl Document {
             visibility_state: Cell::new(DocumentVisibilityState::Visible),
             status_code,
             is_initial_about_blank: Cell::new(is_initial_about_blank),
+            resubmission_notice: Default::default(),
             allow_declarative_shadow_roots: Cell::new(allow_declarative_shadow_roots),
             inherited_insecure_requests_policy: Cell::new(inherited_insecure_requests_policy),
             has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
@@ -5963,6 +5997,9 @@ impl Document {
         }
         // Step 2 Set document's visibility state to visibilityState.
         self.visibility_state.set(visibility_state);
+        if visibility_state == DocumentVisibilityState::Visible {
+            self.show_resubmission_notice_anew();
+        }
         // Step 3 Queue a new VisibilityStateEntry whose visibility state is visibilityState and whose timestamp is
         // the current high resolution time given document's relevant global object.
         let entry = VisibilityStateEntry::new(
@@ -6013,6 +6050,31 @@ impl Document {
         // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
         self.upcast::<EventTarget>()
             .fire_bubbling_event(cx, atom!("visibilitychange"));
+    }
+
+    pub(crate) fn set_resubmission_notice(&self) {
+        self.resubmission_notice
+            .set(Some(CrossProcessInstant::now()));
+    }
+
+    pub(crate) fn is_resubmission_notice(&self) -> bool {
+        self.resubmission_notice.get().is_some()
+    }
+
+    /// Whether the notice has been shown long enough for a press to count. A page that brought
+    /// the person here could otherwise time it so that a press meant for that page lands on
+    /// the button.
+    pub(crate) fn resubmission_notice_takes_a_press(&self) -> bool {
+        self.resubmission_notice
+            .get()
+            .is_some_and(|shown| CrossProcessInstant::now() - shown >= TimeDuration::seconds(1))
+    }
+
+    /// The notice is seen anew: the wait for a press starts again.
+    fn show_resubmission_notice_anew(&self) {
+        if self.is_resubmission_notice() {
+            self.set_resubmission_notice();
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#is-initial-about:blank>

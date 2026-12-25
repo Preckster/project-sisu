@@ -450,7 +450,7 @@ impl App {
                     mouse::ScrollDelta::Pixels { x, y } => PageWheel::Pixels { x, y },
                 };
                 if let Some(engine) = &self.engine {
-                    engine.wheel(wheel, point.x * scale, point.y * scale, self.less_motion);
+                    engine.wheel(wheel, point.x * scale, point.y * scale);
                 }
             },
         }
