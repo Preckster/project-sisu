@@ -690,9 +690,9 @@ fn check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused() {
     );
 }
 
-/// Check 2, the handle of a cache: `cache_api_is_on` in `src/storage.rs`. What is sent through the
-/// handle does not come past a gate, so no process is given one while the Cache API is off, not
-/// even for its own origin and a bottle of its own.
+/// Check 2, the handle of a cache: `no_handle_to_a_cache` in `src/storage.rs`. What is sent
+/// through the handle does not come past a gate, so no process is given one, not even for its own
+/// origin and a bottle of its own. With the Cache API off no honest page asks, so it counts.
 #[test]
 fn check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off() {
     // The default, which no test of this program changes.
@@ -705,14 +705,11 @@ fn check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off() {
         callback,
         proxy: proxy(41),
         origin: origin(&own()),
+        writer: Default::default(),
     };
-    let refused = storage::check_cache_storage(&record, &open).expect_err("the Cache API is off");
+    let refused = storage::check_cache_storage(&record, &open).expect_err("no gate looks at it");
     assert_eq!(refused.message, "OpenCache");
-    assert!(
-        refused.reason.contains("the Cache API is off"),
-        "{}",
-        refused.reason
-    );
+    assert!(refused.counts);
     // The gate's rule drops it and counts it.
     assert!(storage::cache_storage_rule(&record, open).is_none());
     assert_eq!(record.refused(), 1);
@@ -2358,7 +2355,7 @@ fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
 
 /// Check 12, an answer that is kept for the Cache API: the mark that asks for one is taken off a
 /// request, which goes on without it (`keep_nothing_for_the_cache_api` in `src/resource.rs`). With
-/// service workers switched on too: `tests/service_workers.rs`.
+/// service workers switched on too: `arms.rs` and `tests/service_workers.rs`.
 #[test]
 fn check_12_no_answer_is_kept_for_the_cache_api_while_it_is_off() {
     // The default, which no test of this program changes.

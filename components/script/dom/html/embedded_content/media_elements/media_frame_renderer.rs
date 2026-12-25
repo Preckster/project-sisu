@@ -17,6 +17,7 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
+use crate::dom::html::htmlmediaelement::HeldPicture;
 use crate::tasks::task_source::SendableTaskSource;
 
 #[derive(MallocSizeOf, PartialEq)]
@@ -82,12 +83,8 @@ pub(crate) struct MediaFrameRenderer {
     current_frame_holder: Option<FrameHolder>,
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
     poster_frame: Option<MediaFrame>,
-    /// A new player is catching up: the picture that is shown stays.
-    frozen: bool,
-    /// The latest picture that came while frozen.
-    pending_picture: Option<VideoFrame>,
-    /// The new player's picture from before it was told to seek.
-    first_picture: Option<VideoFrame>,
+    /// Holds pictures back while a new player is catching up.
+    held: HeldPicture<VideoFrame>,
 }
 
 impl MediaFrameRenderer {
@@ -107,9 +104,7 @@ impl MediaFrameRenderer {
             very_old_frame: None,
             current_frame_holder: None,
             poster_frame: None,
-            frozen: false,
-            pending_picture: None,
-            first_picture: None,
+            held: Default::default(),
         }
     }
 
@@ -184,9 +179,7 @@ impl MediaFrameRenderer {
 
     fn forget_player(&mut self) {
         self.player_id = None;
-        self.frozen = false;
-        self.pending_picture = None;
-        self.first_picture = None;
+        self.held = Default::default();
 
         if let Some(glplayer_id) = self.glplayer_id.write().unwrap().take() {
             self.player_context
@@ -222,25 +215,21 @@ impl MediaFrameRenderer {
     }
 
     pub(crate) fn freeze(&mut self) {
-        self.frozen = true;
+        self.held.freeze();
     }
 
     /// The new player is told to seek: what it has drawn so far must not be shown.
     pub(crate) fn set_aside_pending_picture(&mut self) {
-        self.first_picture = self.pending_picture.take();
+        self.held.set_aside_pending();
     }
 
-    /// The seek cannot be done. The new player plays from its start, and its first picture is
-    /// the one to show: it may draw no other one before it is at its end.
+    /// The seek cannot be done, and the new player's first picture is the one to show.
     pub(crate) fn take_back_set_aside_picture(&mut self) {
-        let first = self.first_picture.take();
-        self.pending_picture = self.pending_picture.take().or(first);
+        self.held.take_back_set_aside();
     }
 
     pub(crate) fn thaw(&mut self) {
-        self.frozen = false;
-        self.first_picture = None;
-        if let Some(frame) = self.pending_picture.take() {
+        if let Some(frame) = self.held.thaw() {
             self.render(frame);
         }
     }
@@ -296,10 +285,9 @@ impl VideoFrameRenderer for MediaFrameRenderer {
             return;
         }
 
-        if self.frozen {
-            self.pending_picture = Some(frame);
+        let Some(frame) = self.held.offer(frame) else {
             return;
-        }
+        };
 
         let mut updates = smallvec::smallvec![];
 

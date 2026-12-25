@@ -80,6 +80,9 @@ fn page(index: u32) -> PipelineId {
 fn process() -> (Arc<ProcessRecord>, WebViewId) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // The limit on descriptors that the engine runs under: tests of this program make many
+        // channels at once, and they run in parallel (issue #1611).
+        descriptor_limit::raise();
         opts::initialize_options(Opts {
             multiprocess: true,
             ..Default::default()
@@ -665,6 +668,14 @@ fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
     let _held = port
         .try_recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| panic!("passed on"));
+    // The gate cancels a request once more if the record is closed by the time it has sent it
+    // on. A message behind the fetch shows that the gate is past that look (issue #1611).
+    gate.send(CoreResourceMsg::Cancel(Vec::new()))
+        .expect("the gate takes it");
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(CoreResourceMsg::Cancel(ids)) if ids.is_empty()
+    ));
     record.close();
     gate.send(CoreResourceMsg::Cancel(vec![id]))
         .expect("the gate takes it");
@@ -812,6 +823,9 @@ fn check_50_a_page_with_too_many_reporters_does_not_end_its_process() {
 
 #[path = "support/never_ends.rs"]
 mod never_ends;
+
+#[path = "support/descriptor_limit.rs"]
+mod descriptor_limit;
 
 fn wait_for_refusals(record: &ProcessRecord, count: usize) {
     let began = Instant::now();

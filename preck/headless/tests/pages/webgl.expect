@@ -7,6 +7,3 @@
 contains: webgl:
 not-contains: webgl: failed
 not-contains: Waiting
-# The hosted Windows runner has no GL: the page never finishes there, in one process or in several
-# (a screenshot timeout). See F38 in docs/design/process-broker.md.
-skip-on: windows

@@ -70,6 +70,7 @@ search-path = [
     "python/wpt",
     "components/script_bindings/third_party/WebIDL/parser",
     "components/script_bindings/codegen",
+    "etc/ci",
 ]
 project-includes = [
     "python/**/*.py",

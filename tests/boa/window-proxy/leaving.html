@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A content process ends with WebGL objects left (issue #1449)</title>
+<!-- The script thread ends once the page has loaded (`--multiprocess --exit`), and the collector then frees
+     what is left: the WebGL context tells the thread that paints of its end, and each of its objects asks
+     for the context, which may be freed already. The process must end without a panic. -->
+<canvas></canvas>
+<script>
+const gl = document.querySelector("canvas").getContext("webgl");
+if (gl) {
+    window.left = [
+        gl,
+        gl.createBuffer(),
+        gl.createFramebuffer(),
+        gl.createProgram(),
+        gl.createRenderbuffer(),
+        gl.createShader(gl.VERTEX_SHADER),
+        gl.createTexture(),
+    ];
+}
+addEventListener("load", () => {
+    console.log("W1449 " + (gl ? "PASS" : "FAIL") + " the page has WebGL objects");
+    console.log("W1449 DONE");
+});
+</script>

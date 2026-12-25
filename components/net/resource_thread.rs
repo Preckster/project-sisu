@@ -778,6 +778,7 @@ impl ResourceChannelManager {
                         sender,
                         backpressure_listener.is_some(),
                         request_builder.retain_response_for_cache,
+                        request_builder.unreadable_report.group(),
                     );
 
                     // Step 17: Run main fetch given fetchParams.
@@ -889,6 +890,7 @@ impl ResourceChannelManager {
                     sender,
                     backpressure_listener.is_some(),
                     request_builder.retain_response_for_cache,
+                    request_builder.unreadable_report.group(),
                 );
 
                 self.resource_manager.fetch(

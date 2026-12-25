@@ -30,6 +30,7 @@ postcard = { workspace = true }
 rayon = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
+serde_bytes = { workspace = true }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
 servo-config = { workspace = true }

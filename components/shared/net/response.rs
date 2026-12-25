@@ -14,7 +14,9 @@ use parking_lot::Mutex;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use servo_arc::Arc;
-use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, SendError};
+use servo_base::generic_channel::{
+    GenericCallback, GenericSender, GenericSharedMemory, RouterGroup, SendError,
+};
 use servo_url::ServoUrl;
 use tokio::sync::watch;
 
@@ -92,11 +94,14 @@ pub(crate) type OpaqueResponseBodySender =
     watch::Sender<Option<Result<Arc<Mutex<ResponseBody>>, NetworkError>>>;
 
 /// <https://fetch.spec.whatwg.org/#concept-internal-response>
-pub(crate) fn opaque_response_body()
--> Result<(OpaqueResponseBody, OpaqueResponseBodySender), SendError> {
+/// `group` is the group of the router of the process that is given the handle, which writes into
+/// it (issue #1450).
+pub(crate) fn opaque_response_body(
+    group: RouterGroup,
+) -> Result<(OpaqueResponseBody, OpaqueResponseBodySender), SendError> {
     let (sender, receiver) = watch::channel(None::<Result<Arc<Mutex<ResponseBody>>, NetworkError>>);
     let runtime = tokio::runtime::Handle::current();
-    let handle = OpaqueResponseBody::new(move |reply| {
+    let handle = OpaqueResponseBody::new_in_group(group, move |reply| {
         let Ok(reply) = reply else { return };
         let mut receiver = receiver.clone();
         runtime.spawn(async move {
