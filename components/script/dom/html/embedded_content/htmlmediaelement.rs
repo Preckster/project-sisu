@@ -115,6 +115,9 @@ use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 mod players;
+pub use players::{
+    HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
+};
 use players::{Place, PlayerState, PlayerUse};
 
 /// A CSS file to style the media controls.
@@ -482,13 +485,6 @@ impl HTMLMediaElement {
     }
 
     fn update_media_state(&self) {
-        // A new player that is still catching up must not sound from the start of the resource.
-        // It is told to play when it has its position.
-        if self.player_use.state.get() == PlayerState::Resuming {
-            self.update_keep_alive();
-            return;
-        }
-
         let is_playing = self
             .player
             .borrow()
@@ -497,8 +493,9 @@ impl HTMLMediaElement {
 
         let is_potentially_playing = self.is_potentially_playing();
 
-        match (is_playing, is_potentially_playing) {
-            (false, true) => {
+        let catching_up = self.player_use.state.get() == PlayerState::Resuming;
+        match player_order(catching_up, is_playing, is_potentially_playing) {
+            PlayerOrder::Play => {
                 if let Some(ref player) = *self.player.borrow() {
                     let player = player.lock().unwrap();
 
@@ -513,14 +510,14 @@ impl HTMLMediaElement {
                     }
                 }
             },
-            (true, false) => {
+            PlayerOrder::Pause => {
                 if let Some(ref player) = *self.player.borrow() &&
                     let Err(error) = player.lock().unwrap().pause()
                 {
                     error!("Could not pause player: {error:?}");
                 }
             },
-            (true, true) | (false, false) => {},
+            PlayerOrder::Nothing => {},
         }
 
         self.update_keep_alive();
@@ -2255,12 +2252,12 @@ impl HTMLMediaElement {
         if self.player_use.state.get() == PlayerState::Normal {
             self.player_use.quiet_fetch.set(false);
         }
-        // A player that stopped at its end is at the start already and answers no seek there:
-        // that seek is done without it, and playing starts the player again. A looping element
-        // plays on, so its player is told to seek: nothing else would start it again.
-        let there_already = self.player_use.stopped_at_start.take() &&
-            time == self.earliest_possible_position() &&
-            !self.Loop();
+        // Playing starts a stopped player again.
+        let there_already = seek_is_done_without_player(
+            self.player_use.stopped_at_start.take(),
+            time == self.earliest_possible_position(),
+            self.Loop(),
+        );
         if !catching_up &&
             !there_already &&
             let Some(ref player) = *self.player.borrow() &&
@@ -2570,8 +2567,8 @@ impl HTMLMediaElement {
         // The position is then the end of the media resource. The player may stop short of it (the
         // container names a duration that is longer than the last sample), and it goes back to the
         // start when it is paused after the end of its stream.
-        let end = self.Duration();
-        if end.is_finite() {
+        let end = position_when_ended(self.current_playback_position.get(), self.duration.get());
+        if self.duration.get().is_finite() {
             let _ = self
                 .played
                 .borrow_mut()

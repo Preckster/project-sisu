@@ -48,6 +48,8 @@ const MAX_BUFFER_SIZE: i32 = 500 * 1024 * 1024;
 
 /// How long the thread that drops a player waits for GstPlay to end.
 const DISPOSE_PATIENCE: time::Duration = time::Duration::from_secs(1);
+/// How often a player that is left behind is told to flush, once in each [`DISPOSE_PATIENCE`].
+const RELEASE_ATTEMPTS: u32 = 10;
 
 /// How often a `seek_data` that waits for the script thread looks whether its
 /// player is being dropped.
@@ -1246,38 +1248,81 @@ impl Drop for GStreamerPlayer {
             if let Some(seek_lock) = seek_lock {
                 let _ = seek_lock.lock_channel.send((false, ack_sender));
             }
-            let (disposed_sender, disposed_receiver) = mpsc::channel();
-            thread::Builder::new()
-                .name("PlayerDispose".to_owned())
-                .spawn(move || {
-                    // This code below can be reverted once we ensure we are using the
-                    // code at
-                    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
-                    // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
-                    unsafe {
-                        player.run_dispose();
-                    }
-                    // Let's ensure the safety we claim above.
-                    let unique = Arc::try_unwrap(inner).is_ok();
-                    let play_refs = player.ref_count();
-                    if !unique || play_refs > 1 {
-                        gstreamer::error!(
-                            gstreamer::DebugCategory::get("servoplayer").unwrap(),
-                            "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
-                        );
-                        debug_assert!(
-                            false,
-                            "GStreamerPlayer drop: inner is not unique or player has other references"
-                        );
-                    }
-                    let _ = disposed_sender.send(());
-                })
-                .expect("Couldn't spawn the thread that disposes a player");
-            if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) ==
-                Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            let pipeline = player.pipeline();
+            let dispose = move || {
+                // This code below can be reverted once we ensure we are using the
+                // code at
+                // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
+                // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
+                unsafe {
+                    player.run_dispose();
+                }
+                // Let's ensure the safety we claim above.
+                let unique = Arc::try_unwrap(inner).is_ok();
+                let play_refs = player.ref_count();
+                if !unique || play_refs > 1 {
+                    gstreamer::error!(
+                        gstreamer::DebugCategory::get("servoplayer").unwrap(),
+                        "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
+                    );
+                    debug_assert!(
+                        false,
+                        "GStreamerPlayer drop: inner is not unique or player has other references"
+                    );
+                }
+            };
+            if !dispose_with_patience(dispose, move || flush_sink_pads(&pipeline)) {
                 log::warn!("A media player did not stop in time and is left behind");
             }
+        }
+    }
+}
+
+/// Runs `dispose` on a thread of its own and waits [`DISPOSE_PATIENCE`] for it. `false` when it
+/// is not done by then: the thread goes on, and another one calls `release` until it is done, for
+/// [`RELEASE_ATTEMPTS`] times.
+fn dispose_with_patience(
+    dispose: impl FnOnce() + Send + 'static,
+    release: impl Fn() + Send + 'static,
+) -> bool {
+    let (disposed_sender, disposed_receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("PlayerDispose".to_owned())
+        .spawn(move || {
+            dispose();
+            let _ = disposed_sender.send(());
+        })
+        .expect("Couldn't spawn the thread that disposes a player");
+    if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) != Err(mpsc::RecvTimeoutError::Timeout) {
+        return true;
+    }
+    thread::Builder::new()
+        .name("PlayerRelease".to_owned())
+        .spawn(move || {
+            for _ in 0..RELEASE_ATTEMPTS {
+                release();
+                if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) !=
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    log::warn!("A media player that was left behind has stopped");
+                    return;
+                }
+            }
+        })
+        .expect("Couldn't spawn the thread that releases a player");
+    false
+}
+
+/// Sets every sink pad in `pipeline` to flushing. A streaming thread that waits for data in a
+/// queue then ends its turn and lets go of the lock that a change of state waits for.
+fn flush_sink_pads(pipeline: &gstreamer::Element) {
+    let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() else {
+        return;
+    };
+    // An iterator of a bin that changed answers with the same error forever: stop there.
+    for element in bin.iterate_recurse().into_iter().map_while(Result::ok) {
+        for pad in element.sink_pads() {
+            pad.send_event(gstreamer::event::FlushStart::new());
         }
     }
 }
@@ -1321,5 +1366,72 @@ mod tests {
             .send((true, ack_sender))
             .unwrap();
         assert!(matches!(channel._await(), Some((true, _))));
+    }
+
+    #[test]
+    fn a_disposal_that_hangs_is_left_behind() {
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let (done_sender, done_receiver) = mpsc::channel();
+        // On a thread of its own, so that a wait without a limit fails the test.
+        thread::spawn(move || {
+            let disposed = dispose_with_patience(
+                move || {
+                    let _ = release_receiver.recv();
+                },
+                || {},
+            );
+            let _ = done_sender.send(disposed);
+        });
+        assert_eq!(
+            done_receiver.recv_timeout(DISPOSE_PATIENCE + time::Duration::from_secs(30)),
+            Ok(false)
+        );
+        drop(release_sender);
+    }
+
+    #[test]
+    fn a_disposal_that_ends_is_waited_for() {
+        let disposed = Arc::new(AtomicBool::new(false));
+        let seen = disposed.clone();
+        assert!(dispose_with_patience(
+            move || {
+                thread::sleep(DISPOSE_PATIENCE / 4);
+                seen.store(true, Ordering::SeqCst);
+            },
+            || {},
+        ));
+        assert!(disposed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_disposal_that_hangs_is_released() {
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let (done_sender, done_receiver) = mpsc::channel();
+        // Dropping every sender would end the wait too, so one is kept.
+        let _kept = release_sender.clone();
+        assert!(!dispose_with_patience(
+            move || {
+                let _ = release_receiver.recv();
+                let _ = done_sender.send(());
+            },
+            move || {
+                let _ = release_sender.clone().send(());
+            },
+        ));
+        assert_eq!(done_receiver.recv_timeout(DISPOSE_PATIENCE * 30), Ok(()));
+    }
+
+    #[test]
+    fn flushing_stops_a_task_that_waits_in_a_queue() {
+        gstreamer::init().unwrap();
+        let pipeline = gstreamer::Pipeline::new();
+        let queue = gstreamer::ElementFactory::make("queue").build().unwrap();
+        pipeline.add(&queue).unwrap();
+        pipeline.set_state(gstreamer::State::Paused).unwrap();
+        let source_pad = queue.static_pad("src").unwrap();
+        assert_eq!(source_pad.task_state(), gstreamer::TaskState::Started);
+        flush_sink_pads(pipeline.upcast_ref());
+        assert_eq!(source_pad.task_state(), gstreamer::TaskState::Paused);
+        pipeline.set_state(gstreamer::State::Null).unwrap();
     }
 }

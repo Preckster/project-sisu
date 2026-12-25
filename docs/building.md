@@ -249,7 +249,7 @@ The window, `preck-shell`, runs its pages in its own process unless it is starte
 target/debug/preck-shell --multiprocess
 ```
 
-With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. With `--sandbox` as well, the content processes run under the system's lockdown, on Windows and Linux, as servoshell's do; without it they are **not locked down**. Either way nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks/window-processes.md#the-window-with-pages-in-content-processes)).
+With the option the engine starts `preck-shell` again with `--content-process` for the pages, and a tab whose process ends shows the page for a crashed tab while the other tabs go on. It is off by default. The processes are locked down only with `--sandbox`, which implies `--multiprocess` ([what it holds](shell.md#the-lockdown-of-content-processes---sandbox-issue-1171)); nothing here is a security boundary (`docs/design/process-broker.md`). The page tests in `preck/shell/tests` run this way when `PRECK_SHELL_TEST_MULTIPROCESS` is set ([checks.md](checks/window-processes.md#the-window-with-pages-in-content-processes)).
 
 ## Building with GStreamer
 
