@@ -514,21 +514,23 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
+    /// Told for every document, also for one after which the load status does not change.
+    fn notify_new_document(&self, webview: WebView) {
+        // The engine's page for a failure belongs to the document that it replaced.
+        self.0.document.set(self.0.document.get() + 1);
+        *self.0.failure.borrow_mut() = None;
+        *self.0.replaced_failure.borrow_mut() = None;
+        // The field of the old document has gone with it.
+        *self.0.input_method.borrow_mut() = None;
+        // A new document replaces the one on screen (the site button's rule SN3).
+        self.0.seen.borrow_mut().push(Seen::NewDocument);
+        // What the old document was told of the place goes with it (rule LQ3).
+        self.0.location.new_document(&webview);
+        self.0.changed();
+    }
+
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if status == LoadStatus::Started {
-            // The engine's page for a failure belongs to the document that it replaced.
-            self.0.document.set(self.0.document.get() + 1);
-            *self.0.failure.borrow_mut() = None;
-            *self.0.replaced_failure.borrow_mut() = None;
-            // The field of the old document has gone with it.
-            *self.0.input_method.borrow_mut() = None;
-            // A new document replaces the one on screen (the site button's rule SN3).
-            self.0.seen.borrow_mut().push(Seen::NewDocument);
-            // What the old document was told of the place goes with it (rule LQ3).
-            self.0.location.new_document(&webview);
-        }
-        // A document has arrived, so a reading that was put away is of a page that has gone. The
-        // engine's own page for a failure reports no `Started`, only these two.
+        // A document has arrived, so a reading that was put away is of a page that has gone.
         if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
             *self.0.replaced_failure.borrow_mut() = None;
         }

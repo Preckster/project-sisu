@@ -122,6 +122,7 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) console_messages: RefCell<Vec<(ConsoleLogLevel, String)>>,
     pub(crate) fullscreen: Cell<bool>,
     pub(crate) crashes: Cell<usize>,
+    pub(crate) new_documents: Cell<usize>,
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
     pub(crate) middle_presses: Cell<usize>,
@@ -147,6 +148,7 @@ impl WebViewDelegateImpl {
         self.console_messages.borrow_mut().clear();
         self.fullscreen.set(false);
         self.crashes.set(0);
+        self.new_documents.set(0);
         *self.input_event_result.borrow_mut() = None;
         self.input_events_handled.set(0);
         self.middle_presses.set(0);
@@ -195,6 +197,10 @@ impl WebViewDelegate for WebViewDelegateImpl {
         self.new_frame_ready.set(true);
         self.new_frames.set(self.new_frames.get() + 1);
         webview.paint();
+    }
+
+    fn notify_new_document(&self, _webview: WebView) {
+        self.new_documents.set(self.new_documents.get() + 1);
     }
 
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {

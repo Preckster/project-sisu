@@ -379,6 +379,7 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             "NotifyFullscreenStateChanged",
             EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
         ),
+        ("NotifyNewDocument", EmbedderMsg::NotifyNewDocument(webview)),
         (
             "NotifyLoadStatusChanged",
             EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started, false),
@@ -566,6 +567,7 @@ const FIRST_PROCESS_ONLY: &[&str] = &[
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
     "NotifyLoadStatusChanged",
+    "NotifyNewDocument",
 ];
 
 /// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and

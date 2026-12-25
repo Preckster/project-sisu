@@ -5291,3 +5291,112 @@ fn test_the_web_font_loads_of_a_shared_worker_end_with_it() {
 fn test_the_picture_follows_the_page_zoom() {
     common::assert_the_picture_follows_the_page_zoom(&ServoTest::new());
 }
+
+/// A reload is a new document, though the load status need not say "started" for it, and so
+/// is a page from the history that is shown again (issue #1306).
+#[test]
+fn test_a_reload_is_announced_as_one_new_document() {
+    let servo_test = ServoTest::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let second = url.join("/c").unwrap();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 1);
+
+    webview.reload();
+    spin_for(&servo_test, "the reloaded page", || {
+        delegate.new_documents.get() == 2
+    });
+    wait_for_page(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 2);
+
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 4);
+    server.close();
+}
+
+/// A page sends the tab on before its body has come: the load status never left "started",
+/// and there are two documents (issue #1306).
+#[test]
+fn test_two_documents_of_one_host_in_a_row_are_both_announced() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(slow.url("/a"))
+        .build();
+    let start = format!(
+        "<!DOCTYPE html><html><head><script>location = '/b'</script>{}",
+        "<!-- held -->".repeat(200)
+    );
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer_headers("/a", start.len() + 100);
+    slow.send_part("/a", &start);
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 1);
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    answer_page(&servo_test, &slow, "/b", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 2);
+}
+
+/// A page's script that puts a new body into its document.
+const NEW_BODY: &str = "document.documentElement.appendChild(document.createElement('body'))";
+
+/// A new body in a page that has loaded starts no load (issue #1306).
+#[test]
+fn test_a_new_body_does_not_make_a_loaded_page_load_again() {
+    let servo_test = ServoTest::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+
+    run_script(&servo_test, &webview, NEW_BODY);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+    server.close();
+}
+
+/// Nor in a page that was stopped before its body came (issue #1306).
+#[test]
+fn test_a_new_body_does_not_make_a_stopped_page_load_again() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    let start = format!(
+        "<!DOCTYPE html><html><head><title>held</title></head>{}",
+        "<!-- held -->".repeat(200)
+    );
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", start.len() + 100);
+    slow.send_part("/b", &start);
+    spin_for(&servo_test, "the title of the held page", || {
+        webview.page_title().as_deref() == Some("held")
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    webview.stop();
+    // The engine has ended the load too, not only the tab.
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    run_script(&servo_test, &webview, NEW_BODY);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    server.close();
+}

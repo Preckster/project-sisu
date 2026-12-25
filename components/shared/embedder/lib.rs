@@ -556,6 +556,9 @@ pub enum EmbedderMsg {
     GetScreenMetrics(WebViewId, GenericSender<ScreenMetrics>),
     /// Entered or exited fullscreen.
     NotifyFullscreenStateChanged(WebViewId, bool),
+    /// The page of the `WebView` is another document than before. Said once for each, also where
+    /// the load status stays as it was.
+    NotifyNewDocument(WebViewId),
     /// The [`LoadStatus`] of the Given `WebView` has changed. The flag is set where a page that
     /// has become the page of the `WebView` again only repeats its status.
     NotifyLoadStatusChanged(WebViewId, LoadStatus, bool),

@@ -804,6 +804,11 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
+            EmbedderMsg::NotifyNewDocument(webview_id) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.delegate().notify_new_document(webview);
+                }
+            },
             EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.page_says_load_status(load_status, shown_again);
