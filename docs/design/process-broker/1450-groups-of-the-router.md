@@ -15,7 +15,7 @@ Part of [the checks of the first process](../process-broker.md). What the router
 | Painting | `paint::gate` (`CrossProcessPaintApi::new_checked`) |
 | A request body's chunks, a WebSocket's actions | `http_loader.rs`, `websocket_loader.rs`, from the number that the gate writes into the request. For a navigation's carried body that is the writer's, and the first process writes the body that it kept over the request's (`report_unreadable`) |
 | The developer tools: one channel for each content process and each shared worker manager, no longer one for all | `Constellation::process_to_devtools_callback` (`admit_callback`) |
-| The handle of a cache | the cache thread, in the group of `OpenCache`'s `writer`, which `cache_storage_rule` writes |
+| The handle of a cache | the cache thread, in the group of `OpenCache`'s `writer`. No content process is given one today (F43); the gate of the handle must write it (section 6.0a of `../process-broker.md`) |
 | The handle for the body of an opaque response | `ChannelFetchTaskTarget`, in the group of the request's `unreadable_report`. A request with the mark that asks for this handle would name the asking process there, a navigation with another process's body too (`report_unreadable`); the gate takes the mark off today |
 | A service worker manager's channel to painting | `new_checked` |
 

@@ -18,7 +18,7 @@
 //! | `script_runtime.rs` (SpiderMonkey) | Here |
 //! | --- | --- |
 //! | `SetPromiseRejectionTrackerCallback(promise_rejection_tracker)`: the engine calls the function **at once**, in the realm of the rejection, with `muted_errors`, the promise and `Unhandled` or `Handled` | The hook of the context (`js::jobs`) cannot call into `script`: it is not in a native function and has no `JSContext`. It keeps the promises it is told about (`js::rust::rejections`, started by [`start_rejection_tracker`]), and [`notify_rejection_tracker`] reads them **at the end of each microtask checkpoint**, in order, before `notify_about_rejected_promises` runs: the lists of the global have what SpiderMonkey's would have, as HTML's step 4 of the checkpoint needs |
-//! | the global of the call (`GlobalScope::from_current_realm`) | the global of the realm that made the promise (`GlobalScope::from_object`): the call is not made in the realm of the rejection |
+//! | the global of the call (`GlobalScope::from_current_realm`) | the global of the realm that was current when the hook was told, which the hook keeps with the promise: the notification is made later, with no realm entered, and a promise of Boa does not say its realm |
 //! | `muted_errors` (a classic script with muted errors, step 2) | The stand-in's hook drops the promise itself (`js::rust::mute_rejections_of`, called when such a script is compiled). Boa keeps no flag on a script, so it goes by the file of the script that the code of the innermost call belongs to; the code of `eval` and `new Function` belongs to the script that made it, a job runs as the script that added it, and for a timer the host names the script that set it (`js::jobs::run_for`, `event_loop/timers.rs`). A string that the host has compiled with no script named belongs to a muted one |
 //!
 //! The steps are the same as SpiderMonkey's. One difference in what the engine tells: a promise that script
@@ -50,7 +50,7 @@ pub(crate) fn start_rejection_tracker(cx: &mut JSContext) {
 /// that the engine told the host about since the last call, in order (see the module's documentation).
 #[expect(unsafe_code)]
 pub(crate) fn notify_rejection_tracker(cx: &mut JSContext) {
-    for (slot, state) in rejections::take(cx) {
+    for (slot, state, global) in rejections::take(cx) {
         // SAFETY: the slot is a root of the promise, and lives to the end of this iteration.
         let promise = unsafe { slot.handle() };
 
@@ -58,9 +58,13 @@ pub(crate) fn notify_rejection_tracker(cx: &mut JSContext) {
         // Step 2. If script is a classic script and script's muted errors is true, then return.
         // (The stand-in's hook does this: such a promise is not told.)
 
-        // Step 3. The global of the promise's realm.
-        // SAFETY: the slot roots the promise.
-        let global = unsafe { GlobalScope::from_object(promise.get()) };
+        // Step 3. The global of the realm that the engine told it in. No realm may be entered here, so the
+        // promise, which does not say its realm on Boa, cannot be asked (issue #1449).
+        let Some(global) = global else {
+            continue;
+        };
+        // SAFETY: the slot roots the global of a DOM object.
+        let global = unsafe { GlobalScope::from_object(global.handle().get()) };
         match state {
             // Step 4.
             PromiseRejectionHandlingState::Unhandled => {

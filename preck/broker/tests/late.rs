@@ -595,7 +595,10 @@ fn send_redirect(gate: &GenericSender<CoreResourceMsg>, webview: WebViewId) -> R
         builder,
         ResponseInit {
             url: own(),
-            headers: Default::default(),
+            headers: http::HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(other().as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(other())),

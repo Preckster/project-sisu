@@ -97,6 +97,97 @@ enum Readiness {
     PausedInView,
 }
 
+/// What an element that changed tells its player.
+#[derive(Debug, Eq, PartialEq)]
+pub enum PlayerOrder {
+    Nothing,
+    Play,
+    Pause,
+}
+
+/// A new player that is still catching up must not sound from the start of the resource: it is
+/// told to play when it has its position.
+pub fn player_order(catching_up: bool, is_playing: bool, potentially_playing: bool) -> PlayerOrder {
+    match (is_playing, potentially_playing) {
+        _ if catching_up => PlayerOrder::Nothing,
+        (false, true) => PlayerOrder::Play,
+        (true, false) => PlayerOrder::Pause,
+        (true, true) | (false, false) => PlayerOrder::Nothing,
+    }
+}
+
+/// The picture while a new player catches up: the one that is shown stays, and the latest that
+/// comes is held back.
+#[derive(MallocSizeOf)]
+pub struct HeldPicture<T> {
+    frozen: bool,
+    pending: Option<T>,
+    /// The new player's picture from before it was told to seek.
+    first: Option<T>,
+}
+
+// Not derived: that would ask a picture to have a default too.
+impl<T> Default for HeldPicture<T> {
+    fn default() -> Self {
+        Self {
+            frozen: false,
+            pending: None,
+            first: None,
+        }
+    }
+}
+
+impl<T> HeldPicture<T> {
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    /// The picture to show now, if it is not held back.
+    pub fn offer(&mut self, picture: T) -> Option<T> {
+        if self.frozen {
+            self.pending = Some(picture);
+            return None;
+        }
+        Some(picture)
+    }
+
+    /// The player is told to seek: what it showed before must not be seen.
+    pub fn set_aside_pending(&mut self) {
+        self.first = self.pending.take();
+    }
+
+    /// The seek cannot be done. The new player plays from its start, and its first picture is
+    /// the one to show: it may draw no other one before it is at its end.
+    pub fn take_back_set_aside(&mut self) {
+        let first = self.first.take();
+        self.pending = self.pending.take().or(first);
+    }
+
+    /// The picture that was held back, to be shown now.
+    pub fn thaw(&mut self) -> Option<T> {
+        self.frozen = false;
+        self.first = None;
+        self.pending.take()
+    }
+}
+
+/// Where an element is that has ended: at its duration, if it has one. `last_told` is what the
+/// media engine said last.
+pub fn position_when_ended(last_told: f64, duration: f64) -> f64 {
+    if duration.is_finite() {
+        duration
+    } else {
+        last_told
+    }
+}
+
+/// Whether a seek is done without asking the player. One that stopped at its end is at the start
+/// already and answers no seek there. A looping element plays on, so its player is told to seek:
+/// nothing else would start it again.
+pub fn seek_is_done_without_player(stopped_at_start: bool, to_start: bool, looping: bool) -> bool {
+    stopped_at_start && to_start && !looping
+}
+
 impl HTMLMediaElement {
     pub(super) fn player_kind(&self) -> MediaPlayerKind {
         match self.media_type_id() {

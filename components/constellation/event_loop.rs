@@ -20,6 +20,7 @@ use embedder_traits::resources::ResourceBytes;
 use layout_api::ScriptThreadFactory;
 use log::error;
 use media::WindowGLContext;
+use net_traits::response::PendingRedirect;
 #[cfg(feature = "multiprocess")]
 use preck_broker::trail::Step;
 #[cfg(feature = "multiprocess")]
@@ -40,6 +41,8 @@ use crate::Constellation;
 use crate::media_processes::MediaProcessInfo;
 #[cfg(feature = "multiprocess")]
 use crate::process_manager::ProcessOwner;
+#[cfg(feature = "multiprocess")]
+use crate::redirect::Redirected;
 
 /// <https://html.spec.whatwg.org/multipage/#event-loop>
 pub struct EventLoop {
@@ -141,6 +144,22 @@ impl EventLoop {
             // the constellation puts into it, and for the pipeline numbers of its own namespace.
             admitted.record.set_own_namespace(pipeline_namespace_id);
             admitted.record.set_event_loop(event_loop_id);
+            // A navigation that is redirected to another site is the constellation's to take
+            // over (#941).
+            let redirects = constellation.redirect_sender.clone();
+            admitted
+                .record
+                .on_redirect_to_another_site(move |pipeline, redirect| {
+                    let _ = redirects.send((pipeline, Redirected::Away(Box::new(redirect))));
+                });
+            // Both go down one channel, so the constellation has heard of the earlier redirects
+            // of a chain when it hears that the page leaves.
+            let redirects = constellation.redirect_sender.clone();
+            admitted
+                .record
+                .on_redirect_within_the_site(move |pipeline, status| {
+                    let _ = redirects.send((pipeline, Redirected::Within(status)));
+                });
             let script_to_constellation_sender = preck_broker::admit_script_to_constellation(
                 &admitted.record,
                 constellation.script_sender.clone(),
@@ -263,8 +282,10 @@ impl EventLoop {
             namespace_request_sender,
             #[cfg(feature = "devtools")]
             devtools_server_sender,
+            // Only while the preference is on: what a process does not hold needs no guarding.
             #[cfg(feature = "bluetooth")]
-            bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
+            bluetooth_sender: servo_config::pref!(dom_bluetooth_enabled)
+                .then(|| constellation.bluetooth_ipc_sender.clone()),
             system_font_service,
             resource_threads,
             storage_threads,
@@ -405,7 +426,9 @@ impl EventLoop {
             error!("No content process is started: {why}");
             return Err(SendError::Disconnected);
         }
-        let process = crate::sandboxing::spawn_multiprocess(content)?;
+        let process = crate::sandboxing::spawn_multiprocess(content)
+            // With the reason: the embedder is told why its page has no process.
+            .map_err(|error| SendError::NotStarted(error.to_string()))?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
@@ -733,6 +756,29 @@ impl EventLoop {
         let _ = (pipeline, load_data);
     }
 
+    /// The constellation puts the page of `pipeline` into this event loop to follow `redirect`,
+    /// which led another process's navigation to this site (#941): its process may follow it,
+    /// once. This must happen before the pipeline is sent to the process.
+    pub(crate) fn name_redirect(
+        &self,
+        pipeline: PipelineId,
+        load_data: &LoadData,
+        redirect: &PendingRedirect,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_redirect(pipeline, load_data, &redirect.response.url, &load_data.url);
+            // The request that follows has the headers that the load still has (check 52).
+            record.note_load(
+                pipeline,
+                &load_data.headers,
+                load_data.has_transient_activation,
+            );
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, load_data, redirect);
+    }
+
     /// The constellation is about to ask this event loop for a new page for the iframe
     /// `browsing_context`, whose frame asked for a load from elsewhere: the answer with the number
     /// `request` is passed on once (docs/design/process-broker.md). This must happen before the
@@ -863,6 +909,10 @@ impl EventLoop {
         match msg {
             ScriptThreadMessage::SpawnPipeline(info) => {
                 record.note_step(info.new_pipeline_id, Step::SentToProcess);
+                record.note_sent_load("SpawnPipeline", &info.load_data);
+            },
+            ScriptThreadMessage::NavigateIframe(_, _, load_data, ..) => {
+                record.note_sent_load("NavigateIframe", load_data);
             },
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
