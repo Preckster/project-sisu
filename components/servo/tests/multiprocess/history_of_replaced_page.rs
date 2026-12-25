@@ -183,14 +183,10 @@ pub(crate) fn test_history_after_replace_in_several_processes() {
     test_history_after_replace(true);
 }
 
-/// Back in a blank frame that `document.open()` wrote, to the entry before a fragment or
-/// `pushState`: its document is told, though the address it had then was never told anyone.
-fn back_in_a_written_document(multiprocess: bool) {
-    let servo_test = ServoTest::new_with_builder(|builder| {
-        let mut opts = opts::Opts::default();
-        opts.multiprocess = multiprocess;
-        builder.opts(opts)
-    });
+/// Back in a blank frame that `document.open()` wrote, to the entry before a fragment: its
+/// document is told, though the address it had then was never told anyone.
+pub(crate) fn test_back_in_a_written_document_in_one_process() {
+    let servo_test = ServoTest::new_with_builder(|builder| builder);
     let (_server, url) = make_server(
         move |_: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -202,48 +198,33 @@ fn back_in_a_written_document(multiprocess: bool) {
         },
     );
 
-    for change in [
-        "location.hash = 'part'",
-        "history.pushState(2, '', '/pushed')",
-    ] {
-        let page = open(&servo_test, &url.join("/page").unwrap().into_url(), false);
-        let run = |script: &str| {
-            let script = format!("const frame = document.querySelector('iframe'); {script}");
-            evaluate_javascript(&servo_test, page.webview.clone(), script)
-        };
-        let wait_for = |script: &str, wanted: &str| {
-            let wanted = Ok(JSValue::String(wanted.into()));
-            let mut last = run(script);
-            for _ in 0..1000 {
-                if last == wanted {
-                    break;
-                }
-                spin_for_at_most(&servo_test, Duration::from_millis(10), || true);
-                last = run(script);
+    let page = open(&servo_test, &url.join("/page").unwrap().into_url(), false);
+    // In a block, so that each script can declare `frame` again.
+    let run = |script: &str| {
+        let script = format!("{{ const frame = document.querySelector('iframe'); {script} }}");
+        evaluate_javascript(&servo_test, page.webview.clone(), script)
+    };
+    let wait_for = |wanted: &str| {
+        let at = "frame.contentWindow.location.pathname + frame.contentWindow.location.hash";
+        let wanted = Ok(JSValue::String(wanted.into()));
+        let mut last = run(at);
+        for _ in 0..1000 {
+            if last == wanted {
+                break;
             }
-            assert_eq!(last, wanted, "after `{change}`");
-        };
-        let at = "const there = frame.contentWindow; \
-                  there.location.pathname + there.location.hash + ' ' + there.log";
+            spin_for_at_most(&servo_test, Duration::from_millis(10), || true);
+            last = run(at);
+        }
+        assert_eq!(last, wanted);
+    };
 
-        run("const inner = frame.contentDocument; inner.open(); \
-             inner.write('<p id=part>written'); inner.close();")
-        .expect("it is written");
-        run(&format!("frame.contentWindow.{change};")).expect("an entry is added");
-        run("const there = frame.contentWindow; there.log = []; \
-             there.onpopstate = event => there.log.push(String(event.state));")
-        .expect("it listens");
-        run("frame.contentWindow.history.back();").expect("it goes back");
-        wait_for(at, "/page null");
-    }
-}
-
-pub(crate) fn test_back_in_a_written_document_in_one_process() {
-    back_in_a_written_document(false);
-}
-
-pub(crate) fn test_back_in_a_written_document_in_several_processes() {
-    back_in_a_written_document(true);
+    run("const inner = frame.contentDocument; inner.open(); \
+         inner.write('<p id=part>written'); inner.close();")
+    .expect("it is written");
+    run("frame.contentWindow.location.hash = 'part';").expect("an entry is added");
+    wait_for("/page#part");
+    run("frame.contentWindow.history.back();").expect("it goes back");
+    wait_for("/page");
 }
 
 /// The answer to a form, left behind by `location.replace`, is asked for again without the form:

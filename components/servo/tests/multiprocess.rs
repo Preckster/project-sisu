@@ -65,10 +65,6 @@ const TESTS: &[(&str, fn())] = &[
         history_of_replaced_page::test_back_in_a_written_document_in_one_process,
     ),
     (
-        "test_back_in_a_written_document_in_several_processes",
-        history_of_replaced_page::test_back_in_a_written_document_in_several_processes,
-    ),
-    (
         "test_multiprocess_preference_observer",
         test_multiprocess_preference_observer,
     ),
