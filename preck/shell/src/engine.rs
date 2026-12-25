@@ -35,10 +35,10 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue, RefreshDriver,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue, Preferences,
+    RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -46,17 +46,18 @@ use crate::closed_tabs::ClosedTabs;
 use crate::counter::Document;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
-use crate::limit;
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
 use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
+use crate::settings::proxy;
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 use crate::switch::WindowKind;
+use crate::{keep_awake, limit};
 
 mod clear;
 mod find;
@@ -888,6 +889,15 @@ fn interpret_failure(answer: &str, address: Option<&Url>) -> Option<LoadFailure>
     })
 }
 
+/// The proxy that the environment names, read as the engine itself reads it.
+pub fn system_proxy() -> Option<proxy::Named> {
+    servo::system_proxy(|name| std::env::var_os(name)).map(|named| proxy::Named {
+        servers: named.servers,
+        unusable: named.unusable,
+        star: named.star,
+    })
+}
+
 /// Servo calls this from any thread when it wants the embedder to call `spin_event_loop`.
 #[derive(Clone)]
 struct Waker(Arc<dyn Fn() + Send + Sync>);
@@ -1175,37 +1185,92 @@ impl Engine {
         scale: f32,
         url: Url,
     ) -> Result<Self, EngineError> {
-        Engine::with_blocker(wake, size, scale, url, None, false)
+        Engine::with_blocker(wake, size, scale, url, None, None, false)
     }
 
     /// Like [`Engine::new`], with the content blocker: every request that a page causes, and
     /// every request the engine makes for it, is put to `blocker` before anything is sent
     /// (BQ1, BQ2 of `docs/design/blocker-lists.md`). The blocker is made before the engine and
     /// holds the requests of the first page until it can answer, so a page that the window
-    /// opens at its start is not a way round it. `less_motion` is what
-    /// [`Engine::set_less_motion`] takes, given here so that the first page is told from its
-    /// start.
+    /// opens at its start is not a way round it.
+    ///
+    /// `proxy` is what the window's settings say of the proxy; without it the engine reads the
+    /// environment, as `preck-headless` does. `less_motion` is what [`Engine::set_less_motion`]
+    /// takes, given here so that the first page is told from its start.
     pub fn with_blocker(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
     ) -> Result<Self, EngineError> {
-        Engine::with_storage(wake, size, scale, url, blocker, less_motion, None)
+        Engine::with_storage(wake, size, scale, url, blocker, proxy, less_motion, None)
     }
 
     /// Like [`Engine::with_blocker`]. What websites keep (cookies, `localStorage`) is written to
     /// the folder `storage`; with none it is gone when the engine is (`engine/websites.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub fn with_storage(
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
         url: Url,
         blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
         less_motion: bool,
         storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
+        let keeper = keep_awake::of_this_system();
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            proxy,
+            less_motion,
+            storage,
+            keeper,
+        )
+    }
+
+    /// Like [`Engine::with_blocker`], with what keeps the screen on while a page holds a screen
+    /// wake lock given by the caller. Without one, every request for a lock is refused.
+    pub fn with_keeper(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        less_motion: bool,
+        keeper: Option<Box<dyn servo::WakeLockDelegate>>,
+    ) -> Result<Self, EngineError> {
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            None,
+            less_motion,
+            None,
+            keeper,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+        keeper: Option<Box<dyn servo::WakeLockDelegate>>,
     ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
@@ -1218,16 +1283,26 @@ impl Engine {
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
+        let mut preferences = Preferences::default();
+        if let Some(proxy) = proxy {
+            preferences.network_proxy_mode = proxy.mode.to_owned();
+            preferences.network_proxy_url.clone_from(&proxy.url);
+            preferences.network_proxy_bypass.clone_from(&proxy.bypass);
+        }
         let websites = storage.map(websites::Websites::open);
-        let servo = ServoBuilder::default()
+        let mut builder = ServoBuilder::default()
+            .preferences(preferences)
             .opts(Opts {
                 storage_directory: websites
                     .as_ref()
                     .map(|websites| websites.folder().to_owned()),
                 ..options()
             })
-            .event_loop_waker(Box::new(Waker(wake.clone())))
-            .build();
+            .event_loop_waker(Box::new(Waker(wake.clone())));
+        if let Some(keeper) = keeper {
+            builder = builder.wake_lock_delegate(keeper);
+        }
+        let servo = builder.build();
         servo.setup_logging();
         let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
         let drawing_stopped: Rc<Cell<bool>> = Rc::default();
@@ -1249,6 +1324,8 @@ impl Engine {
             // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
             // without them (issue #663). `preck-headless` switches it on too.
             "dom_web_animations_enabled",
+            // A page may keep the screen on while it is shown (issue #1152): `keep_awake`.
+            "dom_wakelock_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -1618,6 +1695,16 @@ impl Engine {
     /// Every address the window has asked the engine to load, in order, the first one included.
     pub fn requested(&self) -> Vec<String> {
         self.view().shared.requested.borrow().clone()
+    }
+
+    /// Changes the proxy while the engine runs. The three preferences change at once, so that no
+    /// address is ever used with the exceptions of another.
+    pub fn set_proxy(&self, proxy: &proxy::Preferences) {
+        self.servo.set_preferences(vec![
+            ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
+            ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
+            ("network_proxy_bypass", PrefValue::Str(proxy.bypass.clone())),
+        ]);
     }
 
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do

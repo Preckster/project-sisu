@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
 use net_traits::request::{BodySource, RequestBody, UnreadableReport};
@@ -24,7 +25,8 @@ use paint_api::{
 };
 use preck_broker::constellation::{self, Named, Pages};
 use preck_broker::{
-    MOST_FONT_VARIATIONS, MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE, paint,
+    MOST_BLANK_PAGES, MOST_FONT_VARIATIONS, MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE,
+    paint,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
@@ -2866,4 +2868,191 @@ fn check_50_a_page_that_is_being_closed_makes_no_new_page() {
     assert!(!passes(traversal()));
     assert_eq!(world.record.refused(), 0);
     assert!(world.record.why_to_end(Duration::ZERO).is_some());
+}
+
+/// A frame that the page of `world` makes, as the process says it, with the origin `origin`.
+fn blank_frame(
+    world: &World,
+    parent: PipelineId,
+    origin: &ServoUrl,
+    at: &str,
+    sandboxing: SandboxingFlagSet,
+) -> PipelineId {
+    let made = PipelineId::new();
+    let mut frame = iframe_load(
+        parent,
+        world.webview,
+        made,
+        context(OWN_NAMESPACE, made.index.0.get()),
+        url(at),
+    );
+    frame.load_data.load_origin =
+        LoadOrigin::Script(MutableOrigin::new(origin.origin()).snapshot());
+    frame.info.target_snapshot_params.sandboxing_flags = sandboxing;
+    assert!(
+        constellation::rule(
+            &world.record,
+            (world.webview, parent, M::ScriptNewIFrame(frame))
+        )
+        .is_some()
+    );
+    made
+}
+
+/// A page that the constellation makes itself, in a frame of `maker` or as its window, and notes
+/// (`ProcessRecord::note_blank_page`).
+fn noted_by_the_constellation(world: &World, maker: PipelineId, page: PipelineId, at: &str) {
+    let mut load = load_of(url(at), Some(maker));
+    load.load_origin = LoadOrigin::Script(MutableOrigin::new(own().origin()).snapshot());
+    world
+        .record
+        .note_blank_page(page, maker, &load, SandboxingFlagSet::empty());
+}
+
+/// What the page `page` says when it changes its history entry to `address`.
+fn replaces(world: &World, page: PipelineId, address: &ServoUrl) -> Result<(), String> {
+    let message = M::ReplaceHistoryState(HistoryStateId::new(), address.clone());
+    says_for(world, world.webview, page, message)
+}
+
+fn goes_to_fragment(world: &World, page: PipelineId, address: &str) -> Result<(), String> {
+    let message = M::NavigatedToFragment(url(address), NavigationHistoryBehavior::Push);
+    says_for(world, world.webview, page, message)
+}
+
+#[test]
+fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it() {
+    // `ProcessRecord::note_blank_page`, `own_addresses`, `lent_addresses` (#1410). No message
+    // says that `document.open()` was called: the first process knows who made the blank page.
+    let world = world();
+    let none = SandboxingFlagSet::empty();
+    let frame = blank_frame(&world, world.page, &own(), "about:blank", none);
+    // A frame in that frame, navigated to `about:srcdoc`: the constellation says that one.
+    let inner = PipelineId::new();
+    noted_by_the_constellation(&world, frame, inner, "about:srcdoc");
+    let opened = url("http://www.own.example/page.html");
+    let elsewhere = url("http://www.own.example/elsewhere");
+
+    // Before the constellation has put the frame into the process: its script runs on.
+    assert_eq!(replaces(&world, frame, &opened), Ok(()));
+    assert_eq!(replaces(&world, inner, &opened), Ok(()));
+    assert_eq!(
+        goes_to_fragment(&world, frame, "http://www.own.example/page.html#a"),
+        Ok(())
+    );
+    // An entry that was passed on then is still the page's afterwards.
+    assert!(
+        constellation::rule(
+            &world.record,
+            (
+                world.webview,
+                frame,
+                M::PushHistoryState(HistoryStateId::new(), elsewhere.clone())
+            )
+        )
+        .is_some()
+    );
+
+    for page in [frame, inner] {
+        world.record.hold_frame(world.page, page);
+        world
+            .record
+            .hold_pipeline_as(page, world.webview, &url("about:blank"), true, true);
+        assert_eq!(replaces(&world, page, &opened), Ok(()));
+        assert_eq!(replaces(&world, page, &elsewhere), Ok(()));
+    }
+    assert_eq!(
+        goes_to_fragment(&world, frame, "http://www.own.example/elsewhere#a"),
+        Ok(())
+    );
+
+    // A window that the page opened, which the constellation says.
+    let popup = pipeline(1, 40);
+    noted_by_the_constellation(&world, world.page, popup, "about:blank");
+    world
+        .record
+        .hold_pipeline(popup, world.webview, &url("about:blank"));
+    assert_eq!(replaces(&world, popup, &opened), Ok(()));
+}
+
+#[test]
+fn check_15_a_blank_page_is_noted_only_for_a_maker_that_the_record_knows() {
+    let world = world();
+    let none = SandboxingFlagSet::empty();
+    // The gate passes on a frame whose parent is a number of the process's own that no page has;
+    // the constellation drops it, and nothing would release a note of it.
+    let ghost = pipeline(OWN_NAMESPACE, 9999);
+    let frame = blank_frame(&world, ghost, &own(), "about:blank", none);
+    assert!(goes_to_fragment(&world, frame, "about:blank#a").is_err());
+}
+
+#[test]
+fn check_15_a_record_notes_only_so_many_blank_pages_and_the_oldest_makes_room() {
+    let world = world();
+    let frames: Vec<PipelineId> = (0..=MOST_BLANK_PAGES)
+        .map(|_| {
+            let frame = PipelineId::new();
+            noted_by_the_constellation(&world, world.page, frame, "about:blank");
+            frame
+        })
+        .collect();
+    assert!(replaces(&world, frames[0], &own()).is_err());
+    assert_eq!(replaces(&world, frames[1], &own()), Ok(()));
+    assert_eq!(replaces(&world, frames[MOST_BLANK_PAGES], &own()), Ok(()));
+}
+
+#[test]
+fn check_15_a_blank_page_is_given_no_address_but_one_of_its_origin_from_its_maker() {
+    let world = world();
+    let none = SandboxingFlagSet::empty();
+    let bank = url("https://www.bank.example/login");
+    world.record.hold_url(&bank);
+    let refused = |page, address: &ServoUrl, what: &str| {
+        let said = replaces(&world, page, address);
+        assert!(said.is_err(), "{what}: {said:?}");
+    };
+
+    let frame = blank_frame(&world, world.page, &own(), "about:blank", none);
+    refused(frame, &bank, "an address that its maker is not at");
+    refused(
+        frame,
+        &url("http://login.own.example/"),
+        "another origin of its maker's site",
+    );
+    assert!(goes_to_fragment(&world, frame, "http://www.own.example/other#a").is_err());
+
+    // The process states the origin of a new frame: it gets the maker's addresses of that origin,
+    // and the maker has none of the bank's.
+    let claims = blank_frame(&world, world.page, &bank, "about:blank", none);
+    refused(claims, &bank, "a frame said to be of the bank's origin");
+    refused(claims, &own(), "a frame of another origin than its maker's");
+    // ... and a frame in that one is not given what is above a page of another origin.
+    let below = blank_frame(&world, claims, &own(), "about:blank", none);
+    refused(below, &own(), "below a page of another origin");
+
+    let sandboxed = blank_frame(
+        &world,
+        world.page,
+        &own(),
+        "about:blank",
+        SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG,
+    );
+    refused(sandboxed, &own(), "a frame with a sandboxed origin");
+    let not_blank = PipelineId::new();
+    noted_by_the_constellation(&world, world.page, not_blank, "data:text/html,a");
+    refused(not_blank, &own(), "a frame that does not begin blank");
+    let no_one = PipelineId::new();
+    refused(no_one, &own(), "a number that no frame was made with");
+
+    // Another page of the process is nobody's maker, so its address is not lent.
+    let second = pipeline(1, 2);
+    world.record.hold_pipeline(second, world.webview, &bank);
+    refused(frame, &bank, "the address of another page of the process");
+
+    // Gone with the maker, and with the number when another process is given the page.
+    let given = blank_frame(&world, world.page, &own(), "about:blank", none);
+    world.record.give_away_pipeline(given);
+    refused(given, &own(), "a page of another process");
+    world.record.release_pipeline(world.page);
+    refused(frame, &own(), "a frame whose maker is gone");
 }

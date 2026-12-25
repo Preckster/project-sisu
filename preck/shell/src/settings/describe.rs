@@ -9,7 +9,8 @@
 //! the accessibility tree is made from it (`access.rs`), so that what is drawn and what is said
 //! to a screen reader cannot differ (rules ED1 to ED6).
 
-use super::page::{ListButton, Page, Stop};
+use super::page::{ListButton, Page, ServerField, Stop};
+use super::proxy;
 use super::tree::{Cat, Control, Mode, Thing};
 use crate::strings::{location as location_words, settings as words};
 
@@ -644,6 +645,9 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
                 items,
                 depth,
             );
+            if entry.id == proxy::SERVER {
+                server_fields(page, items, depth);
+            }
         },
         Control::DataFolder => {
             let kept = page.facts.data_folder.as_deref();
@@ -770,6 +774,33 @@ fn thing_items(page: &Page, entry: &'static Thing, items: &mut Vec<Item>, depth:
     }
 }
 
+/// The fields of the proxy server (rule EG6), each under its label, and the line that says why
+/// nothing loads while one of the two is missing.
+fn server_fields(page: &Page, items: &mut Vec<Item>, depth: u8) {
+    let region = Region::Main;
+    for (field, label) in [
+        (ServerField::Host, words::SERVER_HOST),
+        (ServerField::Port, words::SERVER_PORT),
+    ] {
+        items.push(Item::new(depth + 1, region, Kind::Text, label));
+        items.push(
+            Item::new(depth + 1, region, Kind::Field, label).with(|item| {
+                item.value = page.server_text(field);
+                item.stop = Some(Stop::Field(field));
+                item.act = Act::Press(Stop::Field(field));
+            }),
+        );
+    }
+    if !proxy::Server::of(&page.profile).is_complete() {
+        items.push(Item::new(
+            depth + 1,
+            region,
+            Kind::Status,
+            words::SERVER_INCOMPLETE,
+        ));
+    }
+}
+
 /// The shorter words that the closed list shows for a value, where the design has them
 /// (`main-window.md`, section 7, "Words"). The entry of the open list and what a screen reader
 /// is told keep the full phrase.
@@ -849,6 +880,7 @@ fn list_items(
     let empty = match entry.id {
         "site_data.keep_for_sites" => words::KEEP_EMPTY,
         "blocking.off_for_sites" => words::OFFSITES_EMPTY,
+        proxy::BYPASS => words::BYPASS_EMPTY,
         _ => words::ANSWERS_EMPTY,
     };
     if rows.is_empty() {
@@ -876,7 +908,7 @@ fn list_items(
     }
     // Only the list with "Add a site" has the field.
     if let Some(field) = &page.adding &&
-        buttons.contains(&ListButton::Add)
+        field.list == entry.id
     {
         items.push(
             Item::new(depth + 1, region, Kind::Field, words::ADD_FIELD).with(|item| {

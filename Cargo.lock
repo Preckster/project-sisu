@@ -8253,6 +8253,7 @@ dependencies = [
  "accesskit",
  "app_units",
  "bytes",
+ "content-security-policy",
  "cookie 0.18.4",
  "crossbeam-channel",
  "dpi",
@@ -8439,6 +8440,7 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
