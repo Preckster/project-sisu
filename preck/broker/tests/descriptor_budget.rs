@@ -579,8 +579,9 @@ fn check_532_the_requests_of_a_process_that_ended_are_cancelled() {
     assert_eq!(cancelled, ids[1..]);
 }
 
-/// What a process sends after its record is closed is never cancelled, so none of its requests
-/// is passed on. A prefetch carries no sender, so the closed answers do not turn it away.
+/// What a process sends after its record is closed is on no list of the close, so none of its
+/// requests is passed on, except a few honest `keepalive` ones (issue #1061, `tests/late.rs`).
+/// A prefetch carries no sender, so the closed answers do not turn it away.
 #[test]
 fn check_532_a_closed_record_passes_no_request() {
     let _one = ipc();

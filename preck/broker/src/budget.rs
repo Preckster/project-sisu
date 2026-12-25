@@ -119,20 +119,15 @@ impl DescriptorBudget {
     /// the later processes of that site, until it is given back.
     pub(crate) fn leave(&self, site: &Host, own: &Arc<AtomicUsize>) {
         let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-        // What has been given back whole is forgotten.
+        // A counter that is 0 now may still grow: a `keepalive` request that is read late is
+        // taken from it (#1061). So only those are forgotten that nothing holds any more.
         left.retain(|_, counts| {
-            counts.retain(|count| {
-                count
-                    .upgrade()
-                    .is_some_and(|count| count.load(Ordering::Relaxed) > 0)
-            });
+            counts.retain(|count| count.strong_count() > 0);
             !counts.is_empty()
         });
-        if own.load(Ordering::Relaxed) > 0 {
-            left.entry(site.clone())
-                .or_default()
-                .push(Arc::downgrade(own));
-        }
+        left.entry(site.clone())
+            .or_default()
+            .push(Arc::downgrade(own));
     }
 
     /// What the closed processes of `site` still hold.
@@ -303,6 +298,18 @@ mod tests {
         // The sender of its events, the callback they pass through, and the page's receiver.
         let websockets = MOST_WEBSOCKETS * (DESCRIPTORS_OF_A_SENDER + DESCRIPTORS_OF_A_CHANNEL + 1);
         assert!(requests + prefetches + websockets <= GUARANTEED_DESCRIPTORS);
+    }
+
+    #[test]
+    fn what_a_closed_process_takes_afterwards_is_charged_to_its_site() {
+        let budget = DescriptorBudget::for_limit(8192);
+        let own = Arc::new(AtomicUsize::new(0));
+        let site = Host::Domain("own.example".to_owned());
+        budget.leave(&site, &own);
+        let _held = budget
+            .take(&own, 0, DESCRIPTORS_OF_A_SENDER)
+            .expect("there is room");
+        assert_eq!(budget.left_by(&site), 4);
     }
 
     #[test]

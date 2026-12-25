@@ -263,6 +263,14 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 - [`script_tests`](checks/tests/script_tests.md)
 - [`servo-script-bindings`](checks/tests/servo-script-bindings.md)
 
+#### `cargo test -p preck-shell --test less_motion_page`
+
+The page test of the setting that asks websites for less motion (issue #852, `preck/shell/tests/less_motion_page.rs`).
+The engine loads a page with a frame of the same site and a frame of another, from a server on the loopback address, with the setting on from the start.
+All three must answer `reduce` through `matchMedia` and through a style sheet, `no-preference` once the setting is turned off and `reduce` once it is on again, each time without being loaded again and with a `change` event; a new tab must be told what the setting says.
+It needs no display.
+If it fails, the message says which step and what the page and its frames said; the code is `Engine::set_less_motion`, `components/servo/servo.rs` (the observer of the preferences), `components/script/event_loop/script_thread.rs` (a change of the preferences) and `components/layout/layout_impl.rs`.
+
 #### Web platform tests on Boa
 
 The Linux part `servoshell on Boa` runs four directories of them and compares with a list of what fails: [Web platform tests on Boa](checks/web-platform-tests.md).
@@ -270,8 +278,6 @@ The Linux part `servoshell on Boa` runs four directories of them and compares wi
 ## The window with pages in content processes
 
 Since issue #934 `preck-shell --multiprocess` runs its pages in content processes ([building.md](building.md#running-pages-in-content-processes)). Both build workflows run `--check`, `--check-tabs`, `--check-tabs-again` and `--check-downloads` once more with the option (`Linux build and test` after the same checks without it, `Windows build and test` in its window part), and all the page tests of the window with `cargo test -p preck-shell --tests` and `PRECK_SHELL_TEST_MULTIPROCESS=1`, which has the engine of each test start `preck-shell` as its content processes (`preck/shell/tests/support/processes.rs`). One of them, `preck/shell/tests/crash_page.rs`, is always run that way: it ends the process of one of two tabs from outside and checks that the window is told, that the tab shows the page for a crashed tab, that the other tab goes on, and that "reload" brings the page back with its scripts (issue #1030); it then ends the processes again and checks that asking for another address leaves the crash too, and last that the process of an empty page (`about:blank`), which is not fetched, also leaves the page for a crashed tab. Last (issue #1155) it asks right after the crash, before the page for a crashed tab is there: 50 times for another address, and then for Reload, Back and Forward, and checks that each does what it says and that the lost page is still in the history. The same with every page in the program's own process, where a panic ends the page's thread, is `test_a_request_right_after_a_crash_is_not_lost` in `components/servo/tests/crash.rs`, which `./mach test-unit` runs. A second test in the same file starts `preck-shell --check-location --multiprocess` and checks that a content process is started. It is not one of the six checks' names; it is part of the two build checks.
-
-**What the page tests leave out with content processes**, each marked in its test: `blocker_no_tab` that the requests still on the way when their tab is closed arrive with blocking off, and that each is asked about with blocking on (they are not sent on; that none arrives with blocking on is still checked), `downloads_page` that the sandboxed frame asks for its file (it never does; that no row is offered is still checked), and `permission_page` what the window keeps of a clipboard read that the broker refuses before the window hears of it (issue #1061).
 
 ## What runs on every pull request, and what does not
 
