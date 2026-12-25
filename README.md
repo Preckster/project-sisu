@@ -53,7 +53,7 @@ The [roadmap](ROADMAP.md) commits it to no advertising, no paid features and no 
 
 **The project is in phase 1 of its [roadmap](ROADMAP.md#phases), the all-Rust prototype, and some of phase 2's work has begun.**
 
-**Releases.** The newest is [0.5.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.5.0). It keeps bookmarks, history, settings and the sign-ins of websites from one start to the next, has groups of tabs, a stop button and proxy settings, scrolls with a glide, and brings corrections for security and against crashes. **If you have an older release, download 0.5.0 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video, and nobody has tried it on a real Windows computer.
+**Releases.** The newest is [0.5.0](https://github.com/preck-dev/project-sisu/releases/tag/v0.5.0). It keeps bookmarks, history, settings and the sign-ins of websites from one start to the next, has groups of tabs, a stop button and proxy settings, scrolls with a glide, and brings corrections for security and against crashes. **If you have an older release, download 0.5.0 and use it instead:** older ones do not get security fixes. The browser does not update itself and does not tell you about new versions. A release has a Windows zip of the window with its licence texts and a checksum file ([docs/shell.md](docs/shell.md#download-a-windows-build)). It has no audio or video. One person has tried a test build from the days before 0.5.0 on a real Windows computer: scrolling is smoother than before, and not yet as smooth as in the large browsers.
 
 **On the `dev` branch** (the window is also in the release; the headless program is built from source):
 
@@ -220,7 +220,7 @@ The main ones. [docs/limitations.md](docs/limitations.md) has each in full.
 - **Nothing is blocked by default:** no blocker lists are shipped.
 - **No updates and no crash reports,** and the first-run screen is switched off. Watch the releases yourself.
 - **There is no sandbox that holds, and there has been no security audit.** The window runs the engine in one process. The process split and the test lockdowns are for testing.
-- **Barely tried by people.** The downloads are unsigned test builds for Windows without audio or video. Nobody has used the window on a real screen, or followed the Windows build steps by hand. Linux is tested by hand on Debian 13 only.
+- **Barely tried by people.** The downloads are unsigned test builds for Windows without audio or video. One person has tried the window on a real Windows computer, and nobody has followed the Windows build steps by hand. Linux is tested by hand on Debian 13 only.
 - **JavaScript runs on SpiderMonkey (C++),** and will be slower on Boa, which has no JIT compiler.
 - **Not every site will work.**
 - **Screen readers get little of a page yet.** With a preference switched on, the headings, links and named regions of a page are offered to assistive tools on Windows. The text of pages, lists, images, tables and forms are not yet. This comes from Servo's accessibility support, which is in development. Nobody has tested it with a screen reader.

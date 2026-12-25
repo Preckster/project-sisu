@@ -12,7 +12,7 @@ How a release is cut and merged is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#bra
 
 - **Every release publishes a build.** Since issue #234, publishing a release starts the workflow that attaches the Windows zip of the browser window. A pre-release gets the zip in the same way (`v0.2.0-rc.1` did), so the list is gone through for a pre-release too.
 - **The package** is what a person downloads: today the one zip, `shell-<version>-windows-x64.zip`. When a release has more than one package, each step is gone through for each of them.
-- **Not every step can be ticked today.** Step 6 waits for work that is not merged, step 7 for a reading that nobody has done yet, and steps 10 to 13 for the blocker's lists and their release check. [The table below](#what-cannot-be-ticked-today) says what each waits for. Until they can be ticked, no release passes this list.
+- **Not every step can be ticked today.** Step 6 waits for texts that are not approved yet, step 7 for a reading that nobody has done yet, and steps 10 to 13 for the blocker's lists and their release check. [The table below](#what-cannot-be-ticked-today) says what each waits for. Until they can be ticked, no release passes this list.
 
 ## How to use it
 
@@ -167,7 +167,7 @@ unzip -p "$zip" TERMS.txt PRIVACY.txt | grep -c 'PLACEHOLDER'      # must print:
 
 That the terms do not limit the rights in the source code is not for the person who ticks to judge. It is settled when the terms are approved, and the tick names the approved version. The check on release builds that the first-run screen asks for ([test FT5](design/first-run.md#135-ft5-the-words)) looks at the same things from inside the build: no PLACEHOLDER in any string, in the list of versions or in the two files, the two files the same as the texts that the screen shows, and their identifiers the last of the list of versions.
 
-**Today.** Not met. No text has been approved (issue #172 is open), the archive does not exist (issue #178), and no program shows a first-run screen, so a package holds neither file, and the first command prints `0`.
+**Today.** Not met. No text has been approved (issue #172 is open), and the archive does not exist (issue #178). The first-run screen is built and switched off (issue #553): only `--first-run` shows it, with marked places where the texts belong, and `etc/ci/check_legal_texts.py` fails a release build that shows it by default while a marked place is left. A package holds neither file, and the first command prints `0`.
 
 ### 7. No font or other third-party file is in the package that is not on the licence page
 
@@ -336,11 +336,11 @@ If the statement itself has been revised since the last release, the note follow
 
 ## What cannot be ticked today
 
-As of 11 December 2026.
+As of 11 December 2026; step 6 as of 25 December 2026.
 
 | Step | What is missing | Waits for |
 | --- | --- | --- |
-| 6 | No approved terms and no approved privacy notice, no archive, and no first-run screen in any program | #172 and #178; the screen is specified ([first-run.md](design/first-run.md)) and not built |
+| 6 | No approved terms and no approved privacy notice, and no archive. The first-run screen ([first-run.md](design/first-run.md)) is built and switched off until the texts are there | #172 and #178 |
 | 7 | The files that came with Servo and travel in the package have not been gone through one by one | A person's reading |
 | 10 to 13 | The browser window has the blocker, and there is no list that may be shipped, no lists file, no job that builds one, no release check, no store and no component list | The follow-ups of the lists' specification, and the component list that the roadmap asks for |
 
