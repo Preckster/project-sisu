@@ -46,7 +46,7 @@ Artefacts are what the workflows store; they are counted apart from GitHub's 10 
 
 ## The parts' own stores (issue #592)
 
-Every part of the two build workflows keeps what it compiles in a store of its own: the folder of `sccache`, as one tar file in the artefact `sccache-store-<system>-<part>` (`linux-` `build`, `unit`, `engines`, `pages`, `boa`; `windows-` `build`, `window`, `unit`, `boa`). The names are the groups of the matrix (`etc/ci/builds_needed.py`); a new part needs its name in `etc/ci/build_store.py`, or the `Style` check fails.
+Every part of the two build workflows keeps what it compiles in a store of its own: the folder of `sccache`, as one tar file in the artefact `sccache-store-<system>-<part>` (`linux-` `build`, `unit`, `engines`, `pages`, `boa`; `windows-` `build`, `window`, `unit`, `boa`). The names are the ids of the parts' jobs (`PARTS` in `etc/ci/builds_needed.py`); a new part needs its name in `etc/ci/build_store.py`, or the `Style` check fails.
 
 - **A push to `dev`** fetches the newest store, builds, and uploads the folder again (`retention-days: 14`). `sccache` keeps the folder under `SCCACHE_CACHE_SIZE`. The job `Linux stores, older ones deleted` (or `Windows ...`) then deletes the older stores of its system; the newest complete one stays until the next is complete.
 - **A pull request** fetches the store and uploads nothing.

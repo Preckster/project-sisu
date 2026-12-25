@@ -639,19 +639,13 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
                     total_bytes: Some(total_bytes),
                     content_type: Some(DOMString::from(content_type)),
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
-            Some(DocumentOrXMLHttpRequestBodyInit::Blob(ref b)) => {
-                let extracted_body = b
-                    .extract(cx, &self.global(), false)
-                    .expect("Couldn't extract body.");
-                if !extracted_body.in_memory() && self.sync.get() {
-                    warn!("Sync XHR with not in-memory Blob as body not supported");
-                    None
-                } else {
-                    Some(extracted_body)
-                }
-            },
+            Some(DocumentOrXMLHttpRequestBodyInit::Blob(ref b)) => Some(
+                b.extract(cx, &self.global(), false)
+                    .expect("Couldn't extract body."),
+            ),
             Some(DocumentOrXMLHttpRequestBodyInit::FormData(ref formdata)) => Some(
                 formdata
                     .extract(cx, &self.global(), false)
@@ -676,6 +670,7 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
                     total_bytes: Some(total_bytes),
                     content_type: None,
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
             Some(DocumentOrXMLHttpRequestBodyInit::ArrayBufferView(ref typedarray)) => {
@@ -688,6 +683,7 @@ impl XMLHttpRequestMethods<crate::DomTypeHolder> for XMLHttpRequest {
                     total_bytes: Some(total_bytes),
                     content_type: None,
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
             None => None,

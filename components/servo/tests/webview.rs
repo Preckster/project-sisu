@@ -4974,6 +4974,27 @@ fn test_a_followed_redirect_of_a_navigation_is_ended() {
     wait_for_signal(&servo_test, &has_ended, "the end of the 307's connection");
 }
 
+/// A redirect that cannot be followed ends the load, and its connection is ended too, also
+/// under an open tab: its body may never come (#1335).
+#[test]
+fn test_a_redirect_of_a_navigation_that_cannot_be_followed_is_ended() {
+    let (url, was_asked, has_ended) = server_that_stops_after(
+        "HTTP/1.1 302 Found\r\nLocation: ftp://example.test/\r\nContent-Length: 100\r\n\r\n"
+            .to_owned(),
+    );
+    let servo_test = ServoTest::new();
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(Url::parse(&url).unwrap())
+        .build();
+    wait_for_signal(&servo_test, &was_asked, "the request");
+    wait_for_signal(
+        &servo_test,
+        &has_ended,
+        "the end of the redirect's connection",
+    );
+}
+
 /// A dedicated worker that a shared worker started lives on for the other pages of the shared
 /// worker, so its web fonts are not ended with the page that the shared worker came from (#743).
 #[test]

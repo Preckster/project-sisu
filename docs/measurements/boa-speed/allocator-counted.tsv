@@ -1,0 +1,19 @@
+kind	run	config	measure	name	ms	parse_ms	cpu_ms	instructions	whole
+count	1	jemalloc	first	001				2477631455	1
+count	1	system	first	001				2517708470	1
+count	1	jemalloc	first	053				2128235758	1
+count	1	system	first	053				2167629382	1
+count	1	jemalloc	first	119				3433417562	1
+count	1	system	first	119				3521817198	1
+count	1	jemalloc	first	129				3295623961	1
+count	1	system	first	129				3363316472	1
+count	1	jemalloc	first	135				19661645168	1
+count	1	system	first	135				19903089497	1
+count	1	jemalloc	first	171				7492408534	1
+count	1	system	first	171				7664002959	1
+count	1	jemalloc	first	173				3872442740	1
+count	1	system	first	173				3940961060	1
+count	1	jemalloc	first	175				19472464908	1
+count	1	system	first	175				19704453060	1
+count	1	jemalloc	first	184				8977264085	1
+count	1	system	first	184				9237312737	1
