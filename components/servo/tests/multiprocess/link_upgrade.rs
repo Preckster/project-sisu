@@ -30,6 +30,8 @@ tests![
     test_link_upgrade_in_several_processes,
     test_link_upgrade_private_in_one_process,
     test_link_upgrade_private_in_several_processes,
+    test_link_upgrade_other_kind_in_one_process,
+    test_link_upgrade_other_kind_in_several_processes,
 ];
 
 /// Keeps the pages that a page opens. As `window` it is an embedder that opens a middle-clicked
@@ -81,7 +83,7 @@ impl WebViewDelegate for Painter {
 }
 
 /// Answers one connection and notes what came: `https` for a TLS handshake, which this server
-/// cannot go on with, else `http <path>`.
+/// cannot go on with, else `http <path>`, and `referer <path>` too if the request names one.
 ///
 /// `/from?<csp>&<target>&<to>` has one link, over all of it: to `/to/x` of its own address
 /// (`same`), of another host (`elsewhere`), or to `/return` of another host (`back`). `/return`
@@ -106,6 +108,11 @@ fn answer(mut stream: TcpStream, port: u16, log: &Mutex<Vec<String>>) {
     log.lock()
         .expect("not poisoned")
         .push(format!("http {path}"));
+    if request.to_ascii_lowercase().contains("\r\nreferer:") {
+        log.lock()
+            .expect("not poisoned")
+            .push(format!("referer {path}"));
+    }
 
     let mut header = "";
     let parts: Vec<_> = query.split('&').collect();
@@ -169,7 +176,9 @@ enum Click {
     Window,
 }
 
-fn link_upgrade(multiprocess: bool, private: bool) {
+/// With `other_kind`, the embedder opens the link in an ordinary `WebView` for a private page,
+/// and in a private one for an ordinary page: nothing of the page may go with it.
+fn link_upgrade(multiprocess: bool, privates: &[bool], other_kind: bool) {
     let servo_test = Rc::new(ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = multiprocess;
@@ -204,7 +213,7 @@ fn link_upgrade(multiprocess: bool, private: bool) {
     use Click::{Left, Middle, Window, WithControl};
     let mut found = Vec::new();
     let mut expected = Vec::new();
-    for (csp, target, to, click, asked) in [
+    let same_kind = [
         ("upgrade", "", "same", Left, "https"),
         ("upgrade", "", "same", Middle, "https"),
         ("upgrade", "", "same", WithControl, "https"),
@@ -221,7 +230,13 @@ fn link_upgrade(multiprocess: bool, private: bool) {
         ("upgrade", "", "back", Left, "https"),
         ("upgrade", "", "back", Middle, "https"),
         ("upgrade", "", "back", Window, "https"),
-    ] {
+    ];
+    let crossing = [("upgrade", "", "back", Window, "http /to/x")];
+    let cases: &[_] = if other_kind { &crossing } else { &same_kind };
+    for (&private, &(csp, target, to, click, asked)) in privates
+        .iter()
+        .flat_map(|private| cases.iter().map(move |case| (private, case)))
+    {
         let (port, log) = serve();
         let from = Url::parse(&format!("http://localhost:{port}/from?{csp}&{target}&{to}"))
             .expect("an address");
@@ -253,7 +268,7 @@ fn link_upgrade(multiprocess: bool, private: bool) {
             tab = Some(
                 WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
                     .delegate(delegate.clone())
-                    .private(private)
+                    .private(private != other_kind)
                     .opened_by_link(link)
                     .url(url)
                     .build(),
@@ -286,8 +301,18 @@ fn link_upgrade(multiprocess: bool, private: bool) {
         };
         spin_for_at_most(&servo_test, Duration::from_secs(10), || last().is_none());
         let case = (private, csp, target, to, click as u8);
-        found.push((case, last()));
-        expected.push((case, Some(asked.to_owned())));
+        // The embedder's tab names the first page only if that page's link may say so.
+        let checked = to == "back" && matches!(click, Window);
+        let named = checked &&
+            log.lock()
+                .expect("not poisoned")
+                .contains(&"referer /return".to_owned());
+        found.push((case, last(), named));
+        expected.push((
+            case,
+            Some(asked.to_owned()),
+            checked && !private && !other_kind,
+        ));
         delegate.opened.borrow_mut().clear();
     }
 
@@ -295,17 +320,25 @@ fn link_upgrade(multiprocess: bool, private: bool) {
 }
 
 fn test_link_upgrade_in_one_process() {
-    link_upgrade(false, false);
+    link_upgrade(false, &[false], false);
 }
 
 fn test_link_upgrade_in_several_processes() {
-    link_upgrade(true, false);
+    link_upgrade(true, &[false], false);
 }
 
 fn test_link_upgrade_private_in_one_process() {
-    link_upgrade(false, true);
+    link_upgrade(false, &[true], false);
 }
 
 fn test_link_upgrade_private_in_several_processes() {
-    link_upgrade(true, true);
+    link_upgrade(true, &[true], false);
+}
+
+fn test_link_upgrade_other_kind_in_one_process() {
+    link_upgrade(false, &[false, true], true);
+}
+
+fn test_link_upgrade_other_kind_in_several_processes() {
+    link_upgrade(true, &[false, true], true);
 }

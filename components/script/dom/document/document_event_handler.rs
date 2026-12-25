@@ -3607,6 +3607,7 @@ impl DocumentEventHandler {
         let relations = LinkRelations::for_element(link);
         let load = hyperlink_load_data(link, relations, url, &self.window, false);
         let upgrade_only = LinkLoad {
+            private: ScriptThread::is_private(),
             upgrade_insecure_requests: load.inherited_insecure_requests_policy ==
                 Some(InsecureRequestsPolicy::Upgrade),
             upgrade_insecure_hosts: load

@@ -4971,7 +4971,11 @@ where
         match link {
             None => load_data.user_navigation = true,
             // A tab for a link of a page is that page's doing, not the person's.
-            Some(link) if matches!(load_data.url.scheme(), "http" | "https") => {
+            // Nothing of a page crosses between private and ordinary, whatever the embedder does.
+            Some(link)
+                if link.private == is_private &&
+                    matches!(load_data.url.scheme(), "http" | "https") =>
+            {
                 if link.upgrade_insecure_requests {
                     load_data.inherited_insecure_requests_policy =
                         Some(InsecureRequestsPolicy::Upgrade);

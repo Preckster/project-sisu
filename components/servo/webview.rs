@@ -1345,7 +1345,8 @@ impl WebViewBuilder {
     /// The [`WebView`] loads a link of a page, which
     /// [`WebViewDelegate::notify_middle_clicked_link`] said: the request says of that page what a
     /// click on the link would, and nothing of the person. Ignored for a `WebView` that a page
-    /// asked for.
+    /// asked for. What `link` says of the page is also ignored if this `WebView` is private and
+    /// the page's was not, or the other way round.
     pub fn opened_by_link(mut self, link: LinkLoad) -> Self {
         self.link = Some(link);
         self
