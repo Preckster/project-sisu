@@ -224,6 +224,10 @@ pub struct LoadData {
     pub is_initial_about_blank: bool,
     /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
     pub has_transient_activation: bool,
+    /// Whether the person made this navigation with the browser itself (a typed address, a
+    /// bookmark, a link from another program, a tab's first page): `Sec-Fetch-Site: none`. Only
+    /// the constellation sets it, so it stays with the load through a reload from the history.
+    pub user_navigation: bool,
 }
 
 impl LoadData {
@@ -270,6 +274,7 @@ impl LoadData {
             container_document_encoding: None,
             is_initial_about_blank: false,
             has_transient_activation: false,
+            user_navigation: false,
         }
     }
 

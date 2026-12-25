@@ -26,6 +26,7 @@
       videos.push(element);
       element.scrollIntoView();
       await element.play();
+      await lengthKnown(element);
       element.pause();
     }
     await sleep(100);
@@ -138,6 +139,7 @@
       held.push(element);
       element.scrollIntoView();
       await element.play();
+      await lengthKnown(element);
       element.pause();
     }
     URL.revokeObjectURL(gone);
@@ -151,11 +153,13 @@
     var later = URL.createObjectURL(await (await fetch(source)).blob());
     var first = place(video(later));
     await first.play();
+    await lengthKnown(first);
     first.pause();
     var others = await fill(source, VIDEOS - 1);
     var next_ = place(video(source));
     next_.scrollIntoView();
     await next_.play();
+    await lengthKnown(next_);
     URL.revokeObjectURL(later);
     next_.pause();
     var from = first.currentTime;

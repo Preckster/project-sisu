@@ -272,6 +272,7 @@ impl InProgressLoad {
         .crash(self.load_data.crash.clone())
         .client(request_client)
         .user_activation(self.load_data.has_transient_activation)
+        .user_navigation(self.load_data.user_navigation)
         .url_list(self.url_list.clone());
 
         request_builder.reload_navigation = self.load_data.reload_navigation;

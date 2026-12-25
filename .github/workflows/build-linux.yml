@@ -6,8 +6,8 @@
 
 # Linux build and test: a debug build of servoshell with Servo's own `mach`,
 # then the smoke test, the script tests and the unit tests. The work is split into five
-# parts that run at the same time, each a job of its own, and the job `linux`, which waits for
-# the five. See docs/checks.md, "The required checks".
+# parts that run at the same time, each a job of its own. The rulesets require each
+# part and the first job by name. See docs/checks.md, "The required checks".
 
 name: Linux build and test
 
@@ -32,10 +32,14 @@ concurrency:
   group: build-linux-${{ github.event.pull_request.number || github.ref == 'refs/heads/dev' && 'dev' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   # Whether the builds are needed: not for a pull request into dev that changes only documents that no
   # build and no test reads (docs/checks.md, "Documents only"). In every other case they are. When this
-  # job fails or is cancelled, the check that the rulesets require fails.
+  # job fails or is cancelled, it fails as a required check itself.
   changes:
     # A draft's short run reports under another name, so it never counts for the required check.
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && github.base_ref == 'dev' && !contains(github.event.pull_request.labels.*.name, 'full-checks') && 'Linux changed files (draft)' || 'Linux changed files' }}
@@ -45,7 +49,6 @@ jobs:
       build: ${{ steps.decide.outputs.build }}
       short: ${{ steps.decide.outputs.short }}
       parts: ${{ steps.decide.outputs.parts }}
-      reason: ${{ steps.decide.outputs.reason }}
     steps:
       # The merge commit of a pull request and its first parent, the base branch, are all that the
       # list of changed files needs.
@@ -65,6 +68,15 @@ jobs:
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           SYSTEM: linux
         run: python3 etc/ci/builds_needed.py decide
+
+      # The parts show only as skipped, so the reason is said here.
+      - name: Say that nothing is built
+        if: ${{ steps.decide.outputs.build == 'false' || steps.decide.outputs.parts == '[]' }}
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          echo "::notice title=Nothing was built::$REASON"
+          echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
 
   # Five parts at the same time, each a job of its own, so that the rulesets can require each by its
   # name (docs/checks.md, "The required checks"). All run the one list of steps (the anchor
@@ -217,6 +229,9 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        run: python3 etc/ci/cargo_fetch.py --target x86_64-unknown-linux-gnu
+
       - name: Wait until the room is made
         run: |
           for _ in $(seq 1 120); do
@@ -253,7 +268,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html
 
-      # The build-check page of docs/building.md, rendered to a PNG by this build, for the last job of the workflow to
+      # The build-check page of docs/building.md, rendered to a PNG by this build, for the part "boa" to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
       # The Boa build is made by another part, on another runner. The page of classic scripts is rendered here too,
       # so that what the Boa part expects of it is what SpiderMonkey does.
@@ -281,7 +296,7 @@ jobs:
           bash "$check" plain target/debug/servoshell \
             "$RUNNER_TEMP/build-check/spidermonkey-slots.png" build-check-slots.html
 
-      - name: Hand the SpiderMonkey build's picture to the last job
+      - name: Hand the SpiderMonkey build's picture to the Boa part
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -388,6 +403,15 @@ jobs:
         timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
+      # The first-run screen (issue #553, docs/design/first-run.md): a server of the script's own
+      # on the loopback address counts the connections. While the screen is open, and until it is
+      # finished, there must be none, and no profile folder; the control is the same start on a
+      # folder with a record of the screen, which does ask for the page.
+      - name: Nothing is sent before the first-run screen is finished (check_first_run.py)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_first_run.py target/debug/preck-shell
+
       # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
       # window, three tabs are opened on three pages with the keys that Firefox and Chrome share
       # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
@@ -432,12 +456,18 @@ jobs:
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
+          set -o pipefail
           shell() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --multiprocess "$@"; }
           shell --check
           profile="$RUNNER_TEMP/preck-split-profile"
           shell --check-tabs --profile "$profile"
           shell --check-tabs-again --profile "$profile"
           shell --check-downloads --profile "$RUNNER_TEMP/preck-split-downloads-profile" --downloads-folder "$RUNNER_TEMP/preck-split-downloads"
+          # Issue #945: the window's own option for the lockdown. A locked-down content process
+          # says so on standard error, so a run whose option did nothing fails here.
+          log="$RUNNER_TEMP/preck-split-sandbox.log"
+          shell --sandbox --check 2>&1 | tee "$log"
+          grep -q '^\[content [0-9]*\] preck-lockdown: content process [0-9]*: open, socket and exec are refused' "$log"
 
       # The page test of the place in Settings (issue #373, docs/design/location.md,
       # docs/checks.md): a server of the program's own on the loopback address sends a page that
@@ -1178,7 +1208,7 @@ jobs:
       # that is reached does (D3), and on no PNG; the second also fails if no content process logged the ban.
       # Since issue #614 the page's script runs, and a page of classic scripts is loaded the same two ways; each
       # picture must be the one of the page that shows the expected text without a script.
-      # The last job of the workflow compares both PNGs with the one that the part "build" made with SpiderMonkey.
+      # Whichever part is later compares both PNGs with the one that the part "build" made with SpiderMonkey.
       # The step prints the seconds that these runs take.
       - name: Build servoshell on Boa (./mach build --features boa), and the build-check page on it
         id: boa
@@ -1280,7 +1310,7 @@ jobs:
           overwrite: true
           if-no-files-found: warn
 
-      - name: Hand the Boa build's pictures to the last job
+      - name: Hand the Boa build's pictures to the build part
         if: ${{ !cancelled() && github.job == 'boa' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1417,69 +1447,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 etc/ci/build_store.py prune linux
-
-  # The check that the rulesets of `dev` and `main` require, under the name it has always had.
-  # It passes when all five parts passed and the two builds render the same picture, or when the first
-  # job said that the builds are not needed. It runs (and fails) also when a job before it has failed or
-  # was cancelled, so that the check is never left waiting and a skipped part never passes for it.
-  linux:
-    # A draft's short run reports under another name, so it never counts for the required check.
-    name: ${{ needs.changes.outputs.short == 'true' && 'Linux build and test (draft)' || 'Linux build and test' }}
-    needs: [changes, build, unit, engines, pages, boa]
-    # Not `always()`: a job with `always()` still waits for a runner when a newer push has cancelled
-    # the run. With `!cancelled()` it runs when a job before it failed, and a cancelled run marks it
-    # cancelled, which does not pass for the check (docs/checks.md, "Concurrency").
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: All the parts passed, or none was needed
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          BUILD: ${{ needs.changes.outputs.build }}
-          REASON: ${{ needs.changes.outputs.reason }}
-          WANTED: ${{ needs.changes.outputs.parts }}
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          echo "The first job: $CHANGES, the builds needed: $BUILD"
-          test "$CHANGES" = success
-          failed=0 wanted=0
-          while read -r part result; do
-            if [ "$BUILD" != false ] && [[ "$WANTED" == *"\"group\":\"$part\""* ]]; then expected=success wanted=1; else expected=skipped; fi
-            echo "Part $part: $result, expected $expected"
-            if [ "$result" != "$expected" ]; then failed=1; fi
-          done < <(jq -r 'to_entries[] | select(.key != "changes") | "\(.key) \(.value.result)"' <<< "$NEEDS")
-          test "$failed" = 0
-          if [ "$BUILD" = false ] || [ "$WANTED" = '[]' ]; then
-            echo "::notice title=Nothing was built::$REASON"
-            echo "Nothing was built. $REASON" >> "$GITHUB_STEP_SUMMARY"
-          else
-            test "$wanted" = 1
-          fi
-
-      # The steps below run only when the builds were needed and every part passed, and not in a draft's short
-      # run, which makes no Boa build.
-      - name: Check out the code
-        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fetch the build-check pictures of the two builds
-        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: build-check-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/build-check
-
-      - name: The Boa build renders the build-check page as the SpiderMonkey build does (check-page.sh)
-        if: ${{ needs.changes.outputs.build != 'false' && needs.changes.outputs.short != 'true' }}
-        run: |
-          set -euo pipefail
-          check=docs/design/boa-swap/pictures/check-page.sh
-          pictures="$RUNNER_TEMP/build-check"
-          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa.png"
-          bash "$check" same "$pictures/spidermonkey.png" "$pictures/boa-banned.png"
-          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots.png"
-          bash "$check" same "$pictures/spidermonkey-slots.png" "$pictures/boa-slots-banned.png"
