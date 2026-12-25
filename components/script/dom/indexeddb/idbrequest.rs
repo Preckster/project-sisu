@@ -45,6 +45,10 @@ use crate::dom::indexeddb::idbtransaction::IDBTransaction;
 use crate::dom::indexeddb::key::key_type_to_jsval;
 use crate::realms::enter_auto_realm;
 
+fn unreadable_record() -> Error {
+    Error::NotReadable(Some("The stored record cannot be read".into()))
+}
+
 /// Sets `value` to what a stored record holds. A record that cannot be read gives a
 /// "NotReadableError" `DOMException`.
 /// <https://w3c.github.io/IndexedDB/#object-store-retrieval-operation>
@@ -55,7 +59,7 @@ pub(crate) fn read_record_value(
     value: MutableHandleValue,
 ) -> Fallible<()> {
     let data: StructuredSerializedData =
-        postcard::from_bytes(stored).map_err(|_| Error::NotReadable(None))?;
+        postcard::from_bytes(stored).map_err(|_| unreadable_record())?;
     // A value is stored without a transfer list, so a record that carries transferred objects is
     // not one that was stored here.
     if data.ports.is_some() ||
@@ -63,12 +67,12 @@ pub(crate) fn read_record_value(
         data.transferred_image_bitmaps.is_some() ||
         data.offscreen_canvases.is_some()
     {
-        return Err(Error::NotReadable(None));
+        return Err(unreadable_record());
     }
     if structuredclone::read(cx, global, data, value).is_err() {
         // The request gets the error, not the script that happens to run next.
         JS_ClearPendingException(cx);
-        return Err(Error::NotReadable(None));
+        return Err(unreadable_record());
     }
     Ok(())
 }
