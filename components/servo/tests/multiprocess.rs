@@ -80,6 +80,7 @@ mod multiprocess {
     pub(crate) mod quit_handlers;
     pub(crate) mod reload_after_crash;
     pub(crate) mod sandboxing_flags;
+    pub(crate) mod script_at_a_lost_process;
     pub(crate) mod scroll_after_back;
     pub(crate) mod shown_in_tab;
     pub(crate) mod stalled_uploads;
