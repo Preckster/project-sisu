@@ -32,8 +32,9 @@ pub fn suggestion_id(index: usize) -> Id {
 /// How many rows fit under the Enter line in a window of this height, in logical pixels
 /// (rule G5: in a window too low for seven, fewer are shown).
 pub fn rows_that_fit(window_height: f32) -> usize {
+    // What is above the panel, and the room below it.
     let taken = look::CHROME_HEIGHT as f32 +
-        look::GAP * 2.0 +
+        look::GAP * 4.0 +
         look::MENU_PADDING * 2.0 +
         look::SUGGESTION_ROW;
     ((window_height - taken) / look::SUGGESTION_ROW).max(0.0) as usize
@@ -99,12 +100,16 @@ fn line<'a, M: Clone + 'a>(
             .padding([0.0, look::SIDE_PAD]);
         (inside, Length::Fixed(look::SUGGESTION_ROW))
     };
-    let face = button(inside)
-        .width(Fill)
-        .height(height)
-        .padding(0)
-        .style(paint.suggestion_row(marked, lit))
-        .on_press(press);
+    let face = crate::animate::button(
+        paint,
+        button(inside)
+            .width(Fill)
+            .height(height)
+            .padding(0)
+            .on_press(press),
+        paint.suggestion_row(marked, lit),
+        true,
+    );
     container(face).id(id).into()
 }
 

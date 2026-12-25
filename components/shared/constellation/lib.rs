@@ -75,9 +75,9 @@ pub enum EmbedderToConstellationMessage {
     NoLongerWaitingOnAsynchronousImageUpdates(Vec<PipelineId>),
     /// Dispatch a webdriver command
     WebDriverCommand(WebDriverCommandMsg),
-    /// Reload a top-level browsing context.
+    /// Reload a WebView.
     Reload(WebViewId),
-    /// The person asked to stop what a top-level browsing context is loading.
+    /// Stop the load in a WebView.
     Stop(WebViewId),
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
