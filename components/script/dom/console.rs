@@ -241,9 +241,9 @@ mod devtools {
         }
     }
 
-/// The most objects inside one another, prototypes among them, in the preview of a logged value.
-#[cfg(feature = "devtools")]
-const MOST_OBJECTS_IN_A_PREVIEW: usize = 16;
+    /// The most objects inside one another, prototypes among them, in the preview of a logged value.
+    #[cfg(feature = "devtools")]
+    const MOST_OBJECTS_IN_A_PREVIEW: usize = 16;
 
     pub(super) fn console_argument_from_handle_value(
         cx: &mut JSContext,

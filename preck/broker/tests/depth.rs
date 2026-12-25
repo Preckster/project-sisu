@@ -44,7 +44,10 @@ fn nested<T: Serialize + 'static>(links: usize, end: fn() -> T, next: fn(T) -> T
 }
 
 /// The most links that are read. There is such a number, and it is at most the limit.
-fn most_links<T: Serialize + DeserializeOwned + 'static>(end: fn() -> T, next: fn(T) -> T) -> usize {
+fn most_links<T: Serialize + DeserializeOwned + 'static>(
+    end: fn() -> T,
+    next: fn(T) -> T,
+) -> usize {
     let refused = (0..=MOST_NESTED_LEVELS)
         .find(|links| !reads::<T>(nested(*links, end, next)))
         .expect("a message above the limit is refused");
@@ -59,10 +62,7 @@ fn most_links<T: Serialize + DeserializeOwned + 'static>(end: fn() -> T, next: f
 fn check_53_the_result_of_a_script() {
     // An array is two levels (the enum and its list), and the value at the end one.
     assert_eq!(
-        most_links(
-            || JSValue::Null,
-            |inside| JSValue::Array(vec![inside])
-        ),
+        most_links(|| JSValue::Null, |inside| JSValue::Array(vec![inside])),
         (MOST_NESTED_LEVELS - 1) / 2
     );
 }

@@ -515,7 +515,12 @@ fn check_33_a_canvas_that_is_destroyed_is_not_named_again() {
     let (gate, id) = mine.canvas(&thread);
     let (_, marker) = mine.canvas(&thread);
 
-    send_all(&gate, &thread, marker, vec![(id, vec![CanvasCommand::Destroy])]);
+    send_all(
+        &gate,
+        &thread,
+        marker,
+        vec![(id, vec![CanvasCommand::Destroy])],
+    );
     assert!(!thread.live(id.0));
     assert!(!mine.record.holds_canvas(id.0));
     // Everything after the `Destroy` is for a number that the thread no longer has: the real
@@ -860,10 +865,7 @@ fn check_33_a_late_image_key_is_dropped_and_not_counted() {
         marker,
         vec![
             (id, vec![CanvasCommand::SetImageKey(own_key)]),
-            (
-                id,
-                vec![CanvasCommand::SetImageKey(own_key)],
-            ),
+            (id, vec![CanvasCommand::SetImageKey(own_key)]),
         ],
     );
     assert_eq!(thread.count(id.0, "SetImageKey"), 0, "passed on");
@@ -1024,7 +1026,10 @@ fn check_33_the_size_and_the_number_of_canvases_are_bounded() {
         *id,
         vec![(
             *id,
-            vec![CanvasCommand::Recreate(Some(Size2D::new(width, height * 2)))],
+            vec![CanvasCommand::Recreate(Some(Size2D::new(
+                width,
+                height * 2,
+            )))],
         )],
     );
     assert_eq!(thread.count(id.0, "Recreate"), 0);
@@ -1032,7 +1037,10 @@ fn check_33_the_size_and_the_number_of_canvases_are_bounded() {
         gate,
         &thread,
         *id,
-        vec![(*id, vec![CanvasCommand::Recreate(Some(Size2D::new(100, 100)))])],
+        vec![(
+            *id,
+            vec![CanvasCommand::Recreate(Some(Size2D::new(100, 100)))],
+        )],
     );
     assert_eq!(thread.count(id.0, "Recreate"), 1);
     assert_eq!(
@@ -1044,12 +1052,20 @@ fn check_33_the_size_and_the_number_of_canvases_are_bounded() {
         gate,
         &thread,
         *id,
-        vec![(*id, vec![CanvasCommand::Recreate(Some(Size2D::new(65_536, 1)))])],
+        vec![(
+            *id,
+            vec![CanvasCommand::Recreate(Some(Size2D::new(65_536, 1)))],
+        )],
     );
     assert_eq!(thread.count(id.0, "Recreate"), 1);
     // The room that a canvas gives back when it is destroyed is given again.
     let marker = gates[1].1;
-    send_all(gate, &thread, marker, vec![(*id, vec![CanvasCommand::Destroy])]);
+    send_all(
+        gate,
+        &thread,
+        marker,
+        vec![(*id, vec![CanvasCommand::Destroy])],
+    );
     assert!(mine.ask(&thread, 1, 1).is_some());
     assert_eq!(thread.bogus(), 0);
 
@@ -1119,7 +1135,8 @@ fn check_33_a_refusal_names_the_command() {
     let commands = every_command(never_made, key);
     for command in commands {
         let name = name_of(&command);
-        let refused = check(&mine.record, &(never_made, vec![command])).expect_err("not its canvas");
+        let refused =
+            check(&mine.record, &(never_made, vec![command])).expect_err("not its canvas");
         assert_eq!(refused.message, name);
     }
 }
