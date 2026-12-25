@@ -1815,17 +1815,21 @@ impl Engine {
             .requested
             .borrow_mut()
             .push(url.to_string());
-        self.view()
-            .shared
-            .document
-            .set(self.view().shared.document.get() + 1);
-        let replaced = self.view().shared.failure.borrow_mut().take();
-        if replaced.is_some() {
-            *self.view().shared.replaced_failure.borrow_mut() = replaced;
-        }
+        self.put_failure_away();
         self.ask_after_crash();
         self.forget_escape();
         self.view().webview.load(url);
+    }
+
+    /// Forgets the reading of the engine's page for a failure as a load is asked for;
+    /// `replaced_failure` keeps it in case the load is stopped.
+    fn put_failure_away(&self) {
+        let shared = &self.view().shared;
+        shared.document.set(shared.document.get() + 1);
+        let replaced = shared.failure.borrow_mut().take();
+        if replaced.is_some() {
+            *shared.replaced_failure.borrow_mut() = replaced;
+        }
     }
 
     pub fn go_back(&self) {
@@ -1845,6 +1849,9 @@ impl Engine {
     }
 
     pub fn reload(&self) {
+        // The engine marks a reload as started without telling its delegate, so the reading
+        // would stay over the page that the reload brings.
+        self.put_failure_away();
         self.ask_after_crash();
         self.forget_escape();
         self.view().webview.reload();
