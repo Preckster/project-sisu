@@ -69,8 +69,10 @@ impl CanvasPaintThread {
                     select! {
                         recv(msg_receiver) -> msg => {
                             match msg {
-                                Ok(Ok((canvas_id, command))) => {
-                                    canvas_paint_thread.process_command(command, canvas_id);
+                                Ok(Ok((canvas_id, commands))) => {
+                                    for command in commands {
+                                        canvas_paint_thread.process_command(command, canvas_id);
+                                    }
                                 },
                                 Ok(Err(e)) => {
                                     warn!("CanvasPaintThread message deserialization error: {e:?}");
