@@ -1417,7 +1417,13 @@ fn check_using(
         // The files and blobs of an origin, and the tokens that give access to them (F2). The
         // revoking and refreshing of tokens is for the gates that the process is given for them
         // (`files::interpose`); the network ignores both on this channel.
-        CoreResourceMsg::ToFileManager(message) => files::check(record, message),
+        CoreResourceMsg::ToFileManager(message) => {
+            files::check(record, message)?;
+            if using == Use::UseUp {
+                files::use_up(record, message);
+            }
+            Ok(())
+        },
         CoreResourceMsg::RevokeTokenForFile(..) | CoreResourceMsg::RefreshTokenForFile(..) => {
             files::check_token_message(record, message)
         },

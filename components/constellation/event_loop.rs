@@ -7,6 +7,7 @@
 //! message is sent to the script thread, asking it to shut down.
 
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(feature = "multiprocess")]
 use std::sync::Arc;
@@ -487,6 +488,18 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
+    }
+
+    /// A WebDriver session sent keys to an element of `pipeline`: if that element is a file
+    /// input, these are the files that its process may be given (check 25). Before the command is
+    /// sent to the process.
+    pub(crate) fn name_files(&self, pipeline: PipelineId, paths: Vec<PathBuf>) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_files(pipeline, paths);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, paths);
     }
 
     /// The address of the tab that `pipeline` is in, by which its requests are judged
