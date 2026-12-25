@@ -20,12 +20,6 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
     let Opened::Use(_first) = data_folder::open(&folder, None, Duration::ZERO) else {
         panic!("the folder is free");
     };
-    // The window that has the folder has finished the first-run screen.
-    std::fs::write(
-        folder.join("first-run.json"),
-        include_str!("data/first-run.json"),
-    )
-    .expect("written");
     for (typed, handed) in [
         (Some("example.org/page"), "https://example.org/page"),
         (None, ""),
@@ -62,6 +56,7 @@ fn a_start_before_the_first_run_screen_is_finished_writes_nothing() {
     let status = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
         .arg("--profile")
         .arg(&folder)
+        .arg("--first-run")
         .arg("http://127.0.0.1:9/")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
@@ -85,14 +80,6 @@ fn a_start_takes_the_folder_of_the_account_and_a_run_for_a_picture_takes_none() 
         (&[][..], true),
     ] {
         let home = tempfile::tempdir().expect("a folder");
-        // The first-run screen is finished: until it is, nothing is written.
-        let folder = home.path().join(data_folder::NAME);
-        std::fs::create_dir_all(&folder).expect("made");
-        std::fs::write(
-            folder.join("first-run.json"),
-            include_str!("data/first-run.json"),
-        )
-        .expect("written");
         let status = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
             .args(arguments)
             .current_dir(home.path())

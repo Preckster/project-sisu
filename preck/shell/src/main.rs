@@ -25,20 +25,22 @@ fn folder_of(options: &Options) -> Result<PathBuf, Nothing> {
         .ok_or(Nothing::NoPlace)
 }
 
-/// Whether the first-run screen comes before the window: the folder has no record of it, and the
-/// run opens a window that a person is left with. A run that ends by itself, a check or a
-/// picture, goes without, except the check of the screen.
+/// Whether the first-run screen comes before the window: it was asked for (or is on by default,
+/// [`first_run::SHOWN_BY_DEFAULT`]), the folder has no record of it, and the run opens a window
+/// that a person is left with. A run that ends by itself, a check or a picture, goes without,
+/// except the check of the screen.
 fn first_run_is_due(options: &Options) -> bool {
-    if options.first_run_screen
-        || options.check_location
-        || options.check_system_location
-        || options.write_licences.is_some()
+    if options.first_run_screen ||
+        options.check_location ||
+        options.check_system_location ||
+        options.write_licences.is_some()
     {
         return false;
     }
-    options.check_first_run
-        || (!options.has_time_limit()
-            && !folder_of(options).is_ok_and(|folder| first_run::is_finished(&folder)))
+    options.check_first_run ||
+        ((options.first_run || first_run::SHOWN_BY_DEFAULT) &&
+            !options.has_time_limit() &&
+            !folder_of(options).is_ok_and(|folder| first_run::is_finished(&folder)))
 }
 
 /// Runs the screen as a program of its own, with the same command line, and waits for it. Until

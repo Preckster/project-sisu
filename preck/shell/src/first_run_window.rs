@@ -239,8 +239,8 @@ impl FirstRun {
 
     fn finish(&mut self, mode: Mode) -> Task<Message> {
         // A check ends by itself and writes nothing: no start of a person's skips the screen.
-        if !self.options.check_first_run
-            && let Some(folder) = &self.folder
+        if !self.options.check_first_run &&
+            let Some(folder) = &self.folder
         {
             let zone = jiff::tz::TimeZone::system();
             let date = jiff::Timestamp::now()
@@ -367,8 +367,8 @@ impl FirstRun {
             },
             Message::Frame => self.check_frame(),
             Message::Screenshot(screenshot) => {
-                if let Some(path) = self.picture.take()
-                    && let Err(error) = crate::app::save_screenshot(&path, &screenshot)
+                if let Some(path) = self.picture.take() &&
+                    let Err(error) = crate::app::save_screenshot(&path, &screenshot)
                 {
                     eprintln!("preck-shell: first-run: {error}");
                     return iced::exit();

@@ -70,8 +70,8 @@ impl App {
     pub(super) fn group_labels(&self) -> Vec<group_view::Label> {
         let mut labels: Vec<group_view::Label> = Vec::new();
         for id in self.tabs.iter().filter_map(|tab| tab.group) {
-            if labels.iter().all(|label| label.group != id)
-                && let Some(group) = self.tabs.group(id)
+            if labels.iter().all(|label| label.group != id) &&
+                let Some(group) = self.tabs.group(id)
             {
                 labels.push(group_view::Label::new(group, self.tabs.tabs_of(id).len()));
             }
@@ -192,9 +192,9 @@ impl App {
     /// What has to be looked at again when another tab is on screen.
     fn tab_shown(&mut self) -> Task<Message> {
         // The person has gone to a tab that was not loaded: it is loaded now (issue #1032).
-        if let Some(address) = self.tabs.active_mut().unloaded.take()
-            && let Ok(url) = parse_address(&address)
-            && let Some(engine) = &self.engine
+        if let Some(address) = self.tabs.active_mut().unloaded.take() &&
+            let Ok(url) = parse_address(&address) &&
+            let Some(engine) = &self.engine
         {
             engine.load(url);
         }
@@ -204,8 +204,8 @@ impl App {
         self.close_panel_of_field();
         self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
-        if self.access.page_tree.is_some()
-            && let Some(engine) = &self.engine
+        if self.access.page_tree.is_some() &&
+            let Some(engine) = &self.engine
         {
             self.access.page_tree = engine.start_page_tree();
             self.access.page_sent = false;
@@ -410,8 +410,8 @@ impl App {
         if had_settings {
             self.refresh_settings();
         }
-        if let Focus::Tab(at) = self.focus
-            && at > index
+        if let Focus::Tab(at) = self.focus &&
+            at > index
         {
             self.focus = Focus::Tab(at - 1);
         }
@@ -740,8 +740,8 @@ impl App {
     /// whatever the setting says (issue #1032).
     pub(super) fn remember_tabs(&mut self) {
         let tabs = SavedTabs::of(&self.tabs);
-        if self.engine.as_ref().is_some_and(Engine::drawing_stopped)
-            && self
+        if self.engine.as_ref().is_some_and(Engine::drawing_stopped) &&
+            self
                 .after_restart
                 .as_ref()
                 .is_none_or(|(kept, _)| *kept != tabs)

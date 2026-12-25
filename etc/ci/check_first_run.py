@@ -9,13 +9,15 @@
 Usage, in a display: check_first_run.py <preck-shell>
 
 A server of this program's own, on the loopback address, counts the connections made to it. The
-window is started with that address in three ways:
+window is started with that address in four ways:
 
-1. on a new profile, and left with the screen open: not one connection, and no profile folder;
+0. on a new profile as a person starts it: the screen is off by default, so none is shown and
+   the page is asked for;
+1. on a new profile with --first-run, and left with the screen open: not one connection, and no profile folder;
 2. on a new profile with --check-first-run, which goes through the screen and on to the window:
    not one connection until the screen is finished, and the page is asked for after it;
-3. on a profile with a record of the screen: the page is asked for. This is the control of the
-   first: the same start does connect where nothing stands before the window.
+3. with --first-run on a profile with a record of the screen: the page is asked for. This is the
+   control of the first: the same start does connect where nothing stands before the window.
 
 The computer's other connections are not counted here.
 """
@@ -107,10 +109,18 @@ def main(shell: str) -> int:
         threading.Thread(target=made.serve_forever, daemon=True).start()
         return made, f"http://127.0.0.1:{made.server_address[1]}/"
 
+    # 0. A normal start.
+    counting, address = server()
+    window = Window(counting, [shell, "--profile", str(directory / "normal"), address])
+    check(window.until(lambda: counting.connections > 0), "a normal start asks for the page")
+    time.sleep(LEFT_OPEN)
+    check(OPEN not in window.seen, "a normal start shows no screen")
+    window.end()
+
     # 1. The screen is left open.
     counting, address = server()
     profile = directory / "open"
-    window = Window(counting, [shell, "--profile", str(profile), address])
+    window = Window(counting, [shell, "--first-run", "--profile", str(profile), address])
     check(window.until(lambda: OPEN in window.seen), "the screen opens on a new profile")
     time.sleep(LEFT_OPEN)
     check(window.process.poll() is None, "the screen stays open")
@@ -138,7 +148,7 @@ def main(shell: str) -> int:
     profile = directory / "recorded"
     profile.mkdir(mode=0o700)
     shutil.copy(record, profile / "first-run.json")
-    window = Window(counting, [shell, "--profile", str(profile), address])
+    window = Window(counting, [shell, "--first-run", "--profile", str(profile), address])
     check(window.until(lambda: counting.connections > 0), "with a record the page is asked for")
     check(OPEN not in window.seen, "and no screen is shown")
     window.end()

@@ -100,6 +100,8 @@ The owner's design of the main window (21 December 2026) draws the two steps, an
 | Step 2, the descriptions (FM4) | As drawn: what happens to cookies and site data, then pages without encryption. The sentence on sites inside sites is not drawn |
 | "Compare the two modes" | Reads "Compare the two" |
 
+**The screen is switched off for now.** It is shown only when asked for (`--first-run`), a normal start goes on as before, and the release check of FN9 fails only a build that shows the screen by default (`SHOWN_BY_DEFAULT`); turning it on is a change of its own, after the texts of #172 are approved.
+
 **What waits for the browser (FM5, FP4).** The browser does not yet ask before a page without encryption (`connections.https_only`), so neither description and no row of the comparison says anything about it until it does. The comparison has no row on embedded sites and none on blocking, which no published build does yet, and "Deleted" has no words about sites to keep, since there is no list of them yet.
 
 **Not built yet:** step 1 shown again (FR11), the files and pages of the full texts and the public address with "Copy address" (FN7), the list of versions (FN13) and the installer's hand-over (section 3.2).

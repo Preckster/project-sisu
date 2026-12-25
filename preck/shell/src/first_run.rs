@@ -27,6 +27,11 @@ use crate::settings::window as settings_window;
 use crate::strings::first_run as words;
 use crate::strings::{self, legal};
 
+/// Whether a normal start shows the screen. It does not while the legal wording is still to be
+/// written (rule FN9): `--first-run` asks for it. `etc/ci/check_legal_texts.py` reads this line
+/// and fails a release build that has it on while a marked place is left.
+pub const SHOWN_BY_DEFAULT: bool = false;
+
 /// The record in the profile (rule FR9).
 pub const RECORD_FILE: &str = "first-run.json";
 
