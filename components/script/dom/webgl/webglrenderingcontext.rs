@@ -599,8 +599,12 @@ impl WebGLRenderingContext {
         &self.droppable.webgl_sender
     }
 
-    /// What the objects of this context send their commands with.
+    /// What a new object of this context sends its commands with.
+    ///
+    /// Sends what waits first: the global of a frame that was removed has no more checkpoints, and
+    /// a long task has none before it ends.
     pub(crate) fn object_sender(&self) -> Rc<WebGLObjectSender> {
+        self.droppable.object_sender.send_waiting();
         self.droppable.object_sender.clone()
     }
 

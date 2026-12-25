@@ -9,6 +9,7 @@
 <!-- The page cannot see what the graphics side holds. run.py reads in the log of the WebGL thread which commands
      reached it, and compares them with DELETED there: change the two together.
      Needs the preferences dom_testutils_enabled and dom_webgl2_enabled. -->
+<body>
 <script>
 const COUNT = 100;
 
@@ -67,6 +68,29 @@ function objects(gl) {
 
 const context = () => document.createElement("canvas").getContext("webgl2");
 
+function texturesOfOneContext() {
+    const gl = context();
+    return [gl.createTexture(), gl.createTexture()];
+}
+
+// A context that script keeps after its frame was removed. The global of such a frame has no more checkpoints, so
+// what was freed is deleted when the context makes another object.
+async function removedFrame() {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const frameWindow = frame.contentWindow;
+    window.frameContext = frame.contentDocument.createElement("canvas").getContext("webgl2");
+    window.frameTextures = Array.from({ length: COUNT }, () => window.frameContext.createTexture());
+    frame.remove();
+    for (let i = 0; i < 500 && !frameWindow.closed; i++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    report("the removed frame's page is gone", frameWindow.closed);
+
+    window.frameTextures = null;
+    await collect();
+    window.frameTexture = window.frameContext.createTexture();
+}
+
 async function run() {
     const gl = context();
     report("the page has WebGL 2", gl !== null);
@@ -85,12 +109,14 @@ async function run() {
         window.buffers.push(buffer);
     }
 
-    // A texture that outlives its context. Nothing may be sent for it: the first process refuses
-    // a command for a context that is gone.
-    window.outlives = context().createTexture();
+    // Two textures that outlive their context. Nothing may be sent for the one that is let go: the first process
+    // refuses a command for a context that is gone. The other one stays, and with it what the two share.
+    window.outlive = texturesOfOneContext();
     await collect();
-    window.outlives = null;
+    window.outlive.pop();
     await collect();
+
+    await removedFrame();
 
     // Waits for the WebGL thread, so all that was sent before is in its log.
     report("no error", gl.getError() === gl.NO_ERROR);

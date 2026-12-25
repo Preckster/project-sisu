@@ -19,7 +19,7 @@ use crate::dom::webgl::webglrenderingcontext::{Operation, capture_webgl_backtrac
 /// The collector runs that `Drop`, where the context cannot be asked for (it may be freed already)
 /// and nothing is to be sent (issue #1449). So the context and its objects share this, which is
 /// not the collector's. What a `Drop` wants deleted waits here until the global's next
-/// `perform_a_dom_garbage_collection_checkpoint`.
+/// `perform_a_dom_garbage_collection_checkpoint`, or until the context makes another object.
 pub(crate) struct WebGLObjectSender {
     sender: WebGLMsgSender,
     /// The context's objects went with it, and the first process refuses a command for a context

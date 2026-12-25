@@ -36,8 +36,8 @@ PAGES = [
     ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
     ("rejections.html", "W1449", 1, []),
     ("leaving.html", "W1449", 1, ["--multiprocess", "--exit"]),
-    ("freed.html", "W1671", 2, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled"]),
-    ("freed.html", "W1671", 2, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled", "--multiprocess"]),
+    ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled"]),
+    ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled", "--multiprocess"]),
     # 40 without the worker's 20: Boa cannot start one yet.
     (
         "blobs.html",
@@ -54,7 +54,8 @@ PAGES = [
 # the ten digits, which it reads as a chosen file.
 QUERIES = {"blobs.html": urllib.parse.quote(str(Path(__file__).resolve().parent / "digits.txt"))}
 # What the WebGL thread is to be told to delete while a page runs, no more and no less. The page lets go of 100 objects
-# of each kind (two shaders for a program), and of 100 vertex arrays whose buffers it has deleted before.
+# of each kind (two shaders for a program), of 100 vertex arrays whose buffers it has deleted before, and of 100
+# textures whose context is that of a removed frame.
 DELETED = {
     "W1671": {
         "Buffer": 200,
@@ -65,7 +66,7 @@ DELETED = {
         "Sampler": 100,
         "Shader": 200,
         "Sync": 100,
-        "Texture": 100,
+        "Texture": 200,
         "TransformFeedback": 100,
         "VertexArray": 200,
     }
