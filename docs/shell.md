@@ -683,7 +683,7 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 
 **Where the card's driver runs.** In the first process, the one with the window and the profile (cookies, passwords, every site's data), also with `--multiprocess`, which moves only script and layout into content processes. So a fault of the driver that a page reaches is a fault of the whole browser: at the least every tab and the window end, and nothing stands between it and the profile. A card's driver is its maker's own large program, in part inside the system's kernel, and is updated apart from the browser.
 
-**Why it is not the default yet.** The engine does not survive a lost card. WebRender stays on the device it was made with, so after a driver update or reset the pages may stop being drawn, or the program may end; the window's own recovery covers only the window's device. None of that has been tried.
+**Why it is not the default yet.** The engine does not yet survive a lost card: it makes its own drawing context anew, but nothing of the window does that for the card yet, and a page with WebGL ends the drawing ([device-loss.md](design/device-loss.md)); the window's own recovery covers only the window's device. None of that has been tried with a real loss.
 
 ### What times the pictures
 

@@ -94,6 +94,11 @@ pub trait RenderingContext {
     fn is_device_lost(&self) -> bool {
         false
     }
+    /// Leaves this thread with no context current, so that what would delete the objects of a
+    /// context that cannot be made current does nothing, and takes no other context's.
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        Err(Error::UnsupportedOnThisPlatform)
+    }
     /// Replaces the device, the context and the surface by new ones of the same size. What was
     /// taken from the context before ([`Self::gleam_gl_api`], textures) is of no use then.
     fn renew(&self) -> Result<(), Error> {
@@ -250,7 +255,19 @@ impl SurfmanRenderingContext {
         let framebuffer_id = self
             .framebuffer()
             .map_or(0, |framebuffer| framebuffer.0.into());
-        Framebuffer::read_framebuffer_to_image(&self.gleam_gl, framebuffer_id, source_rectangle)
+        let (image, lost) = Framebuffer::read_framebuffer_to_image(
+            &self.gleam_gl,
+            framebuffer_id,
+            source_rectangle,
+        );
+        if lost {
+            self.device_lost.set(true);
+        }
+        image
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.device.borrow().make_no_context_current()
     }
 
     fn make_current(&self) -> Result<(), Error> {
@@ -633,6 +650,13 @@ impl RenderingContext for SoftwareRenderingContext {
         self.drawn.borrow().surfman_rendering_info.device_lost.get()
     }
 
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .make_no_context_current()
+    }
+
     /// The same kind of device again. On Windows the processor is taken if the card cannot be
     /// had; Mesa's choice of the card stays with the display, so there is no such way on Linux.
     fn renew(&self) -> Result<(), Error> {
@@ -855,6 +879,14 @@ impl RenderingContext for WindowRenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         self.surfman_context.adapter()
     }
+
+    fn is_device_lost(&self) -> bool {
+        self.surfman_context.device_lost.get()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.surfman_context.make_no_context_current()
+    }
 }
 
 struct Framebuffer {
@@ -948,7 +980,7 @@ impl Framebuffer {
         }
     }
 
-    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> (Option<RgbaImage>, bool) {
         Self::read_framebuffer_to_image(&self.gl, self.framebuffer_id, source_rectangle)
     }
 
@@ -956,7 +988,7 @@ impl Framebuffer {
         gl: &Rc<dyn Gl>,
         framebuffer_id: u32,
         source_rectangle: DeviceIntRect,
-    ) -> Option<RgbaImage> {
+    ) -> (Option<RgbaImage>, bool) {
         gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer_id);
 
         // For some reason, OSMesa fails to render on the 3rd
@@ -989,11 +1021,13 @@ impl Framebuffer {
             top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
         }
 
-        RgbaImage::from_raw(
+        let image = RgbaImage::from_raw(
             source_rectangle.width() as u32,
             source_rectangle.height() as u32,
             pixels,
-        )
+        );
+        // `GL_CONTEXT_LOST`: reading it has cleared it, so the caller has to note it.
+        (image, gl_error == 0x0507)
     }
 }
 
@@ -1163,7 +1197,11 @@ impl RenderingContext for OffscreenRenderingContext {
     }
 
     fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
-        self.framebuffer.borrow().read_to_image(source_rectangle)
+        let (image, lost) = self.framebuffer.borrow().read_to_image(source_rectangle);
+        if lost {
+            self.parent_context.surfman_context.device_lost.set(true);
+        }
+        image
     }
 
     fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
@@ -1172,6 +1210,14 @@ impl RenderingContext for OffscreenRenderingContext {
 
     fn adapter(&self) -> Option<Adapter> {
         self.parent_context.adapter()
+    }
+
+    fn is_device_lost(&self) -> bool {
+        self.parent_context.is_device_lost()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.parent_context.make_no_context_current()
     }
 }
 
