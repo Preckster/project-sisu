@@ -217,7 +217,8 @@ use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page
 #[cfg(feature = "multiprocess")]
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
-use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortBacklog, PortSender, what_goes_after};
+use crate::port_backlog::{MOST_SHARED_IN_ONE_MESSAGE, PortSender, what_goes_after};
+use crate::port_transfer::TransferState;
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 #[cfg(feature = "multiprocess")]
 use crate::redirect::{Redirected, follow_redirect, redirected_load};
@@ -262,29 +263,6 @@ struct AskedFrameLoad {
     redirected: Option<(PipelineId, PendingRedirect)>,
 }
 
-#[derive(Debug)]
-/// The state used by MessagePortInfo to represent the various states the port can be in.
-enum TransferState {
-    /// The port is currently managed by a given global,
-    /// identified by its router id.
-    Managed(MessagePortRouterId),
-    /// The port is currently in-transfer,
-    /// and incoming tasks should be buffered until it becomes managed again.
-    TransferInProgress(PortBacklog),
-    /// A global has requested the transfer to be completed,
-    /// it's pending a confirmation of either failure or success to complete the transfer.
-    CompletionInProgress(MessagePortRouterId),
-    /// While a completion of a transfer was in progress, the port was shipped,
-    /// hence the transfer failed to complete.
-    /// We start buffering incoming messages,
-    /// while awaiting the return of the previous buffer from the global
-    /// that failed to complete the transfer.
-    CompletionFailed(PortBacklog),
-    /// While a completion failed, another global requested to complete the transfer.
-    /// We are still buffering messages, and awaiting the return of the buffer from the global who failed.
-    CompletionRequested(MessagePortRouterId, PortBacklog),
-}
-
 /// Send the messages that did not go with the transfer of `port_id`, as ones that came after it,
 /// and only then end the port if the one that it was entangled with is gone.
 fn send_what_goes_after(
@@ -303,19 +281,6 @@ fn send_what_goes_after(
     }
     if disentangled {
         let _ = router.send(MessagePortMsg::CompleteDisentanglement(port_id));
-    }
-}
-
-#[cfg(feature = "multiprocess")]
-impl TransferState {
-    /// Whether messages are kept for the port.
-    fn is_waiting(&self) -> bool {
-        matches!(
-            self,
-            TransferState::TransferInProgress(_) |
-                TransferState::CompletionFailed(_) |
-                TransferState::CompletionRequested(..)
-        )
     }
 }
 
@@ -2414,8 +2379,12 @@ where
                 succeeded,
                 failed,
             ) => {
-                self.handle_message_port_transfer_completed(router_id, succeeded);
-                self.handle_message_port_transfer_failed(failed, source_pipeline_id);
+                self.handle_message_port_transfer_completed(
+                    router_id,
+                    succeeded,
+                    source_pipeline_id,
+                );
+                self.handle_message_port_transfer_failed(router_id, failed, source_pipeline_id);
             },
             ScriptToConstellationMessage::RerouteMessagePort(port_id, task) => {
                 self.handle_reroute_messageport(port_id, task, source_pipeline_id);
@@ -3571,21 +3540,35 @@ where
         }
     }
 
+    /// Say that an answer about a transfer is not taken: its router was not sent the port's
+    /// messages, as far as the port's record says.
+    fn refuse_port_transfer_result(&self, source_pipeline_id: PipelineId, port_id: MessagePortId) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(event_loop) = self.event_loop_of_sender(source_pipeline_id) &&
+            let Some(record) = event_loop.process_record()
+        {
+            return crate::port_transfer::refuse_answer(record, port_id);
+        }
+        warn!(
+            "MessagePortTransferResult from {source_pipeline_id:?} not taken for {port_id:?}, \
+             which it was not sent"
+        );
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn handle_message_port_transfer_completed(
         &mut self,
-        router_id: Option<MessagePortRouterId>,
+        router_id: MessagePortRouterId,
         ports: Vec<MessagePortId>,
+        source_pipeline_id: PipelineId,
     ) {
-        let Some(router_id) = router_id else {
-            if !ports.is_empty() {
-                warn!(
-                    "Constellation unable to process port transfer successes, since no router id was received"
-                );
-            }
-            return;
-        };
         for port_id in ports.into_iter() {
+            if let Some(info) = self.message_ports.get(&port_id) &&
+                !info.state.may_answer(router_id)
+            {
+                self.refuse_port_transfer_result(source_pipeline_id, port_id);
+                continue;
+            }
             let mut entry = match self.message_ports.entry(port_id) {
                 Entry::Vacant(_) => {
                     warn!(
@@ -3596,15 +3579,9 @@ where
                 Entry::Occupied(entry) => entry,
             };
             match entry.get().state {
-                TransferState::CompletionInProgress(expected_router_id) => {
+                TransferState::CompletionInProgress(_) => {
                     // Here, the transfer was normally completed.
 
-                    if expected_router_id != router_id {
-                        return warn!(
-                            "Transfer completed by an unexpected router: {:?}",
-                            router_id
-                        );
-                    }
                     // Update the state to managed.
                     let new_info = MessagePortInfo {
                         state: TransferState::Managed(router_id),
@@ -3621,6 +3598,7 @@ where
 
     fn handle_message_port_transfer_failed(
         &mut self,
+        router_id: MessagePortRouterId,
         ports: FxHashMap<MessagePortId, PortTransferInfo>,
         source_pipeline_id: PipelineId,
     ) {
@@ -3629,6 +3607,13 @@ where
         }
         let sender = self.port_sender(source_pipeline_id);
         for (port_id, transfer_info) in ports.into_iter() {
+            // Looked at before the entry is taken out: what is refused leaves the port as it is.
+            if let Some(info) = self.message_ports.get(&port_id) &&
+                !info.state.may_answer(router_id)
+            {
+                self.refuse_port_transfer_result(source_pipeline_id, port_id);
+                continue;
+            }
             let Some(entry) = self.message_ports.remove(&port_id) else {
                 warn!(
                     "Constellation received a port transfer completed msg for unknown messageport {port_id:?}",
@@ -3637,7 +3622,7 @@ where
             };
             let sender = sender.clone().counted_against(entry.keeper.clone());
             let new_info = match entry.state {
-                TransferState::CompletionFailed(mut current_buffer) => {
+                TransferState::CompletionFailed(_, mut current_buffer) => {
                     // The transfer failed,
                     // and now the global has returned us the buffer we previously sent.
                     // So the next update is back to a "normal" transfer in progress.
@@ -3653,7 +3638,7 @@ where
                         keeper: entry.keeper,
                     }
                 },
-                TransferState::CompletionRequested(target_router_id, mut current_buffer) => {
+                TransferState::CompletionRequested(target_router_id, _, mut current_buffer) => {
                     // Here, before the global who failed the last transfer could return us the buffer,
                     // another global already sent us a request to complete a new transfer.
                     // So we use the returned buffer to update
@@ -3745,8 +3730,8 @@ where
                         keeper: None,
                     }
                 },
-                TransferState::CompletionFailed(buffer) |
-                TransferState::CompletionRequested(_, buffer) => {
+                TransferState::CompletionFailed(sent_to, buffer) |
+                TransferState::CompletionRequested(_, sent_to, buffer) => {
                     // If the completion had already failed,
                     // this is a request coming from a global to complete a new transfer,
                     // but we're still awaiting the return of the buffer
@@ -3760,7 +3745,7 @@ where
                     // we simply swap the target router-id for the new one,
                     // keeping the buffer.
                     MessagePortInfo {
-                        state: TransferState::CompletionRequested(router_id, buffer),
+                        state: TransferState::CompletionRequested(router_id, sent_to, buffer),
                         entangled_with: entry.entangled_with,
                         sent_off_by: entry.sent_off_by,
                         keeper: entry.keeper,
@@ -3819,8 +3804,8 @@ where
                 }
             },
             TransferState::TransferInProgress(queue) |
-            TransferState::CompletionFailed(queue) |
-            TransferState::CompletionRequested(_, queue) => queue.push(task, &sender),
+            TransferState::CompletionFailed(_, queue) |
+            TransferState::CompletionRequested(_, _, queue) => queue.push(task, &sender),
         }
     }
 
@@ -3839,24 +3824,7 @@ where
         #[cfg(not(feature = "multiprocess"))]
         let keeper = None;
         if let Some(info) = self.message_ports.get_mut(&port_id) {
-            match info.state {
-                TransferState::Managed(_) => {
-                    // If shipped while managed, note the start of a transfer.
-                    info.state = TransferState::TransferInProgress(PortBacklog::default());
-                },
-                TransferState::CompletionInProgress(_) => {
-                    // If shipped while completion of a transfer was in progress,
-                    // the completion failed.
-                    // This will be followed by a MessagePortTransferFailed message,
-                    // containing the buffer we previously sent.
-                    info.state = TransferState::CompletionFailed(PortBacklog::default());
-                },
-                // Sent on again by one that was still to take it: a page may do so in the
-                // task in which it got the port. What waits stays; who keeps it changes.
-                TransferState::TransferInProgress(_) |
-                TransferState::CompletionFailed(_) |
-                TransferState::CompletionRequested(..) => {},
-            }
+            info.state.shipped();
             info.sent_off_by = sent_off_by;
             info.keeper = keeper;
             #[cfg(feature = "multiprocess")]

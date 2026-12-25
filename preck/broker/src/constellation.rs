@@ -486,7 +486,7 @@ fn its_own_port_numbers(
         M::NewMessagePortRouter(router, _) |
         M::RemoveMessagePortRouter(router) |
         M::CompleteMessagePortTransfer(router, _) |
-        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::MessagePortTransferResult(router, ..) => (router.namespace_id, None),
         M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
         M::NewBroadcastChannelRouter(router, ..) |
         M::RemoveBroadcastChannelRouter(router, _) |
