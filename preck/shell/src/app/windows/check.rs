@@ -35,6 +35,9 @@ enum Step {
     Closed,
     /// The first window loads a page after that.
     Still,
+    /// The menu is open, and this many more looks pass before its picture: a picture is of
+    /// what the window drew last, which is not yet the menu when the button is pressed.
+    Menu(u8),
     /// The picture of the menu is taken.
     MenuPicture,
 }
@@ -251,9 +254,15 @@ impl Windows {
                 if !self.wants_pictures() {
                     return self.check_passes();
                 }
-                let menu = self.one(id, Message::MenuButton);
-                (Step::MenuPicture, menu.chain(picture_of(id)))
+                (Step::Menu(5), self.one(id, Message::MenuButton))
             },
+            (Step::Menu(0), [(id, a)]) => {
+                if !a.menu_is_open() {
+                    return self.check_fails("the menu did not stay open");
+                }
+                (Step::MenuPicture, picture_of(*id))
+            },
+            (Step::Menu(looks), _) => (Step::Menu(looks - 1), Task::none()),
             _ => return Task::none(),
         };
         if let Some(run) = self.check.as_mut() {
