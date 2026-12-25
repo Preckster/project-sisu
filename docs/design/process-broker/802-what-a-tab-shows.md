@@ -35,7 +35,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 | `ShowSimpleDialog` | the page is the process's, in that tab (26) | the tab shows **that page** | dropped: "cancel" ("OK" for an alert) |
 | `ShowEmbedderControl` | the same (26) | the tab shows that page | dropped, and **not answered**: nothing comes back for a control that was not shown. By reading this does no harm, because the next one that the page opens has a new number |
 | `RequestPermission` | the document that asks is the process's (11) | the tab shows that page | dropped: "not now"; it takes no place among the open questions |
-| `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up |
+| `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up; the window is told nothing, nor of a refused read (#1061) |
 | `ChangePageTitle`, `SetFavicon` | the page at the top is the process's **now** (26) | as before; see "Back" below | dropped (#695), and later too |
 | `AccessibilityTreeUpdate` | the active page, its tree and its epoch (26) | as before | refused |
 | `SelectFiles` (the file picker) | the page is the process's, in that tab (25) | the tab shows that page | dropped: no file chosen |

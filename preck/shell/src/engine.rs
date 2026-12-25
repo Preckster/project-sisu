@@ -35,10 +35,10 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PixelFormat, PrefValue, RefreshDriver, RenderingContext, Servo,
-    ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
-    WheelMode,
+    PermissionRequest, PermissionSource, PixelFormat, PrefValue, RefreshDriver, RenderingContext,
+    Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
+    WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -287,6 +287,10 @@ pub struct PermissionAsk {
 enum Reply {
     Permission(PermissionRequest),
     Clipboard(WebView, StringRequest),
+    /// A page's read of the clipboard that the engine has refused already
+    /// ([`ClipboardDelegate::read_refused`]): there is nothing to answer, whatever the window
+    /// decides.
+    Refused,
 }
 
 impl PermissionAsk {
@@ -319,6 +323,7 @@ impl PermissionAsk {
             Reply::Clipboard(webview, request) => {
                 DefaultClipboardDelegate.get_text(webview, request);
             },
+            Reply::Refused => {},
         }
     }
 
@@ -330,6 +335,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.deny(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 
@@ -339,6 +345,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.not_now(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 }
@@ -371,6 +378,16 @@ impl ClipboardDelegate for ClipboardGate {
                 self.0.changed();
             },
         }
+    }
+
+    fn read_refused(&self, _webview: WebView, source: PermissionSource) {
+        self.0.permissions.borrow_mut().push(PermissionAsk {
+            feature: None,
+            origin: source.origin,
+            is_frame: source.is_frame,
+            reply: Reply::Refused,
+        });
+        self.0.changed();
     }
 
     fn set_text(&self, webview: WebView, new_contents: String) {
@@ -1047,6 +1064,46 @@ pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
     let _ = CONTENT_PROCESSES.set(program);
 }
 
+/// Set if the pages are to be drawn on the system's graphics adapter; the value says whether
+/// the fast card is wanted.
+static CARD_FOR_PAGES: OnceLock<bool> = OnceLock::new();
+
+/// Has the engine draw the pages on the system's graphics adapter (`--card-for-pages`,
+/// issue #1221): the card that saves power, or with `high_performance` the fast one. Where
+/// that cannot start, the processor draws them. Call it before the engine is started.
+pub fn draw_pages_on_the_card(high_performance: bool) {
+    let _ = CARD_FOR_PAGES.set(high_performance);
+}
+
+/// What the engine draws the pages into: in software, unless the card was asked for. Either way
+/// `driver` times the pictures.
+fn page_context(
+    size: PhysicalSize<u32>,
+    driver: Rc<dyn RefreshDriver>,
+) -> Result<Rc<SoftwareRenderingContext>, EngineError> {
+    let processor = || SoftwareRenderingContext::new_with_refresh_driver(size, driver.clone());
+    let (context, on_card) = match CARD_FOR_PAGES.get() {
+        Some(&fast) => crate::drawing::card_or_processor(
+            || SoftwareRenderingContext::new_on_system_adapter(size, fast, driver.clone()),
+            processor,
+        ),
+        None => processor().map(|context| (context, false)),
+    }
+    .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
+    context
+        .make_current()
+        .map_err(|error| EngineError(format!("the rendering context is not usable: {error:?}")))?;
+    if on_card {
+        eprintln!(
+            "preck-shell: pages are drawn on the system's graphics adapter: {}",
+            context.gleam_gl_api().get_string(GL_RENDERER)
+        );
+    }
+    Ok(Rc::new(context))
+}
+
+const GL_RENDERER: u32 = 0x1F01;
+
 /// Set if content processes are to run under the system's lockdown.
 static LOCKDOWN: OnceLock<()> = OnceLock::new();
 
@@ -1123,12 +1180,7 @@ impl Engine {
         limit::step("making the rendering context");
         let clock = Clock::default();
         let driver = Rc::new(Paced(clock.clone()));
-        let context = SoftwareRenderingContext::new_with_refresh_driver(size, driver)
-            .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
-        let context = Rc::new(context);
-        context.make_current().map_err(|error| {
-            EngineError(format!("the rendering context is not usable: {error:?}"))
-        })?;
+        let context = page_context(size, driver)?;
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
@@ -1853,7 +1905,6 @@ impl Engine {
 
     /// The name that OpenGL gives of what the pages are drawn with, for `--check-smooth`.
     pub fn renderer_name(&self) -> Option<String> {
-        const GL_RENDERER: u32 = 0x1F01;
         self.context.make_current().ok()?;
         let name = self.context.gleam_gl_api().get_string(GL_RENDERER);
         (!name.is_empty()).then_some(name)
@@ -1946,6 +1997,11 @@ impl Held {
         let route = ask.route();
         let outcome = match (ask.feature(), route) {
             (Some(feature), _) => permissions.request(feature),
+            // The engine refused it for want of an act of the user: the rules are told so,
+            // whatever click the window saw.
+            (None, Route::Ask(Kind::Clipboard)) if matches!(ask.reply, Reply::Refused) => {
+                permissions.refused_read()
+            },
             (None, Route::Ask(kind)) => permissions.request_kind(kind),
             (None, _) => Outcome::NotOffered,
         };

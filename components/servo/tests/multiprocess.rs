@@ -42,6 +42,7 @@ mod multiprocess {
     pub(crate) mod blob_slices;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
+    pub(crate) mod ends_with_last_page;
     pub(crate) mod escaped_windows;
     pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
@@ -62,8 +63,10 @@ mod multiprocess {
     pub(crate) mod quit_handlers;
     pub(crate) mod sandboxing_flags;
     pub(crate) mod shown_in_tab;
+    pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
+    pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;
 }
