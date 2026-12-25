@@ -135,11 +135,19 @@ mod windows {
             // that no run leaves it behind.
             Some("--bystander") => thread::sleep(Duration::from_secs(300)),
             // What `--sandbox` would get in this environment: the first hook of the lockdown
-            // that the crate chooses is run on a command that is never started.
-            Some("--what-the-environment-names") => {
+            // that the crate chooses is run on a command that is never started, and what it
+            // would tell the child is printed.
+            Some("--what-sandbox-asks-for") => {
                 let lockdown = lockdown_for_this_system().expect("Windows has a lockdown");
-                match lockdown.prepare(ChildKind::Content, &mut Command::new("never-started")) {
-                    Ok(()) => println!("ok"),
+                let mut command = Command::new("never-started");
+                match lockdown.prepare(ChildKind::Content, &mut command) {
+                    Ok(()) => {
+                        let told = command
+                            .get_envs()
+                            .find(|(name, _)| *name == WindowsLockdown::VARIABLE)
+                            .and_then(|(_, value)| value?.to_str());
+                        println!("{}", told.unwrap_or("nothing"));
+                    },
                     Err(error) => {
                         println!("{error}");
                         exit(1);
