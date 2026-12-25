@@ -105,10 +105,20 @@ pub fn player_follows_element(catching_up: bool) -> bool {
 
 /// The picture while a new player catches up: the one that is shown stays, and the latest that
 /// comes is held back.
-#[derive(Default, MallocSizeOf)]
+#[derive(MallocSizeOf)]
 pub struct HeldPicture<T> {
     frozen: bool,
     pending: Option<T>,
+}
+
+// Not derived: that would ask a picture to have a default too.
+impl<T> Default for HeldPicture<T> {
+    fn default() -> Self {
+        Self {
+            frozen: false,
+            pending: None,
+        }
+    }
 }
 
 impl<T> HeldPicture<T> {
