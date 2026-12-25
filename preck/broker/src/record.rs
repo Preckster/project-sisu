@@ -30,6 +30,7 @@ use net_traits::request::{
     PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use net_traits::response::PendingRedirect;
+use preck_media::Page;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
@@ -46,7 +47,7 @@ use webrender_api::{FontInstanceKey, FontKey};
 use crate::answers::{AnswerBounds, Answers};
 use crate::budget::DescriptorBudget;
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner, SERVICE_WORKER_NAMESPACES};
-use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
+use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_PROCESSES, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
 use crate::page::PageAddress;
 use crate::trail::{Step, Told};
@@ -377,11 +378,10 @@ enum Standing {
     Left,
 }
 
-/// The media process of a content process, as far as the first process knows (check 19).
-#[derive(Clone, Copy, Default)]
+/// The media process of one page of a content process, as far as the first process knows
+/// (check 19).
+#[derive(Clone, Copy)]
 enum Media {
-    #[default]
-    None,
     /// One was asked for and passed on, and has not ended. It is this number of them.
     Running(u64),
     /// It ended, and the process has not said so: one report of it is still to be expected.
@@ -823,8 +823,8 @@ struct Held {
     callback_panicked: bool,
     /// How many requests were passed on after the record was closed (#1061).
     passed_after_close: u32,
-    /// The process's media process (check 19).
-    media: Media,
+    /// The process's media processes, by page (check 19).
+    media: HashMap<Page, Media>,
     /// How many media processes the process has been given, and when the last of them were,
     /// the oldest first (check 19).
     media_number: u64,
@@ -954,6 +954,9 @@ struct Held {
     /// Whether the first process runs a test or WebDriver session, in which a page may ask the
     /// file manager to select the files at the paths that it names (check 25).
     file_selection_for_testing: bool,
+    /// Whether refusals never end the process, for a test of what a gate holds while it goes on
+    /// reading ([`ProcessRecord::never_end_for_testing`]).
+    never_ends_for_testing: bool,
     /// The copies of session storage that the constellation has allowed: for each window that a
     /// page of this process opened, the opener's web view, the new web view and the first page of
     /// the new one, once, and only while the process still holds that page (check 22).
@@ -972,7 +975,8 @@ impl Held {
             self.recent_refusals.pop_front();
         }
         self.recent_refusals.push_back(now);
-        if self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
+        if !self.never_ends_for_testing &&
+            self.recent_refusals.len() == MOST_REFUSALS_IN_WINDOW &&
             self.recent_refusals
                 .front()
                 .is_some_and(|first| now.saturating_duration_since(*first) <= REFUSAL_WINDOW)
@@ -3173,6 +3177,13 @@ impl ProcessRecord {
         true
     }
 
+    /// Whether the process has been found to break the rules, and is to be ended (check 50).
+    /// From that moment nothing that it sends, or has sent, is looked at (issue #1334): every
+    /// gate drops it, and nothing more is counted.
+    pub(crate) fn broke_the_rules(&self) -> bool {
+        self.held().broke_the_rules
+    }
+
     /// Whether one more request of a record that is closed may be passed on, and if so counts
     /// it (#1061): none for a process that was ended for breaking the rules (check 50).
     pub(crate) fn admit_after_close(&self) -> bool {
@@ -3419,10 +3430,16 @@ impl ProcessRecord {
 
     /// **Check 19.** The process asks for a media process: its number, counted from 1, if the
     /// process has none and has not been given too many lately.
-    pub(crate) fn start_media(&self) -> Result<u64, String> {
+    pub(crate) fn start_media(&self, page: Page) -> Result<u64, String> {
         let mut held = self.held();
-        if matches!(held.media, Media::Running(_)) {
+        if matches!(held.media.get(&page), Some(Media::Running(_))) {
             return Err("it asked for a second media process while it has one".to_owned());
+        }
+        let running = |media: &Media| matches!(media, Media::Running(_));
+        if held.media.values().filter(|media| running(media)).count() >= MOST_MEDIA_PROCESSES {
+            return Err(format!(
+                "it asked for a media process while it has {MOST_MEDIA_PROCESSES}"
+            ));
         }
         let now = Instant::now();
         while held
@@ -3440,17 +3457,22 @@ impl ProcessRecord {
         }
         held.media_starts.push_back(now);
         held.media_number += 1;
-        held.media = Media::Running(held.media_number);
-        Ok(held.media_number)
+        // Ends that were never reported are not kept without bound.
+        if held.media.len() >= 4 * MOST_MEDIA_PROCESSES {
+            held.media.retain(|_, media| running(media));
+        }
+        let number = held.media_number;
+        held.media.insert(page, Media::Running(number));
+        Ok(number)
     }
 
     /// **Check 19.** The process says that its media process is lost: the number of the one to
     /// end, or `None` if it has ended and been collected already.
-    pub(crate) fn report_media_lost(&self) -> Result<Option<u64>, String> {
-        match std::mem::take(&mut self.held().media) {
-            Media::Running(number) => Ok(Some(number)),
-            Media::Ended => Ok(None),
-            Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
+    pub(crate) fn report_media_lost(&self, page: Page) -> Result<Option<u64>, String> {
+        match self.held().media.remove(&page) {
+            Some(Media::Running(number)) => Ok(Some(number)),
+            Some(Media::Ended) => Ok(None),
+            None => Err("it reported a media process as lost, and it has none".to_owned()),
         }
     }
 
@@ -3477,8 +3499,10 @@ impl ProcessRecord {
     /// first process has seen it (check 19).
     pub fn media_ended(&self, number: u64) {
         let mut held = self.held();
-        if matches!(held.media, Media::Running(running) if running == number) {
-            held.media = Media::Ended;
+        for media in held.media.values_mut() {
+            if matches!(media, Media::Running(running) if *running == number) {
+                *media = Media::Ended;
+            }
         }
     }
 
@@ -3916,6 +3940,13 @@ impl ProcessRecord {
         Ok(gates)
     }
 
+    /// No number of refusals ends this process (check 50 is off for it). For the tests of what a
+    /// gate holds while it refuses a flood (check 32): a process that is to be ended is not
+    /// listened to (#1334), so its flood would end there. The engine never calls this.
+    pub fn never_end_for_testing(&self) {
+        self.held().never_ends_for_testing = true;
+    }
+
     /// A WebDriver session sent keys to an element of `pipeline`, and these are the files that
     /// the text names (check 25). The page's process may be given them, once. What an earlier
     /// command named for the page is forgotten.
@@ -4000,14 +4031,10 @@ impl ProcessRecord {
         self.refuse_as(channel, message, reason, !our_own);
     }
 
-    /// [`refuse`](ProcessRecord::refuse) for what a page's script can make an honest engine
-    /// send: it is not one of the refusals that end a process (check 50).
-    pub(crate) fn refuse_asked(
-        &self,
-        channel: &'static str,
-        message: &'static str,
-        reason: String,
-    ) {
+    /// [`refuse`](ProcessRecord::refuse) for what an honest process can run into, such as what a
+    /// page's script can make it send: it is not one of the refusals that end a process
+    /// (check 50).
+    pub fn refuse_asked(&self, channel: &'static str, message: &'static str, reason: String) {
         self.refuse_as(channel, message, reason, false);
     }
 
@@ -4036,11 +4063,12 @@ impl ProcessRecord {
             message,
             reason,
         };
-        if crate::trail::is_kept() {
-            crate::trail::note_refusal(refusal.line());
-        }
         let number = {
             let mut held = self.held();
+            // It is to be ended already: nothing more is counted, kept or logged (#1334).
+            if held.broke_the_rules {
+                return;
+            }
             held.refused += 1;
             if breaks_a_rule {
                 held.note_refusal_at(Instant::now());
@@ -4050,6 +4078,9 @@ impl ProcessRecord {
             }
             held.refused
         };
+        if crate::trail::is_kept() {
+            crate::trail::note_refusal(refusal.line());
+        }
         if !self.log || number > MOST_REFUSALS_LOGGED + 1 {
             return;
         }

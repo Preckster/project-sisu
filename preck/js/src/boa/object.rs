@@ -31,10 +31,10 @@ use boa_engine::prelude::JsData;
 use boa_engine::property::PropertyKey;
 use boa_engine::realm::Realm;
 use boa_engine::value::raw_handles;
-use boa_engine::{Context, JsString, JsValue, Source};
+use boa_engine::{Context, JsBigInt, JsString, JsSymbol, JsValue, Source};
 use boa_gc::{Finalize, Trace};
 
-use super::jsapi::{JSClass, JSObject, JSString, jsid};
+use super::jsapi::{JSClass, JSObject, JSString, Symbol, jsid};
 
 /// The data of an object made with `JS_NewObject`: its class, so that the class's finalizer can
 /// be called when Boa frees the object, the realm that it was made in, and its own address, which
@@ -104,16 +104,23 @@ pub(crate) unsafe fn object_from_raw(object: NonNull<JSObject>) -> JsObject {
 
 // --- Strings ------------------------------------------------------------------------------------
 
-/// The strings that this thread has handed out as pointers, and the number of collections that
-/// the thread had made when the first of them was added.
+/// The strings, symbols and big integers that this thread has handed out as pointers, and the number
+/// of collections that the thread had made when the first of them was added.
 struct Young {
     collections: usize,
     strings: Vec<JsString>,
+    symbols: Vec<JsSymbol>,
+    bigints: Vec<JsBigInt>,
 }
 
 thread_local! {
     static YOUNG: RefCell<Young> = const {
-        RefCell::new(Young { collections: 0, strings: Vec::new() })
+        RefCell::new(Young {
+            collections: 0,
+            strings: Vec::new(),
+            symbols: Vec::new(),
+            bigints: Vec::new(),
+        })
     };
     static REALMS: RefCell<Option<RealmMap>> = const { RefCell::new(None) };
 }
@@ -129,15 +136,37 @@ thread_local! {
 /// makes strings and no allocation of the collector keeps them all until it makes one.
 pub(crate) fn string_to_raw(string: JsString) -> *mut JSString {
     let raw = raw_string_pointer(&string);
+    keep_young(|young| young.strings.push(string));
+    raw
+}
+
+/// Adds to the thread's list of what was handed out as a pointer, emptying it first if there has
+/// been a collection since it was begun (see [`string_to_raw`]).
+fn keep_young(add: impl FnOnce(&mut Young)) {
     YOUNG.with(|young| {
         let mut young = young.borrow_mut();
         let collections = boa_gc::control::collections();
         if young.collections != collections {
             young.collections = collections;
             young.strings.clear();
+            young.symbols.clear();
+            young.bigints.clear();
         }
-        young.strings.push(string);
+        add(&mut young);
     });
+}
+
+/// The pointer for `symbol`, valid for as long as one from [`string_to_raw`] is.
+pub(crate) fn symbol_to_raw(symbol: JsSymbol) -> *mut Symbol {
+    let raw = raw_handles::symbol_as_raw(&symbol).as_ptr().cast();
+    keep_young(|young| young.symbols.push(symbol));
+    raw
+}
+
+/// The pointer for `bigint`, valid for as long as one from [`string_to_raw`] is.
+pub(crate) fn bigint_to_raw(bigint: JsBigInt) -> *mut c_void {
+    let raw = raw_handles::bigint_as_raw(&bigint).as_ptr();
+    keep_young(|young| young.bigints.push(bigint));
     raw
 }
 

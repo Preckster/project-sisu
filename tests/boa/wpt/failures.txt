@@ -12,7 +12,6 @@ ERROR /console/console-countReset-logging.html
 ERROR /console/console-is-a-namespace.any.worker.html
 ERROR /console/console-label-conversion.any.worker.html
 ERROR /console/console-log-large-array.any.worker.html
-FAIL /console/console-log-symbol.any.html "Logging a symbol doesn't throw"
 ERROR /console/console-log-symbol.any.worker.html
 ERROR /console/console-namespace-object-class-string.any.worker.html
 ERROR /console/console-number-format-specifiers-symbol.html

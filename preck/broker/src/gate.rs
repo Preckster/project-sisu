@@ -20,15 +20,58 @@
 //! [`crate::answers`]): the threads that answer behind a gate (the constellation, the network,
 //! storage, the fonts, painting, WebGL, the canvas) never wait for a process that does not read.
 
+use std::any::Any;
 use std::sync::Arc;
 use std::thread;
 
+use crossbeam_channel::{Receiver, bounded};
+use net_traits::CoreResourceMsg;
 use net_traits::blob_url_store::BlobUrlTransferGuard;
+use preck_media::MediaProcessRequest;
+use profile_traits::mem;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
+use servo_canvas_traits::canvas::{CanvasCommand, CanvasMsg};
+use servo_canvas_traits::webgl::WebGLMsg;
+use webxr_api::RegistryMsg;
 
 use crate::answers::PROCESS_HAS_ENDED;
+use crate::budget::HeldDescriptors;
 use crate::record::ProcessRecord;
+use crate::storage::INDEXED_DB;
+
+/// Whether `message`, once its rule has passed it, has to reach its target even from a process
+/// that has broken the rules since (#1334): the rule has taken something off the record, so the
+/// clean-up at the end of the process no longer knows of it, and whoever holds it would keep it.
+/// **A rule that takes something off the record, or off what the gate itself gives back when it
+/// ends, names its message here** (painting has its own look, in `paint.rs`).
+fn gives_back(message: &dyn Any) -> bool {
+    if let Some((_, commands)) = message.downcast_ref::<CanvasMsg>() {
+        return commands
+            .iter()
+            .any(|command| matches!(command, CanvasCommand::Destroy));
+    }
+    matches!(
+        message.downcast_ref::<CoreResourceMsg>(),
+        Some(
+            CoreResourceMsg::RevokeTokenForFile(..) |
+                CoreResourceMsg::RemoveCookieListener(..) |
+                CoreResourceMsg::RemoveHistoryStates(..)
+        )
+    ) || matches!(
+        message.downcast_ref::<WebGLMsg>(),
+        Some(WebGLMsg::RemoveContext(..))
+    ) || matches!(
+        message.downcast_ref::<mem::ProfilerMsg>(),
+        Some(mem::ProfilerMsg::UnregisterReporter(..))
+    ) || matches!(
+        message.downcast_ref::<MediaProcessRequest>(),
+        Some(MediaProcessRequest::Lost { .. })
+    ) || matches!(
+        message.downcast_ref::<RegistryMsg>(),
+        Some(RegistryMsg::RemoveDeviceChangeCallbacks(..))
+    )
+}
 
 /// Make a channel for the content process that `record` stands for. What a content process sends
 /// into the returned sender goes through `rule`, on a thread of its own, and then into `target`.
@@ -114,8 +157,9 @@ where
 /// many senders that the first process answers into as it may, F31): the answer that the process
 /// is owed for it, or `None` if nobody waits (the channel of the process closes when the message
 /// is dropped). The answer is written by the thread that serves the process's answers, never by
-/// the gate's own thread.
-pub type TurnedAway<T> = fn(T, &str) -> Option<AnswerJob>;
+/// the gate's own thread. With the job comes what it holds, in bytes, which the queue of answers
+/// counts it as.
+pub type TurnedAway<T> = fn(T, &str) -> Option<(AnswerJob, usize)>;
 
 /// [`gate`], and a message that a sender in it turns away is answered with `turned_away` (a fetch
 /// gets a network error). See [`TurnedAway`].
@@ -299,6 +343,23 @@ pub(crate) fn failed<T: Serialize>(record: &ProcessRecord, why: String) -> Gener
     GenericSender::dead()
 }
 
+/// How many answers to IndexedDB messages that were turned away may wait to be written (#1628).
+/// The gate reads no further until the process takes them. This limit is for this gate only.
+const MOST_OWED_ANSWERS: usize = 256;
+
+/// What such an answer holds open in the first process: the one sender that it is written into.
+const DESCRIPTORS_OF_AN_OWED_ANSWER: usize = 1;
+
+/// The place of an owed answer and its descriptor in the budget, given back when the answer's
+/// job has run, or is dropped without running.
+struct Place(Receiver<()>, #[expect(dead_code)] HeldDescriptors);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = self.0.try_recv();
+    }
+}
+
 // Each is a part of the gate that only some gates have.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gate_direct_inner<T, R, F, N>(
@@ -323,6 +384,11 @@ where
     })?;
     let record = Arc::clone(record);
     let answers = record.answers().channel(channel);
+    // A place for each answer that is owed for a message turned away and not written yet. Its
+    // job holds the sender that the process wrote, and so a descriptor of the first process,
+    // which is taken from the budget.
+    let (owe, written) = bounded::<()>(MOST_OWED_ANSWERS);
+    let owes_boundedly = channel == INDEXED_DB;
     thread::Builder::new()
         .name(format!("Gate:{channel}"))
         .spawn(move || {
@@ -344,6 +410,11 @@ where
                         },
                         Err(error) => Err(error),
                     };
+                    // The process is to be ended (check 50): what it sends is read, so that
+                    // what it holds is let go of, and dropped (#1334).
+                    if record.broke_the_rules() {
+                        continue;
+                    }
                     match (received, scope.turned_away()) {
                         (Ok(mut message), Some(why)) => {
                             // Only what was turned away because the process has ended: a
@@ -357,7 +428,28 @@ where
                             // Read whole, so every descriptor of it is held by `message`. Refused
                             // whole: nothing of it is passed on, and what is owed for it is
                             // written by the process's writer.
-                            let owed = turned_away.and_then(|answer| answer(message, &why));
+                            let owed = turned_away
+                                .and_then(|answer| answer(message, &why))
+                                .and_then(|(job, bytes)| {
+                                    if !owes_boundedly {
+                                        return Some((job, bytes));
+                                    }
+                                    // No descriptor left in the process's share: the job is
+                                    // dropped, and the sender in it with it.
+                                    let held = record
+                                        .answers()
+                                        .hold_descriptors(DESCRIPTORS_OF_AN_OWED_ANSWER)
+                                        .ok()?;
+                                    // Waits while the process has not taken the ones before:
+                                    // only this process's gate.
+                                    let _ = owe.send(());
+                                    let place = Place(written.clone(), held);
+                                    let job: AnswerJob = Box::new(move || {
+                                        let _place = place;
+                                        job();
+                                    });
+                                    Some((job, bytes))
+                                });
                             answers.refuse_whole(&record, "(turned away)", &why, owed);
                             continue;
                         },
@@ -376,6 +468,10 @@ where
                 let Some(message) = rule(&record, message) else {
                     continue;
                 };
+                // The rule may have waited, or have counted the last refusal itself.
+                if record.broke_the_rules() && !gives_back(&message) {
+                    continue;
+                }
                 // The message is written again to be passed on. A claim on a blob URL in it is
                 // then the next one's: dropped here, this copy would revoke its token.
                 let claim = claim_of.and_then(|claim_of| claim_of(&message));

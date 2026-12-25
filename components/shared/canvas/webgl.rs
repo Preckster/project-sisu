@@ -24,7 +24,7 @@ pub use servo_base::generic_channel::GenericSender;
 use servo_base::generic_channel::GenericSharedMemory;
 /// Result type for send()/recv() calls in in WebGLCommands.
 pub use servo_base::generic_channel::SendResult as WebGLSendResult;
-use servo_base::id::PainterId;
+use servo_base::id::{PainterId, WebViewId};
 use servo_base::{Epoch, generic_channel};
 use webrender_api::ImageKey;
 use webxr_api::{
@@ -119,9 +119,9 @@ impl WebGLThreads {
 /// WebGL Message API
 #[derive(Debug, Deserialize, Serialize)]
 pub enum WebGLMsg {
-    /// Creates a new WebGLContext.
+    /// Creates a new WebGLContext, for a page of this web view.
     CreateContext(
-        PainterId,
+        WebViewId,
         WebGLVersion,
         Size2D<u32>,
         GLContextAttributes,

@@ -5,6 +5,7 @@
 // https://www.khronos.org/registry/webgl/specs/latest/1.0/webgl.idl
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
@@ -25,16 +26,18 @@ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::webgl::webglactiveinfo::WebGLActiveInfo;
 use crate::dom::webgl::webglobject::WebGLObject;
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
 use crate::dom::webgl::webglshader::WebGLShader;
 use crate::dom::webgl::webgluniformlocation::WebGLUniformLocation;
-use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
 
 #[derive(JSTraceable, MallocSizeOf)]
 struct DroppableWebGLProgram {
     #[no_trace]
     id: WebGLProgramId,
-    context: WeakRef<WebGLRenderingContext>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared by the objects of the context"]
+    sender: Rc<WebGLObjectSender>,
     fragment_shader: Option<WeakRef<WebGLShader>>,
     vertex_shader: Option<WeakRef<WebGLShader>>,
     marked_for_deletion: bool,
@@ -45,7 +48,7 @@ impl DroppableWebGLProgram {
     fn new(id: WebGLProgramId, context: &WebGLRenderingContext) -> Self {
         Self {
             id,
-            context: WeakRef::new(context),
+            sender: context.object_sender(),
             fragment_shader: None,
             vertex_shader: None,
             marked_for_deletion: Default::default(),
@@ -125,16 +128,7 @@ impl DroppableWebGLProgram {
     }
 
     fn send_command(&self, command: WebGLCommand) {
-        self.send_with_fallibility(command, Operation::Infallible);
-    }
-
-    fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
-        if let Some(root) = self.context.root() {
-            let result = root.sender().send(command, capture_webgl_backtrace());
-            if matches!(fallibility, Operation::Infallible) {
-                result.expect("Operation failed");
-            }
-        }
+        self.sender.send(command, Operation::Infallible);
     }
 
     fn mark_for_deletion(&mut self, operation_fallibility: Operation) {
@@ -142,7 +136,8 @@ impl DroppableWebGLProgram {
             return;
         }
         self.marked_for_deletion = true;
-        self.send_with_fallibility(WebGLCommand::DeleteProgram(self.id), operation_fallibility);
+        self.sender
+            .send(WebGLCommand::DeleteProgram(self.id), operation_fallibility);
         if self.is_deleted() {
             self.detach_shaders();
         }

@@ -140,7 +140,11 @@ fn worker_messages() -> Vec<(&'static str, M)> {
         ),
         (
             "MessagePortTransferResult",
-            M::MessagePortTransferResult(None, Vec::new(), Default::default()),
+            M::MessagePortTransferResult(
+                MessagePortRouterId::new(),
+                Vec::new(),
+                Default::default(),
+            ),
         ),
         (
             "NewBroadcastChannelRouter",
