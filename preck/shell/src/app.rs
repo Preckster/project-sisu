@@ -941,9 +941,9 @@ impl App {
             Content::Report | Content::Downloads => {
                 strings::window_title(Some(&tab.label(strings::NO_TITLE)))
             },
-            // A page of ours gives the tab its heading as its title (NA5).
-            Content::Web => match self.ours() {
-                Some(screen) => strings::window_title(Some(&screen.heading)),
+            // A page of ours gives the tab its heading as its title (NA5), if it has one to give.
+            Content::Web => match self.ours().as_ref().and_then(notice::Screen::title) {
+                Some(title) => strings::window_title(Some(title)),
                 None => strings::window_title(tab.page.title.as_deref()),
             },
         }
