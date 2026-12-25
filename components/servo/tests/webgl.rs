@@ -192,6 +192,54 @@ fn test_a_page_is_not_told_the_graphics_driver() {
     );
 }
 
+/// A page is told our own words for a link that fails, and nothing of the driver's log (issue
+/// #1757). The logs of shaders are the translator's.
+#[test]
+fn test_a_page_is_not_told_the_link_log_of_the_driver() {
+    assert_draws(
+        r##"
+  for (const type of ["webgl", "webgl2"]) {
+    const context = document.createElement("canvas").getContext(type);
+    const shader = (kind, source) => {
+      const made = context.createShader(kind);
+      context.shaderSource(made, source);
+      context.compileShader(made);
+      return made;
+    };
+    const check = (what, program, expected) => {
+      const got = context.getProgramInfoLog(program);
+      if (got !== expected) wrong.push(`${type} ${what}: ${JSON.stringify(got)}`);
+    };
+    const linked = (what, vertex, fragment, expected) => {
+      const program = context.createProgram();
+      context.attachShader(program, shader(context.VERTEX_SHADER, vertex));
+      context.attachShader(program, shader(context.FRAGMENT_SHADER, fragment));
+      check(`${what}, before the link`, program, "");
+      context.linkProgram(program);
+      const ok = context.getProgramParameter(program, context.LINK_STATUS);
+      if (ok !== (expected === "")) wrong.push(`${type} ${what}: linked is ${ok}`);
+      check(what, program, expected);
+      context.validateProgram(program);
+      check(`${what}, validated`, program, expected);
+    };
+    const vertex = "varying highp vec2 v; void main() { v = vec2(0.0); gl_Position = vec4(v, 0.0, 1.0); }";
+    linked("a program that links", vertex,
+      "varying highp vec2 v; void main() { gl_FragColor = vec4(v, 0.0, 1.0); }", "");
+    // Each shader is valid alone, so only the driver refuses the two together.
+    linked("varyings that differ", vertex,
+      "varying highp vec3 v; void main() { gl_FragColor = vec4(v, 1.0); }",
+      "The program could not be linked");
+    linked("a shader that does not compile", vertex, "void main() { nothing; }",
+      "One or more shaders failed to compile");
+
+    const log = context.getShaderInfoLog(shader(context.FRAGMENT_SHADER, "void main() { nothing; }"));
+    if (!log.startsWith("ERROR: 0:1:")) wrong.push(`${type} the log of a shader: ${log}`);
+    if (context.getError() !== context.NO_ERROR) wrong.push(`${type}: a GL error`);
+  }
+"##,
+    );
+}
+
 /// `bindBufferBase` and `bindBufferRange` give the errors of the specification.
 #[test]
 fn test_indexed_buffers_are_bound_as_the_specification_says() {
