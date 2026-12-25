@@ -502,6 +502,63 @@ mod tests {
         }
     }
 
+    /// Above it ANGLE takes too long for some sources, with macros or without.
+    #[test]
+    fn check_34_the_limit_for_the_length() {
+        let source = |body: String| format!("void main() {{ {body} gl_Position = vec4(1.0); }}\n");
+        let empty = format!("#define S {}\n", ";".repeat(1_000));
+        let argument = format!("T({}) ", ";".repeat(1_000));
+        let argument = |count| format!("#define T(x) x\n{}", source(argument.repeat(count)));
+        let blank = format!("/*{}*/{}", ";".repeat(500_000), " \n".repeat(200_000));
+        for (source, is_translated) in [
+            (source(";".repeat(99_900)), true),
+            (source(";".repeat(100_001)), false),
+            // What macros make counts as well.
+            (format!("{empty}{}", source("S ".repeat(97))), true),
+            (format!("{empty}{}", source("S ".repeat(101))), false),
+            (
+                format!("{empty}{}", source("S ".repeat(50) + &";".repeat(60_000))),
+                false,
+            ),
+            (argument(10), true),
+            (argument(60), false),
+            // White space, comments and the ends of lines are no tokens.
+            (source(blank), true),
+        ] {
+            let work = MacroWork::of(&source);
+            assert_eq!(
+                work.is_some_and(|work| !work.is_too_much()),
+                is_translated,
+                "{work:?}"
+            );
+            let translated = translate_in_time(source);
+            assert_eq!(translated.is_some(), is_translated, "{work:?}");
+        }
+    }
+
+    /// ANGLE reads bytes, and each byte of such a character is a token.
+    #[test]
+    fn check_34_characters_outside_ascii_count_for_each_byte() {
+        for character in ["\u{e9}", "\u{20ac}", "\u{1d11e}"] {
+            let work = MacroWork::of(&format!("#define A {}\nA\n", character.repeat(10)));
+            let bytes = 10 * character.len() as u64;
+            assert!(work.unwrap().all >= 2 * bytes, "{character}: {work:?}");
+
+            let one_use = |bytes| {
+                let body = character.repeat(bytes / character.len());
+                MacroWork::of(&format!("#define A() {body}\nA()\n")).unwrap()
+            };
+            assert!(!one_use(9_800).is_too_much(), "{character}");
+            assert!(one_use(19_600).is_too_much(), "{character}");
+
+            // Where ANGLE does not look, such a character is fine.
+            let source = format!(
+                "#if 0\n{character}\n#endif\n// {character}\nvoid main() {{ gl_Position = vec4(1.0); }}\n"
+            );
+            assert!(translate_in_time(source).is_some(), "{character}");
+        }
+    }
+
     /// The look at the macros has an end itself, whatever they are.
     #[test]
     fn check_34_the_look_at_macros_ends() {

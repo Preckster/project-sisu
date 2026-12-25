@@ -47,11 +47,11 @@ impl ShaderTarget<'_> {
     /// `FRAGMENT_SHADER`).
     pub fn translate(&self, kind: u32, source: &str, extensions: ShaderExtensions) -> Translation {
         if MacroWork::of(source).is_none_or(|work| work.is_too_much()) {
-            // ANGLE has no limit for this, and could be at it for ever.
-            warn!("A shader is refused: its macros make too much");
+            // ANGLE has no limit for either, and could be at it for ever.
+            warn!("A shader is refused: it is too long, or its macros make too much");
             return Translation {
                 source: None,
-                info_log: "ERROR: the macros of this shader make too much".into(),
+                info_log: "ERROR: this shader is too long, or its macros make too much".into(),
             };
         }
         INITIALIZATION.call_once(|| initialize().expect("ANGLE starts"));

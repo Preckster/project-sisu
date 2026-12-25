@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! How much the macros of a shader can make at most (#1216,
+//! How long a shader is, and how much its macros can make at most (#1216,
 //! `docs/design/process-broker/1216-shaders-translated-by-the-thread.md`).
 //!
 //! ANGLE limits how deep macros nest and how many tokens it holds at one time, but not how many
@@ -23,6 +23,9 @@
 //!
 //! All branches of `#if` count, and of several definitions of a name the largest. A name with a
 //! definition can also be without one where it is used.
+//!
+//! What is there when the macros are expanded has a limit too: for some long sources the time
+//! that ANGLE takes grows with the square of their length.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -35,6 +38,10 @@ const MOST_FOR_ONE_USE: u64 = 20_000;
 
 /// The most for a whole source. The largest known one of a page needs less than a hundredth.
 const MOST_FOR_A_SOURCE: u64 = 400_000;
+
+/// The most tokens of a source, with those that its macros make. White space and comments are
+/// none.
+const MOST_TOKENS: u64 = 100_000;
 
 /// So deep can macros be made of other macros.
 const DEEPEST: usize = 256;
@@ -51,16 +58,20 @@ const LONG_NAME: usize = 256;
 /// So deep does ANGLE nest calls in the arguments of calls.
 const DEEPEST_CALL: u64 = 1_000;
 
-/// What the macros of a source make at most, in half tokens.
+/// What there is to do for a source at most.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MacroWork {
-    /// The use of a macro that makes the most, or 0 if it does not matter.
+    /// What the use of a macro that makes the most makes, in half tokens, or 0 if it does not
+    /// matter.
     pub largest_use: u64,
+    /// What all macros make, in half tokens.
     pub all: u64,
+    /// The tokens of the source, and those that the macros leave there.
+    pub tokens: u64,
 }
 
 impl MacroWork {
-    /// `None` if there is no telling.
+    /// `None` if there is no telling, or if the source has too many tokens without its macros.
     pub fn of(source: &str) -> Option<MacroWork> {
         let source = without_continued_lines(source);
         let mut macros = Macros::new();
@@ -91,6 +102,9 @@ impl MacroWork {
             }
         }
         texts.push(text);
+        if tokens.count > MOST_TOKENS {
+            return None;
+        }
         if tokens.has_like_names && !macros.is_empty() {
             return None;
         }
@@ -106,8 +120,11 @@ impl MacroWork {
             is_too_much: false,
         };
         let mut all = 0_u64;
+        let mut output = 0_u64;
         for text in &texts {
-            all = all.saturating_add(reader.read(text, None).work);
+            let cost = reader.read(text, None);
+            all = all.saturating_add(cost.work);
+            output = output.saturating_add(cost.output);
         }
         if reader.is_too_much {
             return None;
@@ -125,16 +142,20 @@ impl MacroWork {
             let written: usize = texts.iter().map(Vec::len).sum();
             all = all.saturating_add(2 * written as u64);
             all = all.saturating_mul(all.min(DEEPEST_CALL));
+            output = all;
             reader.largest_use = 0;
         }
         Some(MacroWork {
             largest_use: reader.largest_use,
             all,
+            tokens: tokens.count.saturating_add(output / 2),
         })
     }
 
     pub fn is_too_much(&self) -> bool {
-        self.largest_use > MOST_FOR_ONE_USE || self.all > MOST_FOR_A_SOURCE
+        self.largest_use > MOST_FOR_ONE_USE ||
+            self.all > MOST_FOR_A_SOURCE ||
+            self.tokens > MOST_TOKENS
     }
 }
 
@@ -175,8 +196,14 @@ fn without_continued_lines(source: &str) -> Cow<'_, str> {
     joined.into()
 }
 
+/// It ends early if there are more than `MOST_TOKENS`.
 struct Tokens<'a> {
     rest: &'a str,
+    /// How many there were, without the ends of lines.
+    count: u64,
+    /// The bytes of a character that are still to come. ANGLE reads bytes, and each one that it
+    /// does not know is a token.
+    more_bytes: usize,
     is_at_line_start: bool,
     /// The long names, by the part that ANGLE keeps.
     long_names: HashMap<&'a str, &'a str>,
@@ -188,6 +215,8 @@ impl<'a> Tokens<'a> {
     fn new(rest: &'a str) -> Self {
         Tokens {
             rest,
+            count: 0,
+            more_bytes: 0,
             is_at_line_start: true,
             long_names: HashMap::new(),
             has_like_names: false,
@@ -226,12 +255,12 @@ impl<'a> Tokens<'a> {
             }
         }
     }
-}
 
-impl<'a> Iterator for Tokens<'a> {
-    type Item = Token<'a>;
-
-    fn next(&mut self) -> Option<Token<'a>> {
+    fn read(&mut self) -> Option<Token<'a>> {
+        if self.more_bytes > 0 {
+            self.more_bytes -= 1;
+            return Some(Token::Other);
+        }
         let mut after_space = false;
         loop {
             if self.rest.starts_with("//") {
@@ -266,6 +295,7 @@ impl<'a> Iterator for Tokens<'a> {
             return Some(Token::Name(name));
         }
         self.cut(first.len_utf8());
+        self.more_bytes = first.len_utf8() - 1;
         Some(match first {
             '(' => Token::Open { after_space },
             ')' => Token::Close,
@@ -280,6 +310,16 @@ impl<'a> Iterator for Tokens<'a> {
             },
             _ => Token::Other,
         })
+    }
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = Token<'a>;
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        let token = self.read()?;
+        self.count += u64::from(token != Token::LineEnd);
+        (self.count <= MOST_TOKENS).then_some(token)
     }
 }
 
