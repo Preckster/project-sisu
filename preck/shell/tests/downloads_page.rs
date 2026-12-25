@@ -382,25 +382,6 @@ fn a_file_starts_shows_progress_stops_resumes_and_is_asked_for_again() {
     engine.load(address("cancel.bin"));
     let second_starts =
         |manager: &Manager| row(manager, "cancel.bin").is_some_and(|row| row.received > 0);
-    // This request now and then brings no download, cause unknown (issue #1508, which stays
-    // open). So that it does not hold up other work, it is made once more, and said aloud.
-    let changes_before = engine.page().changes;
-    if !pump_for(
-        &engine,
-        &mut manager,
-        Duration::from_secs(30),
-        second_starts,
-    ) && row(&manager, "cancel.bin").is_none()
-    {
-        // Not `eprintln!`: the test harness would keep that to itself when the test passes.
-        let _ = writeln!(
-            std::io::stderr(),
-            "::warning::issue #1508: the second download did not start and is asked for \
-             again; {}",
-            state_of(&engine, &manager, changes_before)
-        );
-        engine.load(address("cancel.bin"));
-    }
     pump(
         &engine,
         &mut manager,

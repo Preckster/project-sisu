@@ -6126,11 +6126,13 @@ where
         };
         let mut superseded_pending_changes =
             webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
-        let Some((new_browsing_context_info, viewport_details)) =
-            superseded_pending_changes.iter_mut().find_map(|change| {
+        let Some((new_browsing_context_info, viewport_details)) = superseded_pending_changes
+            .iter_mut()
+            .find_map(|change| {
                 let info = change.new_browsing_context_info.take()?;
                 Some((info, change.viewport_details))
             })
+            .or_else(|| webview.first_page_given_up.take())
         else {
             return warn!("{}: LoadUrl for unknown browsing context", webview_id);
         };
@@ -6606,13 +6608,21 @@ where
 
     #[servo_tracing::instrument(skip_all)]
     fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
-        let Some(change) = self
+        let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
             .and_then(|webview| webview.remove_pending_change_for_pipeline(new_pipeline_id))
         else {
             return;
         };
+
+        // The first page of a tab: keep what the tab was to be made with (issue #1508).
+        if change.browsing_context_id == BrowsingContextId::from(webview_id) &&
+            let Some(info) = change.new_browsing_context_info.take() &&
+            let Some(webview) = self.webviews.get_mut(&webview_id)
+        {
+            webview.first_page_given_up = Some((info, change.viewport_details));
+        }
 
         // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
         // Told before the pipeline is closed, which is how the frame is found (issue #1388).
