@@ -89,10 +89,10 @@ fn a_manager_names_no_origin_but_its_own() {
         gate.send(message).expect("the gate");
     }
 
-    let next = || {
-        receiver
-            .try_recv_timeout(Duration::from_secs(10))
-            .expect("passed on")
+    // The channel's error cannot be printed, so no `expect` here.
+    let next = || match receiver.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(message) => message,
+        Err(_) => panic!("the message was not passed on"),
     };
     assert!(matches!(
         next(),

@@ -112,7 +112,8 @@ impl PendingStateUpdates {
         finished
     }
 
-    /// `manager` has ended.
+    /// `manager` has ended. Only a manager with a process of its own is heard to end.
+    #[cfg(any(feature = "multiprocess", test))]
     pub(crate) fn manager_gone(&mut self, manager: &ServiceWorkerManagerKey) {
         self.0.remove(manager);
     }

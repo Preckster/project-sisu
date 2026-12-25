@@ -4033,10 +4033,7 @@ where
     /// Stops waiting for all pending service worker state updates for the given pipeline.
     fn stop_waiting_for_pending_service_worker_state_update(&mut self, pipeline_id: &PipelineId) {
         // Remove the pipeline, and message the sw manager where no pipelines are left.
-        for (manager, worker_id) in self
-            .service_workers_pending_update
-            .page_gone(*pipeline_id)
-        {
+        for (manager, worker_id) in self.service_workers_pending_update.page_gone(*pipeline_id) {
             self.finish_service_worker_install(&manager, worker_id);
         }
     }
