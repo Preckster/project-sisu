@@ -26,6 +26,7 @@ pub mod http_loader;
 pub mod image_cache;
 pub mod local_directory_listing;
 pub mod protocols;
+mod proxy_login;
 pub mod request_interceptor;
 pub mod resource_thread;
 pub mod subresource_integrity;
