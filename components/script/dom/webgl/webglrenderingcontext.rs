@@ -81,6 +81,7 @@ use crate::dom::webgl::webglframebuffer::{
     CompleteForRendering, WebGLFramebuffer, WebGLFramebufferAttachmentRoot,
 };
 use crate::dom::webgl::webglobject::WebGLObject;
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 use crate::dom::webgl::webglprogram::WebGLProgram;
 use crate::dom::webgl::webglrenderbuffer::WebGLRenderbuffer;
 use crate::dom::webgl::webglshader::WebGLShader;
@@ -238,10 +239,14 @@ pub(crate) enum Operation {
 struct DroppableWebGLRenderingContext {
     #[no_trace]
     webgl_sender: WebGLMsgSender,
+    #[no_trace]
+    #[ignore_malloc_size_of = "Shared by the objects of the context"]
+    object_sender: Rc<WebGLObjectSender>,
 }
 
 impl Drop for DroppableWebGLRenderingContext {
     fn drop(&mut self) {
+        self.object_sender.context_goes();
         let _ = self.webgl_sender.send_remove();
     }
 }
@@ -331,6 +336,8 @@ impl WebGLRenderingContext {
         result.map(|ctx_data| {
             let max_combined_texture_image_units = ctx_data.limits.max_combined_texture_image_units;
             let max_vertex_attribs = ctx_data.limits.max_vertex_attribs as usize;
+            let object_sender = WebGLObjectSender::new(ctx_data.sender.clone());
+            global.track_webgl_object_sender(&object_sender);
             Self {
                 reflector_: Reflector::new(),
                 webgl_version,
@@ -371,6 +378,7 @@ impl WebGLRenderingContext {
                 api_type: ctx_data.api_type,
                 droppable: DroppableWebGLRenderingContext {
                     webgl_sender: ctx_data.sender,
+                    object_sender,
                 },
             }
         })
@@ -591,6 +599,11 @@ impl WebGLRenderingContext {
         &self.droppable.webgl_sender
     }
 
+    /// What the objects of this context send their commands with.
+    pub(crate) fn object_sender(&self) -> Rc<WebGLObjectSender> {
+        self.droppable.object_sender.clone()
+    }
+
     #[inline]
     pub(crate) fn send_with_fallibility(&self, command: WebGLCommand, fallibility: Operation) {
         let result = self
@@ -605,10 +618,6 @@ impl WebGLRenderingContext {
     #[inline]
     pub(crate) fn send_command(&self, command: WebGLCommand) {
         self.send_with_fallibility(command, Operation::Infallible);
-    }
-
-    pub(crate) fn send_command_ignored(&self, command: WebGLCommand) {
-        self.send_with_fallibility(command, Operation::Fallible);
     }
 
     #[track_caller]

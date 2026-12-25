@@ -144,6 +144,8 @@ use crate::dom::transformstream::CrossRealmTransform;
 #[cfg(feature = "devtools")]
 use crate::dom::types::DebuggerGlobalScope;
 use crate::dom::types::{AbortSignal, MessageEvent};
+#[cfg(feature = "webgl")]
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::gpudevice::GPUDevice;
 #[cfg(feature = "webgpu")]
@@ -199,6 +201,13 @@ pub(crate) struct GlobalScope {
 
     /// The blobs managed by this global, if any.
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
+
+    /// What the objects of this global's WebGL contexts send their commands with, for as long as
+    /// a context or one of its objects is there.
+    #[cfg(feature = "webgl")]
+    #[no_trace]
+    #[ignore_malloc_size_of = "A list of the contexts"]
+    webgl_object_senders: DomRefCell<Vec<Weak<WebGLObjectSender>>>,
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-registration-object-map>
     registration_map: DomRefCell<
@@ -472,6 +481,8 @@ impl GlobalScope {
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
+            #[cfg(feature = "webgl")]
+            webgl_object_senders: Default::default(),
             eventtarget: EventTarget::new_inherited(),
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             indexeddb: Default::default(),
@@ -809,6 +820,27 @@ impl GlobalScope {
         self.perform_a_blob_garbage_collection_checkpoint();
         self.perform_a_broadcast_channel_garbage_collection_checkpoint();
         self.perform_an_abort_signal_garbage_collection_checkpoint();
+        #[cfg(feature = "webgl")]
+        self.perform_a_webgl_garbage_collection_checkpoint();
+    }
+
+    #[cfg(feature = "webgl")]
+    pub(crate) fn track_webgl_object_sender(&self, sender: &Rc<WebGLObjectSender>) {
+        self.webgl_object_senders
+            .borrow_mut()
+            .push(Rc::downgrade(sender));
+    }
+
+    /// Delete what the WebGL objects held that the collector has freed (issue #1671).
+    #[cfg(feature = "webgl")]
+    fn perform_a_webgl_garbage_collection_checkpoint(&self) {
+        self.webgl_object_senders.borrow_mut().retain(|sender| {
+            let Some(sender) = sender.upgrade() else {
+                return false;
+            };
+            sender.send_waiting();
+            true
+        });
     }
 
     /// Remove the routers for ports and broadcast-channels.
