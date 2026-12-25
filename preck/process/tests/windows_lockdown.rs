@@ -842,13 +842,6 @@ fn microseconds_for_a_channel_of_this_process() -> u128 {
 /// The probe. It prints what every child found, and requires what the design relies on.
 #[test]
 fn what_a_child_can_still_do_under_each_piece() {
-    // One child is started as `--sandbox` starts it. With pieces named in the environment that
-    // would be those pieces, and what is required below would be required of something else.
-    assert!(
-        std::env::var_os(WindowsLockdown::VARIABLE).is_none(),
-        "the probe is to be run without {} in the environment",
-        WindowsLockdown::VARIABLE
-    );
     let stage = Stage::new();
     print(
         "the first process",
@@ -1867,30 +1860,25 @@ fn not_as_required_as_sandbox(
     wrong
 }
 
-/// `--sandbox` with pieces named in the environment: a name that is no piece starts nothing,
-/// and says which name. Without the variable it is the pieces that are turned on (issue #270).
+/// `--sandbox` is the pieces that are turned on, whatever the environment of the first process
+/// says (issue #945): a variable that names less, or nothing that is a piece, changes nothing.
 #[test]
-fn a_name_that_is_no_piece_starts_nothing() {
-    let ask = |value: Option<&str>| {
+fn the_environment_does_not_change_what_sandbox_asks_for() {
+    for value in [None, Some("low"), Some("low,sandbox")] {
         let mut command = Command::new(CHILD);
-        command.arg("--what-the-environment-names");
+        command.arg("--what-sandbox-asks-for");
         match value {
             Some(value) => command.env(WindowsLockdown::VARIABLE, value),
             None => command.env_remove(WindowsLockdown::VARIABLE),
         };
         let output = command.output().expect("the child runs");
-        (
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        )
-    };
-
-    let (started, said) = ask(Some("low,sandbox"));
-    assert!(!started, "{said}");
-    assert!(
-        said.contains("\"sandbox\" is no piece of the Windows lockdown"),
-        "{said}"
-    );
-    assert_eq!(ask(Some("low,job,policies")), (true, "ok".to_owned()));
-    assert_eq!(ask(None), (true, "ok".to_owned()));
+        assert_eq!(
+            (
+                output.status.success(),
+                String::from_utf8_lossy(&output.stdout).trim()
+            ),
+            (true, WindowsLockdown::TURNED_ON),
+            "with {value:?}"
+        );
+    }
 }

@@ -40,7 +40,7 @@ function more() {
     var made = new Error("made with a column");
     setTimeout(function () { throw made; }, 0);
     setTimeout(function () { reportError(new RangeError("reported with a column")); }, 0);
-    setTimeout("\nvar = 1;", 0);
+    setTimeout("\nvar = 1;", 0); setTimeout("\n\nnull.x;", 0);
     setTimeout(function () { Promise.reject("late"); }, 0);
 }
 log("inline ran");

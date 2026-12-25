@@ -1478,6 +1478,20 @@ impl DocumentEventHandler {
                     );
                 }
 
+                // The default action of the middle button, unless the page took the press: on a
+                // link it waits for the click, elsewhere the embedder may scroll with it.
+                if mouse_button_event.button == MouseButton::Auxiliary &&
+                    result &&
+                    pointer_event_result &&
+                    !is_compatibility_event_for_touch &&
+                    Self::link_url_at(cx, node).is_none()
+                {
+                    self.window.send_to_embedder(EmbedderMsg::UnusedMiddlePress(
+                        self.window.webview_id(),
+                        input_event.event.id,
+                    ));
+                }
+
                 // Step 9. If mbutton is the secondary mouse button, then
                 // Maybe show context menu with native, target.
                 if let MouseButton::Secondary = mouse_button_event.button {
@@ -3517,20 +3531,28 @@ impl DocumentEventHandler {
         *self.drag_gesture.borrow_mut() = Some(drag_gesture);
     }
 
-    /// Maybe activate a link in this node or one of its ancestors when it is the target
-    /// of an auxiliary click.
-    fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
-        let no_gc = cx.no_gc();
-        let Some(url) = node
-            .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
+    /// The address of the link that this node is in, if it is in one.
+    fn link_url_at(cx: &mut JSContext, node: &Node) -> Option<ServoUrl> {
+        node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
             .find_map(|node| {
                 node.downcast::<Element>()
                     .and_then(|element| element.as_maybe_hyperlink())
                     .and_then(|hyperlink| hyperlink.full_href_url_for_user_interface())
             })
-        else {
+    }
+
+    /// Maybe activate a link in this node or one of its ancestors when it is the target
+    /// of an auxiliary click.
+    fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
+        let Some(url) = Self::link_url_at(cx, node) else {
             return;
         };
+        self.window.send_to_embedder(EmbedderMsg::MiddleClickedLink(
+            self.window.webview_id(),
+            self.window.pipeline_id(),
+            url.clone().into_url(),
+            self.window.get_url().into_url(),
+        ));
         self.open_url_in_new_webview(cx, url);
     }
 
@@ -3560,7 +3582,8 @@ impl DocumentEventHandler {
         let target = Trusted::new(target_window);
         let load_data = LoadData::new_for_no_page(url);
         let task = task!(open_link_in_new_webview: move |cx| {
-            navigate(cx, &target.root(), NavigationHistoryBehavior::Replace, false, load_data);
+            let window = target.root();
+            let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);
         });
         target_document
             .owner_global()

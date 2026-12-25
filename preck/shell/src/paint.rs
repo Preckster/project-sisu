@@ -33,6 +33,8 @@ pub struct Paint {
     colours: Colours,
     /// Whether the ring of the keyboard is drawn (`focus::led_by_keyboard`).
     rings: bool,
+    /// Whether the window's parts move (`docs/design/ux/motion.md`).
+    motion: bool,
 }
 
 impl Paint {
@@ -40,7 +42,25 @@ impl Paint {
         Paint {
             colours,
             rings: true,
+            motion: true,
         }
+    }
+
+    /// The same colours, with movement or with none (less motion).
+    #[must_use]
+    pub fn with_motion(self, motion: bool) -> Paint {
+        Paint { motion, ..self }
+    }
+
+    /// Whether things slide.
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
+    /// Whether colours fade under the pointer: not in high contrast, where the two colours of
+    /// a change can be turned round and a mix of them hard to read.
+    pub fn fades(&self) -> bool {
+        self.motion && !self.colours.high_contrast()
     }
 
     /// The same colours, with the ring of the keyboard drawn or not.
@@ -105,6 +125,17 @@ impl Paint {
         }
     }
 
+    /// The room inside a button that is a whole row of words, such as the switch of the site
+    /// panel. In high contrast every button has a line round it, which the words must not
+    /// touch; elsewhere the row has no face at rest and its words stand in line with the rest.
+    pub fn row_button_padding(self) -> f32 {
+        if self.colours.high_contrast() {
+            look::GAP
+        } else {
+            0.0
+        }
+    }
+
     /// Whether a window with no title bar draws a border of its own: only in high contrast,
     /// where nothing else marks its edge.
     pub fn has_window_edge(self) -> bool {
@@ -140,6 +171,15 @@ impl Paint {
                 style.border.width = look::RING_WIDTH;
             }
             style
+        }
+    }
+
+    /// The window's own ground, under what slides over the page.
+    pub fn ground(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            text_color: Some(self.colour(Role::Text)),
+            background: Some(Background::Color(self.colour(Role::Background))),
+            ..container::Style::default()
         }
     }
 
@@ -803,6 +843,12 @@ mod tests {
         let hovered =
             light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
         assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn the_words_of_a_row_that_is_a_button_keep_off_its_line_in_high_contrast() {
+        assert_eq!(paint(Variant::Light).row_button_padding(), 0.0);
+        assert_eq!(paint(Variant::HighContrast).row_button_padding(), look::GAP);
     }
 
     #[test]
