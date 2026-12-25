@@ -613,7 +613,16 @@ impl BlockFormattingContext {
                 state
                     .calculate_clearance(Clear::Both, &CollapsedMargin::zero())
                     .unwrap_or_default();
-            unclamped_block_size = Some(lines_block_size.max(floats_block_size));
+            let hidden_floats_end = state
+                .line_clamp
+                .as_ref()
+                .map(LineClamp::hidden_floats_end)
+                .unwrap_or_default();
+            unclamped_block_size = Some(
+                lines_block_size
+                    .max(floats_block_size)
+                    .max(hidden_floats_end),
+            );
             sequential_layout_state = Some(state);
         }
         debug_assert!(
@@ -1329,6 +1338,20 @@ fn layout_block_level_child(
         if let Some(state) = sequential_layout_state {
             state.bfc_relative_block_position = block_position;
             state.current_margin = margin;
+            if let Fragment::Float(float) = &fragment.fragment &&
+                let Some(line_clamp) = state.line_clamp.as_mut()
+            {
+                let margin_box = LogicalSides::from_physical(
+                    &float.padding_border_margin(),
+                    placement_state.containing_block.style.writing_mode,
+                );
+                line_clamp.add_hidden_float(
+                    block_position +
+                        margin.solve() +
+                        fragment.logical_rect.size.block +
+                        margin_box.block_sum(),
+                );
+            }
         }
         // The absolutely positioned boxes in it (or the box itself, if it is one) whose
         // containing block is further out are still shown, as in Firefox. Their

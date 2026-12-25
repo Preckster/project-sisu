@@ -199,8 +199,8 @@ impl ChildBoxKinds {
                 ..
             }) => {
                 let box_style = info.style.get_box();
-                self.in_flow_block_level |=
-                    !box_style.float.is_floating() && !box_style.position.is_absolutely_positioned();
+                self.in_flow_block_level |= !box_style.float.is_floating() &&
+                    !box_style.position.is_absolutely_positioned();
             },
             Display::GeneratingBox(_) => self.inline_level = true,
         }
