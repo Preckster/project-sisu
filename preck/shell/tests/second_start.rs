@@ -45,6 +45,29 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
     }
 }
 
+/// A start on a folder with no record of the first-run screen writes nothing before the screen
+/// is finished, not even the folder (rules FR2 and FR5). There is no display here, so the screen
+/// cannot open. Linux only, as below.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_before_the_first_run_screen_is_finished_writes_nothing() {
+    let home = tempfile::tempdir().expect("a folder");
+    let folder = home.path().join("data");
+    let status = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
+        .arg("--profile")
+        .arg(&folder)
+        .arg("--first-run")
+        .arg("http://127.0.0.1:9/")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("started");
+    assert!(!status.success(), "there is no display to open a window on");
+    assert!(!folder.exists());
+}
+
 /// The account's folder is used by a start that names none, and by no run that ends by itself
 /// (rule DF2). Neither run has a display, so each ends where the window would open: the folder
 /// has been taken, or not, before that. Linux only: elsewhere a window needs no such variable
