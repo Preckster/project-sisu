@@ -10873,6 +10873,7 @@ dependencies = [
  "gleam",
  "image",
  "log",
+ "rand 0.10.4",
  "rayon",
  "rustc-hash 2.1.4",
  "servo-allocator",
