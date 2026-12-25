@@ -4,8 +4,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012 and
-#1040). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
+#1040 and #1449). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines
 share.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
@@ -23,20 +23,13 @@ from pathlib import Path
 
 # The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
 PAGES = [
-<<<<<<< HEAD
     ("index.html", "W625", 84, []),
     ("named.html", "W632", 42, []),
     ("prototypes.html", "W1011", 18, []),
     ("caches.html", "W1040", 7, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
-=======
-    ("index.html", "W625", 81),
-    ("named.html", "W632", 34),
-    ("prototypes.html", "W1011", 18),
-    ("caches.html", "W1040", 7),
-    ("incumbent.html", "W1449", 4),
-    ("rejections.html", "W1449", 1),
->>>>>>> 9a03a15b707 (Boa: a rejected promise is filed with the global that was current, not the promise's (#1449))
+    ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
+    ("rejections.html", "W1449", 1, []),
 ]
 TIMEOUT = 240
 
