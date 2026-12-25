@@ -875,6 +875,8 @@ impl Held {
 /// The record of one content process. Made when the process is made; dropped with it.
 pub struct ProcessRecord {
     label: String,
+    /// Why one of the process's channels or gates could not be made.
+    start_failure: OnceLock<String>,
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
     held: Mutex<Held>,
@@ -927,6 +929,7 @@ impl ProcessRecord {
                 DescriptorBudget::of_this_process(),
             )),
             unreadable: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -971,6 +974,7 @@ impl ProcessRecord {
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds, budget)),
             unreadable: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
             held: Mutex::default(),
@@ -1001,6 +1005,17 @@ impl ProcessRecord {
     /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
     /// what it counts: the senders that the first process answers into, and the answers that wait
     /// for the process to read.
+    /// A channel or a gate of the process could not be made (no descriptor, no thread): the
+    /// process must not be started. The first reason is kept.
+    pub(crate) fn fail_start(&self, why: String) {
+        let _ = self.start_failure.set(why);
+    }
+
+    /// Why the process must not be started, if it must not. Ask after the last gate was made.
+    pub fn start_failure(&self) -> Option<&str> {
+        self.start_failure.get().map(String::as_str)
+    }
+
     pub fn answers(&self) -> &Arc<Answers> {
         &self.answers
     }

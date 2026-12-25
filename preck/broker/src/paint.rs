@@ -41,6 +41,7 @@ use webrender_api::{
     PipelineId as WebRenderPipelineId,
 };
 
+use crate::budget::HeldDescriptors;
 use crate::gpu::interpose;
 use crate::record::{Embedding, MOST_FONT_VARIATIONS, ProcessRecord, Shown};
 use crate::{Refused, display_list};
@@ -415,20 +416,38 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
     message.into()
 }
 
-/// Each region of shared memory is a descriptor of the first process while it is held, and the
-/// messages for painting wait in a queue that has no end. So the bytes are copied out of the
-/// regions before a message waits there (#532).
-fn release_memory(message: PaintMessage) -> PaintMessage {
-    match message {
-        PaintMessage::UpdateImages(painter, updates) => PaintMessage::UpdateImages(
-            painter,
-            updates.into_iter().map(ImageUpdate::into_heap).collect(),
-        ),
-        PaintMessage::AddFont(painter, key, data, index) => {
-            PaintMessage::AddFont(painter, key, Arc::new(data.to_heap()), index)
-        },
-        message => message,
+/// The descriptors of the first process that a `SendDisplayList` carries: the receivers of its
+/// information and of its data.
+const DESCRIPTORS_OF_A_DISPLAY_LIST: usize = 2;
+
+/// Each region of shared memory in a message is a descriptor of the first process while it is
+/// held, and the messages for painting wait in a queue that has no end. So the regions are taken
+/// from the process's share of the descriptors (#744), and given back when painting has taken
+/// them and dropped them, or when the message is dropped. Why not, if the share is used up.
+fn hold_memory(record: &ProcessRecord, message: &mut PaintMessage) -> Result<(), String> {
+    let regions = match message {
+        PaintMessage::UpdateImages(_, updates) => updates
+            .iter_mut()
+            .filter_map(|update| update.memory_mut())
+            .count(),
+        PaintMessage::AddFont(..) => 1,
+        _ => 0,
+    };
+    // Nothing is not asked for: a budget that is used up would refuse it.
+    if regions == 0 {
+        return Ok(());
     }
+    let held = Arc::new(record.answers().hold_descriptors(regions)?);
+    match message {
+        PaintMessage::UpdateImages(_, updates) => {
+            for memory in updates.iter_mut().filter_map(|update| update.memory_mut()) {
+                memory.hold(held.clone());
+            }
+        },
+        PaintMessage::AddFont(_, _, data, _) => Arc::make_mut(data).hold(held),
+        _ => {},
+    }
+    Ok(())
 }
 
 /// How long the data of a display list may take to arrive, each of its two parts. A process that
@@ -473,6 +492,8 @@ pub(crate) fn gate(
     waker: Box<dyn EventLoopWaker>,
 ) -> CrossProcessPaintApi {
     let (queue, queued) = unbounded();
+    // The descriptors of the display lists in `queue`, in their order.
+    let (hold, held) = unbounded::<HeldDescriptors>();
     // Counted up by the router thread, down by the process's own.
     let waiting = Arc::new(AtomicUsize::new(0));
     let group = record.router_group();
@@ -494,17 +515,43 @@ pub(crate) fn gate(
                 return None;
             }
             let message = rule(&record, message)?;
+            if matches!(message, PaintMessage::SendDisplayList { .. }) {
+                match record
+                    .answers()
+                    .hold_descriptors(DESCRIPTORS_OF_A_DISPLAY_LIST)
+                {
+                    // The thread has gone only if painting has.
+                    Ok(descriptors) => drop(hold.send(descriptors)),
+                    Err(reason) => {
+                        record.refuse_asked(CHANNEL, variant_name(&message), reason);
+                        return None;
+                    },
+                }
+            }
             if carries_channels(&message) {
                 waiting.fetch_add(1, Ordering::Relaxed);
             }
             Some(message)
         })
     };
-    let record = Arc::clone(record);
-    thread::Builder::new()
+    let api = match api {
+        Ok(api) => api,
+        Err(error) => {
+            record.fail_start(format!("no way to painting could be made: {error}"));
+            return CrossProcessPaintApi::dead();
+        },
+    };
+    let spawned = thread::Builder::new()
         .name(format!("Gate:{CHANNEL}"))
-        .spawn(move || serve(&record, queued, &waiting, &painting, &*waker))
-        .expect("a thread for the content process's own gate");
+        .spawn({
+            let record = Arc::clone(record);
+            move || serve(&record, queued, &held, &waiting, &painting, &*waker)
+        });
+    if let Err(error) = spawned {
+        record.fail_start(format!(
+            "no thread for the {CHANNEL} gate could be started: {error}"
+        ));
+    }
     api
 }
 
@@ -512,6 +559,7 @@ pub(crate) fn gate(
 fn serve(
     record: &ProcessRecord,
     queued: Receiver<Result<PaintMessage, SendError>>,
+    held: &Receiver<HeldDescriptors>,
     waiting: &AtomicUsize,
     painting: &Sender<Result<PaintMessage, SendError>>,
     waker: &dyn EventLoopWaker,
@@ -522,7 +570,11 @@ fn serve(
     // process's sender is gone, and the queue is empty. The rule queues no errors.
     for message in queued.into_iter().flatten() {
         let counted = carries_channels(&message);
+        // Its receivers are gone when `with_its_data` returns, and then their count is too.
+        let descriptors =
+            matches!(message, PaintMessage::SendDisplayList { .. }).then(|| held.try_recv());
         let message = with_its_data(record, message, &mut unreadable);
+        drop(descriptors);
         if counted {
             waiting.fetch_sub(1, Ordering::Relaxed);
         }
@@ -845,6 +897,11 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
     if !is_shown {
         return None;
     }
+    // Before anything is noted of the message: one that is refused here has not happened.
+    if let Err(reason) = hold_memory(record, &mut message) {
+        record.refuse_asked(CHANNEL, variant_name(&message), reason);
+        return None;
+    }
     match message {
         PaintMessage::GenerateImageKey(view, reply) => {
             // The router read the message, so nothing has counted the sender that it carries,
@@ -881,7 +938,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
                     let mut passes = passes.into_iter();
                     updates.retain(|_| passes.next().unwrap_or(false));
                     record.note_passed(CHANNEL);
-                    Some(release_memory(PaintMessage::UpdateImages(painter, updates)))
+                    Some(PaintMessage::UpdateImages(painter, updates))
                 },
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
@@ -941,7 +998,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
                 _ => {},
             }
             record.note_passed(CHANNEL);
-            Some(release_memory(message))
+            Some(message)
         },
     }
 }

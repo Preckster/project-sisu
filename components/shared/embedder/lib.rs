@@ -1375,7 +1375,7 @@ impl ScriptToEmbedderChan {
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
-    ) -> ScriptToEmbedderChan {
+    ) -> Result<ScriptToEmbedderChan, SendError> {
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1393,9 +1393,13 @@ impl ScriptToEmbedderChan {
                 let _ = embedder_chan.send(msg);
                 waker.wake();
             },
-        )
-        .expect("Failed to create channel");
-        ScriptToEmbedderChan(embedder_callback)
+        )?;
+        Ok(ScriptToEmbedderChan(embedder_callback))
+    }
+
+    /// A channel that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> ScriptToEmbedderChan {
+        ScriptToEmbedderChan(GenericCallback::dead())
     }
 
     /// Send a message to and wake the Embedder

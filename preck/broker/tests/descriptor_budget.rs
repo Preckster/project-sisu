@@ -379,7 +379,7 @@ fn image_key_request(webview: WebViewId) -> PaintMessage {
 
 /// The requests for keys that painting has not answered are in the budget: two processes that
 /// send them without end leave the first process its reserve, and a third process its keys (the
-/// figures of the second review of #645). The receivers of display lists are not counted (#744).
+/// figures of the second review of #645).
 #[test]
 fn check_532_key_requests_that_wait_are_in_the_budget() {
     let _one = ipc();

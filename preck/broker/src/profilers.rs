@@ -41,6 +41,7 @@ use servo_base::id::PipelineNamespaceRequest;
 
 use crate::Refused;
 use crate::answers::PROCESS_HAS_ENDED;
+use crate::gate::failed;
 use crate::record::{NAMESPACE_RATE, NamespaceRate, ProcessRecord};
 
 pub const MEMORY_PROFILER: &str = "memory-profiler";
@@ -406,11 +407,16 @@ pub fn namespace_gate_at(
     record: &Arc<ProcessRecord>,
     target: GenericSender<PipelineNamespaceRequest>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    let (sender, receiver) =
-        generic_channel::channel().expect("a channel for the content process's own namespace gate");
+    let Some((sender, receiver)) = generic_channel::channel() else {
+        return failed(
+            record,
+            "no channel for the namespace gate could be made".to_owned(),
+        );
+    };
+    let failure = Arc::clone(record);
     let record = Arc::clone(record);
     let answers = record.answers().channel(NAMESPACE);
-    thread::Builder::new()
+    let spawned = thread::Builder::new()
         .name(format!("Gate:{NAMESPACE}"))
         .spawn(move || {
             let mut held: VecDeque<PipelineNamespaceRequest> = VecDeque::new();
@@ -503,7 +509,11 @@ pub fn namespace_gate_at(
                     },
                 }
             }
-        })
-        .expect("a thread for the content process's own namespace gate");
+        });
+    if let Err(error) = spawned {
+        failure.fail_start(format!(
+            "no thread for the namespace gate could be started: {error}"
+        ));
+    }
     sender
 }
