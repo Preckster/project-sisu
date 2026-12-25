@@ -43,6 +43,7 @@ mod multiprocess {
     pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
     pub(crate) mod history_replace_state;
+    pub(crate) mod large_glyphs;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_frames;
     pub(crate) mod many_workers;
