@@ -481,9 +481,10 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
     fails(&engine, &late, LoadFailureKind::Error);
     up.store(true, Ordering::SeqCst);
     engine.reload();
-    // The failure goes when the new document is there.
+    // A reload says nothing of its start: the page stops being loaded when the new document is
+    // there.
     until(&engine, "the new document of a slow reload", |page| {
-        page.failure.is_none()
+        !page.loaded
     });
     let started = Instant::now();
     until(&engine, "a slow page, while its body is held", |page| {
