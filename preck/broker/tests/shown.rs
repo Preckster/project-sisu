@@ -397,10 +397,44 @@ fn all_that_show(
             )),
         ),
         (
-            "ScrollViewportByDelta",
+            "ScrollNodeByKey",
             AnyPage,
             false,
-            Paint(PaintMessage::ScrollViewportByDelta(tab, zero)),
+            Paint(PaintMessage::ScrollNodeByKey(
+                tab,
+                page,
+                ExternalScrollId(0, page.into()),
+                zero,
+                false,
+            )),
+        ),
+        (
+            "SmoothScrollNode",
+            AnyPage,
+            false,
+            Paint(PaintMessage::SmoothScrollNode(
+                tab,
+                page,
+                ExternalScrollId(0, page.into()),
+                zero,
+            )),
+        ),
+        (
+            "StopScrollGlide",
+            AnyPage,
+            false,
+            Paint(PaintMessage::StopScrollGlide(
+                tab,
+                page,
+                ExternalScrollId(0, page.into()),
+                zero,
+            )),
+        ),
+        (
+            "ScrollViewportByKey",
+            TheTop,
+            false,
+            Paint(PaintMessage::ScrollViewportByKey(tab, zero, false)),
         ),
         (
             "UpdateEpoch",
@@ -472,6 +506,7 @@ fn all_that_show(
             of_page(ScriptToConstellationMessage::ForwardKeyboardScroll(
                 self::page(8),
                 KeyboardScroll::Down,
+                false,
             )),
         ),
         (
@@ -568,7 +603,7 @@ fn check_44_another_page_does_not_speak_for_one_that_was_left() {
         "AllowProtocolHandlerRequest",
         "AllowUnload",
         "PlayGamepadHapticEffect",
-        "ScrollViewportByDelta",
+        "ScrollViewportByKey",
         "SendDisplayList",
         "GenerateFrame",
         "Viewport",

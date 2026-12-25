@@ -2710,7 +2710,7 @@ where
             ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
                 self.handle_finish_javascript_evaluation(evaluation_id, result)
             },
-            ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
+            ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) &&
                     let Err(error) =
                         pipeline
@@ -2718,6 +2718,7 @@ where
                             .send(ScriptThreadMessage::ForwardKeyboardScroll(
                                 pipeline_id,
                                 scroll,
+                                repeat,
                             ))
                 {
                     warn!("Could not forward {scroll:?} to {pipeline_id}: {error:?}");
