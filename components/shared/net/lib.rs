@@ -1174,8 +1174,15 @@ impl FetchThread {
 
         let sender_clone = sender.clone();
         let to_fetch_sender = GenericCallback::new(move |message| {
-            let message: FetchResponseMsg = message.unwrap();
-            let _ = sender_clone.send(ToFetchThreadMessage::FetchResponse(message));
+            // A message that does not read was given up by its sender (the first process, on
+            // Windows: a large answer that was not taken in time), which then says so in a
+            // message of its own (issue #1617).
+            match message {
+                Ok(message) => {
+                    let _ = sender_clone.send(ToFetchThreadMessage::FetchResponse(message));
+                },
+                Err(error) => log::warn!("An answer to a fetch does not read: {error:?}"),
+            }
         })
         .expect("Couldn't create fetch callback");
         let join_handle = thread::Builder::new()
