@@ -10,7 +10,11 @@
 <title>A frame whose scripts arrive while its page is away</title>
 <!-- Every kind of script a parser runs. Each says its name and the time. `/left-scripts-split.html`
      is this page, sent up to the line `cut` at once and the rest later. -->
-<script>(window.ran = window.ran || []).push(["inline1", Date.now()]);</script>
+<script>
+  (window.ran = window.ran || []).push(["inline1", Date.now()]);
+  // The page that holds `split-cross` is not left before this (issue #1261).
+  if (location.search.includes("held-rest")) parent.postMessage("parsed", "*");
+</script>
 <!-- cut -->
 <script src="/left-scripts.js?name=blocking"></script>
 <script defer src="/left-scripts.js?name=defer"></script>

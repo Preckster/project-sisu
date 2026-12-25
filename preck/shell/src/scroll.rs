@@ -30,12 +30,19 @@ pub struct Part {
 
 /// How far the part has to be scrolled, from the beginning of its content, so that the stretch
 /// from `top` to `bottom` (places as Iced reports them) is in view with [`ROOM`] round it. `None`
-/// if it is in view already, and the part is not scrolled for it. A stretch taller than the part
-/// begins at the top of the part.
+/// if it is in view already, and the part is not scrolled for it. In a part that holds the
+/// stretch but not all of the room, the room is what is left, half above and half below. A stretch
+/// taller than the part begins at the top of the part.
 pub fn offset_to_show(part: Part, top: f32, bottom: f32) -> Option<f32> {
-    let top = top - part.origin - ROOM;
-    let bottom = bottom - part.origin + ROOM;
-    if bottom - top >= part.height {
+    let spare = part.height - (bottom - top);
+    let room = if spare >= 0.0 {
+        ROOM.min(spare / 2.0)
+    } else {
+        ROOM
+    };
+    let top = top - part.origin - room;
+    let bottom = bottom - part.origin + room;
+    if bottom - top > part.height + 0.5 {
         return ((top - part.shown).abs() > 0.5).then_some(top.max(0.0));
     }
     if bottom > part.shown + part.height {
@@ -89,6 +96,23 @@ mod tests {
         // And when it already does, nothing is scrolled.
         let part = Part { shown: at, ..PART };
         assert_eq!(offset_to_show(part, 700.0, 1300.0), None);
+    }
+
+    #[test]
+    fn a_stretch_that_only_just_fits_is_brought_whole_into_view() {
+        // 420 high in the content from 600, in a part of 440: 10 of room on each side.
+        let at = offset_to_show(
+            Part {
+                height: 440.0,
+                ..PART
+            },
+            900.0,
+            1320.0,
+        )
+        .expect("a scroll");
+        assert_eq!(at, 590.0);
+        // As high as the part: from its top to its bottom.
+        assert_eq!(offset_to_show(PART, 900.0, 1300.0), Some(600.0));
     }
 
     #[test]
