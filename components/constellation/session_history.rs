@@ -632,6 +632,18 @@ impl SessionHistoryDiff {
     }
 }
 
+/// The address of the entry that a document leaves for `new_url`. `told` is the one that is
+/// known here, `said` the one that the document's process names. `document.open()` gives a
+/// blank document another address and says nothing of it: only then, where `told` cannot be
+/// rewritten to `new_url` and `said` can, it is `said`.
+pub(crate) fn address_before(told: ServoUrl, said: ServoUrl, new_url: &ServoUrl) -> ServoUrl {
+    if !told.can_be_rewritten_to(new_url) && said.can_be_rewritten_to(new_url) {
+        said
+    } else {
+        told
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use servo_base::id::{Index, PipelineNamespaceId, TEST_PIPELINE_ID};
@@ -712,6 +724,20 @@ mod tests {
             ],
             SessionHistoryDiff::BrowsingContext { .. } => unreachable!(),
         }
+    }
+
+    #[test]
+    fn test_address_before_is_the_known_one_unless_the_document_left_it() {
+        let url = |address: &str| ServoUrl::parse(address).unwrap();
+        let new = url("https://site.example/pushed");
+        let before = |told, said| super::address_before(url(told), url(said), &new);
+        let page = "https://site.example/page?q";
+        assert_eq!(before("https://site.example/a", page).path(), "/a");
+        assert_eq!(before("about:blank", page), url(page));
+        assert_eq!(
+            before("about:blank", "https://other.example/page"),
+            url("about:blank")
+        );
     }
 
     /// The entry shown is between `past` and `future`, whose last diffs are the ones next to it.

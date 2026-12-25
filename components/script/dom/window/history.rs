@@ -293,7 +293,11 @@ impl History {
         let state_id = match push_or_replace {
             PushOrReplace::Push => {
                 let state_id = self.new_state_id();
-                let msg = ScriptToConstellationMessage::PushHistoryState(state_id, new_url.clone());
+                let msg = ScriptToConstellationMessage::PushHistoryState(
+                    state_id,
+                    new_url.clone(),
+                    document.url(),
+                );
                 let _ = self
                     .window
                     .as_global_scope()

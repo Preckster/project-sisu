@@ -975,11 +975,13 @@ pub enum ScriptToConstellationMessage {
         data: StructuredSerializedData,
     },
     /// Inform the constellation that a fragment was navigated to and whether or not it was a replacement navigation.
-    NavigatedToFragment(ServoUrl, NavigationHistoryBehavior),
+    /// The last field is the address that the document had before.
+    NavigatedToFragment(ServoUrl, NavigationHistoryBehavior, ServoUrl),
     /// HTMLIFrameElement Forward or Back traversal.
     TraverseHistory(SessionHistoryTraversalRequest),
-    /// Inform the constellation of a pushed history state.
-    PushHistoryState(HistoryStateId, ServoUrl),
+    /// Inform the constellation of a pushed history state. The last field is the address that
+    /// the document had before.
+    PushHistoryState(HistoryStateId, ServoUrl, ServoUrl),
     /// Inform the constellation of a replaced history state.
     ReplaceHistoryState(HistoryStateId, ServoUrl),
     /// Gets the length of the joint session history from the constellation.
