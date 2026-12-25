@@ -1061,7 +1061,16 @@ impl Engine {
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
         let keeper = keep_awake::of_this_system();
-        Engine::build(wake, size, scale, url, blocker, less_motion, storage, keeper)
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            less_motion,
+            storage,
+            keeper,
+        )
     }
 
     /// Like [`Engine::with_blocker`], with what keeps the screen on while a page holds a screen
