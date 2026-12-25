@@ -31,7 +31,9 @@
 
 use embedder_traits::JavaScriptEvaluationId;
 use http::header;
-use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
+use servo_base::id::{
+    BrowsingContextId, PipelineId, ScriptEventLoopId, TEST_WEBVIEW_ID, WebViewId,
+};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
     ServiceWorkerAlgorithm,
@@ -64,6 +66,26 @@ fn own_pipeline(
     Err(Refused::new(
         message,
         format!("it named {pipeline:?} as its own, and the first process did not put it in it"),
+    ))
+}
+
+/// The event loop that a message names is the one that the process runs. A thread that has no
+/// number (a helper thread) names none.
+fn own_event_loop(
+    record: &ProcessRecord,
+    message: &'static str,
+    named: Option<ScriptEventLoopId>,
+) -> Result<(), Refused> {
+    let Some(named) = named else {
+        return Ok(());
+    };
+    let own = record.event_loop();
+    if own == Some(named) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named the event loop {named:?}, and it runs {own:?}"),
     ))
 }
 
@@ -482,7 +504,7 @@ fn its_own_port_numbers(
 /// its gate (the table is section 5.7 of the design note):
 ///
 /// * 13: the pipeline and the web view that the message is sent for are the process's;
-/// * 14: a pipeline or web view that the message gives as the sender's own, is;
+/// * 14: a pipeline, web view or event loop that the message gives as the sender's own, is;
 /// * 15: an address or an origin that it names is of a site that the process holds, and the
 ///   address of a history entry is of an origin that the page was at;
 /// * 16: the final address of a page (`SetFinalUrl`) is one that the page was put at, or that the
@@ -561,7 +583,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::PostRedirectedToGet |
         M::ResendForm |
         M::TopLevelHeadParsed |
-        M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
@@ -597,6 +618,10 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::IFrameSizes(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext => Ok(()),
+
+        // A log line or the report of a panic: the constellation takes a panic's event loop for
+        // the one that has crashed.
+        M::LogEntry(named, ..) => own_event_loop(record, "LogEntry", *named),
 
         // The sender's own pipeline.
         M::ServiceWorkerStateUpdateDone(_, named) => {
