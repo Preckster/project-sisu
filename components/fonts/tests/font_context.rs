@@ -370,6 +370,8 @@ mod font_context {
                     SystemFontServiceMessage::PrefetchFontKeys(_) => {},
                     SystemFontServiceMessage::Ping => {},
                     SystemFontServiceMessage::CollectMemoryReport(..) => {},
+                    SystemFontServiceMessage::ForProcess(..) |
+                    SystemFontServiceMessage::ProcessEnded(_) => unreachable!("the gate's own"),
                 }
             }
         }

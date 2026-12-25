@@ -1538,6 +1538,9 @@ impl App {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
                 self.less_motion = less_motion;
+                if let Some(engine) = &self.engine {
+                    engine.set_system_less_motion(less_motion);
+                }
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {
@@ -1563,6 +1566,14 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // The window can be closed while a proxy server is being typed: it is written, and
+        // nothing else is done with it, because nothing loads any more.
+        if let Some(page) = self.settings.as_mut() &&
+            page.draft.is_some()
+        {
+            page.take_draft();
+            self.loaded.keep(&page.profile);
+        }
         self.downloads.stop_all();
         // The value at the close counts, so that a change during the run works.
         if let Some(engine) = &self.engine {

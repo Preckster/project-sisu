@@ -616,9 +616,9 @@ impl DisplayListBuilder<'_> {
 
                 mix_blend_mode = effects.mix_blend_mode.to_webrender();
 
-                // Do not create another blend container stacking context started by the root
-                // element, because the root background is painted above of it (at the root
-                // stacking context, which sits above the root fragment).
+                // The root element does not start a blend container stacking context, because the
+                // root background is painted outside of it, at the root stacking context. That one
+                // is the blend container for the children of the root element too, see below.
                 //
                 // TODO: Would it be cleaner to paint the root background at the root fragment
                 // instead of the root stacking context?
@@ -657,13 +657,21 @@ impl DisplayListBuilder<'_> {
                     stacking_context_flags.insert(StackingContextFlags::WRAPS_BACKDROP_FILTER);
                 }
             },
-            // WebRender only needs a stacking context at the root when the root stacking
-            // context itself is a blend container.
-            StackingContextFragments::Root if is_blend_container => {
+            // The group of the root element is isolated: a page in a frame does not blend with the
+            // page around it. WebRender only needs a stacking context for this when something
+            // blends in the root stacking context or directly in the root element.
+            StackingContextFragments::Root => {
+                is_blend_container |= stacking_context
+                    .children
+                    .iter()
+                    .filter(|child| child.is_for_root_element())
+                    .any(StackingContext::has_child_with_mix_blend_mode);
+                if !is_blend_container {
+                    return 0;
+                }
                 mix_blend_mode = MixBlendMode::Normal;
                 filters = Vec::new();
             },
-            _ => return 0,
         };
 
         if is_blend_container {

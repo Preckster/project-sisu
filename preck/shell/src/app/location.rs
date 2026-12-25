@@ -72,6 +72,8 @@ impl App {
     /// new tab page. A page that watches the position is told what it missed (rule LP3) when
     /// the window next looks ([`App::location_follow`]).
     pub(super) fn close_settings_page(&mut self) -> Task<Message> {
+        // A proxy server that was typed is taken before its page is dropped.
+        self.take_settings_draft();
         let tab = self.tabs.active_mut();
         let on_a_page = tab
             .page

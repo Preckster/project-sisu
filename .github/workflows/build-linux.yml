@@ -457,6 +457,19 @@ jobs:
           profile="$RUNNER_TEMP/preck-place-profile"
           xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-place --profile "$profile" --screenshot "$RUNNER_TEMP/preck-shell-check-place.png"
 
+      # The window's own cases of the leak test of the proxy (issue #588, XT3 and XT4 of
+      # docs/design/proxy.md): a settings file that cannot be read sends nothing, also where the
+      # environment names a proxy, and a proxy that is set and not there gets the page that says
+      # so. A control without a proxy shows the lookup. Under a minute; it writes nothing to the
+      # build cache.
+      - name: The browser window sends nothing past a proxy (check_proxy_leaks.py --window)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_proxy_leaks.py --window target/debug/preck-shell
+
       # A load is stopped in the window, with the button and with Escape, by pointer and by keys,
       # on a server of the program's own that never answers one of its addresses (issue #826).
       - name: A load is stopped with the button and with Escape (preck-shell --check-stop)
