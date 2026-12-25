@@ -9,6 +9,7 @@
 """The leak test of the proxy design (docs/design/proxy.md, XT1 to XT4; Linux).
 
 Usage: python3 etc/ci/check_proxy_leaks.py [servoshell, default target/debug/servoshell]
+       python3 etc/ci/check_proxy_leaks.py --window [preck-shell, default target/debug/preck-shell]
        python3 etc/ci/check_proxy_leaks.py --self-test
 
 A fake proxy only shows what reaches it, and a leak is what does not. So the browser runs under `strace -f`, which sees
@@ -20,6 +21,13 @@ So that the test can fail, a control run without a proxy must show a lookup of t
 The runs: the control; an HTTP proxy named by the environment and a SOCKS5 proxy named by the preferences, which must
 also be asked for every such name; a proxy that is not there and one that goes away after the page (XT3); settings that
 cannot be read (XT4); and an `.onion` address opened as the page, with and without a proxy.
+
+With `--window` it runs the browser window instead, which needs a display: the cases of XT3 and XT4 that only the window
+has (its settings file in the profile, and the words of its page for a load that failed), with a control that a window
+without a proxy looks the page's name up.
+
+On a system that asks its resolver over a local socket (systemd-resolved, for one) a trace shows no names, so no run
+can prove anything. The control finds this out, and the test ends there with `NOT_POSSIBLE_HERE`, which is a failure.
 
 It needs `strace` and a build with GStreamer on a system with its HLS plugin. `OUT` names a folder that keeps the traces
 and the browser's output; without it a temporary one is used.
@@ -431,6 +439,22 @@ def control_failures(trace: Trace, rows: list[Row]) -> list[str]:
     return failures
 
 
+# The exit status of a test that could not be made on this system. It is not 0: nothing was shown.
+NOT_POSSIBLE_HERE = 2
+
+
+def not_possible_here(trace: Trace, names: list[str]) -> bool:
+    """Whether the control could not see its own lookups: a resolver was asked over a local socket, and none of `names`
+    was in a DNS query."""
+    return bool(trace.resolvers) and not any(asked_name(trace.names, name) for name in names)
+
+
+def report_not_possible(trace: Trace) -> int:
+    print(f"not possible here: this system resolves names over a local socket ({', '.join(sorted(trace.resolvers))}),")
+    print("    so a trace shows no lookup and no run could fail. Nothing was tested.", flush=True)
+    return NOT_POSSIBLE_HERE
+
+
 def proxy_failures(asked: set[str], rows: list[Row]) -> list[str]:
     """Each row reached the proxy, and each row that makes no request did not."""
     failures = [f"the proxy was not asked for {row.name}" for row in rows if row.asked and row.name not in asked]
@@ -519,6 +543,8 @@ def check(binary: str, folder: str) -> int:
     trace, output, problems = run(
         binary, folder, "control", f"http://page.invalid:{site.port}/page", {"HOST_FILE": hosts}, [], True
     )
+    if not_possible_here(trace, [row.name for row in ROWS if row.looked_up]):
+        return report_not_possible(trace)
     problems += control_failures(trace, ROWS)
     if not any(path == "/first.m3u8" for _, path in site.requests):
         problems.append("the video did not fetch the HLS playlist, so its second one was not tried")
@@ -592,6 +618,114 @@ def check(binary: str, folder: str) -> int:
     return 1 if failed else 0
 
 
+# The words of the window for a load that the proxy made fail (`preck/shell/src/strings/settings.rs`), as it prints
+# them on standard error when it shows the page.
+UNREADABLE_WORDS = "preck-shell: Your settings cannot be read, so the browser does not know whether you use a proxy."
+DOWN_WORDS = "preck-shell: The proxy did not answer."
+
+
+def run_window(
+    binary: str, folder: str, case: str, settings: str, env: dict[str, str], words: str
+) -> tuple[Trace, str, list[str]]:
+    """Run the window with a profile whose settings file holds `settings`, until it prints `words` or for a fixed
+    time. An empty `words` waits for the fixed time."""
+    profile = os.path.join(folder, case)
+    os.makedirs(profile, exist_ok=True)
+    with open(os.path.join(profile, "settings.json"), "w") as file:
+        file.write(settings)
+    trace_path = os.path.join(folder, f"{case}.strace")
+    output_path = os.path.join(folder, f"{case}.out")
+    environment = {
+        key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy") and key != "HOST_FILE"
+    }
+    environment.update(env)
+    command = ["strace", "-f", "-qq", "-xx", "-s", "512", "-e", "trace=connect,sendto,sendmsg,sendmmsg"]
+    command += ["-o", trace_path, binary, "--profile", profile, "http://page.invalid/page"]
+
+    ended_early = False
+    with open(output_path, "w") as output:
+        browser = subprocess.Popen(
+            command, env=environment, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        deadline = time.monotonic() + (90 if words else 20)
+        while time.monotonic() < deadline:
+            if browser.poll() is not None:
+                ended_early = True
+                break
+            with open(output_path, errors="replace") as written:
+                if words and words in written.read():
+                    time.sleep(3)
+                    break
+            time.sleep(0.5)
+        for stop in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(browser.pid, stop)
+                browser.wait(15)
+            except ProcessLookupError:
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        browser.wait()
+
+    with open(output_path, errors="replace") as written:
+        text = written.read()
+    with open(trace_path, errors="replace") as written:
+        trace = read_trace(written.readlines())
+    problems = []
+    if ended_early:
+        problems.append(f"the window ended by itself with status {browser.returncode}")
+    if words and words not in text:
+        problems.append(f"the window did not show: {words}")
+    return trace, text, problems
+
+
+def settings_file(values: str) -> str:
+    return '{"form": 1, "mode": "user-friendly", "values": {' + values + "}}"
+
+
+def check_window(binary: str, folder: str) -> int:
+    failed = False
+
+    # The control: a window without a proxy asks for the page's name, so the runs below can fail.
+    trace, output, problems = run_window(
+        binary, folder, "window-control", settings_file('"network.proxy": "none"'), {}, ""
+    )
+    if not_possible_here(trace, ["page.invalid"]):
+        return report_not_possible(trace)
+    if not asked_name(trace.names, "page.invalid"):
+        problems.append("the window without a proxy did not look the page's name up")
+    failed |= report("window, control without a proxy", problems, output)
+
+    # XT4: a settings file that cannot be read, also where the environment names a proxy.
+    proxy = Server()
+    address = f"http://127.0.0.1:{proxy.port}"
+    unreadable = [
+        ("not-json", "this is not JSON", {}),
+        ("unknown-value", settings_file('"network.proxy": "automatic"'), {}),
+        ("environment", "this is not JSON", {"http_proxy": address, "https_proxy": address}),
+    ]
+    for short, settings, env in unreadable:
+        trace, output, problems = run_window(binary, folder, f"window-{short}", settings, env, UNREADABLE_WORDS)
+        problems += leaks(trace, set())
+        failed |= report(f"window, settings that cannot be read ({short})", problems, output)
+
+    # XT3: a proxy that is set in the settings and is not there.
+    with socket.socket() as dead:
+        dead.bind(("127.0.0.1", 0))
+        port = dead.getsockname()[1]
+        for kind in ["http", "socks5"]:
+            values = f'"network.proxy": "manual", "network.proxy_server": "{kind}://127.0.0.1:{port}"'
+            trace, output, problems = run_window(
+                binary, folder, f"window-{kind}-down", settings_file(values), {}, DOWN_WORDS
+            )
+            problems += leaks(trace, {("127.0.0.1", port)})
+            if ("127.0.0.1", port) not in trace.addresses:
+                problems.append("nothing tried the proxy, so nothing was tested")
+            failed |= report(f"window, {kind} proxy that is not there", problems, output)
+
+    return 1 if failed else 0
+
+
 def self_test() -> int:
     """The reading of a trace and the judging of it, on made-up input."""
 
@@ -639,6 +773,12 @@ def self_test() -> int:
         ("a silent row and an .onion lookup fail the control", len(control_failures(trace, rows)) == 3),
         ("a control with no lookup fails", len(control_failures(nothing, rows)) == 3),
         (
+            "lookups over a local socket only make the test impossible here",
+            not_possible_here(Trace(set(), set(), trace.resolvers), ["one.invalid"]),
+        ),
+        ("a lookup that was seen does not", not not_possible_here(trace, ["one.invalid"])),
+        ("a control that asked no resolver at all does not", not not_possible_here(nothing, ["one.invalid"])),
+        (
             "a row that does not reach the proxy, and one that should not, fail",
             len(proxy_failures({"one.invalid", "no.invalid"}, [Row("one.invalid", asked=False), Row("two.invalid")]))
             == 3,
@@ -653,6 +793,12 @@ def self_test() -> int:
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
+    if sys.argv[1:2] == ["--window"]:
+        binary = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/debug/preck-shell")
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = os.path.abspath(os.environ.get("OUT", temporary))
+            os.makedirs(folder, exist_ok=True)
+            return check_window(binary, folder)
     binary = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/servoshell")
     if all(subprocess.run(["gst-inspect-1.0", "--exists", name]).returncode for name in ("hlsdemux2", "hlsdemux")):
         print("This system's GStreamer has no HLS plugin, so the HLS row could not fail.", file=sys.stderr)
