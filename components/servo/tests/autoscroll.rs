@@ -336,9 +336,8 @@ fn the_page_moves_by_the_clock_until_it_is_stopped() {
 /// come.
 #[test]
 fn a_slow_speed_far_down_a_long_page_gets_on() {
-    let page = Page::open_document(
-        "<!DOCTYPE html><style>body { margin: 0; height: 1100000px; }</style>",
-    );
+    let page =
+        Page::open_document("<!DOCTYPE html><style>body { margin: 0; height: 1100000px; }</style>");
     page.run("scrollTo(0, 1000000)");
     wait_for_webview_scene_to_be_up_to_date(&page.servo_test, &page.webview);
     assert_eq!(page.number("scrollY"), 1_000_000.);
