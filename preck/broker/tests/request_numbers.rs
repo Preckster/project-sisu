@@ -156,11 +156,9 @@ fn a_request_that_the_network_still_has_is_not_forgotten() {
     assert_eq!(record.refused(), 1);
 
     record.close();
-    let CoreResourceMsg::Cancel(cancelled) = port
-        .try_recv_timeout(Duration::from_secs(10))
-        .expect("a cancellation")
+    let Ok(CoreResourceMsg::Cancel(cancelled)) = port.try_recv_timeout(Duration::from_secs(10))
     else {
-        panic!("only a cancellation");
+        panic!("a cancellation");
     };
     assert!(cancelled.contains(&going_on));
     assert!(cancelled.contains(&prefetch.id));
