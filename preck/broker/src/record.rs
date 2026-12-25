@@ -34,7 +34,7 @@ use preck_media::Page;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
-    BrowsingContextId, CookieStoreId, HistoryStateId, Index, PainterId, PipelineId,
+    BrowsingContextId, CookieStoreId, HistoryStateId, Index, MessagePortId, PainterId, PipelineId,
     PipelineNamespaceId, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{LoadData, LoadOrigin};
@@ -876,6 +876,9 @@ struct Held {
     /// The namespaces that the constellation has given to threads of the process since, each on a
     /// request of the process (check 64).
     given_namespaces: HashSet<u32>,
+    /// The message ports that the constellation has handed to the process in a message
+    /// (check 65). None is taken back: a port that was sent on may be asked for again.
+    handed_ports: HashSet<MessagePortId>,
     /// The origin whose service workers the process runs, if it is a service worker's manager.
     service_workers_of: Option<ImmutableOrigin>,
     /// The numbers of the process's own namespace that the constellation put into **another**
@@ -2148,7 +2151,7 @@ impl ProcessRecord {
     /// constellation gave the namespace to it, or to a thread of a service worker's manager that
     /// speaks through it. A service worker sends through the channel of the process whose page
     /// registered it, and its numbers are of a namespace that its manager's process asked for.
-    pub(crate) fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
+    pub fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
         let has_registered = {
             let held = self.held();
             if held.own_namespace == Some(namespace.0) ||
@@ -2162,6 +2165,24 @@ impl ProcessRecord {
             SERVICE_WORKER_NAMESPACES
                 .origin_of(namespace.0)
                 .is_some_and(|origin| self.holds_site_of_origin(&origin))
+    }
+
+    /// The constellation hands the process a message that carries the port `port`. Noted before
+    /// the message is sent (check 65).
+    pub fn hand_port(&self, port: MessagePortId) {
+        self.held().handed_ports.insert(port);
+    }
+
+    /// Whether the process may send the port `port` on, ask to take it, or pass it on in a
+    /// message (check 65): it made the port, or the constellation handed it the port. A process
+    /// that registered a service worker may name any: what a service worker transfers to a page
+    /// does not pass the constellation, and it is not registered while service workers are off
+    /// (check 62).
+    pub(crate) fn holds_port(&self, port: MessagePortId) -> bool {
+        self.may_name_as_its_own(port.namespace_id) || {
+            let held = self.held();
+            held.handed_ports.contains(&port) || !held.service_worker_registrations.is_empty()
+        }
     }
 
     /// Whether the process made a number for `pipeline` itself (an iframe of a page that it
