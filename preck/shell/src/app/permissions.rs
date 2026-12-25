@@ -32,7 +32,13 @@ impl App {
             } else {
                 page.loads
             };
-            (page.url.clone().unwrap_or_default(), loads)
+            // A page for a failure that stays while the next page is on its way is the same
+            // page, whatever address the tab has by then.
+            let address = match &page.failure {
+                Some(failure) if !screen.is_crash() => Some(failure.address.clone()),
+                _ => page.url.clone(),
+            };
+            (address.unwrap_or_default(), loads)
         });
         if key == self.notice_shown {
             return Task::none();
@@ -91,6 +97,7 @@ impl App {
     /// nothing that is written.
     pub(super) fn keep_permissions(&mut self) {
         self.permissions.keep(&mut self.loaded.borrow_mut());
+        self.settings_follow();
     }
 
     /// Looks at the page and at what the engine asked, once for each round of the pump.

@@ -452,6 +452,29 @@ impl App {
         }
     }
 
+    /// The switch of the site button changed the list of sites without blocking: the settings
+    /// take it, so that their next change does not put the old list back.
+    pub(super) fn keep_off_sites(&mut self) {
+        let sites: Vec<String> = self.site.off_sites().iter().cloned().collect();
+        {
+            let mut loaded = self.loaded.borrow_mut();
+            // This write does not go through `Loaded::keep`: it is counted here, so that the
+            // page of settings of another window follows.
+            loaded.changes += u64::from(loaded.profile.lists.off_sites != sites);
+            loaded.profile.lists.off_sites = sites;
+        }
+        self.settings_follow();
+    }
+
+    /// An open page of settings shows the lists that the window changes itself.
+    pub(super) fn settings_follow(&mut self) {
+        if let Some(page) = self.settings.as_mut() &&
+            page.take_window_lists(&self.loaded.borrow().profile.lists)
+        {
+            self.refresh_settings();
+        }
+    }
+
     /// Does what each setting says, with the window and the engine (rule EE5).
     pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
         let sites: std::collections::BTreeSet<String> =
@@ -555,6 +578,206 @@ mod tests {
     fn server_on_disk(folder: &Path) -> String {
         let loaded = crate::settings::window::load(Some(folder), None, &BTreeSet::new());
         server_of(&loaded.profile)
+    }
+
+    const SITE: &str = "https://example.org/";
+
+    /// A window with a blocker on the profile in `folder`: the first tab is as it starts, the
+    /// second shows a page of [`SITE`] and is in front.
+    fn on_a_site(folder: &Path) -> App {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let options = Options {
+            profile: Some(folder.to_owned()),
+            ..Options::default()
+        };
+        let (mut app, _) = App::without_engine(options, system);
+        app.site.set_blocker(crate::switch::Blocker::On);
+        app.tabs.open(Tab {
+            content: Content::Web,
+            address: SITE.to_owned(),
+            page: crate::page::PageState {
+                url: Some(SITE.to_owned()),
+                ..Default::default()
+            },
+            ..Tab::default()
+        });
+        let second = app.tabs.iter().nth(1).expect("a second tab").id;
+        app.permissions.open_tab(second);
+        let _ = app.show_tab(1);
+        app
+    }
+
+    fn page(app: &mut App) -> &mut SettingsPage {
+        app.settings.as_mut().expect("the page of settings")
+    }
+
+    fn change_another_setting(app: &mut App) {
+        page(app).choose("appearance.theme", "dark");
+        let _ = app.settings_changed();
+        assert_eq!(app.loaded.borrow().profile.own["appearance.theme"], "dark");
+    }
+
+    /// The window, its settings page and a window started again all have `sites`.
+    fn sites_are(mut app: App, folder: &Path, sites: &[&str]) {
+        assert_eq!(app.loaded.borrow().profile.lists.off_sites, sites);
+        assert_eq!(page(&mut app).profile.lists.off_sites, sites);
+        assert!(app.site.off_sites().iter().eq(sites));
+        drop(app);
+        let again = on_a_site(folder);
+        assert!(again.site.off_sites().iter().eq(sites));
+        assert_eq!(again.loaded.borrow().profile.lists.off_sites, sites);
+    }
+
+    fn shown_in_the_list(app: &App) -> bool {
+        format!("{:?}", app.settings_items).contains("example.org")
+    }
+
+    fn press_the_switch(app: &mut App) {
+        let _ = app.panel_press(Control::Switch);
+    }
+
+    fn use_the_command(app: &mut App) {
+        let _ = app.run(Command::ToggleBlocking);
+    }
+
+    #[test]
+    fn a_switch_pressed_while_the_settings_are_open_stays_as_it_was_left() {
+        for switch in [press_the_switch, use_the_command] {
+            let folder = tempfile::tempdir().expect("a folder");
+            let mut app = on_a_site(folder.path());
+            let _ = app.show_tab(0);
+            let _ = app.open_settings(OpenAt::OpenSettings);
+            assert!(!shown_in_the_list(&app));
+            // Off for the site.
+            let _ = app.show_tab(1);
+            switch(&mut app);
+            assert!(shown_in_the_list(&app));
+            let _ = app.show_tab(0);
+            change_another_setting(&mut app);
+            sites_are(app, folder.path(), &["example.org"]);
+
+            // And on again, from the list that the start before left.
+            let mut app = on_a_site(folder.path());
+            let _ = app.show_tab(0);
+            let _ = app.open_settings(OpenAt::OpenSettings);
+            assert!(shown_in_the_list(&app));
+            let _ = app.show_tab(1);
+            switch(&mut app);
+            assert!(!shown_in_the_list(&app));
+            let _ = app.show_tab(0);
+            change_another_setting(&mut app);
+            sites_are(app, folder.path(), &[]);
+        }
+    }
+
+    /// The switch is pressed in one window while the settings are open in another: a change
+    /// made there does not put the old list back.
+    #[test]
+    fn a_switch_pressed_in_another_window_stays_as_it_was_left() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut a = on_a_site(folder.path());
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let mut b = App::window(a.program.clone(), Options::default(), system);
+        let _ = b.open_settings(OpenAt::OpenSettings);
+        assert!(!shown_in_the_list(&b));
+        press_the_switch(&mut a);
+        // What the next choice on the page starts with.
+        let _ = b.update(Message::Gone(0));
+        change_another_setting(&mut b);
+        sites_are(b, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn settings_opened_after_the_switch_have_its_list() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        press_the_switch(&mut app);
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::OpenSettings);
+        change_another_setting(&mut app);
+        sites_are(app, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn undo_of_put_all_back_does_not_turn_the_switch_back() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::Menu);
+        change_another_setting(&mut app);
+        page(&mut app).click(SettingsStop::PutAllBack);
+        page(&mut app).click(SettingsStop::Yes);
+        let _ = app.settings_changed();
+        let _ = app.show_tab(1);
+        press_the_switch(&mut app);
+        let _ = app.show_tab(0);
+        page(&mut app).click(SettingsStop::Undo);
+        let _ = app.settings_changed();
+        assert_eq!(app.loaded.borrow().profile.own["appearance.theme"], "dark");
+        sites_are(app, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn an_open_question_does_not_turn_the_switch_back() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::ChangeMode);
+        page(&mut app).choose("protection.mode", "privacy-first");
+        assert!(page(&mut app).question.is_some());
+        let _ = app.show_tab(1);
+        press_the_switch(&mut app);
+        let _ = app.show_tab(0);
+        page(&mut app).click(SettingsStop::Yes);
+        let _ = app.settings_changed();
+        assert_eq!(app.loaded.borrow().profile.mode.id(), "privacy-first");
+        sites_are(app, folder.path(), &["example.org"]);
+    }
+
+    #[test]
+    fn an_answer_removed_while_the_settings_are_open_stays_removed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = on_a_site(folder.path());
+        app.loaded
+            .borrow_mut()
+            .profile
+            .lists
+            .answers
+            .push(crate::settings::profile::Answer {
+                host: "example.org".to_owned(),
+                what: crate::permission::Kind::Location.row().to_owned(),
+                state: crate::permission::window::STATE_BLOCK.to_owned(),
+                last_use: None,
+                source: None,
+            });
+        app.apply_permission_settings();
+        app.permissions_step(Vec::new());
+        let _ = app.show_tab(0);
+        let _ = app.open_settings(OpenAt::OpenSettings);
+        assert_eq!(page(&mut app).profile.lists.answers.len(), 1);
+        let _ = app.show_tab(1);
+        app.permissions_step(Vec::new());
+        let _ = app.panel_press(Control::Remove(crate::permission::Kind::Location));
+        assert!(page(&mut app).profile.lists.answers.is_empty());
+        let _ = app.show_tab(0);
+        change_another_setting(&mut app);
+        assert!(app.loaded.borrow().profile.lists.answers.is_empty());
+        drop(app);
+        assert!(
+            on_a_site(folder.path())
+                .loaded
+                .borrow()
+                .profile
+                .lists
+                .answers
+                .is_empty()
+        );
     }
 
     #[test]

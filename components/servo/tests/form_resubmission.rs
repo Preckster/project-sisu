@@ -591,6 +591,32 @@ fn test_a_press_that_loses_to_the_persons_load_does_not_use_up_the_button() {
 }
 
 #[test]
+fn test_the_button_after_a_fragment_keeps_the_entries() {
+    let tab = Tab::showing("/form?answer", 0);
+    tab.run("document.forms[0].submit()");
+    tab.wait_for("answer");
+    tab.run("location.hash = 'part'");
+    spin_for(&tab.servo_test, "the fragment", || {
+        tab.webview
+            .url()
+            .is_some_and(|url| url.fragment() == Some("part"))
+    });
+    tab.webview.reload();
+    tab.wait_for(NOTICE);
+    tab.press_the_button();
+    tab.wait_for("answer");
+    tab.run("window.mark = 'sent'");
+    tab.webview.go_back(1);
+    spin_for(&tab.servo_test, "the entry before", || {
+        tab.webview.can_go_forward()
+    });
+    spin_a_while(&tab.servo_test);
+    assert_eq!(tab.webview.page_title().as_deref(), Some("answer"));
+    assert_eq!(tab.run("window.mark"), Some(JSValue::String("sent".into())));
+    assert_eq!(tab.sent(), [BODY, BODY]);
+}
+
+#[test]
 fn test_no_way_through_the_history_sends_a_form_again() {
     let tab = Tab::send_the_form_and_leave(0);
 

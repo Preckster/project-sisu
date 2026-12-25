@@ -23,6 +23,7 @@ pub mod date;
 pub mod kind;
 pub mod location;
 pub mod question;
+pub mod waiting;
 pub mod window;
 pub mod world;
 

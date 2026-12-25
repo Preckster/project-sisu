@@ -63,6 +63,9 @@ pub struct Permissions {
     tab: TabId,
     /// The question that is open in that tab, with its half second.
     open: Option<Open>,
+    /// The number of the last time that a question appeared, or appeared again
+    /// ([`Permissions::showing`]).
+    showing: u64,
     /// The address that the tab shows, if it shows a page of the web.
     address: Option<String>,
     /// The same two for the tabs that are not in front.
@@ -95,6 +98,7 @@ impl Permissions {
             held_at: None,
             tab: TAB,
             open: None,
+            showing: 0,
             address: None,
             parked: BTreeMap::new(),
             others: Default::default(),
@@ -139,9 +143,40 @@ impl Permissions {
         }
         self.switch_to(id);
         self.world.bring_to_front(id);
+        self.shown_again();
+    }
+
+    /// A question that appears: no picture has shown it yet.
+    fn appear(&mut self) -> Open {
+        self.showing += 1;
+        Open::new()
+    }
+
+    /// The question of the tab in front, if it has one, appears again: its half second starts
+    /// again with the next picture of it (rule PQ10).
+    fn shown_again(&mut self) {
+        self.showing += 1;
+        if let Some(open) = &mut self.open {
+            open.shown_again();
+        }
+    }
+
+    /// The number of the last time that a question appeared, or appeared again: what the window
+    /// draws is told apart by it.
+    pub fn showing(&self) -> u64 {
+        self.showing
+    }
+
+    /// The window has made a picture that shows the question, as it appeared the time with this
+    /// number: the first starts its half second (rule PQ10). A picture of an earlier time says
+    /// nothing.
+    pub fn seen(&mut self, showing: u64) {
+        if showing != self.showing {
+            return;
+        }
         let now = self.now();
         if let Some(open) = &mut self.open {
-            open.shown_again(now);
+            open.seen(now);
         }
     }
 
@@ -409,10 +444,7 @@ impl Permissions {
     pub fn set_front(&mut self, front: bool) {
         if self.world.set_front(self.tab, front) && front {
             // The question appears again, so its half second starts again (rule PQ10).
-            let now = self.now();
-            if let Some(open) = &mut self.open {
-                open.shown_again(now);
-            }
+            self.shown_again();
         }
     }
 
@@ -454,24 +486,24 @@ impl Permissions {
 
     // ---------- requests and answers ----------
 
-    /// What happens to a request of the engine's own list. A question that appears starts its half
-    /// second now.
+    /// What happens to a request of the engine's own list. The half second of a question that
+    /// appears starts when a picture shows it ([`Permissions::seen`]).
     pub fn request(&mut self, feature: Feature) -> Outcome {
-        let now = self.now();
+        self.now();
         let outcome = self.world.request_feature(self.tab, feature);
         if matches!(outcome, Outcome::Question(_)) {
-            self.open = Some(Open::new(now));
+            self.open = Some(self.appear());
         }
         outcome
     }
 
     /// What happens to a request for a kind that is not on the engine's list: a page's read of
-    /// the clipboard (issue #334). A question that appears starts its half second now.
+    /// the clipboard (issue #334). The half second is as for [`Permissions::request`].
     pub fn request_kind(&mut self, kind: Kind) -> Outcome {
-        let now = self.now();
+        self.now();
         let outcome = self.world.request(self.tab, &[kind]);
         if matches!(outcome, Outcome::Question(_)) {
-            self.open = Some(Open::new(now));
+            self.open = Some(self.appear());
         }
         outcome
     }
@@ -513,9 +545,8 @@ impl Permissions {
             Pressed::Dropped => (pressed, None),
             Pressed::Answered(answer) => {
                 let closed = self.world.answer(self.tab, answer);
-                self.open = closed
-                    .as_ref()
-                    .and_then(|closed| closed.next.as_ref().map(|_| Open::new(now)));
+                let next = closed.as_ref().is_some_and(|closed| closed.next.is_some());
+                self.open = next.then(|| self.appear());
                 (pressed, closed)
             },
         }
@@ -523,11 +554,10 @@ impl Permissions {
 
     /// The question is closed without an answer (rules PA7, PG6, PG7).
     pub fn dismiss(&mut self) -> Option<Closed> {
-        let now = self.now();
+        self.now();
         let closed = self.world.dismiss(self.tab);
-        self.open = closed
-            .as_ref()
-            .and_then(|closed| closed.next.as_ref().map(|_| Open::new(now)));
+        let next = closed.as_ref().is_some_and(|closed| closed.next.is_some());
+        self.open = next.then(|| self.appear());
         closed
     }
 
@@ -539,10 +569,10 @@ impl Permissions {
 
     /// "Show the question" in the panel (rule PL4). Returns the kinds of the question that opened.
     pub fn show_question(&mut self, kind: Kind) -> Option<Vec<Kind>> {
-        let now = self.now();
+        self.now();
         let opened = self.world.show_question(self.tab, kind);
         if opened.is_some() {
-            self.open = Some(Open::new(now));
+            self.open = Some(self.appear());
         }
         opened
     }
@@ -672,6 +702,7 @@ mod tests {
         let mut first = on_example("2026-12-12");
         first.click_on_page();
         first.request(Feature::Geolocation);
+        first.seen(first.showing());
         std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
         first.press(Answer::Always);
         first.click_on_page();
@@ -813,6 +844,7 @@ mod tests {
         ));
         let (pressed, closed) = permissions.press(Answer::Once);
         assert_eq!((pressed, closed), (Pressed::Dropped, None));
+        permissions.seen(permissions.showing());
         std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
         let (pressed, closed) = permissions.press(Answer::Once);
         assert_eq!(pressed, Pressed::Answered(Answer::Once));
@@ -826,11 +858,36 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_an_earlier_question_does_not_start_the_half_second_of_this_one() {
+        let mut permissions = on_example("2026-12-12");
+        permissions.open_tab(1);
+        permissions.hold_clock();
+        permissions.click_on_page();
+        permissions.request(Feature::Notifications);
+        let earlier = permissions.showing();
+        permissions.seen(earlier);
+        // The question appears again: the picture of before says nothing of it.
+        permissions.select_tab(1);
+        permissions.select_tab(TAB);
+        assert_ne!(permissions.showing(), earlier);
+        permissions.seen(earlier);
+        permissions.release_clock(2 * GUARD_MS);
+        permissions.hold_clock();
+        let (pressed, _) = permissions.press(Answer::Once);
+        assert_eq!(pressed, Pressed::Dropped);
+        permissions.seen(permissions.showing());
+        permissions.release_clock(GUARD_MS);
+        let (pressed, _) = permissions.press(Answer::Once);
+        assert_eq!(pressed, Pressed::Answered(Answer::Once));
+    }
+
+    #[test]
     fn no_time_passes_on_a_held_clock_and_it_goes_on_from_where_it_is_released() {
         let mut permissions = on_example("2026-12-12");
         permissions.hold_clock();
         permissions.click_on_page();
         permissions.request(Feature::Geolocation);
+        permissions.seen(permissions.showing());
         std::thread::sleep(Duration::from_millis(GUARD_MS + 20));
         let (pressed, _) = permissions.press(Answer::Once);
         assert_eq!(pressed, Pressed::Dropped);
@@ -851,6 +908,7 @@ mod tests {
         // The half second of PQ10: the second click of a double click leaves it open.
         assert_eq!(permissions.click_outside(), None);
         assert!(permissions.question().is_some());
+        permissions.seen(permissions.showing());
         std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
         let closed = permissions.click_outside();
         assert_eq!(
@@ -934,6 +992,7 @@ mod tests {
         permissions.open_tab(1);
         permissions.click_on_page();
         permissions.request(Feature::Geolocation);
+        permissions.seen(permissions.showing());
         std::thread::sleep(std::time::Duration::from_millis(GUARD_MS + 20));
         permissions.press(Answer::Once);
         permissions.click_on_page();

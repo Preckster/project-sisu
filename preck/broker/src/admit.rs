@@ -19,14 +19,18 @@ use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
 use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
-use servo_constellation_traits::{ScriptToConstellationMessage, ScriptToConstellationSender};
+use servo_constellation_traits::{
+    ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerManagerMsg,
+};
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
 use crate::gate::{gate, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
-use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
+use crate::{
+    Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
+};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -53,8 +57,9 @@ pub fn admit(
     waker: Box<dyn EventLoopWaker>,
 ) -> Admitted {
     let record = ProcessRecord::new(label);
-    // A test or WebDriver session lets a page's file input select the files at the paths that it
-    // names (check 25); WebDriver turns this preference on in the first process.
+    // With this preference, which WebDriver turns on, a page's script may ask for files by their
+    // paths. It is given none that WebDriver did not name, and the asking is not held against the
+    // process (check 25).
     record.allow_file_selection_for_testing(servo_config::pref!(
         dom_testing_html_input_element_select_files_enabled
     ));
@@ -84,7 +89,11 @@ pub fn admit_with(
         waker,
         record.answers().scope_of(EMBEDDER_CHANNEL),
         move |message| embedder::rule(&checked, message),
-    );
+    )
+    .unwrap_or_else(|error| {
+        record.fail_start(format!("no way to the embedder could be made: {error}"));
+        ScriptToEmbedderChan::dead()
+    });
 
     Admitted {
         record,
@@ -185,6 +194,23 @@ pub fn admit_worker_script_to_constellation(
         |record, message| {
             constellation::worker_may_send(&message.2) && constellation::late(record, message)
         },
+    )
+}
+
+/// The channel to the constellation of a service worker's manager process: what it sends passes
+/// [`service_workers::rule`] for `origin`, the one that it was started for, and then goes to
+/// `target`, the constellation's own.
+pub fn admit_service_worker_manager(
+    record: &Arc<ProcessRecord>,
+    origin: &ImmutableOrigin,
+    target: GenericSender<ServiceWorkerManagerMsg>,
+) -> GenericSender<ServiceWorkerManagerMsg> {
+    let origin = origin.clone();
+    gate(
+        record,
+        service_workers::CHANNEL,
+        target,
+        move |record, message| service_workers::rule(record, &origin, message),
     )
 }
 

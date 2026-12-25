@@ -454,6 +454,9 @@ pub struct PageNotice {
     copied: bool,
     /// The address, as the window made it, of a name that was typed with no scheme.
     bare: Option<String>,
+    /// The address and [`PageState::failure_read`] of a failure whose page asked when the name
+    /// was given up: that page goes on asking for as long as that failure is the one there is.
+    asked: Option<(String, u64)>,
 }
 
 impl PageNotice {
@@ -515,11 +518,11 @@ impl State {
     /// Takes an address typed in the field, as parsed. Says whether it was typed with no
     /// scheme, for the page that asks, and loads `http:` straight away for a host that the
     /// person agreed to open without encryption in this kind of window (NH4). Returns the
-    /// address to load.
-    pub fn typed(&mut self, typed: &str, url: Url) -> Url {
+    /// address to load. `page` is what the tab shows now.
+    pub fn typed(&mut self, typed: &str, url: Url, page: &PageState) -> Url {
         self.page.events.clear();
         self.document_started(false);
-        self.page.bare = None;
+        self.give_up_bare(page);
         if !is_typed_bare(typed, &url) {
             return url;
         }
@@ -534,20 +537,42 @@ impl State {
         url
     }
 
-    /// The page of ours for the engine's page: the one for a page whose process ended, or, if the
-    /// engine's page is one for a failed load of the address that is on screen, the one for that.
+    /// Another address takes the place of the name that was typed bare. The page that asks
+    /// about it stays until the next page has something to show, and is to stay the same.
+    fn give_up_bare(&mut self, page: &PageState) {
+        let bare = self.page.bare.take();
+        if let Some(failure) = &page.failure &&
+            bare.as_ref() == Some(&failure.address)
+        {
+            self.page.asked = bare.map(|address| (address, page.failure_read));
+        }
+    }
+
+    /// The page of ours for the engine's page: the one for a page whose process ended, or the one
+    /// for a load that failed. The engine side keeps the failure until the next page has
+    /// something to show, which can be after that page's address is known.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
         // The engine's reason is what the crash left behind, which is for no page (NR12).
         if page.crashed.is_some() {
             return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
         }
         let failure = page.failure.as_ref()?;
-        if page.url.as_deref() != Some(failure.address.as_str()) {
-            return None;
-        }
         // Before everything else: a load that the proxy made fail never offers another way.
         if let Some(screen) = proxy_screen(failure, self.proxy, self.page.open) {
             return Some(screen);
+        }
+        // What was agreed to since is about the next load, not about this page. A later
+        // failure of the same address, as of one typed with `https://`, is another one (NH1).
+        if let Some((address, read)) = &self.page.asked &&
+            *address == failure.address &&
+            *read == page.failure_read
+        {
+            return Some(screen_for(
+                failure,
+                true,
+                &Memory::default(),
+                self.page.open,
+            ));
         }
         let typed_bare = self.page.bare.as_deref() == Some(failure.address.as_str());
         Some(screen_for(
@@ -558,8 +583,8 @@ impl State {
         ))
     }
 
-    /// Presses the button with this number on `screen`, whose failed address is `address`.
-    pub fn press(&mut self, screen: &Screen, index: usize, address: &str) -> Pressed {
+    /// Presses the button with this number on `screen`, which is the page of ours for `page`.
+    pub fn press(&mut self, screen: &Screen, index: usize, page: &PageState) -> Pressed {
         let Some(action) = screen.buttons.get(index) else {
             return Pressed::Nothing;
         };
@@ -571,11 +596,12 @@ impl State {
                 Pressed::Nothing
             },
             Action::OpenWithoutEncryption(host) => {
-                let Ok(url) = Url::parse(address) else {
+                let failed = page.failure.as_ref();
+                let Some(url) = failed.and_then(|failure| Url::parse(&failure.address).ok()) else {
                     return Pressed::Nothing;
                 };
                 self.memory.agree_without_encryption(WINDOW, host);
-                self.page.bare = None;
+                self.give_up_bare(page);
                 self.document_started(false);
                 Pressed::Load(without_encryption(&url))
             },
@@ -762,10 +788,7 @@ mod tests {
         assert_eq!(screen.first_stop(), Some(0));
         // The tab keeps the name it had.
         assert_eq!(screen.title(), None);
-        assert_eq!(
-            state.press(&screen, 0, "https://example.org/form"),
-            Pressed::TryAgain
-        );
+        assert_eq!(state.press(&screen, 0, &page), Pressed::TryAgain);
 
         // Another failure's page gives its heading.
         page.crashed = None;
@@ -1045,23 +1068,20 @@ mod tests {
         assert!(!is_typed_bare("http://example.org", &http));
     }
 
-    /// The page that is shown comes from the engine's page for a failure of the address that is
-    /// on screen, and from no other.
+    /// The engine side says how long a failure holds (`engine.rs`): its page is shown also when
+    /// the address is the next page's already, which has nothing to show yet (issue #1467).
     #[test]
-    fn the_page_is_shown_only_for_the_address_on_screen() {
+    fn the_page_stays_while_the_tab_has_the_next_address() {
         let state = State::default();
         let failure = error("https://example.org/", CONNECT);
-        assert!(
-            state
-                .screen(&page_at("https://example.org/", Some(failure.clone())))
-                .is_some()
-        );
-        // The engine has moved on to another address: the failure is of the old document.
-        assert!(
-            state
-                .screen(&page_at("https://example.com/", Some(failure)))
-                .is_none()
-        );
+        for address in ["https://example.org/", "https://example.com/"] {
+            assert!(
+                state
+                    .screen(&page_at(address, Some(failure.clone())))
+                    .is_some(),
+                "{address}"
+            );
+        }
         assert!(
             state
                 .screen(&page_at("https://example.org/", None))
@@ -1073,14 +1093,18 @@ mod tests {
     fn a_name_typed_bare_is_asked_about_and_agreed_to() {
         let mut state = State::default();
         let url = Url::parse("https://nothing.example/a/b?c=d").unwrap();
-        let loaded = state.typed("nothing.example/a/b?c=d", url.clone());
+        let loaded = state.typed(
+            "nothing.example/a/b?c=d",
+            url.clone(),
+            &PageState::default(),
+        );
         assert_eq!(loaded, url);
         let failure = error(url.as_str(), CONNECT);
         let page = page_at(url.as_str(), Some(failure));
         let screen = state.screen(&page).expect("a page");
         assert_eq!(screen.which, Which::Ask);
         // Pressing the third button loads http:// with the path, and remembers the answer.
-        let pressed = state.press(&screen, 2, url.as_str());
+        let pressed = state.press(&screen, 2, &page);
         assert_eq!(
             pressed,
             Pressed::Load(Url::parse("http://nothing.example/a/b?c=d").unwrap())
@@ -1089,24 +1113,64 @@ mod tests {
         let again = state.typed(
             "nothing.example",
             Url::parse("https://nothing.example/").unwrap(),
+            &PageState::default(),
         );
         assert_eq!(again.as_str(), "http://nothing.example/");
         // Another host is still tried with encryption.
         let other = state.typed(
             "other.example",
             Url::parse("https://other.example/").unwrap(),
+            &PageState::default(),
         );
         assert_eq!(other.as_str(), "https://other.example/");
+    }
+
+    /// The page that asks stays while the next page loads, so it must not turn into another
+    /// (issue #1467).
+    #[test]
+    fn the_page_that_asks_goes_on_asking_until_another_failure() {
+        let address = "https://nothing.example/";
+        let url = Url::parse(address).unwrap();
+        let mut page = page_at(address, Some(error(address, CONNECT)));
+        page.failure_read = 1;
+        let which = |state: &State, page: &PageState| state.screen(page).expect("a page").which;
+
+        // "Open without encryption" agrees to the host and loads http:.
+        let mut state = State::default();
+        state.typed("nothing.example", url.clone(), &PageState::default());
+        let screen = state.screen(&page).expect("a page");
+        state.press(&screen, 2, &page);
+        assert_eq!(which(&state, &page), Which::Ask);
+
+        // Another address is typed over it, and then one more.
+        let mut state = State::default();
+        state.typed("nothing.example", url.clone(), &PageState::default());
+        let other = Url::parse("https://other.example/").unwrap();
+        state.typed("other.example", other.clone(), &page);
+        state.typed("https://other.example/", other, &page);
+        assert_eq!(which(&state, &page), Which::Ask);
+
+        // The same address, typed with its scheme, fails later: that one does not ask (NH1).
+        state.typed(address, url, &page);
+        assert_eq!(which(&state, &page), Which::Ask);
+        page.failure_read = 2;
+        assert_eq!(which(&state, &page), Which::Failure(Kind::Unknown));
     }
 
     #[test]
     fn a_local_name_typed_bare_is_not_marked() {
         let mut state = State::default();
         let url = Url::parse("http://localhost:3000/").unwrap();
-        assert_eq!(state.typed("localhost:3000", url.clone()), url);
+        assert_eq!(
+            state.typed("localhost:3000", url.clone(), &PageState::default()),
+            url
+        );
         assert!(state.page.bare.is_none());
         let https = Url::parse("https://printer/").unwrap();
-        assert_eq!(state.typed("printer", https.clone()), https);
+        assert_eq!(
+            state.typed("printer", https.clone(), &PageState::default()),
+            https
+        );
         assert!(state.page.bare.is_none());
     }
 
@@ -1116,47 +1180,23 @@ mod tests {
         let failure = error("https://example.org/", CONNECT);
         let page = page_at("https://example.org/", Some(failure));
         let screen = state.screen(&page).expect("a page");
-        assert_eq!(
-            state.press(&screen, 0, "https://example.org/"),
-            Pressed::TryAgain
-        );
+        assert_eq!(state.press(&screen, 0, &page), Pressed::TryAgain);
         // "Report this site" asks the window for the report page.
-        assert_eq!(
-            state.press(&screen, 1, "https://example.org/"),
-            Pressed::Report
-        );
+        assert_eq!(state.press(&screen, 1, &page), Pressed::Report);
         // "Details" opens and closes in place: nothing is asked of the window.
-        assert_eq!(
-            state.press(&screen, 2, "https://example.org/"),
-            Pressed::Nothing
-        );
+        assert_eq!(state.press(&screen, 2, &page), Pressed::Nothing);
         assert!(state.screen(&page).expect("a page").open);
-        assert_eq!(
-            state.press(&screen, 2, "https://example.org/"),
-            Pressed::Nothing
-        );
+        assert_eq!(state.press(&screen, 2, &page), Pressed::Nothing);
         assert!(!state.screen(&page).expect("a page").open);
         // A button that is not there does nothing.
-        assert_eq!(
-            state.press(&screen, 7, "https://example.org/"),
-            Pressed::Nothing
-        );
+        assert_eq!(state.press(&screen, 7, &page), Pressed::Nothing);
 
         let warning = certificate("https://expired.example/");
         let page = page_at("https://expired.example/", Some(warning));
         let screen = state.screen(&page).expect("a page");
-        assert_eq!(
-            state.press(&screen, 0, "https://expired.example/"),
-            Pressed::GoBack
-        );
-        assert_eq!(
-            state.press(&screen, 1, "https://expired.example/"),
-            Pressed::TryAgain
-        );
-        assert_eq!(
-            state.press(&screen, 2, "https://expired.example/"),
-            Pressed::Nothing
-        );
+        assert_eq!(state.press(&screen, 0, &page), Pressed::GoBack);
+        assert_eq!(state.press(&screen, 1, &page), Pressed::TryAgain);
+        assert_eq!(state.press(&screen, 2, &page), Pressed::Nothing);
         assert!(state.screen(&page).expect("a page").open);
     }
 
@@ -1166,7 +1206,7 @@ mod tests {
         let failure = error("https://example.org/", CONNECT);
         let page = page_at("https://example.org/", Some(failure));
         let screen = state.screen(&page).expect("a page");
-        state.press(&screen, 2, "https://example.org/");
+        state.press(&screen, 2, &page);
         state.sent_to("mailto:ana@example.org".to_owned());
         assert!(state.row("example.org").is_some());
         state.document_started(false);

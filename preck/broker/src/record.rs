@@ -17,6 +17,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -450,6 +451,9 @@ struct HeldPipeline {
     /// The addresses that the page's own history messages (`PushHistoryState`,
     /// `ReplaceHistoryState`) were passed on for: each is of an origin that the page was at.
     pushed_urls: Vec<String>,
+    /// The paths that the last "send keys" of a WebDriver session to this page named, until the
+    /// page's process asks for them (check 25).
+    named_files: Vec<PathBuf>,
 }
 
 /// A page that began as `about:blank` or `about:srcdoc` in a frame or a window that another page
@@ -800,6 +804,8 @@ struct Held {
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
     named: VecDeque<Name>,
+    /// Those of these pages whose load the person made with the browser itself.
+    user_navigations: VecDeque<PipelineId>,
     /// The origins that the constellation named as the initiators of those pages' navigations
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
@@ -936,6 +942,8 @@ impl Held {
 /// The record of one content process. Made when the process is made; dropped with it.
 pub struct ProcessRecord {
     label: String,
+    /// Why one of the process's channels or gates could not be made.
+    start_failure: OnceLock<String>,
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
     /// See [`ProcessRecord::page_of_unknown_numbers`].
@@ -990,6 +998,7 @@ impl ProcessRecord {
                 DescriptorBudget::of_this_process(),
             )),
             unreadable: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
             page_of_unknown_numbers: new_page_of_unknown_numbers(),
@@ -1035,6 +1044,7 @@ impl ProcessRecord {
         Arc::new(ProcessRecord {
             answers: Arc::new(Answers::new(&label, false, bounds, budget)),
             unreadable: OnceLock::new(),
+            start_failure: OnceLock::new(),
             label,
             owner: Owner::next(),
             page_of_unknown_numbers: new_page_of_unknown_numbers(),
@@ -1061,6 +1071,17 @@ impl ProcessRecord {
 
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// A channel or a gate of the process could not be made (no descriptor, no thread): the
+    /// process must not be started. The first reason is kept.
+    pub(crate) fn fail_start(&self, why: String) {
+        let _ = self.start_failure.set(why);
+    }
+
+    /// Why the process must not be started, if it must not. Ask after the last gate was made.
+    pub fn start_failure(&self) -> Option<&str> {
+        self.start_failure.get().map(String::as_str)
     }
 
     /// The scope that a gate reads this process's messages in (F31, [`crate::answers`]), and
@@ -1102,6 +1123,11 @@ impl ProcessRecord {
         };
         let mut held = self.held();
         held.forgot_a_name |= keep_newest(&mut held.named, MOST_NAMED_PAGES, name);
+    }
+
+    /// Whether the constellation put the page into this process with a load that the person made.
+    pub(crate) fn is_user_navigation(&self, pipeline: PipelineId) -> bool {
+        self.held().user_navigations.contains(&pipeline)
     }
 
     /// Whether a name that the constellation gave the process, or an answer to one of its
@@ -1212,6 +1238,14 @@ impl ProcessRecord {
     /// it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
+        {
+            let mut held = self.held();
+            held.user_navigations.retain(|page| *page != pipeline);
+            if load.user_navigation {
+                held.forgot_a_name |=
+                    keep_newest(&mut held.user_navigations, MOST_NAMED_PAGES, pipeline);
+            }
+        }
         if let LoadOrigin::Script(initiator) = &load.load_origin {
             self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
@@ -1492,6 +1526,7 @@ impl ProcessRecord {
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
                 pushed_urls,
+                named_files: Vec::new(),
             });
         drop(held);
         self.note_step(pipeline, Step::Held);
@@ -3272,6 +3307,8 @@ impl ProcessRecord {
             if !held.closed {
                 held.told_to_end = Some(Instant::now());
             }
+            // Before the listeners are given up below: a rule that finds one gone asks this
+            // next.
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
@@ -3416,13 +3453,28 @@ impl ProcessRecord {
 
     /// Whether the process registered the cookie listener `id`.
     pub fn owns_cookie_listener(&self, id: &CookieStoreId) -> bool {
-        COOKIE_LISTENERS.owns(id, self.owner)
+        let owns = COOKIE_LISTENERS.owns(id, self.owner);
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        owns
     }
 
     /// Whether [`close`](ProcessRecord::close) was called. The process may still send its last
     /// messages: it ends after the constellation has let go of it.
     pub fn is_closed(&self) -> bool {
-        self.held().closed
+        let closed = self.held().closed;
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        closed
+    }
+
+    /// Close the record just after the question that was asked, as another thread can, if a
+    /// test has set [`CLOSE_AFTER_THE_NEXT_QUESTION`].
+    #[cfg(test)]
+    fn close_if_a_test_says_so(&self) {
+        if CLOSE_AFTER_THE_NEXT_QUESTION.take() {
+            self.close();
+        }
     }
 
     /// The process removes the cookie listener `id`.
@@ -3536,9 +3588,39 @@ impl ProcessRecord {
         Ok(gates)
     }
 
-    /// Whether this is a test or WebDriver session, in which the file manager selects the files
-    /// at the paths that a page names (the page's `accept_current_paths_for_testing`). Off unless
-    /// the first process says so.
+    /// A WebDriver session sent keys to an element of `pipeline`, and these are the files that
+    /// the text names (check 25). The page's process may be given them, once. What an earlier
+    /// command named for the page is forgotten.
+    ///
+    /// Only absolute paths are kept: a word typed into a text field is not to name a file or a
+    /// folder in the first process's working directory.
+    pub fn name_files(&self, pipeline: PipelineId, mut paths: Vec<PathBuf>) {
+        paths.retain(|path| path.is_absolute());
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.named_files = paths;
+        }
+    }
+
+    /// Whether `paths` are the ones that [`name_files`](ProcessRecord::name_files) named for
+    /// `pipeline`.
+    pub(crate) fn names_files(&self, pipeline: PipelineId, paths: &[PathBuf]) -> bool {
+        self.held()
+            .pipelines
+            .get(&pipeline)
+            .is_some_and(|info| info.named_files == paths)
+    }
+
+    /// The files that were named for `pipeline` are asked for: they are not named any more.
+    pub(crate) fn use_up_named_files(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.named_files.clear();
+        }
+    }
+
+    /// Whether the testing bindings by which a page's script names files are on
+    /// (`HTMLInputElement.selectFiles`). It gives the script nothing (check 25); it says that an
+    /// honest process may ask, so that a refusal does not count towards ending it (check 50).
+    /// Off unless the first process says so.
     pub fn allow_file_selection_for_testing(&self, allowed: bool) {
         self.held().file_selection_for_testing = allowed;
     }
@@ -3705,6 +3787,13 @@ impl ProcessRecord {
     pub fn refusals(&self) -> Vec<Refusal> {
         self.held().refusals.clone()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// See `ProcessRecord::close_if_a_test_says_so`.
+    static CLOSE_AFTER_THE_NEXT_QUESTION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -4413,6 +4502,56 @@ mod tests {
             });
             assert_eq!(answer, expected);
         }
+    }
+
+    /// Check 20, issue #1581: the last message of a page, the removal of its cookie listener, is
+    /// honest also when the record is closed between two questions of the rule.
+    #[test]
+    fn check_20_a_record_that_closes_while_a_removal_is_checked_does_not_refuse_it() {
+        let id = |index| CookieStoreId {
+            namespace_id: servo_base::id::PipelineNamespaceId(1581),
+            index: servo_base::id::Index::new(index).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        assert!(record.claim_cookie_listener(id(1)));
+
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(record.is_closed(), "it was closed during the check");
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        // Another process's listener stays that process's.
+        let (record, another) = (
+            ProcessRecord::quiet("ending"),
+            ProcessRecord::quiet("running"),
+        );
+        assert!(another.claim_cookie_listener(id(2)));
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(record.is_closed());
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
+    }
+
+    #[test]
+    fn check_20_a_closed_record_removes_no_free_number_of_another_namespace() {
+        let id = |namespace| CookieStoreId {
+            namespace_id: PipelineNamespaceId(namespace),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        assert!(record.claim_cookie_listener(id(1)));
+        record.close();
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
     }
 
     #[test]

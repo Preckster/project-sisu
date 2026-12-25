@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# The embedder: `EmbedderMsg` (36), through `ScriptToEmbedderChan::new_checked`
+# The embedder: `EmbedderMsg` (37), through `ScriptToEmbedderChan::new_checked`
 
 Section 5.6 of [The first process checks what a content process asks for](../process-broker.md). The numbers of checks and of rows F are those of that page. A test reads the tables below (`preck/broker/tests/embedder.rs`).
 
@@ -63,7 +63,13 @@ Section 5.6 of [The first process checks what a content process asks for](../pro
 | Message | Checked | By |
 | --- | --- | --- |
 | `UnusedMiddlePress` | **Yes** | window (26). It names the press, and the window uses it only for that press while it still waits for it: until another press, or 500 ms after the release at most |
-| `MiddleClickedLink` | **Yes** | window (26); the page that it names is one of its own in the window; an activation of a page of the window in the last 5 seconds that no such link has used, which it uses up (one act, one tab), else it is dropped and not counted. A document that says it is a file must have been put at that address, and a link to a file is dropped for a process that holds no page of a file. The window takes links of the shown tab only, opens at most one for each release of the button that it passed to that page, within 5 seconds, and opens only an address of the web, or a file of the same host from a page that is a file |
+| `MiddleClickedLink` | **Yes** | window (26); the page that it names is one of its own in the window; the origin that the link's load names, if it names one, is of a site that the process holds (#1348); an activation of a page of the window in the last 5 seconds that no such link has used, which it uses up (one act, one tab), else it is dropped and not counted. A document that says it is a file must have been put at that address, and a link to a file is dropped for a process that holds no page of a file. The window takes links of the shown tab only, opens at most one for each release of the button that it passed to that page, within 5 seconds, and opens only an address of the web, or a file of the same host from a page that is a file |
+
+**The one for a new document ([#1306](https://github.com/preck-dev/project-sisu/issues/1306))**
+
+| Message | Checked | By |
+| --- | --- | --- |
+| `NotifyNewDocument` | **Yes** | only the first process sends it (27) |
 
 **Since #802** the rows that show something or ask the person something also ask whether the window shows the page now (check 44): [the page of check 44](802-what-a-tab-shows.md) says which, and what happens to a page that was just left.
 
