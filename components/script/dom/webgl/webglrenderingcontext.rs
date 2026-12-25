@@ -265,8 +265,8 @@ pub(crate) struct WebGLRenderingContext {
     #[ignore_malloc_size_of = "Defined in servo_canvas_traits"]
     #[no_trace]
     last_error: Cell<Option<WebGLError>>,
-    /// Whether an indexed draw was sent since the WebGL thread was asked for its errors.
-    indexed_draw_sent: Cell<bool>,
+    /// Whether a draw that the WebGL thread may refuse was sent since it was asked for its errors.
+    refusable_draw_sent: Cell<bool>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -345,7 +345,7 @@ impl WebGLRenderingContext {
                 limits: ctx_data.limits,
                 canvas,
                 last_error: Cell::new(None),
-                indexed_draw_sent: Cell::new(false),
+                refusable_draw_sent: Cell::new(false),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -1573,7 +1573,7 @@ impl WebGLRenderingContext {
                 primcount,
             }
         });
-        self.indexed_draw_sent.set(true);
+        self.expect_draw_refusal();
         self.mark_as_dirty();
         Ok(())
     }
@@ -1587,9 +1587,14 @@ impl WebGLRenderingContext {
             .ok_or(InvalidOperation)
     }
 
-    /// Whether the WebGL thread refused an indexed draw since this was last asked.
+    /// A draw is sent that the WebGL thread may refuse, so `getError` has to ask it.
+    pub(crate) fn expect_draw_refusal(&self) {
+        self.refusable_draw_sent.set(true);
+    }
+
+    /// Whether the WebGL thread refused a draw since this was last asked.
     fn take_draw_error(&self) -> Option<WebGLError> {
-        if !self.indexed_draw_sent.replace(false) {
+        if !self.refusable_draw_sent.replace(false) {
             return None;
         }
         let (sender, receiver) = webgl_channel()?;
