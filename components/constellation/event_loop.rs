@@ -263,8 +263,10 @@ impl EventLoop {
             namespace_request_sender,
             #[cfg(feature = "devtools")]
             devtools_server_sender,
+            // Only while the preference is on: what a process does not hold needs no guarding.
             #[cfg(feature = "bluetooth")]
-            bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
+            bluetooth_sender: servo_config::pref!(dom_bluetooth_enabled)
+                .then(|| constellation.bluetooth_ipc_sender.clone()),
             system_font_service,
             resource_threads,
             storage_threads,
@@ -405,7 +407,9 @@ impl EventLoop {
             error!("No content process is started: {why}");
             return Err(SendError::Disconnected);
         }
-        let process = crate::sandboxing::spawn_multiprocess(content)?;
+        let process = crate::sandboxing::spawn_multiprocess(content)
+            // With the reason: the embedder is told why its page has no process.
+            .map_err(|error| SendError::NotStarted(error.to_string()))?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
@@ -863,6 +867,10 @@ impl EventLoop {
         match msg {
             ScriptThreadMessage::SpawnPipeline(info) => {
                 record.note_step(info.new_pipeline_id, Step::SentToProcess);
+                record.note_sent_load("SpawnPipeline", &info.load_data);
+            },
+            ScriptThreadMessage::NavigateIframe(_, _, load_data, ..) => {
+                record.note_sent_load("NavigateIframe", load_data);
             },
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
