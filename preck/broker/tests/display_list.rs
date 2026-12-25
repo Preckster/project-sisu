@@ -1068,7 +1068,6 @@ fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
         process
             .api
             .send_display_list(process.webview, &info(&process, epoch), list);
-        assert!(!is_painted(&process, &painted, epoch));
     };
     // One more that counts ends the process.
     for _ in 1..MOST_REFUSALS_IN_WINDOW {
@@ -1078,9 +1077,12 @@ fn check_18_a_list_that_is_too_deep_does_not_end_the_process() {
     }
     let grace = Duration::from_secs(60);
     send(1, MOST_NESTED + 1, MOST_NESTED + 1);
+    assert!(!is_painted(&process, &painted, 1));
     assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW);
     assert_eq!(process.record.why_to_end(grace), None);
     send(2, 0, 1);
+    // The process is not listened to from here on, so nothing that it sends could be waited for.
+    assert!(painted.recv_timeout(Duration::from_secs(1)).is_err());
     assert_eq!(process.record.refused(), MOST_REFUSALS_IN_WINDOW + 1);
     assert!(process.record.why_to_end(grace).is_some());
 }
