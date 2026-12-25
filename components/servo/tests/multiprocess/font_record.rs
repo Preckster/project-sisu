@@ -11,7 +11,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
@@ -38,16 +37,15 @@ const FONTS_OF_A_PAGE: usize = 50;
 /// holds for the window (40 of each kind at most), and a few instances of system fonts.
 const SLACK: usize = 90;
 
-/// A page with [`FONTS_OF_A_PAGE`] web fonts, all in use. Its title is its path once they are
-/// loaded.
+/// A page with [`FONTS_OF_A_PAGE`] web fonts, all in use, each from an address of its own (in
+/// the page as `data:` addresses they make a debug build too slow). Its title is its path once
+/// they are loaded.
 fn page_of_fonts() -> String {
-    let font = base64::engine::general_purpose::STANDARD
-        .encode(include_bytes!("../../../../tests/wpt/tests/fonts/Ahem.ttf"));
     let mut rules = String::new();
     let mut text = String::new();
     for index in 0..FONTS_OF_A_PAGE {
         rules.push_str(&format!(
-            "@font-face {{ font-family: f{index}; src: url(data:font/f{index};base64,{font}) }}"
+            "@font-face {{ font-family: f{index}; src: url(/font/{index}) }}"
         ));
         text.push_str(&format!("<span style='font-family: f{index}'>x</span>"));
     }
@@ -101,12 +99,18 @@ fn servo_test_and_server() -> (ServoTest, net::test_util::Server, url::Url) {
     });
     let body = page_of_fonts();
     let (server, url) = make_server(
-        move |_: HyperRequest<Incoming>,
+        move |request: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            let (kind, bytes) = if request.uri().path().starts_with("/font/") {
+                let font = include_bytes!("../../../../tests/wpt/tests/fonts/Ahem.ttf");
+                ("font/ttf", font.to_vec())
+            } else {
+                ("text/html", body.clone().into_bytes())
+            };
             response
                 .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
-            *response.body_mut() = make_body(body.clone().into_bytes());
+                .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+            *response.body_mut() = make_body(bytes);
         },
     );
     (servo_test, server, url.url().into_url())

@@ -41,6 +41,9 @@ that the form has to be sent again and has one button. Nothing is fetched for it
   the press of a screen reader. A click or a key that a script makes up sends nothing.
 - One press sends the form once, to the address that it was first sent to. The answer takes the
   notice's place in the history.
+- Every way back to a page that is gone (the history trimmed it, it was discarded, its ties were
+  cut, its process crashed) makes its load with one helper (`LoadData::for_loading_again`): a plain `GET` with none
+  of the first load's headers, or, for the answer to a form, what the notice needs.
 - A `POST` that was answered with a redirect to a `GET` (301, 302, 303) is a `GET` from then on:
   the page it led to is loaded again without a question, and the form is not sent. A 307 or 308
   keeps the `POST`.

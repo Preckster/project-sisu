@@ -19,14 +19,18 @@ use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
 use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
-use servo_constellation_traits::{ScriptToConstellationMessage, ScriptToConstellationSender};
+use servo_constellation_traits::{
+    ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerManagerMsg,
+};
 use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
 use crate::gate::{gate, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
-use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
+use crate::{
+    Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
+};
 
 /// What a content process is given, and what the first process keeps to know it by.
 pub struct Admitted {
@@ -185,6 +189,23 @@ pub fn admit_worker_script_to_constellation(
         |record, message| {
             constellation::worker_may_send(&message.2) && constellation::late(record, message)
         },
+    )
+}
+
+/// The channel to the constellation of a service worker's manager process: what it sends passes
+/// [`service_workers::rule`] for `origin`, the one that it was started for, and then goes to
+/// `target`, the constellation's own.
+pub fn admit_service_worker_manager(
+    record: &Arc<ProcessRecord>,
+    origin: &ImmutableOrigin,
+    target: GenericSender<ServiceWorkerManagerMsg>,
+) -> GenericSender<ServiceWorkerManagerMsg> {
+    let origin = origin.clone();
+    gate(
+        record,
+        service_workers::CHANNEL,
+        target,
+        move |record, message| service_workers::rule(record, &origin, message),
     )
 }
 
