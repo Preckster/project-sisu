@@ -841,7 +841,9 @@ pub(crate) fn read(
         }
         // Any transfer-received port-impls should have been taken out.
         if sc_reader.port_impls.is_some() {
-            return Err(Error::DataClone(None));
+            return Err(Error::DataClone(Some(
+                "Not every transferred port was received".into(),
+            )));
         }
         Ok(message_ports)
     }

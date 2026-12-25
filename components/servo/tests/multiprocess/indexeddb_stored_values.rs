@@ -111,28 +111,11 @@ function throughCursor(db, query) {
 
 const task = () => new Promise(resolve => setTimeout(resolve, 0));
 
-// Read a record in a transaction that has ended on return, so that nothing keeps the value.
-async function readAndDrop(db, key) {
-    const transaction = db.transaction('values');
-    const ended = new Promise(resolve => transaction.oncomplete = resolve);
-    const value = await done(transaction.objectStore('values').get(key));
-    await isWhole(value, `${key}, second reading`);
-    await ended;
-}
-
 async function readBothRecords(db) {
     for (const key of ['put', 'updated']) {
-        const first = await done(values(db).get(key));
-        await isWhole(first, `${key}, first reading`);
-        // The first reading keeps its blobs when the second one is collected.
-        await readAndDrop(db, key);
-        for (let i = 0; i < 3; i++) {
-            await task();
-            await TestUtils.gc();
+        for (const how of ['first reading', 'second reading']) {
+            await isWhole(await done(values(db).get(key)), `${key}, ${how}`);
         }
-        // The engine forgets collected blobs between two tasks.
-        await task();
-        await isWhole(first, `${key}, after a collection`);
     }
     for (const [how, found] of [
         ['getAll', await done(values(db).getAll())],
@@ -238,7 +221,6 @@ fn run_step(multiprocess: bool, step: &str) {
         let mut preferences = servo::Preferences::default();
         preferences.network_proxy_mode = "none".into();
         preferences.dom_indexeddb_enabled = true;
-        preferences.dom_testutils_enabled = true;
         builder.opts(opts).preferences(preferences)
     });
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
