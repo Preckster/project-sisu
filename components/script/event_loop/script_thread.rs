@@ -93,7 +93,6 @@ use script_traits::{
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PipelineId, PipelineNamespace, ScriptEventLoopId,
     ServiceWorkerId, ServiceWorkerRegistrationId, WebViewId, WorkerId,
@@ -2220,12 +2219,6 @@ impl ScriptThread {
             ScriptThreadMessage::UpdateWebViewState(state) => {
                 self.handle_update_webview_state(cx, state);
             },
-            ScriptThreadMessage::GetDocumentOrigin(pipeline_id, result_sender) => {
-                self.handle_get_document_origin(pipeline_id, result_sender);
-            },
-            ScriptThreadMessage::GetDocumentOriginDetails(pipeline_id, result_sender) => {
-                self.handle_get_origin_details(pipeline_id, result_sender);
-            },
             ScriptThreadMessage::GetTitle(pipeline_id) => self.handle_get_title_msg(pipeline_id),
             ScriptThreadMessage::SetDocumentActivity(pipeline_id, activity) => {
                 self.handle_set_document_activity_msg(cx, pipeline_id, activity)
@@ -2340,6 +2333,9 @@ impl ScriptThread {
                 discard_browsing_context,
             ) => {
                 self.handle_exit_pipeline_msg(cx, webview_id, pipeline_id, discard_browsing_context)
+            },
+            ScriptThreadMessage::SeverBrowsingContext(webview_id) => {
+                self.window_proxies.sever(cx, webview_id)
             },
             ScriptThreadMessage::PaintMetric(pipeline_id, event) => {
                 self.handle_paint_metric(cx, pipeline_id, event)
@@ -3256,36 +3252,6 @@ impl ScriptThread {
                 document.gained_or_lost_system_focus(cx, new_has_system_focus);
             }
         }
-    }
-
-    fn handle_get_document_origin(
-        &self,
-        id: PipelineId,
-        result_sender: GenericSender<Option<OriginSnapshot>>,
-    ) {
-        let _ = result_sender.send(
-            self.documents
-                .borrow()
-                .find_document(id)
-                .map(|document| document.origin().snapshot()),
-        );
-    }
-
-    fn handle_get_origin_details(
-        &self,
-        id: PipelineId,
-        result_sender: GenericSender<Option<(OriginSnapshot, Vec<ImmutableOrigin>)>>,
-    ) {
-        let origin_details = self.documents.borrow().find_document(id).map(|document| {
-            (
-                document.origin().snapshot(),
-                document
-                    .internal_ancestor_origin_objects_list()
-                    .clone()
-                    .unwrap_or_default(),
-            )
-        });
-        let _ = result_sender.send(origin_details);
     }
 
     // exit_fullscreen creates a new JS promise object, so we need to have entered a realm
@@ -4329,6 +4295,9 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+        // A frame below this page may ask for its origin before the list is set, and for good
+        // where nothing is parsed (an initial `about:blank`).
+        document.tell_constellation_origin_details();
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
         window.set_webview_hidden(incomplete.webview_hidden);
@@ -4807,7 +4776,7 @@ impl ScriptThread {
             FetchResponseMsg::ProcessCspViolations(request_id, violations) => {
                 self.handle_csp_violations(cx, pipeline_id, request_id, violations)
             },
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessContentLength(_request_id, _size) => {},
         }
     }
