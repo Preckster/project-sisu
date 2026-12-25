@@ -6379,10 +6379,17 @@ where
             return;
         };
 
+        // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
+        // Told before the pipeline is closed, which is how the frame is found (issue #1388).
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.browsing_context_id != top_level {
+            self.handle_subframe_load_finished(new_pipeline_id, true, false);
+        }
+
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        if change.browsing_context_id == top_level && !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6391,6 +6398,21 @@ where
                 &self.pipelines,
             );
         };
+    }
+
+    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
+    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
+    /// once), so it is told how far the load of the page that stays is (issue #1388). For
+    /// WebDriver the navigation it waited for is over.
+    fn end_load_of_tab(&mut self, webview_id: WebViewId) {
+        self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
+        // With no page shown, the tab has stopped.
+        let load_status = self
+            .browsing_contexts
+            .get(&BrowsingContextId::from(webview_id))
+            .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            .map_or(LoadStatus::Stopped, |pipeline| pipeline.load_status);
+        self.set_embedder_load_status(webview_id, load_status);
     }
 
     fn is_top_level_pipeline_in_webview(

@@ -47,6 +47,7 @@ mod multiprocess {
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;
     pub(crate) mod left_page_frames;
+    pub(crate) mod load_without_page;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;

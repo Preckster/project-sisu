@@ -1499,6 +1499,9 @@ impl Engine {
     /// Ends the thread that draws the shown page, for the test of what follows.
     #[doc(hidden)]
     pub fn break_drawing_for_testing(&self) {
+        // Says so in the log of a check: the panic that follows is not a fault (issue #1361).
+        eprintln!("preck-shell: ending drawing on purpose: WRSceneBuilder will panic");
+        crate::panics::drawing_ends_on_purpose();
         self.servo
             .break_drawing_thread_for_testing(&self.view().webview);
     }

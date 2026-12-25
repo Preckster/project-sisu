@@ -652,6 +652,65 @@ fn check_50_a_page_that_has_closed_and_still_paints_does_not_end_its_process() {
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
 
+/// Issue #1425: a frame of the same site has a number that the process made. When it has closed and
+/// the process has no page left in its window, what still comes for it is refused at both gates and
+/// does not end the process. What names a number there that was never a page does.
+#[test]
+fn check_50_a_closed_frame_with_a_number_of_the_process_does_not_end_it() {
+    // `ProcessRecord::has_gone`.
+    let world = world();
+    let record = &world.record;
+    let window = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (frame, never_a_page) = (PipelineId::new(), PipelineId::new());
+    record.hold_pipeline_as(frame, window, &own(), true, true);
+    record.release_pipeline_at(frame, Instant::now() - RELEASED_GRACE * 2);
+
+    let title = |page| {
+        let message = (window, page, M::TitleChanged(page, "a".into()));
+        assert!(constellation::rule(record, message).is_none());
+    };
+    let exited = |page| PaintMessage::PipelineExited(window, page, PipelineExitSource::Script);
+    let first_list = |page: PipelineId| PaintMessage::SendInitialTransaction(window, page.into());
+    never_ends::never_ends(record, || title(frame));
+    never_ends::never_ends(record, || {
+        assert!(paint::rule(record, exited(frame)).is_none());
+    });
+    never_ends::never_ends(record, || {
+        assert!(paint::rule(record, first_list(frame)).is_none());
+    });
+
+    for message in [exited(never_a_page), first_list(never_a_page)] {
+        let refused = paint::check(record, &message).expect_err("a number that was never a page");
+        assert!(refused.counts, "{}", refused.message);
+    }
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        title(never_a_page);
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+}
+
+/// A page that is there (also one that was closed and is there again), or that was just let go,
+/// has not gone: to name it with a window of another process counts.
+#[test]
+fn check_50_a_page_that_is_there_or_was_just_let_go_has_not_gone() {
+    // `ProcessRecord::has_gone`.
+    let world = world();
+    let record = &world.record;
+    let (again, just_closed) = (PipelineId::new(), PipelineId::new());
+    record.hold_pipeline_as(again, world.webview, &own(), true, true);
+    record.release_pipeline_at(again, Instant::now() - RELEASED_GRACE * 2);
+    record.hold_pipeline_as(again, world.webview, &own(), true, true);
+    record.hold_pipeline_as(just_closed, world.webview, &own(), true, true);
+    record.release_pipeline(just_closed);
+
+    for page in [world.page, again, just_closed] {
+        let message =
+            PaintMessage::PipelineExited(world.foreign_webview, page, PipelineExitSource::Script);
+        let refused = paint::check(record, &message).expect_err("a window of another process");
+        assert!(refused.counts, "{page:?}");
+    }
+}
+
 #[test]
 fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_process_holds() {
     // `constellation::address_of_a_held_site`, `origin_of_a_held_site`.
