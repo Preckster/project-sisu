@@ -367,7 +367,11 @@ fn line_for_file(
     path: Option<&[u8]>,
 ) -> Option<String> {
     let text = match path {
-        Some(path) if linux::is_machine_information(path) => return None,
+        Some(path)
+            if linux::is_machine_information(path) || linux::is_a_refused_thread_stat(path) =>
+        {
+            return None;
+        },
         Some(path) => {
             let mut line = linux::Line::new();
             line.text(b"\"");

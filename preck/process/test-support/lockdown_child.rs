@@ -813,12 +813,9 @@ mod linux {
 
         // The files that tell a program about the machine (issue #94) are opened for it, to read;
         // files next to them, and any open that writes, are refused.
-        // SAFETY: `gettid` takes no arguments.
-        let thread = unsafe { libc::syscall(libc::SYS_gettid) };
         for path in [
             "/proc/stat".to_owned(),
             "/proc/self/stat".to_owned(),
-            format!("/proc/self/task/{thread}/stat"),
             "/sys/devices/system/cpu/online".to_owned(),
             "/sys/devices/system/cpu/possible".to_owned(),
         ] {
@@ -863,6 +860,29 @@ mod linux {
         ] {
             report.push(result(
                 &format!("not machine information {path}"),
+                std::fs::File::open(path).map(|_| ()),
+            ));
+        }
+        // Nothing of a thread is listed: its directory holds the table of mounts, the control
+        // group and the environment (issue #938). The number of the thread is not in the report,
+        // so that the test can name the line.
+        // SAFETY: `gettid` takes no arguments.
+        let thread = unsafe { libc::syscall(libc::SYS_gettid) };
+        for (name, path) in ["stat", "mountinfo", "mounts", "cgroup", "environ"]
+            .map(|file| {
+                (
+                    format!("/proc/self/task/<thread>/{file}"),
+                    format!("/proc/self/task/{thread}/{file}"),
+                )
+            })
+            .into_iter()
+            .chain([(
+                "/proc/thread-self/mountinfo".to_owned(),
+                "/proc/thread-self/mountinfo".to_owned(),
+            )])
+        {
+            report.push(result(
+                &format!("not machine information {name}"),
                 std::fs::File::open(path).map(|_| ()),
             ));
         }

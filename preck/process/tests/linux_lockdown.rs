@@ -638,12 +638,12 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
         let directory = tempfile::tempdir().unwrap();
         let run = start(directory.path(), "/etc/passwd", false, false, rule, None);
 
-        let thread_files = run
+        let read = run
             .report
             .iter()
             .filter(|line| line.starts_with("machine information "))
             .count();
-        assert_eq!(thread_files, 5, "{:?}", run.report);
+        assert_eq!(read, 4, "{:?}", run.report);
         assert_eq!(run.line("holds a directory:"), "holds a directory: false");
         for line in run
             .report
@@ -687,9 +687,16 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
             "/sys/fs/cgroup/cgroup.controllers",
             "/sys/fs/cgroup/cpu.max",
             "/sys/devices/system/cpu/cpu0/online",
+            "/proc/self/task/<thread>/stat",
+            "/proc/self/task/<thread>/mountinfo",
+            "/proc/self/task/<thread>/mounts",
+            "/proc/self/task/<thread>/cgroup",
+            "/proc/self/task/<thread>/environ",
+            "/proc/thread-self/mountinfo",
         ] {
             let line = run.line(&format!("not machine information {path}:"));
-            let there = Path::new(path).exists();
+            let there =
+                Path::new(&path.replace("/proc/self/task/<thread>", "/proc/thread-self")).exists();
             assert!(
                 line.ends_with(not_listed(&run.log)) ||
                     (!there && line.ends_with("error NotFound (os error 2)")),

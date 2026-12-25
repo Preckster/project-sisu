@@ -101,13 +101,15 @@ static CHILD_KIND: AtomicU8 = AtomicU8::new(0);
 /// it to read (see the module documentation). Each was seen in the log of a run of the smoke
 /// test: the number of cores and the cores that are on (`/sys/devices/system/cpu/...`,
 /// `/proc/stat`) by SpiderMonkey, glibc's `malloc` and Servo's thread booster; the process's own
-/// start time (`/proc/self/stat` and the same for each thread) by SpiderMonkey's `mozglue`; from
+/// start time (`/proc/self/stat`) by SpiderMonkey's `mozglue`; from
 /// Servo's own thread booster, the capacity of each core
 /// (`/sys/devices/system/cpu/cpuN/cpu_capacity`, below); from the allocator, the kernel's setting
 /// for overcommitting memory; and from `jiff`, which a page's `Last-Modified` goes through, the
 /// time zone of the machine (`/etc/localtime` and the directories of [`TIME_ZONE_DATABASES`]).
 /// The limit of the control group and the table of mounts are not among them: the first process
-/// tells a content process how many threads to use (issue #938).
+/// tells a content process how many threads to use (issue #938). No directory of `/proc` is on
+/// the rule: `/proc/self/task` holds each thread's table of mounts, control group and
+/// environment.
 /// The paths are written out in `docs/design/process-other-files.md`.
 pub const MACHINE_INFORMATION: &[&str] = &[
     "/etc/localtime",
@@ -131,8 +133,7 @@ pub const TIME_ZONE_DATABASES: &[&str] = &[
 ];
 
 /// Whether `path` is one of [`MACHINE_INFORMATION`], or in a directory of [`TIME_ZONE_DATABASES`];
-/// or the `stat` file of one of this process's
-/// threads (`/proc/self/task/<number>/stat`); or the capacity of one core
+/// or the capacity of one core
 /// (`/sys/devices/system/cpu/cpu<number>/cpu_capacity`). A path with `..` or `//` in it is none of
 /// them. The mode that writes the calls down names every other file that a child opens.
 #[cfg(any(test, all(debug_assertions, target_env = "gnu")))]
@@ -152,17 +153,23 @@ pub(crate) fn is_machine_information(path: &[u8]) -> bool {
     }) {
         return true;
     }
-    if let Some(rest) = path.strip_prefix(b"/proc/self/task/") &&
-        let Some(thread) = rest.strip_suffix(b"/stat")
-    {
-        return !thread.is_empty() && thread.iter().all(u8::is_ascii_digit);
-    }
     if let Some(rest) = path.strip_prefix(b"/sys/devices/system/cpu/cpu") &&
         let Some(core) = rest.strip_suffix(b"/cpu_capacity")
     {
         return !core.is_empty() && core.iter().all(u8::is_ascii_digit);
     }
     false
+}
+
+/// Whether `path` is the `stat` file of one of this process's threads
+/// (`/proc/self/task/<number>/stat`). `mozglue` asks for it once, to work out the process's
+/// start time. It is refused, `mozglue` then takes the time at which the program was started, and
+/// the mode that writes the calls down says nothing about it.
+#[cfg(any(test, all(debug_assertions, target_env = "gnu")))]
+pub(crate) fn is_a_refused_thread_stat(path: &[u8]) -> bool {
+    path.strip_prefix(b"/proc/self/task/")
+        .and_then(|rest| rest.strip_suffix(b"/stat"))
+        .is_some_and(|thread| !thread.is_empty() && thread.iter().all(u8::is_ascii_digit))
 }
 
 /// How many lines about refusals have been asked for: the refusals, less those that were asked
@@ -385,7 +392,7 @@ impl Lockdown for LinuxLockdown {
             "not banned (this engine makes machine code)"
         };
 
-        let held = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
+        let held = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule)?;
         media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
         limit_threads(held, MOST_THREADS)?;
 
@@ -434,9 +441,8 @@ impl Lockdown for LinuxLockdown {
 
 /// What the kernel rule over paths leaves a content or worker process to read (issue #621), and
 /// nothing of another process. The files that have the number of a core in their name are worked
-/// out here, before the rule is set, so that the list holds no directory of `/sys`.
-/// `/proc/self/task` is the one directory besides the time zone databases, because the numbers of
-/// the threads come later.
+/// out here, before the rule is set, so that the list holds no directory of `/sys`. The time zone
+/// databases are the only directories on it.
 fn readable_paths() -> Vec<PathBuf> {
     let cores: Vec<String> = std::fs::read_dir("/sys/devices/system/cpu")
         .into_iter()
@@ -452,7 +458,6 @@ fn paths_for(cores: &[String]) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = MACHINE_INFORMATION
         .iter()
         .chain(TIME_ZONE_DATABASES)
-        .chain(&["/proc/self/task"])
         .map(PathBuf::from)
         .collect();
     for core in cores {
@@ -1046,7 +1051,8 @@ mod tests {
 
     use super::{
         Held, MACHINE_INFORMATION, TIME_ZONE_DATABASES, counts_threads_per_namespace, first_time,
-        is_machine_information, paths_for, readable_paths, threads_are_counted_alone,
+        is_a_refused_thread_stat, is_machine_information, paths_for, readable_paths,
+        threads_are_counted_alone,
     };
 
     #[test]
@@ -1072,20 +1078,33 @@ mod tests {
         assert!(!threads_are_counted_alone(Held::Landlock, "6.8.0"));
     }
 
-    /// Issue #621: the list holds no directory but the process's own threads and the time zone
-    /// databases.
+    /// Issue #621: the list holds no directory but the time zone databases, and nothing of a
+    /// thread (issue #938).
     #[test]
     fn everything_on_the_rule_over_paths_is_machine_information() {
         let listed = readable_paths();
-        assert!(listed.contains(&PathBuf::from("/proc/self/task")));
         for path in listed {
-            if path != Path::new("/proc/self/task") {
-                assert!(
-                    is_machine_information(path.as_os_str().as_encoded_bytes()),
-                    "{}",
-                    path.display()
-                );
-            }
+            assert!(!path.starts_with("/proc/self/task"), "{}", path.display());
+            assert!(
+                is_machine_information(path.as_os_str().as_encoded_bytes()),
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_stat_file_of_a_thread_is_refused_without_a_line() {
+        assert!(is_a_refused_thread_stat(b"/proc/self/task/12345/stat"));
+        for path in [
+            "/proc/self/task//stat",
+            "/proc/self/task/12a/stat",
+            "/proc/self/task/1/status",
+            "/proc/self/task/1/mountinfo",
+            "/proc/self/task/1/../../environ/stat",
+            "/proc/1/task/1/stat",
+        ] {
+            assert!(!is_a_refused_thread_stat(path.as_bytes()), "{path}");
         }
     }
 
@@ -1171,10 +1190,7 @@ mod tests {
         for path in MACHINE_INFORMATION
             .iter()
             .chain(TIME_ZONE_DATABASES)
-            .chain(&[
-                "/proc/self/task/12/stat",
-                "/sys/devices/system/cpu/cpu3/cpu_capacity",
-            ])
+            .chain(&["/sys/devices/system/cpu/cpu3/cpu_capacity"])
         {
             assert!(is_machine_information(path.as_bytes()), "{path}");
             assert!(
@@ -1193,7 +1209,6 @@ mod tests {
             "/proc/self/stat",
             "/sys/devices/system/cpu/online",
             "/sys/devices/system/cpu/possible",
-            "/proc/self/task/12345/stat",
             "/sys/devices/system/cpu/cpu0/cpu_capacity",
             "/sys/devices/system/cpu/cpu127/cpu_capacity",
             "/etc/localtime",
@@ -1221,7 +1236,9 @@ mod tests {
             "/proc/1/stat",
             "/proc/self/task//stat",
             "/proc/self/task/12a/stat",
+            "/proc/self/task/1/stat",
             "/proc/self/task/1/status",
+            "/proc/self/task/1/mountinfo",
             "/proc/self/task/../../../etc/passwd/../stat",
             "/proc/stat/",
             "/proc/self/../stat",

@@ -373,14 +373,10 @@ pub fn hold_media_paths_only() -> io::Result<()> {
 
 /// Hold this process to `list`, to read only, with a mount namespace or with Landlock. It must
 /// have one thread. The lockdown of a content process uses it too ([`crate::linux`]).
-///
-/// With `own_threads` the list may also hold `/proc/self/task`, the one directory of `/proc` that
-/// is the process's own threads.
 pub(crate) fn hold_paths(
     kind: ChildKind,
     list: &[PathBuf],
     path_rule: PathRule,
-    own_threads: bool,
 ) -> io::Result<Held> {
     // A namespace and Landlock hold the thread that asks, and those it starts afterwards.
     let threads = fs::read_dir("/proc/self/task")?.count();
@@ -390,8 +386,6 @@ pub(crate) fn hold_paths(
             kind.label()
         )));
     }
-    let own_threads =
-        own_threads.then(|| PathBuf::from(format!("/proc/{}/task", std::process::id())));
     // SAFETY: `prctl` with these arguments reads nothing from memory.
     check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })?;
     drop_descriptors()?;
@@ -401,11 +395,11 @@ pub(crate) fn hold_paths(
         PathRule::Landlock => Some(io::Error::other("it was not asked for")),
     };
     let Some(refused) = refused else {
-        enter_namespace(list, own_threads.as_deref())
+        enter_namespace(list)
             .map_err(|error| context(error, "the mount namespace could not be made"))?;
         return Ok(Held::MountNamespace);
     };
-    restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
+    restrict_with_landlock(list).map_err(|error| {
         context(
             error,
             &format!("there is no mount namespace ({refused}), and Landlock does not work"),
@@ -418,7 +412,7 @@ pub(crate) fn hold_paths(
 impl MediaLockdown {
     fn hold_listed_paths(&self) -> io::Result<Held> {
         let list = self.checked_list()?;
-        hold_paths(ChildKind::Media, &list, self.path_rule, false)
+        hold_paths(ChildKind::Media, &list, self.path_rule)
     }
 }
 
@@ -636,7 +630,7 @@ struct Layout {
 
 /// Follow `path`, a component at a time, and note every link on the way. A path that does not
 /// exist is left out.
-fn lay_out(path: &Path, own_threads: Option<&Path>, layout: &mut Layout) -> io::Result<()> {
+fn lay_out(path: &Path, layout: &mut Layout) -> io::Result<()> {
     let mut rest: Vec<_> = path
         .components()
         .rev()
@@ -681,14 +675,12 @@ fn lay_out(path: &Path, own_threads: Option<&Path>, layout: &mut Layout) -> io::
         }
     }
     // A link that leads to `/` or to a directory of `/proc` must not widen the list.
-    if own_threads != Some(here.as_path()) {
-        check_listed_path(&here)?;
-    }
+    check_listed_path(&here)?;
     layout.binds.push(here);
     Ok(())
 }
 
-fn enter_namespace(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<()> {
+fn enter_namespace(list: &[PathBuf]) -> io::Result<()> {
     // What ties this process's life to the launcher's is cleared by some changes of credentials.
     let mut parent_death_signal: c_int = 0;
     // SAFETY: a valid place for the answer.
@@ -698,7 +690,7 @@ fn enter_namespace(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<(
 
     let mut layout = Layout::default();
     for path in list {
-        lay_out(path, own_threads, &mut layout)?;
+        lay_out(path, &mut layout)?;
     }
     // A directory before what is in it.
     layout.binds.sort();
@@ -820,7 +812,7 @@ struct LandlockPathBeneath {
     parent: c_int,
 }
 
-fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<()> {
+fn restrict_with_landlock(list: &[PathBuf]) -> io::Result<()> {
     // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
     let version = unsafe {
         libc::syscall(
@@ -849,7 +841,7 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
 
     for path in list {
         let mut layout = Layout::default();
-        lay_out(path, own_threads, &mut layout)?;
+        lay_out(path, &mut layout)?;
         let Some(end) = layout.binds.first() else {
             continue;
         };
@@ -935,7 +927,7 @@ mod tests {
         symlink(base.join("real"), base.join("way")).unwrap();
 
         let mut layout = Layout::default();
-        lay_out(&base.join("way/file"), None, &mut layout).unwrap();
+        lay_out(&base.join("way/file"), &mut layout).unwrap();
         assert_eq!(layout.binds, [base.join("real/file.1")]);
         assert_eq!(layout.links.len(), 2);
         assert_eq!(layout.links[&base.join("way")], base.join("real"));
@@ -943,10 +935,10 @@ mod tests {
 
         // What is not there is left out, and a link to the root is refused.
         let mut layout = Layout::default();
-        lay_out(&base.join("missing"), None, &mut layout).unwrap();
+        lay_out(&base.join("missing"), &mut layout).unwrap();
         assert!(layout.binds.is_empty());
         symlink("/", base.join("all")).unwrap();
-        assert!(lay_out(&base.join("all"), None, &mut Layout::default()).is_err());
+        assert!(lay_out(&base.join("all"), &mut Layout::default()).is_err());
     }
 
     #[test]
