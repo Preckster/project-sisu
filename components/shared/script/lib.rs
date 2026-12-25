@@ -105,6 +105,16 @@ pub struct NewPipelineInfo {
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub frame_name: Option<String>,
+    /// The state of the history entry, for a page that history loads again.
+    pub history_state: Option<RestoredHistoryState>,
+}
+
+/// The history state of the entry that a document is loaded again for.
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct RestoredHistoryState {
+    pub id: HistoryStateId,
+    /// The structured data, as `pushState` or `replaceState` stored it.
+    pub data: Vec<u8>,
 }
 
 /// When a pipeline is closed, should its browsing context be discarded too?
@@ -282,7 +292,14 @@ pub enum ScriptThreadMessage {
         UpdatePipelineIdReason,
     ),
     /// Updates the history state and url of a given pipeline.
-    UpdateHistoryState(PipelineId, Option<HistoryStateId>, ServoUrl),
+    /// The last field is the state's data, for a document that cannot read it itself: one that
+    /// history loaded again did not store it.
+    UpdateHistoryState(
+        PipelineId,
+        Option<HistoryStateId>,
+        ServoUrl,
+        Option<Vec<u8>>,
+    ),
     /// Removes inaccesible history states.
     RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
     /// Focus a `Document` as part of the focusing steps which focuses all parent `Document`s of a

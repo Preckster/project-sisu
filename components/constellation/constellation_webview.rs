@@ -14,7 +14,7 @@ use paint_api::{PaintMessage, PaintProxy};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
 use servo_base::Epoch;
-use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
+use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::{
     HistoryTraversalSource, LoadData, ScreenshotReadinessResponse, SessionHistoryTraversalRequest,
 };
@@ -89,6 +89,10 @@ pub(crate) struct ConstellationWebView {
     /// holds them at the state they had before; they are told when it comes to them again.
     pub not_put_back: FxHashSet<PipelineId>,
 
+    /// The history state that each closed page had when it was closed. History may load such a
+    /// page again, with that state.
+    pub states_of_closed: FxHashMap<PipelineId, HistoryStateId>,
+
     /// The currently running session history traversal. This will be completed once all
     /// `Pipeline`s in a traversal become active or their load fails for some other reason.
     pub ongoing_history_traversal_request: Option<OngoingHistoryTraversalRequest>,
@@ -159,6 +163,7 @@ impl ConstellationWebView {
             ongoing_history_traversal_request: None,
             frames_left_ahead: Default::default(),
             not_put_back: Default::default(),
+            states_of_closed: Default::default(),
             pending_viewport_details: Default::default(),
             theme: Theme::Light,
             hidden: false,

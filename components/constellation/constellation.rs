@@ -135,7 +135,7 @@ use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::UpgradeInsecureNavigations;
-use net_traits::{self, AsyncRuntime, FetchThread, ResourceThreads};
+use net_traits::{self, AsyncRuntime, CoreResourceMsg, FetchThread, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
     WebRenderExternalImageIdManager,
@@ -151,7 +151,7 @@ use rand::{RngExt, SeedableRng, make_rng};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, LeftPage, MouseButtons,
-    NewPipelineInfo, ScriptThreadMessage, UpdatePipelineIdReason,
+    NewPipelineInfo, RestoredHistoryState, ScriptThreadMessage, UpdatePipelineIdReason,
 };
 use servo_background_hang_monitor::HangMonitorRegister;
 use servo_base::generic_channel;
@@ -1251,6 +1251,8 @@ where
         // Set for a page that is made in another browsing context group than its tab's, in an
         // event loop of its own.
         other_group: Option<&Rc<RefCell<BrowsingContextGroup>>>,
+        // The state of the history entry, for a page that history loads again.
+        history_state: Option<RestoredHistoryState>,
     ) {
         if self.shutting_down {
             return;
@@ -1346,6 +1348,7 @@ where
             webview_hidden,
             target_snapshot_params,
             frame_name: name,
+            history_state,
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
         let mut pipeline = match Pipeline::spawn(
@@ -4409,6 +4412,7 @@ where
             TargetSnapshotParams::default(),
             None,
             None,
+            None,
         );
 
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
@@ -4701,6 +4705,7 @@ where
             load_data,
             is_private,
             TargetSnapshotParams::default(),
+            None,
             None,
             None,
         );
@@ -5142,6 +5147,7 @@ where
             is_private,
             target_snapshot_params,
             name,
+            None,
             None,
         );
 
@@ -5933,6 +5939,7 @@ where
             TargetSnapshotParams::default(),
             None,
             None,
+            None,
         );
         for change in superseded_pending_changes {
             self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
@@ -6209,6 +6216,7 @@ where
                     target_snapshot_params,
                     None,
                     cuts_ties.as_ref().map(|cut| &cut.group),
+                    None,
                 );
 
                 // An address given while history loads the tab's page again ends that traversal:
@@ -6649,7 +6657,8 @@ where
         let mut browsing_context_changes = FxHashMap::<BrowsingContextId, NeedsToReload>::default();
         let mut pipeline_changes =
             FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
-        let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
+        let mut entry_to_load =
+            FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
         let direction = if delta > 0 {
             TraversalDirection::Forward(delta.unsigned_abs())
         } else {
@@ -6698,7 +6707,10 @@ where
                                     );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, new_url.clone());
+                                    entry_to_load.insert(
+                                        pipeline_id,
+                                        (new_history_state_id, new_url.clone()),
+                                    );
                                 },
                             },
                         }
@@ -6741,7 +6753,10 @@ where
                                     );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, old_url.clone());
+                                    entry_to_load.insert(
+                                        pipeline_id,
+                                        (old_history_state_id, old_url.clone()),
+                                    );
                                 },
                             },
                         }
@@ -6792,14 +6807,20 @@ where
             .into_iter()
             .chain(to_load_again)
             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
-                if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader &&
-                    let Some(url) = url_to_load.get(&pipeline_id)
-                {
-                    load_data.url = url.clone();
+                let mut history_state_id = None;
+                if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader {
+                    // The entry arrived at is one of the page's own, or the one it was left on.
+                    if let Some((state_id, url)) = entry_to_load.get(&pipeline_id) {
+                        history_state_id = *state_id;
+                        load_data.url = url.clone();
+                    } else if let Some(webview) = self.webviews.get(&webview_id) {
+                        history_state_id = webview.states_of_closed.get(&pipeline_id).copied();
+                    }
                 }
                 self.activate_history_entry_in_browsing_context(
                     browsing_context_id,
                     pipeline_reloader,
+                    history_state_id,
                 )
             })
             .collect();
@@ -7052,6 +7073,8 @@ where
         &mut self,
         browsing_context_id: BrowsingContextId,
         new_reloader: NeedsToReload,
+        // For a page that must load again: the state of the entry arrived at.
+        history_state_id: Option<HistoryStateId>,
     ) -> Option<PipelineId> {
         let new_pipeline_id = match new_reloader {
             NeedsToReload::No(pipeline_id) => pipeline_id,
@@ -7106,6 +7129,10 @@ where
                 }
 
                 let new_pipeline_id = PipelineId::new();
+                let history_state = history_state_id.and_then(|id| {
+                    let data = self.history_state_data(is_private, id)?;
+                    Some(RestoredHistoryState { id, data })
+                });
                 self.new_pipeline(
                     new_pipeline_id,
                     browsing_context_id,
@@ -7118,12 +7145,20 @@ where
                     target_snapshot_params,
                     None,
                     None,
+                    history_state,
                 );
 
                 let webview = self
                     .webviews
                     .get_mut(&webview_id)
                     .expect("WebView for history traversal should always exist at this point");
+                webview.states_of_closed.remove(&pipeline_id);
+                if let Some(pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
+                    pipeline.history_state_id = history_state_id;
+                    pipeline.inherited_history_states =
+                        webview.session_history.states_of_discarded(pipeline_id);
+                    pipeline.inherited_history_states.extend(history_state_id);
+                }
                 webview.add_pending_change(SessionHistoryChange {
                     webview_id,
                     browsing_context_id,
@@ -7232,8 +7267,31 @@ where
             pipeline.history_state_id = history_state_id;
             pipeline.set_url(url.clone());
         }
-        let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
+        let data = history_state_id.and_then(|id| {
+            let pipeline = self.pipelines.get(&pipeline_id)?;
+            if !pipeline.inherited_history_states.contains(&id) {
+                return None;
+            }
+            self.history_state_data(pipeline.event_loop.is_private(), id)
+        });
+        let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, data);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
+    }
+
+    /// The stored data of a history state, for a page that may not read it itself.
+    fn history_state_data(&self, is_private: bool, id: HistoryStateId) -> Option<Vec<u8>> {
+        let resource_threads = if is_private {
+            &self.private_resource_threads
+        } else {
+            &self.public_resource_threads
+        };
+        let (sender, receiver) = generic_channel::channel()?;
+        generic_channel::GenericSend::send(
+            resource_threads,
+            CoreResourceMsg::GetHistoryState(id, sender),
+        )
+        .ok()?;
+        receiver.recv().ok()?
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -7509,6 +7567,7 @@ where
             load_data.clone(),
             is_private,
             target_snapshot_params,
+            None,
             None,
             None,
         );
@@ -9130,6 +9189,16 @@ where
         else {
             return warn!("Tried closing unknown pipeline: {pipeline_id:?}");
         };
+
+        // History may load this page again, with the state that it has now.
+        if let Some(state_id) = self
+            .pipelines
+            .get(&pipeline_id)
+            .and_then(|pipeline| pipeline.history_state_id) &&
+            let Some(webview) = self.webviews.get_mut(&webview_id)
+        {
+            webview.states_of_closed.insert(pipeline_id, state_id);
+        }
 
         if let Some(browsing_context) = self.browsing_contexts.get_mut(&browsing_context_id) {
             browsing_context.pipelines.remove(&pipeline_id);

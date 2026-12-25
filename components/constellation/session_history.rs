@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use embedder_traits::ViewportDetails;
 use log::debug;
+use rustc_hash::FxHashSet;
 use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId};
 use servo_constellation_traits::LoadData;
 use servo_url::ServoUrl;
@@ -92,6 +93,33 @@ impl JointSessionHistory {
         for diff in self.past.iter_mut().chain(self.future.iter_mut()) {
             diff.replace_reloader(&old_reloader, &new_reloader);
         }
+    }
+
+    /// The history states of the entries of the discarded page `pipeline_id`.
+    pub(crate) fn states_of_discarded(&self, pipeline_id: PipelineId) -> FxHashSet<HistoryStateId> {
+        self.past
+            .iter()
+            .chain(&self.future)
+            .filter_map(|diff| match diff {
+                SessionHistoryDiff::Pipeline {
+                    pipeline_reloader: NeedsToReload::Yes(discarded, _),
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } |
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader: NeedsToReload::Yes(discarded, _),
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } if *discarded == pipeline_id => {
+                    Some([*old_history_state_id, *new_history_state_id])
+                },
+                _ => None,
+            })
+            .flatten()
+            .flatten()
+            .collect()
     }
 
     /// Change what the discarded pages of `browsing_context_id` are loaded again from.

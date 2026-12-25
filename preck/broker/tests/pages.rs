@@ -2867,3 +2867,29 @@ fn check_50_a_page_that_is_being_closed_makes_no_new_page() {
     assert_eq!(world.record.refused(), 0);
     assert!(world.record.why_to_end(Duration::ZERO).is_some());
 }
+
+#[test]
+fn check_21_a_history_entry_names_no_state_of_another_process() {
+    // `constellation::check`: the constellation reads the state that an entry names.
+    let world = world();
+    // A number that no other test of this file makes: the states are one list for all of them.
+    let taken = HistoryStateId {
+        namespace_id: PipelineNamespaceId(OWN_NAMESPACE),
+        index: servo_base::id::Index::new(4_000_000).expect("an index"),
+    };
+    assert!(ProcessRecord::quiet("holder").claim_history_state(taken));
+    let elsewhere = HistoryStateId {
+        namespace_id: PipelineNamespaceId(OWN_NAMESPACE + 1),
+        index: servo_base::id::Index::new(4_000_001).expect("an index"),
+    };
+    for state in [taken, elsewhere] {
+        for message in [
+            M::PushHistoryState(state, own()),
+            M::ReplaceHistoryState(state, own()),
+        ] {
+            assert!(says(&world, message).is_err(), "{state:?}");
+        }
+    }
+    let new = HistoryStateId::new();
+    assert_eq!(says(&world, M::PushHistoryState(new, own())), Ok(()));
+}

@@ -171,12 +171,14 @@ impl Serializable<crate::DomTypeHolder> for File {
         owner: &GlobalScope,
         serialized: SerializableFile,
     ) -> Result<DomRoot<Self>, ()> {
-        let modified = OffsetDateTime::UNIX_EPOCH + Duration::milliseconds(serialized.modified);
+        let modified = OffsetDateTime::UNIX_EPOCH
+            .checked_add(Duration::milliseconds(serialized.modified))
+            .ok_or(())?;
         Ok(File::new_with_proto(
             cx,
             owner,
             None,
-            serialized.blob_impl,
+            serialized.blob_impl.with_new_id(),
             serialized.name.into(),
             Some(modified.into()),
             USVString::from(serialized.webkit_relative_path),
