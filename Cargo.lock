@@ -8253,6 +8253,7 @@ dependencies = [
  "accesskit",
  "app_units",
  "bytes",
+ "content-security-policy",
  "cookie 0.18.4",
  "crossbeam-channel",
  "dpi",
