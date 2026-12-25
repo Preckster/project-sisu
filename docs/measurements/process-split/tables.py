@@ -128,7 +128,7 @@ def sites(rows: list[Row]) -> None:
             visits[row["site"]][row["mode"]].append(row)
     if not visits:
         return
-    print("\n### Target sites: visits that opened, and those that differ from one process\n")
+    print("\n### Target sites: visits that opened, and those that differ\n")
     for mode in MODES:
         every = [row for modes in visits.values() for row in modes.get(mode, [])]
         print(f"- {mode}: {sum(map(well, every))} of {len(every)} opened")
@@ -138,6 +138,11 @@ def sites(rows: list[Row]) -> None:
             mode: [row["page"]["text"] for row in modes.get(mode, []) if isinstance(row.get("page"), dict)]
             for mode in MODES
         }
+        # First all visits with each other: a page that is short in every mode alike differs from no mode.
+        letters = [number for numbers in texts.values() for number in numbers]
+        if letters and max(letters) > 2 * min(letters):
+            listed = ", ".join(f"{mode} {numbers}" for mode, numbers in texts.items() if numbers)
+            print(f"- site {site}, the visits with each other: letters of text {listed}")
         for mode in MODES[1:]:
             reasons = []
             if sum(opened[mode]) != sum(opened["one"]):

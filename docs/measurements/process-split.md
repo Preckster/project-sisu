@@ -181,7 +181,7 @@ more frequent. As the tenth tab of the memory measurement the same site loaded i
 on both systems. The cause is looked for in #1268, with `process-split/hang.py`. The script's own web server has
 no part in it: target sites are loaded from the network.
 
-**Three sites opened with much less content in some visits:**
+**Four sites opened with much less content in some visits:**
 
 | Visits with the short page | Linux, one process | Split | Split with lockdown | Windows, one process | Split | Split with lockdown |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -191,8 +191,9 @@ no part in it: target sites are loaded from the network.
 
 Sites 14 and 18 gave the short page in one process too, so it needs neither the split nor the lockdown. Site 35
 gave it once, with the lockdown on Windows. Why the sites do this is not known, and two visits are too few to say
-that a mode makes it more frequent, or that it does not. Site 26 also gave a much shorter page on Linux (497
-letters in the second round, 9522 to 9834 in the first), but in all three modes alike, so it speaks against none.
+that a mode makes it more frequent, or that it does not. The fourth is site 26: on Linux 497 letters in the
+second round and 9522 to 9834 in the first, on Windows 497 in every visit. In each round all three modes were alike,
+so it speaks against none.
 
 **Memory of a single site.** With the split it is between x 1.04 and x 1.40 of one process on Linux, and between
 x 1.01 and x 1.31 on Windows, without three sites there:
@@ -204,10 +205,14 @@ x 1.01 and x 1.31 on Windows, without three sites there:
 - Site 22 (x 1.21 to x 1.40) compares hung visits: both in one process and one of the two with the split.
 
 **Refused by the broker.** In 4 of the 288 visits with content processes a message was refused because the
-process did not hold the origin or address that it named: one visit to site 12 and three to site 22. One honest
-case follows from the code: `document.open()` gives a frame at `about:blank` the address of the page that wrote
-it, the first process is not told, and it then refuses the frame's `history.replaceState()`. Whether that is what
-these sites did is not known; `process-split/refusals.py` tries it, and has not run yet.
+process did not hold the origin or address that it named: one visit to site 12 and three to site 22.
+
+**An honest page can be refused** (#1410). `document.open()` gives a frame at `about:blank` the address of the page
+that wrote it, the first process is not told, and it then refuses the frame's `history.replaceState()`.
+`process-split/refusals.py` showed this on Linux with the split; in one process nothing was refused. It also visited
+both sites ten times more with the split: site 22 had a refusal of the same message in four visits, site 12 in none.
+One of those four did not end its load, the other three did. Whether site 22 is refused for the same reason is not
+known.
 
 ## What the figures do not say
 
