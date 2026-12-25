@@ -50,7 +50,8 @@ impl Server {
     }
 }
 
-/// `/first` has the slow `unload` listener; `/opener` opens a tab with `/kept`. `delay` says how
+/// `/first` has the slow `unload` listener, and asks for `/state-` and its history state if it
+/// is loaded with one; `/opener` opens a tab with `/kept`. `delay` says how
 /// long the answer to the given request (the path, and how often it has been asked for) waits.
 fn server(delay: impl Fn(&str, usize) -> Duration + Send + Sync + 'static) -> (u16, Arc<Server>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("A listener");
@@ -76,7 +77,8 @@ fn server(delay: impl Fn(&str, usize) -> Duration + Send + Sync + 'static) -> (u
                 let script = match path {
                     "/first" => format!(
                         "<script>onunload = () => {{ const end = Date.now() + {}; \
-                         while (Date.now() < end) {{}} }}</script>",
+                         while (Date.now() < end) {{}} }}; \
+                         if (history.state) fetch('/state-' + history.state)</script>",
                         UNLOAD.as_millis()
                     ),
                     "/opener" => "<script>open('/kept')</script>".to_owned(),
@@ -131,6 +133,7 @@ fn went_back(servo_test: &ServoTest, port: u16) -> WebView {
         .delegate(Rc::new(WebViewDelegateImpl::default()))
         .build();
     wait_for_page(servo_test, &tab, "first");
+    let _ = evaluate_javascript(servo_test, tab.clone(), "history.replaceState('kept', '')");
     tab.load(address("127.0.0.1", port, "/next"));
     wait_for_page(servo_test, &tab, "next");
     tab.go_back(1);
@@ -143,6 +146,10 @@ fn test_back_before_the_left_page_is_discarded_in_several_processes() {
     let tab = went_back(&servo_test, port);
     wait_until(&servo_test, "the second request", || {
         server.count("/first") == 2
+    });
+    // With the history state that it had.
+    wait_until(&servo_test, "the history state", || {
+        server.count("/state-kept") == 1
     });
     wait_for_page(&servo_test, &tab, "first");
 }

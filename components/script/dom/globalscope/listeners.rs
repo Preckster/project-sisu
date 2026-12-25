@@ -36,6 +36,8 @@ use crate::tasks::task_source::SendableTaskSource;
 pub(super) struct MessageListener {
     pub(super) task_source: SendableTaskSource,
     pub(super) context: Trusted<GlobalScope>,
+    /// The router that this listens for.
+    pub(super) router_id: MessagePortRouterId,
 }
 
 /// A wrapper for broadcasts coming in over IPC, and the event-loop.
@@ -179,21 +181,19 @@ impl MessageListener {
         match msg {
             MessagePortMsg::CompleteTransfer(ports) => {
                 let context = self.context.clone();
+                let router_id = self.router_id;
                 self.task_source.queue(
                     task!(process_complete_transfer: move |cx| {
                         let global = context.root();
 
-                        let router_id = match global.port_router_id() {
-                            Some(router_id) => router_id,
-                            None => {
-                                // If not managing any ports, no transfer can succeed,
-                                // so just send back everything.
-                                let _ = global.script_to_constellation_chan().send(
-                                    ScriptToConstellationMessage::MessagePortTransferResult(None, vec![], ports),
-                                );
-                                return;
-                            }
-                        };
+                        // If not managing any ports, no transfer can succeed,
+                        // so just send back everything.
+                        if global.port_router_id().is_none() {
+                            let _ = global.script_to_constellation_chan().send(
+                                ScriptToConstellationMessage::MessagePortTransferResult(router_id, vec![], ports),
+                            );
+                            return;
+                        }
 
                         let mut succeeded = vec![];
                         let mut failed = FxHashMap::default();
@@ -212,7 +212,7 @@ impl MessageListener {
                             }
                         }
                         let _ = global.script_to_constellation_chan().send(
-                            ScriptToConstellationMessage::MessagePortTransferResult(Some(router_id), succeeded, failed),
+                            ScriptToConstellationMessage::MessagePortTransferResult(router_id, succeeded, failed),
                         );
                     })
                 );

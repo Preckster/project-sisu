@@ -328,8 +328,8 @@ mod tests {
 
     use euclid::default::Size2D;
     use paint_api::CrossProcessPaintApi;
+    use servo_base::id::TEST_WEBVIEW_ID;
     use servo_canvas_traits::webgl::{GLContextAttributes, WebGLVersion};
-    use webrender_api::IdNamespace;
 
     use super::*;
     use crate::WebGLComm;
@@ -401,7 +401,7 @@ mod tests {
         let (reply, answer) = webgl_channel().expect("a channel");
         thread
             .send(WebGLMsg::CreateContext(
-                PainterId::from(IdNamespace(2)),
+                TEST_WEBVIEW_ID,
                 WebGLVersion::WebGL1,
                 Size2D::new(1, 1),
                 GLContextAttributes {

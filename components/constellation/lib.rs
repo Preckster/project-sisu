@@ -26,6 +26,7 @@ mod embedder;
 mod event_loop;
 mod frame_load;
 mod frame_request;
+mod kept_history_states;
 mod left_page;
 mod load_checks;
 mod logging;
@@ -35,6 +36,7 @@ mod media_processes;
 mod orphaned_ports;
 mod pipeline;
 mod port_backlog;
+mod port_transfer;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;

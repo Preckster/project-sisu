@@ -92,7 +92,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, InitialScriptState,
-    LeftPage, NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
+    LeftPage, NewPipelineInfo, Painter, RestoredHistoryState, ScriptThreadMessage,
+    UpdatePipelineIdReason, WebViewState,
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -2355,8 +2356,8 @@ impl ScriptThread {
                 new_pipeline_id,
                 reason,
             ),
-            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url) => {
-                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url)
+            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, sent) => {
+                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url, sent)
             },
             ScriptThreadMessage::RemoveHistoryStates(pipeline_id, history_states) => {
                 self.handle_remove_history_states(cx, pipeline_id, history_states)
@@ -3731,11 +3732,14 @@ impl ScriptThread {
         pipeline_id: PipelineId,
         history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
+        sent: Option<RestoredHistoryState>,
     ) {
         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
             return warn!("update history state after pipeline {pipeline_id} closed.",);
         };
-        window.History(cx).activate_state(cx, history_state_id, url);
+        window
+            .History(cx)
+            .activate_state(cx, history_state_id, url, sent);
     }
 
     fn handle_remove_history_states(
@@ -4446,6 +4450,14 @@ impl ScriptThread {
 
         // Step 10. Set window's associated Document to document.
         window.init_document(&document);
+        // The state of the history entry is there before the first script runs. A redirect
+        // makes another document of the entry, which the state is not for.
+        if let Some(state) = incomplete.history_state.take() &&
+            final_url.as_url()[..Position::AfterQuery] ==
+                incomplete.load_data.url.as_url()[..Position::AfterQuery]
+        {
+            window.History(cx).restore_loaded_state(cx, state);
+        }
         // A frame below this page may ask for its origin before the list is set, and for good
         // where nothing is parsed (an initial `about:blank`).
         document.tell_constellation_origin_details();
