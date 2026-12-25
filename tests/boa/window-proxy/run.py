@@ -4,8 +4,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #1011, #1012 and #1040). The
-Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines share.
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #1011, #1012, #1040 and
+#1392). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines
+share. blobs.html runs on SpiderMonkey too, in components/servo/tests/multiprocess/blob_slices_collected.rs.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
@@ -18,6 +19,7 @@ import http.server
 import subprocess
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
 
 # The page, the tag of its lines and how many of them say PASS.
@@ -26,7 +28,18 @@ PAGES = [
     ("named.html", "W632", 42),
     ("prototypes.html", "W1011", 18),
     ("caches.html", "W1040", 7),
+    ("blobs.html", "W1392", 60),
 ]
+# What a page needs besides: preferences, and a query in place of the other origin.
+PREFERENCES = {
+    "blobs.html": [
+        "dom_testutils_enabled",
+        "dom_servo_helpers_enabled",
+        "dom_testing_html_input_element_select_files_enabled",
+    ],
+}
+# The path of a file that begins with the ten digits, which blobs.html reads as a chosen file.
+QUERIES = {"blobs.html": urllib.parse.quote(str(Path(__file__).resolve().parent / "digits.txt"))}
 TIMEOUT = 240
 
 
@@ -43,9 +56,12 @@ def serve() -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
-def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
+def load(servoshell: str, address: str, tag: str, expected: int, preferences: list[str]) -> bool:
     program = subprocess.Popen(
-        [servoshell, "--headless", address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [servoshell, "--headless", *(f"--pref={name}" for name in preferences), address],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
     )
     timer = threading.Timer(TIMEOUT, program.kill)
     timer.start()
@@ -79,7 +95,10 @@ def load(servoshell: str, address: str, tag: str, expected: int) -> bool:
 def main() -> int:
     here, other = serve(), serve()
     pages = [entry for entry in PAGES if not sys.argv[2:] or entry[0] in sys.argv[2:]]
-    results = [load(sys.argv[1], f"{here}{page}?{other}", tag, passes) for page, tag, passes in pages]
+    results = [
+        load(sys.argv[1], f"{here}{page}?{QUERIES.get(page, other)}", tag, passes, PREFERENCES.get(page, []))
+        for page, tag, passes in pages
+    ]
     return 0 if results and all(results) else 1
 
 

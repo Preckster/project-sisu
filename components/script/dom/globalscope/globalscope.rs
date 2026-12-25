@@ -1684,16 +1684,28 @@ impl GlobalScope {
     }
 
     /// Clean-up any file or blob that is unreachable from script,
-    /// unless it has an oustanding blob url.
+    /// unless it has an oustanding blob url or a slice that is still in use names it.
     /// <https://w3c.github.io/FileAPI/#lifeTime>
     fn perform_a_blob_garbage_collection_checkpoint(&self) {
         let mut blob_state = self.blob_state.borrow_mut();
-        blob_state.0.retain(|_id, blob_info| {
-            let garbage_collected = match &blob_info.tracker {
-                BlobTracker::File(weak) => weak.root().is_none(),
-                BlobTracker::Blob(weak) => weak.root().is_none(),
-            };
-            if garbage_collected && !blob_info.has_url {
+        let in_use = |blob_info: &BlobInfo| {
+            blob_info.has_url ||
+                match &blob_info.tracker {
+                    BlobTracker::File(weak) => weak.root().is_some(),
+                    BlobTracker::Blob(weak) => weak.root().is_some(),
+                }
+        };
+        // A slice has no bytes of its own: it reads those of its parent.
+        let parents: FxHashSet<BlobId> = blob_state
+            .0
+            .values()
+            .filter_map(|blob_info| match blob_info.blob_impl.blob_data() {
+                BlobData::Sliced(parent, _) if in_use(blob_info) => Some(*parent),
+                _ => None,
+            })
+            .collect();
+        blob_state.0.retain(|id, blob_info| {
+            if !in_use(blob_info) && !parents.contains(id) {
                 if let BlobData::File(f) = blob_info.blob_impl.blob_data() {
                     self.decrement_file_ref(f.get_id());
                 }
@@ -1702,6 +1714,12 @@ impl GlobalScope {
                 true
             }
         });
+    }
+
+    /// How many blobs and files this global keeps, for `ServoTestUtils`.
+    #[cfg(feature = "testbinding")]
+    pub(crate) fn kept_blob_count(&self) -> usize {
+        self.blob_state.borrow().0.len()
     }
 
     /// Clean-up all file related resources on document unload.

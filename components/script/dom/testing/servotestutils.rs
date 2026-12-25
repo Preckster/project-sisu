@@ -72,6 +72,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         println!("Current Rust stack:\n{:?}", rust_stack);
     }
 
+    fn KeptBlobCount(global: &GlobalScope) -> u32 {
+        global.kept_blob_count() as u32
+    }
+
     fn Panic(_: &GlobalScope) {
         panic!("explicit panic from script")
     }
