@@ -6386,10 +6386,9 @@ where
 
     /// A navigation of the tab is over and no other page has taken the place of the tab's page:
     /// an answer of 204 or 205 or a download (issue #1388), a navigation that the embedder
-    /// refused, or a traversal that only moved frames. The embedder may take the tab to be
-    /// loading, so it is told how far the load of the page that stays is: that page may have
-    /// finished while a Back in one of its frames waited (issue #1404). For WebDriver the
-    /// navigation it waited for is over.
+    /// refused, or a traversal that only moved frames (issue #1404). The embedder may take the
+    /// tab to be loading, so it is told how far the load of the page that stays is. For
+    /// WebDriver the navigation it waited for is over.
     fn end_load_of_tab(&mut self, webview_id: WebViewId) {
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         // With no page shown, the tab has stopped.
@@ -6974,7 +6973,7 @@ where
             // 1. A traversal started above (implies a pipeline is created which has load)
             // 2. A document that is still loading will clear the outstanding status itself.
             // Otherwise do it manually.
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
     }
 
@@ -7042,7 +7041,7 @@ where
             self.notify_embedder_of_completed_session_history_traversal_request(&traversal_request);
         }
         if completed_any {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
     }
 
@@ -7339,7 +7338,7 @@ where
     /// An entry that a page added has ended a traversal: what waits behind it is applied now.
     fn continue_after_an_ended_traversal(&mut self, webview_id: WebViewId) {
         self.apply_queued_session_history_traversal_requests(webview_id);
-        self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        self.finish_webview_traversal_if_idle(webview_id);
     }
 
     /// The document of `pipeline_id` added an entry to the history while history loads only
@@ -8649,9 +8648,17 @@ where
             return;
         }
         if aborted {
-            self.end_load_of_tab(webview_id);
+            self.set_webview_load_status(webview_id, LoadStatus::Stopped);
         } else {
             self.set_webview_load_status(webview_id, LoadStatus::Complete);
+        }
+    }
+
+    /// A traversal is over. One that only moved frames has left the tab's page in place, which
+    /// may have finished loading meanwhile (issue #1404).
+    fn finish_webview_traversal_if_idle(&mut self, webview_id: WebViewId) {
+        if !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
     }
 
