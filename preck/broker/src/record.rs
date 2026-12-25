@@ -1804,6 +1804,18 @@ impl ProcessRecord {
         self.note_step(pipeline, Step::LeftTab);
     }
 
+    /// The constellation sends `load` to this process in a `message`: a test that keeps the trail
+    /// finds it there, written out ([`crate::trail`]).
+    pub fn note_sent_load(&self, message: &'static str, load: &LoadData) {
+        if crate::trail::is_kept() {
+            crate::trail::note_load(crate::trail::Sent {
+                process: self.label.clone(),
+                message,
+                load: format!("{load:?}"),
+            });
+        }
+    }
+
     /// Something happened to `pipeline`, a page of this process: a test that keeps the trail finds
     /// it there, with what the record says of the page at this moment ([`crate::trail`]).
     pub fn note_step(&self, pipeline: PipelineId, step: Step) {

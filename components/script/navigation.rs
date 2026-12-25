@@ -311,15 +311,10 @@ pub(crate) fn determine_the_origin(
     // Step 3. If url is about:srcdoc, then:
     // Step 3.1 Assert: sourceOrigin is non-null.
     // Step 3.2 Return sourceOrigin
-    // Only the error page of a top-level load of about:srcdoc has none, and its origin is opaque.
-    if url.as_str() == "about:srcdoc" &&
-        let Some(source_origin) = source_origin
-    {
-        return source_origin;
-    }
-
     // Step 4. If url matches about:blank and sourceOrigin is non-null, then return sourceOrigin.
-    if url.as_str() == "about:blank" &&
+    // Note: an about:srcdoc with no sourceOrigin is the error page of a navigation that did not
+    // come from a `srcdoc` attribute, and gets the opaque origin of step 5.
+    if (url.as_str() == "about:srcdoc" || url.as_str() == "about:blank") &&
         let Some(source_origin) = source_origin
     {
         return source_origin;

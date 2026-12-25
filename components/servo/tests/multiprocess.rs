@@ -49,6 +49,7 @@ mod multiprocess {
     pub(crate) mod file_dates;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
+    pub(crate) mod frame_navigations;
     pub(crate) mod frame_src_without_page;
     pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;

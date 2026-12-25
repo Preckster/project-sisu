@@ -863,6 +863,10 @@ impl EventLoop {
         match msg {
             ScriptThreadMessage::SpawnPipeline(info) => {
                 record.note_step(info.new_pipeline_id, Step::SentToProcess);
+                record.note_sent_load("SpawnPipeline", &info.load_data);
+            },
+            ScriptThreadMessage::NavigateIframe(_, _, load_data, ..) => {
+                record.note_sent_load("NavigateIframe", load_data);
             },
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
