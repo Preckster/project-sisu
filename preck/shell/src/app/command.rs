@@ -133,8 +133,15 @@ impl App {
                 if self.access_state().focus == Focus::Notification {
                     return self.close_notification();
                 }
-                // Escape in the downloads panel closes it, with the keyboard back on the button
+                // Escape closes the menu of a row of downloads first, then empties the search
+                // field, then closes the downloads panel, with the keyboard back on the button
                 // (rule DL6).
+                if self.downloads_menu.is_some() {
+                    return self.close_downloads_menu();
+                }
+                if self.clear_downloads_search() {
+                    return Task::none();
+                }
                 if self.downloads_open {
                     return self.close_downloads_panel();
                 }
