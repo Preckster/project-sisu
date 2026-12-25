@@ -98,7 +98,7 @@ The page test of permission questions (issue #322, sections 14.2 to 14.4 of [`de
 The test starts a small server on the loopback address, and a page that asks for notifications and writes the answer it got into its title, and does what the window does with the engine (`Held::step`, `Permissions`, the profile folder).
 With no click first, the request is refused quietly, the page's title says `asked:default` (the request was refused and nothing is remembered, so the page may ask again), there is no question, and the panel has the row "asked, not answered" (rule PG3).
 After a click the question appears, for "Show notifications?", and the page is not answered until the person answers;
-a press on "Allow this time" in the first half second does nothing (rule PQ10). "Allow this time" gives the page what it asked for in this tab and writes nothing to the profile;
+a press on "Allow this time" in the first half second does nothing (rule PQ10; the test holds the clock of the rules for this press, `Permissions::hold_clock`, so a slow machine does not change the outcome, issue #1545). "Allow this time" gives the page what it asked for in this tab and writes nothing to the profile;
 after a restart the question comes again. "Block" refuses, is written, and after a restart the page is refused at once with the label "Notifications blocked" and the row "blocked"; "Remove" forgets it, in the file too. "Always allow" gives the page what it asked for, is written with the day of last use, and after a restart the page is allowed with no question.
 A key press brings the question as a click does, with a page that asks 300 milliseconds after a key went down on it (issue #331);
 Escape, and Shift pressed on its own, do not, and that page is refused quietly (rule PG1).
