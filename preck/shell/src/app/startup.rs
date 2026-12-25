@@ -85,7 +85,7 @@ impl App {
             less_motion,
             storage,
         ) {
-            Ok(mut engine) => {
+            Ok(engine) => {
                 limit::step("opening the window");
                 engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);

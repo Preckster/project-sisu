@@ -123,7 +123,7 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
 
     // PV6: clearing the answers in an ordinary window clears the private ones too.
     ordinary.carry_out_clearing(Request {
-        range: Range::All,
+        range: Range::Everything,
         since: None,
         data: vec![Data::Answers],
     });
