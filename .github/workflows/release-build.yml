@@ -100,12 +100,15 @@ jobs:
       # The tag must name the version that the program says it is (issue #963): 0.3.0 was
       # published saying 0.2.0. The check is taken from the commit of this workflow and not from
       # the tag, so that a run by hand can still build a tag that was cut before the check.
-      - name: Get the check of the tag against the version
+      # So is the check of the legal texts below.
+      - name: Get the checks of the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: release-tools
-          sparse-checkout: etc/ci/check_release_version.py
+          sparse-checkout: |
+            etc/ci/check_release_version.py
+            etc/ci/check_legal_texts.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -113,6 +116,13 @@ jobs:
         run: |
           python release-tools\etc\ci\check_release_version.py $env:TAG preck\shell\Cargo.toml
           if ($LASTEXITCODE -ne 0) { throw "The tag $env:TAG does not name the version of the program" }
+
+      # No release is made while a text of the first-run screen is still to be written (rule
+      # FN9 of docs/design/first-run.md, issue #553).
+      - name: No legal text is still to be written (etc\ci\check_legal_texts.py)
+        run: |
+          python release-tools\etc\ci\check_legal_texts.py .
+          if ($LASTEXITCODE -ne 0) { throw "The tag $env:TAG has legal wording that is still to be written (issue #172)" }
           Remove-Item -Recurse -Force release-tools
 
       - name: Install uv
