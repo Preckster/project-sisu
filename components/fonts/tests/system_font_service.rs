@@ -209,10 +209,7 @@ mod system_font_service {
 
         fn data_for(&self, process: u64, identifier: LocalFontIdentifier) -> bool {
             let (reply, answers) = generic_channel::channel().expect("a channel");
-            self.send_for(
-                process,
-                ProcessFontRequest::GetFontData(identifier, reply),
-            );
+            self.send_for(process, ProcessFontRequest::GetFontData(identifier, reply));
             answers
                 .try_recv_timeout(Duration::from_secs(10))
                 .unwrap_or_else(|_| panic!("an answer"))
