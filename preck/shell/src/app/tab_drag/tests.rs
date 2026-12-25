@@ -1,0 +1,221 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The window's wiring of dragging, on a window that has no engine: rules GR5 to GR7 of
+//! `docs/design/ux/tab-groups.md`, with the messages that the row sends.
+
+use iced::Point;
+
+use super::*;
+use crate::cli::Options;
+use crate::commands::{Key, Shortcut};
+use crate::group_row::Entry;
+use crate::tab::Tab;
+use crate::{appearance, look};
+
+/// A window with four tabs, the first of them shown and the two in the middle in a group.
+fn window() -> (App, GroupId) {
+    let system = look::System {
+        dark: false,
+        contrast: appearance::contrast(),
+    };
+    let options = Options {
+        size: (1400, 800),
+        ..Options::default()
+    };
+    let (mut app, _) = App::without_engine(options, system);
+    for _ in 0..3 {
+        app.tabs.open(Tab::default());
+    }
+    let ids: Vec<TabId> = app.tabs.iter().map(|tab| tab.id).collect();
+    for id in &ids[1..] {
+        app.permissions.open_tab(*id);
+    }
+    let (group, _) = app.tabs.new_group(1).expect("a second tab");
+    app.tabs.add_to_group(2, group);
+    (app, group)
+}
+
+fn state(app: &App) -> Vec<(TabId, Option<GroupId>)> {
+    app.tabs.iter().map(|tab| (tab.id, tab.group)).collect()
+}
+
+/// The point this far across a tab or a label, as the row stands now.
+fn at(app: &App, hit: Hit, part: f32) -> f32 {
+    app.strip_now()
+        .items
+        .iter()
+        .find(|placed| match placed.entry {
+            Entry::Tab { index, .. } => hit == Hit::Tab(index),
+            Entry::Label { group, .. } => hit == Hit::Label(group),
+        })
+        .map(|placed| placed.x + placed.width * part)
+        .expect("in sight")
+}
+
+fn send(app: &mut App, message: Message) {
+    let _ = app.update(message);
+}
+
+fn move_to(app: &mut App, x: f32) {
+    send(app, Message::TabsMoved(Point::new(x, 10.0)));
+}
+
+fn press(app: &mut App, hit: Hit) {
+    let x = at(app, hit, 0.5);
+    move_to(app, x);
+    send(app, Message::TabsPressed);
+}
+
+fn release(app: &mut App) {
+    send(app, Message::TabsReleased);
+    send(app, Message::PointerReleased);
+}
+
+fn escape(app: &mut App) {
+    send(
+        app,
+        Message::Key(Shortcut {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            key: Key::Escape,
+        }),
+    );
+}
+
+/// The hold that is being timed has run out.
+fn wait(app: &mut App) {
+    let hold = app.drag.hold;
+    send(app, Message::TabHeld(hold));
+}
+
+#[test]
+fn gr5_a_tab_held_on_another_is_marked_and_dropped_makes_a_group() {
+    let (mut app, _) = window();
+    let ids: Vec<TabId> = state(&app).iter().map(|tab| tab.0).collect();
+    press(&mut app, Hit::Tab(0));
+    let onto = at(&app, Hit::Tab(3), 0.5);
+    // Coming from the left, past the group: the tab moves on the way, so go by the far end.
+    let x = at(&app, Hit::Tab(3), 0.9);
+    move_to(&mut app, x);
+    assert_eq!(app.tabs.place_of(ids[0]), Some(3));
+    let back = at(&app, Hit::Tab(2), 0.5);
+    assert!(back < onto);
+    move_to(&mut app, back);
+    assert_eq!(app.drag_mark(), None, "not before the half second");
+    wait(&mut app);
+    assert_eq!(app.drag_mark(), Some(Hit::Tab(2)));
+    release(&mut app);
+    let group = app.tabs.get(2).and_then(|tab| tab.group).expect("a group");
+    assert_eq!(
+        state(&app)[2..],
+        [(ids[3], Some(group)), (ids[0], Some(group))]
+    );
+    assert_eq!(app.tabs_said.as_deref(), Some("Tab group Orange made."));
+    assert_eq!(app.drag_mark(), None);
+}
+
+#[test]
+fn gr5_letting_go_without_the_mark_groups_nothing() {
+    let (mut app, _) = window();
+    press(&mut app, Hit::Tab(3));
+    let before = state(&app);
+    let x = at(&app, Hit::Tab(0), 0.5);
+    move_to(&mut app, x);
+    release(&mut app);
+    assert_eq!(state(&app), before);
+    // The hold that ran out afterwards marks nothing.
+    wait(&mut app);
+    assert_eq!(app.drag_mark(), None);
+}
+
+#[test]
+fn gr5_a_hold_that_was_left_marks_nothing() {
+    let (mut app, _) = window();
+    press(&mut app, Hit::Tab(3));
+    let x = at(&app, Hit::Tab(0), 0.5);
+    move_to(&mut app, x);
+    let first = app.drag.hold;
+    // Off the middle half, and back: the time starts again.
+    let x = at(&app, Hit::Tab(0), 0.9);
+    move_to(&mut app, x);
+    let x = at(&app, Hit::Tab(0), 0.5);
+    move_to(&mut app, x);
+    send(&mut app, Message::TabHeld(first));
+    assert_eq!(app.drag_mark(), None);
+    wait(&mut app);
+    assert_eq!(app.drag_mark(), Some(Hit::Tab(0)));
+    send(&mut app, Message::TabsLeft);
+    assert_eq!(app.drag_mark(), None);
+}
+
+#[test]
+fn gr5_a_tab_dropped_on_a_folded_label_joins_the_group_and_opens_it() {
+    let (mut app, group) = window();
+    let ids: Vec<TabId> = state(&app).iter().map(|tab| tab.0).collect();
+    let _ = app.toggle_group(group);
+    press(&mut app, Hit::Tab(3));
+    let x = at(&app, Hit::Label(group), 0.5);
+    move_to(&mut app, x);
+    wait(&mut app);
+    assert_eq!(app.drag_mark(), Some(Hit::Label(group)));
+    release(&mut app);
+    assert!(!app.tabs.group(group).expect("stays").folded);
+    assert_eq!(app.tabs.place_of(ids[3]), Some(3));
+    assert_eq!(app.tabs.get(3).and_then(|tab| tab.group), Some(group));
+}
+
+#[test]
+fn gr5_escape_puts_back_the_place_and_the_group_that_the_drag_took_apart() {
+    let (mut app, group) = window();
+    app.tabs.rename_group(group, "Research");
+    let _ = app.tabs.remove_from_group(2);
+    let _ = app.show_tab(1);
+    let before = state(&app);
+    let named = app.tabs.group(group).cloned();
+    press(&mut app, Hit::Tab(1));
+    let x = at(&app, Hit::Tab(3), 0.9);
+    move_to(&mut app, x);
+    assert_eq!(app.tabs.group(group), None, "its only tab left");
+    escape(&mut app);
+    assert_eq!(state(&app), before);
+    assert_eq!(app.tabs.group(group).cloned(), named);
+    // The drag is over.
+    let x = at(&app, Hit::Tab(3), 0.9);
+    move_to(&mut app, x);
+    assert_eq!(state(&app), before);
+}
+
+#[test]
+fn gr7_a_dragged_label_moves_its_group_and_folds_nothing() {
+    let (mut app, group) = window();
+    let ids: Vec<TabId> = state(&app).iter().map(|tab| tab.0).collect();
+    press(&mut app, Hit::Label(group));
+    move_to(&mut app, 0.0);
+    assert_eq!(app.tabs.span(group), Some((0, 1)));
+    assert_eq!(app.tabs.active().id, ids[0], "the shown tab is the same");
+    release(&mut app);
+    assert!(!app.tabs.group(group).expect("stays").folded);
+    // To the far end, past two tabs at once, and Escape brings it home.
+    press(&mut app, Hit::Label(group));
+    move_to(&mut app, 1390.0);
+    assert_eq!(app.tabs.span(group), Some((2, 3)));
+    escape(&mut app);
+    assert_eq!(app.tabs.span(group), Some((0, 1)));
+    release(&mut app);
+    assert!(!app.tabs.group(group).expect("stays").folded);
+}
+
+#[test]
+fn gr8_a_press_on_a_label_that_hardly_moves_still_folds() {
+    let (mut app, group) = window();
+    press(&mut app, Hit::Label(group));
+    let x = at(&app, Hit::Label(group), 0.5);
+    move_to(&mut app, x + 2.0);
+    release(&mut app);
+    assert!(app.tabs.group(group).expect("stays").folded);
+}

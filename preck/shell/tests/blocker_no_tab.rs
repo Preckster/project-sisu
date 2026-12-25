@@ -420,22 +420,12 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
 
     // Part 3, after the tab has been closed, first with blocking off and then on, and then on
     // with the history cleared after the tab was closed.
-    // With content processes the requests that were held are not sent on once their tab is
-    // closed (`after-beacon` does not arrive with blocking off, issue #1061). So the run with
-    // blocking off is left out there, and no request has to be asked about. That none arrives
-    // with blocking on, and that each one asked about is stopped, is checked all the same.
-    let split = processes::asked();
-    let late_limit = Duration::from_secs(if split { 10 } else { 60 });
     let stay = 0;
     for (run, switched_off, cleared) in [
         ("late-off", true, false),
         ("late-on", false, false),
         ("late-cleared", false, true),
     ] {
-        if split && switched_off {
-            continue;
-        }
-        eprintln!("the run {run}");
         off.store(switched_off, Ordering::SeqCst);
         server.released.store(false, Ordering::SeqCst);
         let leave = engine.open_tab(address(&format!("/leave?{run}")));
@@ -514,7 +504,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
                     .filter(|entry| entry.question.address.ends_with(&format!("/{name}-{run}")))
                     .collect::<Vec<_>>()
             };
-            work(&engine, &mut seen, late_limit, || {
+            work(&engine, &mut seen, Duration::from_secs(60), || {
                 late.iter().all(|name| !asked_about(name).is_empty())
             });
             work(&engine, &mut seen, Duration::from_secs(3), || false);
@@ -537,15 +527,15 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
                     (cleared && page == UNKNOWN_PAGE)),
                 "{switched:?}"
             );
-            assert!(split || switched.contains(&left), "{switched:?}");
+            assert!(switched.contains(&left), "{switched:?}");
             for name in late {
                 let entries = asked_about(name);
-                assert!(split || !entries.is_empty(), "{name} was not asked about");
+                assert!(!entries.is_empty(), "{name} was not asked about");
                 // The beacon and the worker were told the page by their document; the frames
                 // were not, and had it only from what the window remembered. With content
                 // processes the first process writes the page into every request as it is
                 // sent, so the frames' requests keep it too.
-                let forgotten = cleared && !split;
+                let forgotten = cleared && !processes::asked();
                 let source = if forgotten && ["after-framed", "after-boxed"].contains(&name) {
                     UNKNOWN_PAGE
                 } else {
