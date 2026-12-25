@@ -65,6 +65,8 @@ pub(crate) fn redirected_load(load: &LoadData, redirect: &PendingRedirect) -> Op
     follow_redirect(&mut load, redirect.response.status_code);
     // Another site is another origin.
     load.headers.remove(AUTHORIZATION);
+    // Nor may it read what a page of the other one saved in history.
+    load.history_state = None;
     Some(load)
 }
 

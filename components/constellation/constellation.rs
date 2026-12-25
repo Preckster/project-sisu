@@ -5980,8 +5980,13 @@ where
         }
 
         // The number of a frame's page is made by its parent's event loop, as for any load of a
-        // frame. A load that the frame has asked for since wins.
-        if self.asked_frame_loads.contains_key(&browsing_context_id) {
+        // frame. A load that the frame has asked for since wins; one that history has overtaken
+        // is older than this one and is never made.
+        if self
+            .asked_frame_loads
+            .get(&browsing_context_id)
+            .is_some_and(|asked| !asked.overtaken)
+        {
             return;
         }
         let Some(parent_pipeline_id) = self
