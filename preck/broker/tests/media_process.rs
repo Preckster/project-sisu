@@ -145,6 +145,30 @@ fn check_19_a_report_from_a_process_without_a_media_process_is_refused() {
 }
 
 #[test]
+fn check_19_nothing_is_started_for_a_process_that_has_ended() {
+    // The constellation asks this when it reads a start that the gate has passed.
+    let there = process();
+    let _answer = there.ask();
+    let number = there.started().0;
+    assert!(there.record.media_start_wanted(number));
+
+    there.record.process_ended();
+    assert!(!there.record.media_start_wanted(number));
+    // The number is over: a late report of it is no fault.
+    there.report();
+    let _answer = there.ask();
+    assert_eq!(there.started().0, 2);
+    assert_eq!(there.record.refused(), 0);
+
+    // Nor for one that the constellation has let go.
+    let let_go = process();
+    let _answer = let_go.ask();
+    let number = let_go.started().0;
+    let_go.record.close();
+    assert!(!let_go.record.media_start_wanted(number));
+}
+
+#[test]
 fn check_19_one_report_after_the_end_of_a_media_process_is_not_refused() {
     let process = process();
     let _answer = process.ask();

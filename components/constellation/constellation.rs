@@ -1735,6 +1735,10 @@ where
                     .filter_map(Weak::upgrade)
                     .find(|live| Some(live.id()) == event_loop)
                     .and_then(|live| live.process_record().cloned());
+                // A start that passed the gate just before its process ended may be read
+                // after the process's `RemoveProcess`, which would leave a media process that
+                // no entry ends.
+                let record = record.filter(|record| record.media_start_wanted(number));
                 match (event_loop, record, &self.media_process) {
                     (Some(event_loop), Some(record), Some(setup)) => self
                         .media_processes
