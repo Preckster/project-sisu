@@ -13,15 +13,17 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use http::{HeaderName, HeaderValue, Method, header};
+use http::header::{self, LOCATION, REFERRER_POLICY};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
+use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{
     BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
     RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
     is_cors_safelisted_method,
 };
-use net_traits::response::ResponseInit;
+use net_traits::response::{PendingRedirect, ResponseInit};
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType, WebSocketNetworkEvent,
@@ -415,6 +417,29 @@ fn redirect_that_the_network_answered(
             ),
         ));
     }
+    if !matches!(answer.status_code, 301 | 302 | 303 | 307 | 308) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it followed a redirect with the status {}, which is not one of a redirect",
+                answer.status_code
+            ),
+        ));
+    }
+    // The address is read as the network reads it (`location_url_for_response`).
+    let goes_to = answer
+        .headers
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| ServoUrl::parse_with_base(Some(&answer.url), value).ok());
+    if let Some(Ok(location)) = &answer.location_url &&
+        goes_to.as_ref().map(navigation_key) != Some(navigation_key(location))
+    {
+        return Err(Refused::new(
+            message,
+            format!("it followed a redirect to {location}, and its answer reads as {goes_to:?}"),
+        ));
+    }
     let followed = match (&answer.location_url, builder.pipeline_id, using) {
         (Some(Ok(location)), Some(pipeline), Use::Look) => {
             record.is_answered_with(pipeline, &answer.url, location)
@@ -522,18 +547,27 @@ fn cookie_listener_of_the_process(
 /// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
 /// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
 /// constellation lets go of the process, and the record gives its listeners up (`close`), before
-/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
-/// still may not remove one that another process holds, and a record that is not closed may remove
-/// only its own.
+/// that message arrives, so a record that is closed may remove a number that nobody holds now, in a
+/// namespace that it may make numbers in (a process registers no others). It still may not remove
+/// one that another process holds, and a record that is not closed may remove only its own.
+///
+/// The record can be closed on another thread between two questions. So whether the number is the
+/// process's is asked first, and whether the record is closed only before a refusal: `close` says
+/// that it is closed before it gives the listeners up.
 fn cookie_listener_of_the_process_or_left_behind(
     record: &ProcessRecord,
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+    let own = cookie_listener_of_the_process(record, message, id);
+    if own.is_err() &&
+        record.is_closed() &&
+        record.may_make_numbers_in(id.namespace_id) &&
+        !record.cookie_listener_is_taken(id)
+    {
         return Ok(());
     }
-    cookie_listener_of_the_process(record, message, id)
+    own
 }
 
 fn cookie_listener_that_is_free(
@@ -657,7 +691,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
         // its answer is kept under (12, `number_kept_answers`), the sender in its body (39,
-        // `replace_body_stream`), and its tab (42).
+        // `replace_body_stream`), its tab (42), and whether a person made it (8,
+        // `only_a_person_says_a_person_asked`).
+        user_navigation: _,
         id: _,
         url: _,
         url_list: _,
@@ -707,7 +743,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Written over by the first process (`rule`), so that what the content process wrote in
         // it is never used.
         unreadable_report: _,
-        // Cleared while service workers are off (`keep_nothing_for_the_cache_api`).
+        // Always cleared (`keep_nothing_for_the_cache_api`).
         retain_response_for_cache: _,
     } = builder;
     if let Some(client) = client {
@@ -866,6 +902,31 @@ fn nothing_that_the_first_process_says(
     }
 }
 
+/// **Check 8, who asked.** A navigation that says the person made it is sent with
+/// `Sec-Fetch-Site: none`, which a server takes to be no page's doing. Only a navigation of a page
+/// that the constellation put into the process with such a load may say so.
+fn only_a_person_says_a_person_asked(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.user_navigation ||
+        (builder.mode == RequestMode::Navigate &&
+            builder
+                .pipeline_id
+                .is_some_and(|page| record.is_user_navigation(page)))
+    {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for {} as if a person had, which the first process did not say",
+            fetched_address(builder)
+        ),
+    ))
+}
+
 /// **Check 47, preflights.** A server of another site is asked first (a preflight) before it gets
 /// a method or a header that not every page may send. The network does that only in mode `cors`,
 /// and only if the request says so (`use_cors_preflight`, `unsafe_request`), which the content
@@ -952,9 +1013,63 @@ fn request_rules(
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
+    only_a_person_says_a_person_asked(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
     tab_of_the_process(record, message, builder)?;
-    a_page_of_the_process_asks(record, message, builder)
+    a_page_of_the_process_asks(record, message, builder)?;
+    a_keepalive_request_can_be_counted(message, builder)
+}
+
+/// **Check 19, what can be added up** (issue #1541). The network counts a `keepalive` request by
+/// the length that its body declares, and the process writes that, as it writes the kind
+/// (`destination`). So a `keepalive` request is passed on only with the kind that script sends
+/// (none: `fetch`, `sendBeacon` and `fetchLater`), with a body only if its length is known (a
+/// stream's is not, and the Fetch Standard refuses it), and with no more bytes kept than that
+/// length. What the
+/// body streams is held to the length by the network. A navigation is never a `keepalive`
+/// request, also not when the process follows its redirect (`FetchRedirect`).
+fn a_keepalive_request_can_be_counted(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.keep_alive {
+        return Ok(());
+    }
+    let refused = |what: &str| {
+        format!(
+            "it made a `keepalive` request for {} {what}",
+            fetched_address(builder)
+        )
+    };
+    // A navigation is loaded for its page; it does not outlive it.
+    if builder.mode == RequestMode::Navigate {
+        return Err(Refused::new(message, refused("that loads a page")));
+    }
+    if builder.destination != Destination::None {
+        return Err(Refused::new(
+            message,
+            refused(&format!("of the kind {:?}", builder.destination)),
+        ));
+    }
+    let Some(body) = &builder.body else {
+        return Ok(());
+    };
+    match body.len() {
+        // A page can bring this about, with a `Request` that already has a stream for its body.
+        Some(length) if !body.source_is_null() => {
+            if body.kept().is_some_and(|kept| kept.len() > length) {
+                return Err(Refused::new(
+                    message,
+                    refused("that keeps more of its body than the length that it declares"),
+                ));
+            }
+            Ok(())
+        },
+        _ => Err(Refused::asked_by_a_page(
+            message,
+            refused("with a body whose length is not known"),
+        )),
+    }
 }
 
 /// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the
@@ -1327,7 +1442,13 @@ fn check_using(
         // The files and blobs of an origin, and the tokens that give access to them (F2). The
         // revoking and refreshing of tokens is for the gates that the process is given for them
         // (`files::interpose`); the network ignores both on this channel.
-        CoreResourceMsg::ToFileManager(message) => files::check(record, message),
+        CoreResourceMsg::ToFileManager(message) => {
+            files::check(record, message)?;
+            if using == Use::UseUp {
+                files::use_up(record, message);
+            }
+            Ok(())
+        },
         CoreResourceMsg::RevokeTokenForFile(..) | CoreResourceMsg::RefreshTokenForFile(..) => {
             files::check_token_message(record, message)
         },
@@ -1469,10 +1590,87 @@ pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
 enum Watching {
     /// A navigation of this pipeline: the address of each answer, and the one that a redirect
     /// leads to, are the network's word, and are put in the record (check 8).
-    Navigation(PipelineId),
+    Navigation(Navigation),
     /// Any other request: an opaque answer reaches the process only as far as ORB lets it (check
     /// 12).
     Opaque(Box<OpaqueResponseBlocking>),
+}
+
+/// A navigation that was passed on, as far as its answers are read.
+struct Navigation {
+    pipeline: PipelineId,
+    /// The address list of the request that was passed on.
+    url_list: Vec<ServoUrl>,
+    /// The redirect led to another site, so the process is told nothing more.
+    taken_away: bool,
+}
+
+impl Navigation {
+    /// What to watch for in the answers to `builder`: `None` for a request that names no page.
+    fn watch(builder: &RequestBuilder) -> Option<Watching> {
+        let mut url_list: Vec<ServoUrl> = builder.url_list.iter().map(|url| url.url()).collect();
+        if url_list.is_empty() {
+            url_list.push(builder.url.url());
+        }
+        Some(Watching::Navigation(Navigation {
+            pipeline: builder.pipeline_id?,
+            url_list,
+            taken_away: false,
+        }))
+    }
+}
+
+/// Whether a redirect from `from` to `to` leads to a page that runs in another process.
+fn is_to_another_site(from: &ServoUrl, to: &ServoUrl) -> bool {
+    matches!(to.scheme(), "http" | "https") &&
+        registered_domain_name(from) != registered_domain_name(to)
+}
+
+/// **A redirect to another site** (#941). The page of that site runs in another process, which
+/// follows the redirect: this process is not told of it, does not come to hold the site and may
+/// not follow. `true` if someone takes the page over. If the answer is no such redirect, or no one
+/// does, it goes on to the process, which may not follow it all the same.
+fn leaves_for_another_site(
+    record: &ProcessRecord,
+    navigation: &Navigation,
+    response: &FetchResponseMsg,
+) -> bool {
+    let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response else {
+        return false;
+    };
+    let metadata = metadata.metadata();
+    let Some(Ok(location)) = &metadata.location_url else {
+        return false;
+    };
+    if !is_to_another_site(&metadata.final_url, location) {
+        return false;
+    }
+    // The network reads the address to go to from the header, not from `location_url`.
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = HeaderValue::from_str(location.as_str()) {
+        headers.insert(LOCATION, value);
+    }
+    if let Some(all) = &metadata.headers {
+        for value in all.0.get_all(REFERRER_POLICY) {
+            headers.append(REFERRER_POLICY, value.clone());
+        }
+    }
+    let mut url_list = navigation.url_list.clone();
+    url_list.push(metadata.final_url.clone());
+    record.redirected_to_another_site(
+        navigation.pipeline,
+        PendingRedirect {
+            response: ResponseInit {
+                url: metadata.final_url.clone(),
+                location_url: metadata.location_url.clone(),
+                headers,
+                referrer: metadata.referrer.clone(),
+                status_code: metadata.status.try_code().map_or(200, |code| code.as_u16()),
+            },
+            referrer_policy: metadata.referrer_policy,
+            url_list,
+        },
+    )
 }
 
 /// The network's answer to a navigation names an address: the one that answered (`final_url`) and,
@@ -1484,10 +1682,19 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
     if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response {
         let metadata = metadata.metadata();
         let location = match &metadata.location_url {
-            Some(Ok(location)) => Some(location),
+            Some(Ok(location)) if !is_to_another_site(&metadata.final_url, location) => {
+                Some(location)
+            },
             _ => None,
         };
         record.hold_answer(pipeline, &metadata.final_url, location);
+        // What the redirect does to the method and the body of the load is for the
+        // constellation to keep, from the network's status.
+        if location.is_some() &&
+            let Some(status) = metadata.status.try_code()
+        {
+            record.redirected_within_the_site(pipeline, status.as_u16());
+        }
         if location.is_none() {
             record.page_answered(pipeline, &metadata.final_url);
         }
@@ -1520,8 +1727,15 @@ fn watching(
             return;
         };
         match &mut watching {
-            Watching::Navigation(pipeline) => {
-                note_answer(&record, *pipeline, &response);
+            Watching::Navigation(navigation) => {
+                if navigation.taken_away {
+                    return;
+                }
+                note_answer(&record, navigation.pipeline, &response);
+                if leaves_for_another_site(&record, navigation, &response) {
+                    navigation.taken_away = true;
+                    return;
+                }
                 let _ = target.send(response);
             },
             Watching::Opaque(blocking) => {
@@ -1629,13 +1843,13 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         {
             // (A navigation that was passed on is for a pipeline: `navigation_to_a_named_address`
             // refuses one that names none.)
-            let Some(pipeline) = builder.pipeline_id else {
+            let Some(watch) = Navigation::watch(&builder) else {
                 return Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
                 ));
             };
-            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+            match watching(record, callback.clone(), watch) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
@@ -1649,10 +1863,10 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             }
         },
         CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
-            let Some(pipeline) = builder.pipeline_id else {
+            let Some(watch) = Navigation::watch(&builder) else {
                 return Some(CoreResourceMsg::FetchRedirect(builder, answer, callback));
             };
-            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+            match watching(record, callback.clone(), watch) {
                 Ok(callback) => Some(CoreResourceMsg::FetchRedirect(builder, answer, callback)),
                 Err(error) => unwatched(
                     record,
@@ -1913,29 +2127,59 @@ where
 /// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
 /// Every request is written over, so that a process cannot have its messages counted against
 /// another. The one exception is a navigation with a body that the constellation put into the
-/// process: the body was written by whoever submitted the form, and it is that process that is
-/// told of.
+/// process: the first process kept that body and writes it over the request's, so that the
+/// network reads the stream of whoever submitted the form, and it is that process that is told
+/// of. A request that asks for its answer to be kept for the Cache API names the asking process:
+/// no navigation of the engine does, and the handles that its answer carries are in the group of
+/// the router of the process that is named here (issue #1450). The gate takes that mark off every
+/// request before this (`keep_nothing_for_the_cache_api`): the two conditions on it are for the
+/// day the gate of section 6.0a of `docs/design/process-broker.md` lets the mark through.
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
-        let writer = match builder.pipeline_id {
-            Some(pipeline) if builder.mode == RequestMode::Navigate => record.body_writer(pipeline),
+        let carried = match builder.pipeline_id {
+            Some(pipeline)
+                if builder.mode == RequestMode::Navigate && !builder.retain_response_for_cache =>
+            {
+                record.navigation_body(pipeline)
+            },
             _ => None,
         };
-        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
+        // The page of a navigation can be released before this gate reads the request, and what
+        // was kept or noted for it goes with it. The stream that came with the request is then
+        // not asked: its chunks would be read as the asking process's. The request fails at the
+        // network.
+        if carried.is_none() &&
+            builder.mode == RequestMode::Navigate &&
+            !builder.retain_response_for_cache &&
+            let Some(body) = &builder.body
+        {
+            body.close_stream();
+        }
+        // A form that is sent again has no stream from elsewhere: the asking process writes
+        // the body.
+        builder.unreadable_report = match carried.flatten() {
+            Some(carried) => {
+                let report = carried.unreadable_report();
+                // A redirect that dropped the body has none to write over.
+                if let Some(body) = &mut builder.body {
+                    *body = carried;
+                }
+                report
+            },
+            None => record.unreadable_report(),
+        };
     }
 }
 
 /// **Check 12, an answer that is kept for the Cache API.** With this mark on a request the network
 /// puts a handle into the answer with which the process asks for the body itself, past the filter
-/// of this gate, and the network does not look at the preference. While service workers are off no
-/// page has a cache to put the answer in, so the mark is taken off. Section 6.0a of
-/// `docs/design/process-broker.md` says what has to be there before they are switched on.
+/// of this gate, and the network does not look at the preference. The mark is taken off whatever
+/// `dom_serviceworker_enabled` says, until the gate for such a handle exists: switching service
+/// workers on must not switch the filter off. Section 6.0a of `docs/design/process-broker.md` says
+/// what that gate has to do.
 fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
-    if servo_config::pref!(dom_serviceworker_enabled) {
-        return;
-    }
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {

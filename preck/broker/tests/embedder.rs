@@ -23,10 +23,11 @@ use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
     GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId,
-    InputEventId, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
-    PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister,
-    SimpleDialogRequest, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    InputEventId, KeyboardEvent, LinkLoad, LoadStatus, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature,
+    PermissionSource, PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration,
+    RegisterOrUnregister, SimpleDialogRequest, TouchEvent, TouchEventType, TouchId,
+    TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
@@ -42,7 +43,7 @@ use servo_base::id::{
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::ServoUrl;
+use servo_url::{MutableOrigin, ServoUrl};
 use webrender_api::IdNamespace;
 use webrender_api::units::DevicePoint;
 
@@ -380,6 +381,7 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
                 page,
                 url("http://www.own.example/next.html").into_url(),
                 url("http://www.own.example/page.html").into_url(),
+                Default::default(),
             ),
         ),
         (
@@ -401,6 +403,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
         (
             "NotifyFullscreenStateChanged",
             EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
+        ),
+        (
+            "NotifyNewDocument",
+            EmbedderMsg::NotifyNewDocument(webview, page),
         ),
         (
             "NotifyLoadStatusChanged",
@@ -590,6 +596,7 @@ const FIRST_PROCESS_ONLY: &[&str] = &[
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
     "NotifyLoadStatusChanged",
+    "NotifyNewDocument",
 ];
 
 /// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and
@@ -606,7 +613,7 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (34 of the 36
+/// The list is of every kind of message that the engine builds without the gamepad (35 of the 37
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -614,8 +621,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 34);
-    assert_eq!(unique.len(), 34, "{names:?}");
+    assert_eq!(names.len(), 35);
+    assert_eq!(unique.len(), 35, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -633,8 +640,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
 
 /// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
 /// listed, the two that were checked, the two that the list left out (the cursors), the two of the
-/// middle button and the news of a refused read (issue #1061), 36 in all, and 34 of them built
-/// here (the other two, the gamepad's, only with its feature).
+/// middle button, the news of a refused read (issue #1061) and the one for a new document, 37 in
+/// all, and 35 of them built here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
@@ -659,9 +666,9 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        36,
-        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read: \
-         {row_names:?}"
+        37,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read, 1 for a \
+         new document: {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {
@@ -794,6 +801,7 @@ fn a_middle_clicked_link_is_dropped_without_a_click_or_a_file_page() {
         world.page,
         url("file:///tmp/secret.html").into_url(),
         url("http://www.own.example/page.html").into_url(),
+        Default::default(),
     );
     assert_eq!(fate(&to_a_file), Ok(Timing::TooLate));
     assert_eq!(fate(&link), Ok(Timing::InTime));
@@ -844,8 +852,33 @@ fn a_middle_clicked_link_is_refused_from_a_false_file_address() {
         world.page,
         url("file:///tmp/secret.html").into_url(),
         url("file:///tmp/page.html").into_url(),
+        Default::default(),
     );
     assert!(embedder::check(&world.record, &link).is_err());
+}
+
+/// The new tab's request is made for the origin that the message names, so it is one of the
+/// sender's (issue #1348).
+#[test]
+fn a_middle_clicked_link_is_refused_with_the_origin_of_another_site() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link_from = |origin: &str| {
+        EmbedderMsg::MiddleClickedLink(
+            world.webview,
+            world.page,
+            url("http://www.own.example/next.html").into_url(),
+            url("http://www.own.example/page.html").into_url(),
+            LinkLoad {
+                origin: Some(MutableOrigin::new(url(origin).origin()).snapshot()),
+                ..Default::default()
+            },
+        )
+    };
+    let other = link_from("http://www.other.example/");
+    assert!(embedder::check(&world.record, &other).is_err());
+    let own = link_from("http://www.own.example/");
+    assert!(embedder::check(&world.record, &own).is_ok());
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.

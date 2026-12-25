@@ -466,6 +466,24 @@ opt-level = 3
 [profile.dev.package.iced_tiny_skia]
 opt-level = 3
 
+# Boa is written in Rust, so unlike SpiderMonkey's C++ a debug build leaves it unoptimised unless it is named here.
+# Without optimisation, filling an array of ten million elements took 15 s, and tests of the web platform that
+# take a second on SpiderMonkey ran out of time (issue #634). Only a build with the feature `boa` has these crates.
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.regress]
+opt-level = 3
+
 # Force tikv-jemalloc-sys to build with at least -O1.
 # This can help with build environments that force _FORTIFY_SOURCE, such as Nix.
 # More details: <https://github.com/tikv/jemallocator/issues/108>
@@ -534,10 +552,10 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "d208c65e4c6cd9a1d96eaa19b984b2ec16cadf5f" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

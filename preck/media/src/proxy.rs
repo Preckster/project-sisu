@@ -404,6 +404,7 @@ impl Proxy {
             connection.send(ToMedia::PushData {
                 player: self.number,
                 data: IpcSharedMemory::from_bytes(&data),
+                more: !local.backlog.is_empty(),
             });
         }
         if local.backlog.is_empty() && std::mem::take(&mut local.end) {
@@ -692,6 +693,11 @@ impl Player for RemotePlayer {
 
     fn render_use_gl(&self) -> bool {
         false
+    }
+
+    /// `push_data` keeps the bytes that the media process has no room for.
+    fn has_room(&self) -> bool {
+        true
     }
 
     fn set_audio_track(&self, index: i32, enabled: bool) -> Result<(), PlayerError> {

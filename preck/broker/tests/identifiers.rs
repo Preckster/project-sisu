@@ -231,7 +231,10 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
     let followed = builder.id;
     let answer = net_traits::response::ResponseInit {
         url: from,
-        headers: http::HeaderMap::new(),
+        headers: http::HeaderMap::from_iter([(
+            http::header::LOCATION,
+            http::HeaderValue::from_str(to.as_str()).expect("a header"),
+        )]),
         status_code: 302,
         referrer: None,
         location_url: Some(Ok(to)),
@@ -480,7 +483,10 @@ fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
         builder.preload_id = Some(keep.clone());
         let answer = net_traits::response::ResponseInit {
             url: own(),
-            headers: http::HeaderMap::new(),
+            headers: http::HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(to.as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(to.clone())),
@@ -1864,6 +1870,15 @@ fn check_24_the_oldest_token_is_forgotten_first() {
 // ---------------------------------------------------------------------------------------------
 // Check 25: the file picker.
 
+/// `name` as a path. One that begins with `/` is absolute, also on Windows.
+fn path(name: &str) -> PathBuf {
+    if cfg!(windows) && name.starts_with('/') {
+        PathBuf::from(format!("C:{name}"))
+    } else {
+        PathBuf::from(name)
+    }
+}
+
 fn picker(
     control: EmbedderControlId,
     of: &ImmutableOrigin,
@@ -1878,7 +1893,12 @@ fn picker(
     .expect("a callback");
     let request = FilePickerRequest {
         origin: of.clone(),
-        current_paths: vec![PathBuf::from("/etc/passwd")],
+        // A picker without the flag names no paths.
+        current_paths: if for_testing {
+            vec![path("/etc/passwd")]
+        } else {
+            Vec::new()
+        },
         filter_patterns: Vec::new(),
         allow_select_multiple: false,
         accept_current_paths_for_testing: for_testing,
@@ -1904,8 +1924,8 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
     };
     let own_control = control(page_view, page);
 
-    // (what the row says, control, origin, asked to select the named paths, a test or WebDriver
-    // session, passed on)
+    // (what the row says, control, origin, asked to select the named paths, a WebDriver session
+    // named them for the page, passed on)
     let rows = [
         (
             "an ordinary picker for its own page",
@@ -1916,7 +1936,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             true,
         ),
         (
-            "the same in a test session",
+            "the same after WebDriver named files",
             own_control,
             origin(&own()),
             false,
@@ -1924,7 +1944,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             true,
         ),
         (
-            "the paths named, in a test session",
+            "the paths that WebDriver named",
             own_control,
             origin(&own()),
             true,
@@ -1932,7 +1952,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             true,
         ),
         (
-            "the paths named, in a session that is no test",
+            "paths that WebDriver did not name",
             own_control,
             origin(&own()),
             true,
@@ -1972,7 +1992,7 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             false,
         ),
         (
-            "an origin that it does not hold, in a test session",
+            "an origin that it does not hold, for paths that WebDriver named",
             own_control,
             origin(&other()),
             true,
@@ -1980,10 +2000,12 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
             false,
         ),
     ];
-    for (row, control, of, naming_paths, testing, passed) in rows {
+    for (row, control, of, naming_paths, named, passed) in rows {
         let record = holding_one_site();
         record.hold_pipeline(page, page_view, &own());
-        record.allow_file_selection_for_testing(testing);
+        if named {
+            record.name_files(page, vec![path("/etc/passwd")]);
+        }
         let (message, answer) = picker(control, &of, naming_paths);
         let CoreResourceMsg::ToFileManager(inner) = &message else {
             unreachable!()
@@ -2008,6 +2030,81 @@ fn check_25_a_process_cannot_have_files_selected_for_a_page_or_a_path_it_was_not
     }
     // A session is not a test session unless the first process says so.
     assert!(!holding_one_site().may_select_files_for_testing());
+}
+
+/// Check 25: the files that a WebDriver session named for a page are given to that page, as they
+/// were named, once.
+#[test]
+fn check_25_a_process_is_given_only_the_files_that_webdriver_named() {
+    let view = webview();
+    let (page, other_page) = (pipeline(1), pipeline(2));
+    let paths = |names: &[&str]| names.iter().copied().map(path).collect::<Vec<_>>();
+    let asks = |record: &Arc<ProcessRecord>, for_testing: bool, names: &[&str]| {
+        let control = EmbedderControlId {
+            webview_id: view,
+            pipeline_id: page,
+            index: Epoch(1),
+        };
+        let (mut message, _answer) = picker(control, &origin(&own()), for_testing);
+        if let CoreResourceMsg::ToFileManager(FileManagerThreadMsg::SelectFiles(_, request, _)) =
+            &mut message
+        {
+            request.current_paths = paths(names);
+        }
+        resource::rule(record, message).is_some()
+    };
+    let held = || {
+        let record = holding_one_site();
+        record.hold_pipeline(page, view, &own());
+        record.hold_pipeline(other_page, view, &own());
+        record
+    };
+
+    // What the session named, once.
+    let record = held();
+    record.name_files(page, paths(&["/a", "/b"]));
+    assert!(asks(&record, true, &["/a", "/b"]));
+    assert!(!asks(&record, true, &["/a", "/b"]), "a second time");
+
+    // Not another path, more or fewer of them, or what was named for another page.
+    let record = held();
+    record.name_files(page, paths(&["/a", "/b"]));
+    for names in [&["/etc/passwd"][..], &["/a"], &["/a", "/b", "/c"]] {
+        assert!(!asks(&record, true, names), "{names:?}");
+    }
+    record.name_files(other_page, paths(&["/c"]));
+    assert!(!asks(&record, true, &["/c"]), "named for another page");
+
+    // The next command takes the place of the one before it.
+    record.name_files(page, paths(&["/d"]));
+    assert!(!asks(&record, true, &["/a", "/b"]));
+    assert!(asks(&record, true, &["/d"]));
+
+    // A relative path is not named: it would be read from the first process's working directory.
+    record.name_files(page, paths(&["a"]));
+    assert!(!asks(&record, true, &["a"]), "a relative path");
+
+    // A picker for a person has no paths selected already, named or not.
+    record.name_files(page, paths(&["/a"]));
+    assert!(!asks(&record, false, &["/a"]));
+    assert!(asks(&record, false, &[]));
+
+    // A refusal is held against the process, unless a page's script can ask for paths.
+    for (bindings, counts) in [(false, true), (true, false)] {
+        let record = held();
+        record.allow_file_selection_for_testing(bindings);
+        let control = EmbedderControlId {
+            webview_id: view,
+            pipeline_id: page,
+            index: Epoch(1),
+        };
+        let (message, _answer) = picker(control, &origin(&own()), true);
+        let CoreResourceMsg::ToFileManager(message) = &message else {
+            unreachable!()
+        };
+        let refused = files::check(&record, message).expect_err("not named");
+        assert_eq!(refused.counts, counts, "bindings: {bindings}");
+    }
 }
 
 /// Check 50: a file picker for a page that the process had and that was closed longer ago than the
