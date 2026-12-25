@@ -890,7 +890,7 @@ impl Page {
                 .borrow_mut()
                 .ensure_bar(words::BAR, super::now())
         } else {
-            editing.folder.clone()
+            editing.folder
         };
         if folder != path[..path.len() - 1] &&
             let Some(moved) = self.bookmarks.borrow_mut().move_to(&path, &folder)
