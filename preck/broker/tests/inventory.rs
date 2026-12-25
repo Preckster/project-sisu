@@ -78,11 +78,12 @@ macro_rules! inventory {
 // The embedder: `EmbedderMsg`.
 inventory! {
     embedder: embedder_traits::EmbedderMsg;
-    Checked("26") => [Status, ChangePageTitle, SetCursor, SetFavicon, GetWindowRect, GetScreenMetrics, RegisterCursor, ClearCursors, UnusedMiddlePress, StopGeolocationWatch, ShowConsoleApiMessage, HideEmbedderControl, InputEventsHandled, AllowUnload, #[cfg(feature = "gamepad")] PlayGamepadHapticEffect, #[cfg(feature = "gamepad")] StopGamepadHapticEffect],
+    Checked("26") => [Status, ChangePageTitle, SetCursor, GetWindowRect, GetScreenMetrics, RegisterCursor, ClearCursors, UnusedMiddlePress, StopGeolocationWatch, ShowConsoleApiMessage, HideEmbedderControl, InputEventsHandled, AllowUnload, #[cfg(feature = "gamepad")] PlayGamepadHapticEffect, #[cfg(feature = "gamepad")] StopGamepadHapticEffect],
     Partly("26", "F29") => [MoveTo, ResizeTo, ShowSimpleDialog, AllowProtocolHandlerRequest, NotifyFullscreenStateChanged, ShowEmbedderControl],
     Checked("26, and an act of the person") => [MiddleClickedLink],
     Checked("26, 28") => [ClearClipboard, SetClipboardText],
     Checked("26, 5, 11") => [GetClipboardText],
+    Checked("26, 15") => [SetFavicon],
     Partly("11, 26", "F28") => [RequestPermission],
     Partly("26, 29", "F28") => [RequestGeolocationPosition, StartGeolocationWatch, ShowNotification],
     Partly("26", "F30") => [AccessibilityTreeUpdate],
@@ -218,7 +219,7 @@ inventory! {
 
 inventory! {
     painting: paint_api::PaintMessage;
-    Refused("18") => [ChangeRunningAnimationsState, SetFrameTreeForWebView, SetThrottled, NewWebRenderFrameReady, CollectMemoryReport, ScreenshotReadinessReponse, GenerateFontKeys, AddSystemFont, DisplayListReceived],
+    Refused("18") => [ChangeRunningAnimationsState, SetFrameTreeForWebView, SetThrottled, NewWebRenderFrameReady, CollectMemoryReport, ScreenshotReadinessReponse, GenerateFontKeys, AddSystemFont, DisplayListReceived, FontsOfEndedProcess],
     Checked("18, 44, 59") => [SendDisplayList],
     Checked("18, 44") => [SendInitialTransaction, ScrollNodeByDelta, ScrollNodeByKey, SmoothScrollNode, StopScrollGlide, ScrollViewportByKey, GenerateFrame],
     Checked("18") => [PipelineExited, UpdateEpoch, GenerateImageKey, GenerateImageKeysForPipeline, UpdateImages, DelayNewFrameForCanvas, AddFont, AddFontInstance, RemoveFonts, Viewport],
@@ -307,9 +308,10 @@ inventory! {
     NotToTheFirstProcess("the media process's own rules, section 8") => [Create, Play, Pause, Stop, Seek, SetMute, SetVolume, SetPlaybackRate, SetInputSize, SetSeekable, SetDownloadBuffering, SetAudioTrack, SetVideoTrack, PushData, EndOfStream, SeekAck, FrameDone, Destroy, Ping],
 }
 
-// Channels with no check (F7, F35). The window builds all three in. Every content process is given
-// Bluetooth's sender; the developer tools' when their server is started; WebGPU's when its
-// preference is on.
+// Channels with no check (F7, F35). Bluetooth is not built into the window; elsewhere its sender is
+// given only while its preference is on. The window builds the other two in: a content process is
+// given the developer tools' sender when their server is started, WebGPU's when its preference is
+// on.
 
 inventory! {
     webgpu: webgpu_traits::WebGPURequest;
@@ -449,10 +451,10 @@ fn the_row_of_the_service_worker_manager_stands_at_what_it_holds() {
     }
 }
 
-/// The design may not call a channel absent that the window builds in.
+/// The design may not call the developer tools absent while the window builds them in.
 #[test]
-fn the_design_says_that_the_window_builds_bluetooth_and_developer_tools() {
-    if WINDOW.contains("\"bluetooth\"") || WINDOW.contains("\"default_tooling\"") {
+fn the_design_says_that_the_window_builds_the_developer_tools() {
+    if WINDOW.contains("\"default_tooling\"") {
         assert!(!DESIGN.contains("Not in the builds of this project"));
     }
 }

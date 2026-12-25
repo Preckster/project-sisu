@@ -126,7 +126,6 @@ serde_json = { workspace = true }
 # it is built without crown: see docs/shell.md, "Building and running".
 servo = { workspace = true, optional = true, features = [
     "background_hang_monitor",
-    "bluetooth",
     "bundled",
     "default_tooling",
     "default_web_features",

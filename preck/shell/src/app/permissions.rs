@@ -95,6 +95,7 @@ impl App {
     /// nothing that is written.
     pub(super) fn keep_permissions(&mut self) {
         self.permissions.keep(&mut self.loaded);
+        self.settings_follow();
     }
 
     /// Looks at the page and at what the engine asked, once for each round of the pump.

@@ -4411,7 +4411,13 @@ impl ScriptThread {
             Some(metadata.status.raw_code()),
             incomplete.load_data.is_initial_about_blank,
             true,
-            incomplete.load_data.inherited_insecure_requests_policy,
+            // Only a nested document takes the policy over. A tab's page decides for itself,
+            // whatever the page that led to it upgrades.
+            // <https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting>
+            incomplete
+                .load_data
+                .inherited_insecure_requests_policy
+                .filter(|_| incomplete.parent_info.is_some()),
             incomplete.load_data.has_trustworthy_ancestor_origin,
             self.custom_element_reaction_stack.clone(),
             incomplete.load_data.creation_sandboxing_flag_set,
@@ -4846,19 +4852,27 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        // Only a frame has a `srcdoc`. A tab that is sent to `about:srcdoc` fetches it, which is
-        // a network error.
-        let is_frame = incomplete.parent_info.is_some();
-        if !is_crash_page && is_frame && url_str == "about:srcdoc" {
+        // Only the `srcdoc` attribute makes an `about:srcdoc` page, which may then be loaded
+        // again. A navigation by `location`, a link or a form is fetched: a network error.
+        let is_srcdoc = url_str == "about:srcdoc";
+        if !is_crash_page &&
+            is_srcdoc &&
+            incomplete.parent_info.is_some() &&
+            (incomplete.load_data.destination == net_traits::request::Destination::IFrame ||
+                incomplete.load_data.reload_navigation)
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
             return;
         }
 
-        // The error page for a top-level `about:srcdoc` is nobody's: not the asking page's.
-        let source_origin =
-            origin_from_snapshot().filter(|_| is_frame || url_str != "about:srcdoc");
+        // The error page for `about:srcdoc` has an origin of its own.
+        let source_origin = if is_srcdoc {
+            None
+        } else {
+            origin_from_snapshot()
+        };
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,

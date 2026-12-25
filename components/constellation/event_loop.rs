@@ -263,8 +263,10 @@ impl EventLoop {
             namespace_request_sender,
             #[cfg(feature = "devtools")]
             devtools_server_sender,
+            // Only while the preference is on: what a process does not hold needs no guarding.
             #[cfg(feature = "bluetooth")]
-            bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
+            bluetooth_sender: servo_config::pref!(dom_bluetooth_enabled)
+                .then(|| constellation.bluetooth_ipc_sender.clone()),
             system_font_service,
             resource_threads,
             storage_threads,
@@ -863,6 +865,10 @@ impl EventLoop {
         match msg {
             ScriptThreadMessage::SpawnPipeline(info) => {
                 record.note_step(info.new_pipeline_id, Step::SentToProcess);
+                record.note_sent_load("SpawnPipeline", &info.load_data);
+            },
+            ScriptThreadMessage::NavigateIframe(_, _, load_data, ..) => {
+                record.note_sent_load("NavigateIframe", load_data);
             },
             ScriptThreadMessage::SetDocumentActivity(pipeline, DocumentActivity::FullyActive) => {
                 record.note_step(*pipeline, Step::Woken);
