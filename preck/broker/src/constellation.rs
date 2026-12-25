@@ -380,6 +380,7 @@ fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Re
 /// window for it or show something with it: whether the tab shows the page that one is sent for,
 /// and how much is needed for it to go on. `None` for every other message.
 ///
+/// * `AcquireWakeLock` keeps the screen on for as long as the tab shows the page.
 /// * `LoadUrl` of a page at the top: the window is asked about it, and shows an address that it
 ///   cannot open, before the constellation finds that the page is not shown and drops the load. A
 ///   frame's load goes into the frame, wherever that is, and the window lets it be.
@@ -406,6 +407,7 @@ fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown,
         M::MediaSessionEvent(named, _) => {
             Some((record.shown_page(*named, *webview), Shown::Lately))
         },
+        M::AcquireWakeLock(_) => Some((record.shown_page(*pipeline, *webview), Shown::Now)),
         M::ForwardKeyboardScroll(..) | M::FocusRemoteBrowsingContext(..) => {
             Some((record.shown_page(*pipeline, *webview), Shown::Now))
         },

@@ -6,7 +6,7 @@
 
 # Windows build and test
 
-**What it does.** The same, on `windows-2022` (Windows Server 2022, 4 processor cores, 16 GB of memory), in PowerShell, split into four parts that run at the same time ([above](parts.md#the-parts-of-the-two-build-jobs)):
+**What it does.** The same, on `windows-2022` (Windows Server 2022, 4 processor cores, 16 GB of memory), in PowerShell, split into four parts that run at the same time ([above](parts.md#the-parts-of-the-two-build-workflows)):
 
 1. **Prepare.** `uv` and `cargo-nextest` are downloaded at pinned versions and checked against SHA-256 sums. The Rust toolchain named in `rust-toolchain.toml` is installed with `rustup toolchain install`. `.\mach fetch` downloads the crates and the Windows build tools Servo keeps (`moztools`), and `.\mach bootstrap-gstreamer` downloads and unpacks GStreamer 1.22.8 from Servo's `servo-build-deps` releases. GStreamer is for the unit tests only: `.\mach test-unit` builds and runs the engine's GStreamer back end. The programs themselves are built without it (step 2), and the download holds none of it. `crown` is installed as on Linux.
 2. **Build.** `.\mach build --media-stack dummy --use-crown --locked` with `RUSTFLAGS=-D warnings`, in the debug profile. `--media-stack dummy` (issue #269) builds the engine with its dummy media back end and makes `.\mach build` copy no GStreamer DLL beside the program, so what the download offers is what was tested. Every `.\mach build` of this job has it, because each one runs the copying step.
