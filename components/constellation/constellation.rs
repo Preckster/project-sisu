@@ -4143,21 +4143,10 @@ where
                 #[cfg(feature = "multiprocess")]
                 let sw_senders = match &manager_record {
                     Some(record) if opts::get().multiprocess => SWManagerSenders {
-                        paint_api: paint_api::CrossProcessPaintApi::new_checked(
+                        paint_api: preck_broker::admit_paint_relay(
+                            record,
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
-                            record.router_group(),
-                            {
-                                let writer = record.unreadable_report();
-                                move || writer.end_at_panic()
-                            },
-                            |message| match message {
-                                Ok(message) => Some(message),
-                                Err(error) => {
-                                    warn!("A message of a content process cannot be read: {error}");
-                                    None
-                                },
-                            },
                         )
                         .expect("a channel for the content process"),
                         namespace_request_sender: {
