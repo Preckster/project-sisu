@@ -75,6 +75,16 @@ No file of `components/constellation/` or `components/servo/` changes. WebRender
 
 Keys, their numbers and which fonts the service reads for a process do not depend on what other processes asked for: [the rules](process-broker/1357-keys-of-each-process.md). The fonts and their bytes are still shared.
 
+Memory with ten sites that use the same fonts (serif, sans-serif and monospace, three styles, four sizes), a debug build on Linux without the sandbox, three runs each, the median and in brackets the lowest and highest, in MB (1 MB = 1000 kB of `/proc`):
+
+| | Before (`137a75d593`) | After |
+| --- | ---: | ---: |
+| First process, PSS | 264 (258 to 275) | 272 (259 to 276) |
+| First process, anonymous memory | 176 (172 to 186) | 182 (169 to 186) |
+| Ten content processes, PSS together | 284 (284 to 293) | 283 (283 to 294) |
+
+The differences of the medians are smaller than the spread between the runs of one build. The engine's memory report counted 0 bytes of fonts in WebRender in every run, before and after, so it shows nothing here about what painting shares.
+
 ## 3. How it is tested and what it showed
 
 All in the team's build container (Debian 13, kernel 7.0), a debug build, on 11 December 2026. "Before" is `dev` at `efe66604` (the merge of #92); "after" is this branch.
