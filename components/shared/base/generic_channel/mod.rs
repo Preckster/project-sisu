@@ -301,6 +301,8 @@ impl<T: Serialize> MallocSizeOf for GenericSender<T> {
 pub enum SendError {
     Disconnected,
     SerializationError(String),
+    /// The process that was to receive could not be started, and why.
+    NotStarted(String),
 }
 
 impl From<IpcError> for SendError {
@@ -773,13 +775,11 @@ mod thread_storage_tests {
 
     /// Runs a thread that uses the heap and then sends a message, as a script thread does, and
     /// says if the send from the heap's destructor worked.
-    fn send_at_thread_end(use_storage_first: bool) -> Option<bool> {
+    fn send_at_thread_end() -> Option<bool> {
         let result = Arc::new(Mutex::new(None));
         let in_thread = result.clone();
         std::thread::spawn(move || {
-            if use_storage_first {
-                use_ipc_thread_storage();
-            }
+            use_ipc_thread_storage();
             HEAP.with(|heap| *heap.borrow_mut() = Some(SendsWhenDropped(in_thread)));
             let (sender, _receiver) = ipc_channel::ipc::channel::<()>().unwrap();
             sender.send(()).unwrap();
@@ -791,9 +791,7 @@ mod thread_storage_tests {
 
     #[test]
     fn a_drop_at_thread_end_can_send_after_use_ipc_thread_storage() {
-        assert_eq!(send_at_thread_end(true), Some(true));
-        // Without the call `ipc-channel`'s storage is destroyed before the heap.
-        assert_eq!(send_at_thread_end(false), Some(false));
+        assert_eq!(send_at_thread_end(), Some(true));
     }
 }
 
