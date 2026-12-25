@@ -7468,10 +7468,20 @@ where
         browsing_context_id: BrowsingContextId,
         cmd: WebDriverScriptCommand,
     ) {
-        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+        let pipeline_id = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .filter(|pipeline_id| self.pipelines.contains_key(pipeline_id));
+        let Some(pipeline_id) = pipeline_id else {
+            // The embedder may hold a clone of the sender, so dropping the command does not
+            // close the channel: a script has to be answered. This happens between the loss of
+            // a page's process and the crash page.
+            if let WebDriverScriptCommand::ExecuteScriptWithCallback(_, sender) = cmd {
+                let _ = sender.send(Err(JavaScriptEvaluationError::InternalError));
+            }
             return warn!("{}: Browsing context is not ready", browsing_context_id);
         };
-        let pipeline_id = browsing_context.pipeline_id;
         let control_msg = ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, cmd);
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }

@@ -79,7 +79,9 @@ fn test_a_script_of_a_lost_process_is_answered() {
     );
     assert!(at_once.borrow().is_some(), "no answer after the crash");
 
-    // WebDriver's way to run a script, whose answer has a channel of its own.
+    // WebDriver's way to run a script, whose answer has a channel of its own. The script that
+    // never ends only shows that this channel closes when the process is lost: nothing here
+    // keeps a clone of its sender.
     tab.load(page("second"));
     assert!(wait_for_title(&servo_test, &tab, "second"));
     let process = *content_processes(&list)
@@ -95,6 +97,33 @@ fn test_a_script_of_a_lost_process_is_answered() {
     spin_for_at_most(&servo_test, Duration::from_secs(1), || true);
     assert!(matches!(receiver.try_recv(), Err(TryReceiveError::Empty)));
     kill(process);
+
+    // servoshell keeps a clone of the sender to interrupt a script, so dropping the command
+    // does not close the channel for it. A script that is sent between the loss and the crash
+    // page has to be answered.
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+        delegate.crashes.get() == 1
+    });
+    assert_eq!(delegate.crashes.get(), 2);
+    let (early_sender, early_receiver) =
+        generic_channel::channel().expect("A channel for the answer");
+    let _kept = early_sender.clone();
+    servo_test
+        .servo()
+        .execute_webdriver_command(WebDriverCommandMsg::ScriptCommand(
+            BrowsingContextId::from(tab.id()),
+            WebDriverScriptCommand::ExecuteScriptWithCallback("1".into(), early_sender),
+        ));
+    let early = RefCell::new(None);
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+        *early.borrow_mut() = early_receiver.try_recv().ok();
+        early.borrow().is_none()
+    });
+    assert_eq!(
+        *early.borrow(),
+        Some(Err(JavaScriptEvaluationError::InternalError))
+    );
+
     let ended = RefCell::new(None);
     spin_for_at_most(&servo_test, Duration::from_secs(10), || {
         match receiver.try_recv() {
