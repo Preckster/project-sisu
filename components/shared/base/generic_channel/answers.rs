@@ -392,7 +392,8 @@ where
 /// of #511, for a message that the first process sends to a process (`EventLoop::send`).
 ///
 /// Measuring serializes the answer (a shared memory region as its place only, so that none is
-/// copied), and serializing a sender puts a copy of its descriptor into a list of the thread that the next `send` takes. The measure takes that
+/// copied), and serializing a sender puts a copy of its descriptor into a list of the thread that
+/// the next `send` takes. The measure takes that
 /// list out again with a `send` into a channel whose receiving end is gone (it fails, and the
 /// copies are closed), so that no descriptor is left in the list and none is sent with a later
 /// message of the thread. A [`GenericReceiver`](super::GenericReceiver) is **not** taken out of
@@ -537,6 +538,7 @@ where
                         MeasuredAnswer {
                             bytes: stream.bytes.saturating_add(ANSWER_OVERHEAD),
                             port_regions: None,
+                            regions: 0,
                         },
                     ),
                     Err(reason) => {
