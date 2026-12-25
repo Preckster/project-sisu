@@ -55,4 +55,4 @@ What each test is there to catch, one change of the code at a time (the results 
 | A `bitmaprenderer` canvas sends an empty bitmap, keeps its old image after one, or asks for no new frame | `test_bitmaprenderer_after_an_empty_bitmap_in_one_process`, `test_bitmaprenderer_after_an_empty_bitmap_in_several_processes` (`components/servo/tests/multiprocess/bitmaprenderer.rs`) |
 | The image of a `bitmaprenderer` canvas stays when the canvas is collected, or when its page ends | `test_bitmaprenderer_canvases_that_go_in_one_process`, `test_bitmaprenderer_canvases_that_go_in_several_processes` (the same file) |
 
-**Not checked:** WebGPU, whose thread takes a key without a gate (F35; off by default), and the images that a display list names.
+**Not checked:** WebGPU, whose thread takes a key without a gate (F35; off by default). The images that a display list names are checked too: [their page](1421-images-of-its-own.md).
