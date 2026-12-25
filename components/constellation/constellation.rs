@@ -4958,15 +4958,26 @@ where
             .and_then(|pipeline| pipeline.opener);
         // The crash page of a tab or a frame is lost before it is there. The load ends as by
         // Stop, or the history would stay on the entry that the load was for (issues #1383 and
-        // #1727). A frame whose first document has not come has no entry to go back to.
+        // #1727). A frame whose first document has not come has no entry to go back to. One
+        // Back can load the tab's page and a frame: the loss of the frame's crash page leaves
+        // the tab's load, and the history, as they are.
+        let top_level = BrowsingContextId::from(webview_id);
         if old_load_data.crash.is_some() &&
-            let Some(context_id) = self
-                .pipelines
-                .get(&pipeline_id)
-                .map(|pipeline| pipeline.browsing_context_id) &&
-            self.browsing_contexts.contains_key(&context_id)
+            let Some(webview) = self.webviews.get(&webview_id) &&
+            let Some(change) = webview.pending_change_for_pipeline(pipeline_id) &&
+            self.browsing_contexts
+                .contains_key(&change.browsing_context_id) &&
+            (change.browsing_context_id == top_level ||
+                !webview.pending_changes.iter().any(|other| {
+                    other.browsing_context_id == top_level && other.history_distance != 0
+                }))
         {
-            self.drop_queued_history_traversals(webview_id);
+            let context_id = change.browsing_context_id;
+            // The crash page of a frame that has no step in the history has nothing to do
+            // with the Backs that wait.
+            if context_id == top_level || change.history_distance != 0 {
+                self.drop_queued_history_traversals(webview_id);
+            }
             // A traversal leaves the crash page of a frame pending. The process of this one is
             // gone, so it ends like any load.
             if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -4981,10 +4992,10 @@ where
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
-            if context_id == BrowsingContextId::from(webview_id) {
+            if context_id == top_level {
                 self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
             } else {
-                self.settle_frame(context_id, UpdatePipelineIdReason::NotLoaded);
+                self.settle_frame_if_no_load_is_coming(webview_id, context_id);
             }
             return error!("crash page crashed");
         }
@@ -6175,6 +6186,24 @@ where
         // Closed only now: with no change pending, a waiting screenshot would be taken of the
         // old page.
         self.close_pipeline(old_pipeline_id, DiscardBrowsingContext::No);
+    }
+
+    /// Tells the `<iframe>` around `frame` that no page it asked for is coming. Not while
+    /// another load of the frame is asked for or on its way.
+    fn settle_frame_if_no_load_is_coming(
+        &mut self,
+        webview_id: WebViewId,
+        frame: BrowsingContextId,
+    ) {
+        let on_its_way = self.webviews.get(&webview_id).is_some_and(|webview| {
+            webview
+                .pending_changes
+                .iter()
+                .any(|change| change.browsing_context_id == frame)
+        });
+        if !on_its_way && !self.asked_frame_loads.contains_key(&frame) {
+            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
+        }
     }
 
     /// A load that the parent's event loop was asked a number for is not made. Its `<iframe>`
@@ -7544,17 +7573,9 @@ where
             if !self.webview_is_navigating(webview_id) {
                 self.end_load_of_tab(webview_id);
             }
-        } else if !self.asked_frame_loads.contains_key(&frame) &&
-            !self.webviews.get(&webview_id).is_some_and(|webview| {
-                webview
-                    .pending_changes
-                    .iter()
-                    .any(|change| change.browsing_context_id == frame)
-            })
-        {
-            // Answered with 204 or 205: the `<iframe>` may wait for this page. Not while
-            // another load of the frame is asked for or on its way.
-            self.settle_frame(frame, UpdatePipelineIdReason::NotLoaded);
+        } else {
+            // Answered with 204 or 205: the `<iframe>` may wait for this page.
+            self.settle_frame_if_no_load_is_coming(webview_id, frame);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
