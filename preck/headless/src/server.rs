@@ -123,6 +123,9 @@ const SANDBOX_BACK_FRAME: &str = include_str!("../tests/broker/sandbox-back-fram
 /// The pages of the check of frames of other sites on several levels (issue #737).
 const LEVELS_TOP_PAGE: &str = include_str!("../tests/broker/levels-top.html");
 const LEVELS_PAGE: &str = include_str!("../tests/broker/levels.html");
+/// The page of the check of two sites that hold frames of each other (issue #1260). Its frames
+/// are [`LEVELS_PAGE`].
+const EACH_OTHER_PAGE: &str = include_str!("../tests/broker/each-other.html");
 const CROSS_SITE_SCRIPT: &str = "window.crossSiteScriptRan = true;\n";
 const CROSS_SITE_STYLE: &str = "body { margin: 0; }\n";
 /// A page of JSON that sets a cookie, as the page of a site that the user is logged in to would.
@@ -740,6 +743,13 @@ fn serve(
             "text/html; charset=utf-8",
             &[("Cache-Control", "no-store")],
             LEVELS_TOP_PAGE.as_bytes(),
+        ),
+        "/each-other.html" => respond(
+            &mut stream,
+            200,
+            "text/html; charset=utf-8",
+            &[("Cache-Control", "no-store")],
+            EACH_OTHER_PAGE.as_bytes(),
         ),
         "/levels.html" => respond(
             &mut stream,
