@@ -2998,6 +2998,53 @@ fn check_50_a_page_that_is_being_closed_makes_no_new_page() {
     assert!(world.record.why_to_end(Duration::ZERO).is_some());
 }
 
+#[test]
+fn check_8_a_load_that_says_a_person_made_it_is_refused() {
+    // Only the constellation says so: `constellation::load_data`.
+    let world = world();
+    let mut load = load_of(own(), Some(world.page));
+    let message = |load: &LoadData| {
+        M::LoadUrl(
+            load.clone(),
+            NavigationHistoryBehavior::Push,
+            Default::default(),
+        )
+    };
+    assert_eq!(says(&world, message(&load)), Ok(()));
+    load.user_navigation = true;
+    assert!(says(&world, message(&load)).is_err());
+}
+
+#[test]
+fn check_8_only_a_page_that_a_person_loaded_says_a_person_asked() {
+    // `resource::only_a_person_says_a_person_asked`.
+    let world = world();
+    let asked_as_a_person = |mode: net_traits::request::RequestMode| {
+        let (mut message, _) = a_navigation_of(&world, world.page, own());
+        if let net_traits::CoreResourceMsg::Fetch(builder, _) = &mut message {
+            builder.user_navigation = true;
+            builder.mode = mode;
+        }
+        preck_broker::resource::rule(&world.record, message).is_some()
+    };
+    let navigate = net_traits::request::RequestMode::Navigate;
+    let mut load = load_of(own(), None);
+
+    // A load that a page made.
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(navigate.clone()));
+
+    load.user_navigation = true;
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(net_traits::request::RequestMode::NoCors));
+    assert!(asked_as_a_person(navigate.clone()));
+
+    // The same page number with a load of a page again.
+    load.user_navigation = false;
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(navigate));
+}
+
 /// A frame that the page of `world` makes, as the process says it, with the origin `origin`.
 fn blank_frame(
     world: &World,
