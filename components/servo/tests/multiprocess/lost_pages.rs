@@ -61,7 +61,7 @@ pub(crate) struct Delegate {
     pub(crate) url_at_crash: RefCell<Option<Url>>,
     stop_on_crash: Cell<bool>,
     back_on_crash: Cell<bool>,
-    reload_on_crash: Cell<bool>,
+    pub(crate) reload_on_crash: Cell<bool>,
     load_on_crash: RefCell<Option<Url>>,
     /// The Back and Forward that the engine has said are over.
     pub(crate) traversed: RefCell<Vec<TraversalId>>,
