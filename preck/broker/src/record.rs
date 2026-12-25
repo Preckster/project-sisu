@@ -1500,9 +1500,13 @@ impl ProcessRecord {
     }
 
     /// Whether the record held `pipeline` once, and the constellation closed it so long ago that
-    /// the process may not name it any more.
+    /// the process may not name it any more. Who made its number is not asked: a frame of the same
+    /// site has a number of the process's own, which stays the process's after the frame has gone.
     pub(crate) fn has_gone(&self, pipeline: PipelineId) -> bool {
-        !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
+        let held = self.held();
+        !held.pipelines.contains_key(&pipeline) &&
+            !Self::recently_released(&held).any(|(id, _)| id == pipeline) &&
+            held.gone.contains(&pipeline)
     }
 
     /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's
