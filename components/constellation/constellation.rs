@@ -207,6 +207,7 @@ use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversal
 use crate::event_loop::{EventLoop, place_page};
 use crate::frame_request::{FrameLoad, route_frame_load};
 use crate::left_page::left_page_to_discard;
+use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::{Pipeline, TabPage};
@@ -220,7 +221,7 @@ use crate::sharedworker::{
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
 use crate::ties::goes_to_another_site;
-use crate::{frame_load, load_checks, sandbox_limits, webdriver_cookies};
+use crate::{frame_load, sandbox_limits, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     /// The request that the embedder was asked about.
@@ -5905,7 +5906,7 @@ where
         else {
             return false;
         };
-        let may = load_checks::is_address_of_a_page(
+        let may = is_address_of_a_page(
             &load_data.url,
             self.pipelines
                 .values()
@@ -5930,7 +5931,7 @@ where
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
     ) {
-        let is_initial_about_blank = load_checks::is_initial_about_blank(&load_data);
+        let is_initial_about_blank = is_initial_about_blank(&load_data);
         if self.stopping.contains(&source_id) && !is_initial_about_blank {
             return;
         }
@@ -6174,7 +6175,7 @@ where
             let Some(before_crash) = self
                 .pipelines
                 .get(&source_id)
-                .and_then(|pipeline| load_checks::load_after_crash(&pipeline.load_data))
+                .and_then(|pipeline| load_after_crash(&pipeline.load_data))
         {
             // Whether a person asked is a matter of this load, not of the one that is kept.
             let has_transient_activation = load_data.has_transient_activation;
