@@ -52,7 +52,7 @@ use net_traits::request::{
     Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
     RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
     UnreadableReport, get_cors_unsafe_header_names, is_cors_non_wildcard_request_header_name,
-    is_cors_safelisted_method, is_cors_safelisted_request_header,
+    is_cors_safelisted_method,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
 use net_traits::{
@@ -1216,10 +1216,9 @@ pub(crate) async fn http_fetch(
 
                 // > There is at least one item in the CORS-unsafe request-header names with request's
                 // > header list for which there is no header-name cache entry match using request.
-                let header_mismatch = request.headers.iter().any(|(name, value)| {
-                    !cors_cache.match_header(request, name) &&
-                        !is_cors_safelisted_request_header(&name, &value)
-                });
+                let header_mismatch = get_cors_unsafe_header_names(&request.headers)
+                    .iter()
+                    .any(|name| !cors_cache.match_header(request, name));
                 (method_mismatch, header_mismatch)
             };
 
