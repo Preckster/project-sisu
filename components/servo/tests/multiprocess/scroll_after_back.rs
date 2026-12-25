@@ -69,9 +69,7 @@ fn test_a_page_that_is_shown_again_hears_its_scrolls() {
     tab.show();
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &tab, &delegate);
 
-    let run = |script: &str| {
-        evaluate_javascript(&servo_test, tab.clone(), script).expect(script)
-    };
+    let run = |script: &str| evaluate_javascript(&servo_test, tab.clone(), script).expect(script);
     run("scrollTo({ top: 100, behavior: 'smooth' }); 0");
     assert!(comes_true(&servo_test, &tab, "scrollY == 100"));
 

@@ -701,7 +701,8 @@ impl Window {
     }
 
     /// The origin and the internal ancestor origin objects list of the container document of
-    /// this window's frame, asked of the script thread that has that document.
+    /// this window's frame, answered by the constellation from what that document's script thread
+    /// told it.
     ///
     /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
     ///

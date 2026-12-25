@@ -559,6 +559,8 @@ struct Name {
 struct Initiator {
     pipeline: PipelineId,
     origin: ImmutableOrigin,
+    /// The page was put into the process at `about:blank`, whose origin is its initiator's.
+    of_blank_page: bool,
 }
 
 /// What the constellation said of the load of a page that it put into the process (checks 52 and
@@ -1079,7 +1081,7 @@ impl ProcessRecord {
     /// receives it may use it for the navigation of that page and for no other request (check 7,
     /// [`is_initiator_of`](ProcessRecord::is_initiator_of)). An opaque origin names no site and
     /// needs no name.
-    pub fn name_initiator(&self, pipeline: PipelineId, origin: &ImmutableOrigin) {
+    pub fn name_initiator(&self, pipeline: PipelineId, url: &ServoUrl, origin: &ImmutableOrigin) {
         if matches!(origin, ImmutableOrigin::Opaque(_)) {
             return;
         }
@@ -1089,6 +1091,7 @@ impl ProcessRecord {
         let initiator = Initiator {
             pipeline,
             origin: origin.clone(),
+            of_blank_page: url.matches_about_blank(),
         };
         held.forgot_a_name |= keep_newest(&mut held.initiators, MOST_NAMED_PAGES, initiator);
     }
@@ -1117,7 +1120,7 @@ impl ProcessRecord {
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
         if let LoadOrigin::Script(initiator) = &load.load_origin {
-            self.name_initiator(pipeline, initiator.immutable());
+            self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
         let mut held = self.held();
         held.body_writers
@@ -1278,6 +1281,19 @@ impl ProcessRecord {
             .initiators
             .iter()
             .any(|initiator| initiator.pipeline == pipeline && initiator.origin == *origin)
+    }
+
+    /// Whether the constellation named `origin` as the initiator of `pipeline`'s page, and put
+    /// that page into the process at `about:blank`: the one page that has its initiator's origin
+    /// although its process does not hold that site (check 15).
+    pub fn is_initiator_of_blank_page(
+        &self,
+        pipeline: PipelineId,
+        origin: &ImmutableOrigin,
+    ) -> bool {
+        self.held().initiators.iter().any(|initiator| {
+            initiator.pipeline == pipeline && initiator.of_blank_page && initiator.origin == *origin
+        })
     }
 
     /// The network's answer to a navigation of `pipeline` names `response` (the address that
@@ -3491,9 +3507,10 @@ mod tests {
         let record = ProcessRecord::quiet("test");
         let parent = url("http://a.example/").origin();
         let other = url("http://b.example/").origin();
-        record.hold_url(&url("http://c.example/"));
+        let page = url("http://c.example/");
+        record.hold_url(&page);
         assert!(!record.is_initiator_of(pipeline(1), &parent));
-        record.name_initiator(pipeline(1), &parent);
+        record.name_initiator(pipeline(1), &page, &parent);
         assert!(record.is_initiator_of(pipeline(1), &parent));
         // It names the origin, for that page: not another origin, not another page, and not the
         // site (the process does not come to hold it).
@@ -3502,11 +3519,11 @@ mod tests {
         assert!(!record.holds_site_of_origin(&parent));
         // A page has one initiator: naming another replaces it. An opaque origin names no site and
         // is not kept.
-        record.name_initiator(pipeline(1), &other);
+        record.name_initiator(pipeline(1), &page, &other);
         assert!(!record.is_initiator_of(pipeline(1), &parent));
         assert!(record.is_initiator_of(pipeline(1), &other));
         let opaque = ImmutableOrigin::new_opaque();
-        record.name_initiator(pipeline(3), &opaque);
+        record.name_initiator(pipeline(3), &page, &opaque);
         assert!(!record.is_initiator_of(pipeline(3), &opaque));
     }
 
