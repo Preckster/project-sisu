@@ -175,6 +175,12 @@ fn a_call_that_is_not_listed_is_written_once_and_goes_on() {
             "{listed}: {log}"
         );
     }
+    // The open to read is on the list; its file is not, so its path is written.
+    assert_eq!(
+        count("opened a file that is not listed: \"/etc/passwd\""),
+        1,
+        "{log}"
+    );
     // What the lockdown refuses is refused as before, and in the child's log.
     assert!(
         child.contains("openat(\"/etc/passwd\") was refused (EPERM)"),
@@ -205,6 +211,34 @@ fn the_second_setting_writes_every_call() {
     // mode sees it, and the C library then calls `clone`.
     assert!(
         !calls.iter().any(|line| line.starts_with("clone3(")),
+        "{log}"
+    );
+}
+
+/// Issue #938: the mode `files` writes the files that the rule over paths keeps from the child,
+/// which nothing in the child sees, and the list of calls stays enforced.
+#[cfg(debug_assertions)]
+#[test]
+fn the_mode_of_files_writes_their_paths_and_enforces_the_list() {
+    let directory = tempfile::tempdir().unwrap();
+    let child = directory.path().join("child");
+    let log = directory.path().join("calls");
+    // `false`: what is not on the list is refused, as without the mode.
+    run(
+        ToFiles {
+            child,
+            calls: Some((LogCalls::Files, log.clone())),
+            second_thread: false,
+        },
+        false,
+    );
+    let log = fs::read_to_string(log).unwrap();
+    assert_eq!(
+        calls_in(&log),
+        [
+            "opens of files that are not listed are written",
+            "opened a file that is not listed: \"/etc/passwd\""
+        ],
         "{log}"
     );
 }

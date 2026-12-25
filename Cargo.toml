@@ -147,7 +147,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "fa5531985eccc0d1f09f5270458f056abbaefd61" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "e89b718d32505491e5531b3f2e2ed75c035c9489" }
 ipnet = "2"
 itertools = "0.16"
 jiff = "1.0.0"
@@ -464,6 +464,24 @@ opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
 [profile.dev.package.iced_tiny_skia]
+opt-level = 3
+
+# Boa is written in Rust, so unlike SpiderMonkey's C++ a debug build leaves it unoptimised unless it is named here.
+# Without optimisation, filling an array of ten million elements took 15 s, and tests of the web platform that
+# take a second on SpiderMonkey ran out of time (issue #634). Only a build with the feature `boa` has these crates.
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.regress]
 opt-level = 3
 
 # Force tikv-jemalloc-sys to build with at least -O1.

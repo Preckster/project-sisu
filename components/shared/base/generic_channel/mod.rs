@@ -16,7 +16,7 @@ use crossbeam_channel::RecvTimeoutError;
 /// Whom an unfinished message of a route counts against (issue #645): the process that writes the
 /// channel. The router keeps a message whose rest has not come and reads its other channels, and
 /// the bounds on what it keeps hold for each group, so that one process cannot push out the
-/// messages of another. Linux so far: on Windows the router still waits for the rest.
+/// messages of another.
 pub use ipc_channel::ipc::Group as RouterGroup;
 use ipc_channel::router::ROUTER;
 use ipc_channel::{IpcError, SerDeError};
@@ -29,7 +29,7 @@ mod answers;
 pub use answers::{
     ANSWER_OVERHEAD, AnswerJob, AnswerOutbox, AnswerPlace, AnswerScope, AnswerScopeGuard,
     LaterScope, MeasuredAnswer, StreamOf, answer_size, forward_ipc_stream, measure_answer,
-    note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
+    note_held_region, note_port_message, proxy_ipc_sender, proxy_ipc_stream, read_answers_through,
 };
 mod callback;
 pub use callback::GenericCallback;

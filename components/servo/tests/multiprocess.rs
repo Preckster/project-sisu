@@ -44,6 +44,7 @@ mod multiprocess {
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
+    pub(crate) mod escaped_windows;
     pub(crate) mod file_bodies;
     pub(crate) mod file_dates;
     pub(crate) mod fonts_that_go;
@@ -52,8 +53,10 @@ mod multiprocess {
     pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_of_replaced_page;
+    pub(crate) mod history_replace_fragment;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
+    pub(crate) mod indexeddb_stored_values;
     pub(crate) mod large_glyphs;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;
@@ -62,6 +65,7 @@ mod multiprocess {
     pub(crate) mod link_in_new_tab;
     pub(crate) mod load_without_page;
     pub(crate) mod loaded_again;
+    pub(crate) mod lost_pages;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
@@ -86,6 +90,7 @@ mod multiprocess {
     pub(crate) mod unbuilt_gates;
     pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
+    pub(crate) mod webdriver_file_upload;
     pub(crate) mod webrtc_proxy;
 }
 
