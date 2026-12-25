@@ -172,21 +172,22 @@ pub(super) trait TraversalHandler<'dom> {
 }
 
 /// Whether a `-webkit-box` is laid out as a block: it has an inline-level box as a child and
-/// no block-level child in flow beside which that would be an item. Bare text is not such a
-/// box. Looks through `display: contents`.
+/// no block-level child beside which that would be an item; a floated child is one, an
+/// absolutely positioned child is not. Bare text is not such a box. Looks through
+/// `display: contents`.
 pub(crate) fn has_only_inline_level_boxes(
     info: &NodeAndStyleInfo,
     context: &LayoutContext,
 ) -> bool {
     let mut children = ChildBoxKinds::default();
     children.add_children_of(info, context);
-    children.inline_level && !children.in_flow_block_level
+    children.inline_level && !children.block_level_item
 }
 
 #[derive(Default)]
 struct ChildBoxKinds {
     inline_level: bool,
-    in_flow_block_level: bool,
+    block_level_item: bool,
 }
 
 impl ChildBoxKinds {
@@ -198,9 +199,7 @@ impl ChildBoxKinds {
                 outside: DisplayOutside::Block,
                 ..
             }) => {
-                let box_style = info.style.get_box();
-                self.in_flow_block_level |= !box_style.float.is_floating() &&
-                    !box_style.position.is_absolutely_positioned();
+                self.block_level_item |= !info.style.get_box().position.is_absolutely_positioned();
             },
             Display::GeneratingBox(_) => self.inline_level = true,
         }

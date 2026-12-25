@@ -31,9 +31,10 @@ pub(crate) struct LineClamp {
     lines_seen: u32,
     /// Whether this layout cuts the content off. The first one only counts the lines.
     clamping: bool,
-    /// The lowest block end of a float after the clamp point, which is hidden but still
-    /// counts in the scrollable height.
-    hidden_floats_end: Au,
+    /// The lowest block end of a float on a line box. The layout that counts the lines
+    /// finds it where the float is when nothing is hidden, which counts in the scrollable
+    /// height also when the line of the float is hidden.
+    inline_floats_end: Au,
 }
 
 impl LineClamp {
@@ -42,7 +43,7 @@ impl LineClamp {
             max_lines,
             lines_seen: 0,
             clamping: false,
-            hidden_floats_end: Au::zero(),
+            inline_floats_end: Au::zero(),
         }
     }
 
@@ -70,13 +71,13 @@ impl LineClamp {
         self.clamping && self.lines_seen >= self.max_lines
     }
 
-    /// Take note of a float after the clamp point, which would end at `block_end`.
-    pub(crate) fn add_hidden_float(&mut self, block_end: Au) {
-        self.hidden_floats_end = self.hidden_floats_end.max(block_end);
+    /// Take note of a float on a line box, which ends at `block_end`.
+    pub(crate) fn add_inline_float(&mut self, block_end: Au) {
+        self.inline_floats_end = self.inline_floats_end.max(block_end);
     }
 
-    pub(crate) fn hidden_floats_end(&self) -> Au {
-        self.hidden_floats_end
+    pub(crate) fn inline_floats_end(&self) -> Au {
+        self.inline_floats_end
     }
 
     /// Whether there were more lines than the box may show.

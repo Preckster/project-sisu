@@ -416,7 +416,13 @@ impl<'a, 'dom> ModernContainerBuilder<'a, 'dom> {
         self.wrap_any_text_in_anonymous_block_container();
 
         let jobs = std::mem::take(&mut self.jobs);
-        let mut children: Vec<_> = if self.context.should_parallelize(jobs.iter().len()) {
+        // An item made of inline content may make an anonymous table, which borrows the
+        // layout data of the container mutably, so it cannot be built beside another one.
+        let parallel = self.context.should_parallelize(jobs.len()) &&
+            !jobs
+                .iter()
+                .any(|job| matches!(job, ModernContainerJob::InlineContent(..)));
+        let mut children: Vec<_> = if parallel {
             jobs.into_par_iter()
                 .filter_map(|job| job.finish(&self))
                 .collect()
