@@ -29,6 +29,7 @@
 //! `ScriptToConstellationMessage` does not compile here until someone has said which of these it
 //! is. The table is section 5.7 of the design note.
 
+use embedder_traits::JavaScriptEvaluationId;
 use http::header;
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
@@ -813,6 +814,12 @@ pub trait Pages {
     /// Whether `pipeline` is a page that is being closed: its browsing context is gone, and with
     /// it what is above the page, but its process has not said yet that the page has exited.
     fn is_being_closed(&self, pipeline: PipelineId) -> bool;
+    /// Whether the page `source` was asked to run the script `evaluation` and has not answered.
+    fn was_asked_to_evaluate(
+        &self,
+        source: PipelineId,
+        evaluation: JavaScriptEvaluationId,
+    ) -> Option<bool>;
 }
 
 /// The constellation's half of the checks (check 17): the pages that the message names are ones
@@ -830,6 +837,16 @@ pub fn check_named(pages: &impl Pages, message: &Message) -> Result<(), Refused>
             format!(
                 "it named other pages for {source:?} (in {webview:?}), a page that the first process has not put anywhere, or has closed"
             ),
+        ));
+    }
+    // Only the page that was asked to run a script answers it, and once. The late answer of a
+    // page that has gone is no refusal: the constellation does not use it.
+    if let ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation, _) = content &&
+        pages.was_asked_to_evaluate(*source, *evaluation) == Some(false)
+    {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("{source:?} was not asked for {evaluation:?}"),
         ));
     }
     for named in names {

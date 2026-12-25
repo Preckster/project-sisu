@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use embedder_traits::{AnimationState, ViewportDetails};
+use embedder_traits::{AnimationState, JSValue, JavaScriptEvaluationId, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
 use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{
@@ -1351,6 +1351,9 @@ impl Pages for Known {
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
     }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
+    }
 }
 
 /// What the constellation knows of nothing: every page has closed.
@@ -1374,6 +1377,9 @@ impl Pages for Closed {
     }
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
@@ -1399,6 +1405,9 @@ impl Pages for Stranger {
     }
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
@@ -1742,6 +1751,9 @@ impl Pages for Closing {
     }
     fn is_being_closed(&self, pipeline: PipelineId) -> bool {
         self.being_closed.contains(&pipeline)
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
@@ -3183,4 +3195,61 @@ fn check_15_a_blank_page_is_given_no_address_but_one_of_its_origin_from_its_make
     refused(given, &own(), "a page of another process");
     world.record.release_pipeline(world.page);
     refused(frame, &own(), "a frame whose maker is gone");
+}
+
+/// A constellation that sent one script to one page. Nothing else is asked of it.
+struct Asked {
+    page: PipelineId,
+    evaluation: JavaScriptEvaluationId,
+}
+
+impl Pages for Asked {
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        None
+    }
+    fn iframe_in_process_of(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        None
+    }
+    fn is_top_level_page(&self, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn knows_page(&self, pipeline: PipelineId) -> bool {
+        pipeline == self.page
+    }
+    fn is_being_closed(&self, _: PipelineId) -> bool {
+        false
+    }
+    fn was_asked_to_evaluate(
+        &self,
+        source: PipelineId,
+        evaluation: JavaScriptEvaluationId,
+    ) -> Option<bool> {
+        self.knows_page(source)
+            .then_some(evaluation == self.evaluation)
+    }
+}
+
+#[test]
+fn check_61_the_answer_of_a_script_that_was_not_asked_for_is_refused_and_counted() {
+    // `constellation::check_named`, `Pages::was_asked_to_evaluate`.
+    let world = world();
+    let pages = Asked {
+        page: world.page,
+        evaluation: JavaScriptEvaluationId(1),
+    };
+    let passes = |sender, number| {
+        let answer =
+            M::FinishJavaScriptEvaluation(JavaScriptEvaluationId(number), Ok(JSValue::Undefined));
+        let message = (world.webview, sender, answer);
+        constellation::rule_named(&world.record, &pages, message).is_some()
+    };
+    assert!(passes(world.page, 1));
+    // A page that has gone: the constellation does not use its late answer.
+    assert!(passes(pipeline(1, 2), 1));
+    assert_eq!(world.record.refused(), 0);
+    assert!(!passes(world.page, 2));
+    assert_eq!(world.record.refused(), 1);
 }
