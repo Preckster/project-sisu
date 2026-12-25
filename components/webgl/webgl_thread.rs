@@ -40,11 +40,12 @@ use servo_canvas_traits::webgl::WebXRCommand;
 use servo_canvas_traits::webgl::{
     ActiveAttribInfo, ActiveUniformBlockInfo, ActiveUniformInfo, AlphaTreatment,
     GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, MAX_CLIENT_WAIT_TIMEOUT_WEBGL,
-    ProgramLinkInfo, TexDataType, TexFormat, WebGLChan, WebGLCommand, WebGLCommandBacktrace,
-    WebGLContextId, WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId,
-    WebGLMsg, WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
-    WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
-    YAxisTreatment, bytes_per_pixel, tex_upload_len,
+    ProgramLinkInfo, ShaderExtensions, TexDataType, TexFormat, WebGLChan, WebGLCommand,
+    WebGLCommandBacktrace, WebGLContextId, WebGLCreateContextResult,
+    WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg, WebGLMsgSender, WebGLProgramId,
+    WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion, WebGLSamplerId, WebGLShaderId, WebGLSyncId,
+    WebGLTextureId, WebGLVersion, WebGLVertexArrayId, YAxisTreatment, bytes_per_pixel,
+    tex_upload_len,
 };
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
@@ -59,7 +60,7 @@ use webrender_api::{
 
 use crate::draws::{DrawState, SetRestartIndex, Vertices};
 use crate::preserved_drawing::HeldDrawing;
-use crate::shaders::is_webgl_source;
+use crate::shaders::Shaders;
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
 use crate::webxr::{WebXRBridge, WebXRBridgeInit};
@@ -118,6 +119,11 @@ impl Syncs {
         self.fences.remove(&id)
     }
 }
+
+/// The stack of the WebGL thread. ANGLE calls itself for the parts of a shader, and the script's
+/// thread, with the same stack (`SCRIPT_STACK_SIZE`), translates each shader first: one that is
+/// too deep for it must not get as far as this thread, which every page shares.
+const STACK_SIZE: usize = 8 * 1024 * 1024;
 
 /// How long the thread fills new textures of one context with zeros, at most, before the context
 /// has to wait ([`FillingBudget`]). The thread is every page's, and draws for none of them
@@ -243,6 +249,8 @@ pub struct GLState {
     syncs: Syncs,
     /// What a draw reads, to check it before GL sees it.
     draws: DrawState,
+    /// The shaders, and what the thread translates them for.
+    shaders: Shaders,
     /// The framebuffers of the page that have been bound, so that they can have attachments.
     framebuffers: FxHashSet<NativeFramebuffer>,
     /// Textures that could not be filled with zeros ([`WebGLImpl::withdraw_texture`]).
@@ -368,6 +376,7 @@ impl Default for GLState {
             depth_clear_value: 1.,
             syncs: Syncs::default(),
             draws: DrawState::default(),
+            shaders: Shaders::default(),
             framebuffers: Default::default(),
             withdrawn_textures: Default::default(),
             filling: FillingBudget::new(Instant::now()),
@@ -471,6 +480,7 @@ impl WebGLThread {
     pub(crate) fn run_on_own_thread(init: WebGLThreadInit) -> JoinHandle<()> {
         thread::Builder::new()
             .name("WebGL".to_owned())
+            .stack_size(STACK_SIZE)
             .spawn(move || {
                 let mut data = WebGLThread::new(init);
                 data.process();
@@ -866,6 +876,12 @@ impl WebGLThread {
                 &limits,
                 default_vao,
                 set_restart_index(&device, &ctx),
+            ),
+            shaders: Shaders::new(
+                webgl_version,
+                api_type,
+                Self::get_glsl_version(&gl),
+                limits.clone(),
             ),
             ..Default::default()
         };
@@ -1687,8 +1703,8 @@ impl WebGLImpl {
             WebGLCommand::GetProgramInfoLog(program_id, ref chan) => {
                 Self::program_info_log(gl, program_id, chan)
             },
-            WebGLCommand::CompileShader(shader_id, ref source) => {
-                Self::compile_shader(gl, state.webgl_version, shader_id, source)
+            WebGLCommand::CompileShader(shader_id, ref source, extensions) => {
+                Self::compile_shader(gl, &state.shaders, shader_id, source, extensions)
             },
             WebGLCommand::CreateBuffer(ref chan) => {
                 chan.send_or_warn(state.draws.create_buffer(gl))
@@ -1698,7 +1714,7 @@ impl WebGLImpl {
             WebGLCommand::CreateTexture(ref chan) => Self::create_texture(gl, chan),
             WebGLCommand::CreateProgram(ref chan) => Self::create_program(gl, state, chan),
             WebGLCommand::CreateShader(shader_type, ref chan) => {
-                Self::create_shader(gl, shader_type, chan)
+                Self::create_shader(gl, state, shader_type, chan)
             },
             WebGLCommand::DeleteBuffer(id) => state.draws.delete_buffer(gl, id),
             WebGLCommand::DeleteFramebuffer(id) => {
@@ -3675,11 +3691,20 @@ impl WebGLImpl {
 
     /// WebGL has vertex and fragment shaders only (#1158). Desktop GL has more kinds, and the
     /// script never asks for one of them.
-    fn create_shader(gl: &Gl, shader_type: u32, chan: &GenericSender<Option<WebGLShaderId>>) {
+    fn create_shader(
+        gl: &Gl,
+        state: &mut GLState,
+        shader_type: u32,
+        chan: &GenericSender<Option<WebGLShaderId>>,
+    ) {
         let shader = if matches!(shader_type, gl::VERTEX_SHADER | gl::FRAGMENT_SHADER) {
-            unsafe { gl.create_shader(shader_type) }
-                .ok()
-                .map(WebGLShaderId::from_glow)
+            let shader = unsafe { gl.create_shader(shader_type) }.ok();
+            if let Some(shader) = shader {
+                state.shaders.created(shader, shader_type, |shader| unsafe {
+                    gl.is_shader(shader)
+                });
+            }
+            shader.map(WebGLShaderId::from_glow)
         } else {
             warn!("CreateShader: {shader_type:#x} is no kind of shader that WebGL has");
             None
@@ -3748,19 +3773,22 @@ impl WebGLImpl {
         }
     }
 
-    #[inline]
+    /// Translate the page's `source`, and compile what comes out of it. The script has found the
+    /// same source valid before it sent it, so it is not told of a refusal.
     fn compile_shader(
         gl: &Gl,
-        webgl_version: WebGLVersion,
+        shaders: &Shaders,
         shader_id: WebGLShaderId,
         source: &str,
+        extensions: ShaderExtensions,
     ) {
-        if !is_webgl_source(source, webgl_version, gl.version().is_embedded) {
+        let Some(translated) = shaders.translate(shader_id.glow(), source, extensions) else {
             warn!("CompileShader: the source is in no shader language of WebGL");
             return;
-        }
+        };
+        debug!("Shader translated: {translated}");
         unsafe {
-            gl.shader_source(shader_id.glow(), source);
+            gl.shader_source(shader_id.glow(), &translated);
             gl.compile_shader(shader_id.glow());
         }
     }
@@ -5352,6 +5380,12 @@ mod tests {
                     default_vao,
                     set_restart_index(&device, &context),
                 );
+                let shaders = Shaders::new(
+                    webgl_version,
+                    api_type,
+                    WebGLThread::get_glsl_version(&gl),
+                    limits,
+                );
                 SoftwareContext {
                     device,
                     context,
@@ -5360,6 +5394,7 @@ mod tests {
                         webgl_version,
                         requested_flags,
                         draws,
+                        shaders,
                         ..Default::default()
                     },
                     attributes,
@@ -5451,6 +5486,19 @@ mod tests {
                     unsafe { self.gl.bind_attrib_location(id.glow(), index, name) };
                 }
                 assert!(self.link(id));
+                id
+            }
+
+            /// A shader made by the thread, and compiled by it from what a page would send.
+            fn shader(&mut self, kind: u32, source: &str) -> WebGLShaderId {
+                let (sender, receiver) = channel().expect("a channel");
+                self.apply(WebGLCommand::CreateShader(kind, sender));
+                let id = receiver.recv().expect("an answer").expect("a shader");
+                self.apply(WebGLCommand::CompileShader(
+                    id,
+                    source.to_owned(),
+                    ShaderExtensions::default(),
+                ));
                 id
             }
 
@@ -6403,16 +6451,13 @@ mod tests {
             assert!(!unsafe { context.gl.is_enabled(gl::PRIMITIVE_RESTART) });
         }
 
-        /// The driver has GLSL 4.30, but the thread hands it no such source. A shader that was
-        /// refused is not compiled.
+        /// The driver has GLSL 4.30, and words in 3.30 that GLSL ES does not have, but the thread
+        /// hands it no such source, whoever sends one. A shader that was refused is not compiled.
         #[test]
         fn check_34_only_the_shader_languages_of_webgl_reach_gl() {
             let compiles = |webgl_version, source: &str| {
                 let mut context = SoftwareContext::new(webgl_version);
-                let (sender, receiver) = channel().expect("a channel");
-                context.apply(WebGLCommand::CreateShader(gl::VERTEX_SHADER, sender));
-                let id = receiver.recv().expect("an answer").expect("a shader");
-                context.apply(WebGLCommand::CompileShader(id, source.to_owned()));
+                let id = context.shader(gl::VERTEX_SHADER, source);
                 let by_the_thread = unsafe { context.gl.get_shader_compile_status(id.glow()) };
                 let by_gl = unsafe {
                     context.gl.shader_source(id.glow(), source);
@@ -6422,20 +6467,56 @@ mod tests {
                 (by_the_thread, by_gl)
             };
             let body = "void main() { gl_Position = vec4(1.0); }\n";
-            let of_version = |version: u32| format!("#version {version}\n{body}");
             assert_eq!(compiles(WebGLVersion::WebGL1, body), (true, true));
-            for (version, expected) in [(150, true), (330, true), (430, false)] {
+            assert!(compiles(WebGLVersion::WebGL2, &format!("#version 300 es\n{body}")).0);
+            for before in [
+                "#version 150\n",
+                "#version 330\n",
+                "#version 330\nnoperspective out float v;\n",
+                "#version 430\n",
+            ] {
                 assert_eq!(
-                    compiles(WebGLVersion::WebGL2, &of_version(version)),
-                    (expected, true),
-                    "{version}"
+                    compiles(WebGLVersion::WebGL2, &format!("{before}{body}")),
+                    (false, true),
+                    "{before}"
                 );
             }
-            // Only the lines with a `#` are looked at: GLSL ES has no `noperspective`, and the
-            // source is compiled all the same. If this changes, "What is not checked" in
-            // `docs/design/process-broker/1158-shader-languages.md` has to change too.
-            let not_embedded = format!("#version 330\nnoperspective out float v;\n{body}");
-            assert_eq!(compiles(WebGLVersion::WebGL2, &not_embedded), (true, true));
+        }
+
+        /// The driver gets what the thread makes of a source, not the source: ANGLE renames what
+        /// a shader declares, and what it does to make a shader safe comes with that.
+        #[test]
+        fn check_34_the_driver_gets_the_translation_of_the_thread() {
+            for (webgl_version, vertex) in [
+                (
+                    WebGLVersion::WebGL1,
+                    "uniform vec4 moved; void main() { gl_Position = moved; }",
+                ),
+                (
+                    WebGLVersion::WebGL2,
+                    "#version 300 es\nuniform vec4 moved; void main() { gl_Position = moved; }",
+                ),
+            ] {
+                let mut context = SoftwareContext::new(webgl_version);
+                let fragment = match webgl_version {
+                    WebGLVersion::WebGL1 => "void main() { gl_FragColor = vec4(1.0); }",
+                    WebGLVersion::WebGL2 => {
+                        "#version 300 es\nprecision mediump float; out vec4 c; \
+                         void main() { c = vec4(1.0); }"
+                    },
+                };
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::CreateProgram(sender));
+                let program = receiver.recv().expect("an answer").expect("a program");
+                for (kind, source) in [(gl::VERTEX_SHADER, vertex), (gl::FRAGMENT_SHADER, fragment)]
+                {
+                    let shader = context.shader(kind, source);
+                    context.apply(WebGLCommand::AttachShader(program, shader));
+                }
+                assert!(context.link(program), "{webgl_version:?}");
+                let uniform = unsafe { context.gl.get_active_uniform(program.glow(), 0) };
+                assert_eq!(uniform.expect("a uniform").name, "_umoved");
+            }
         }
 
         /// The driver has geometry shaders in the versions that a WebGL 2 shader is translated to.

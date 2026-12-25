@@ -62,7 +62,7 @@ use webxr_api::{Error, Quitter, Registry, RegistryMsg, SessionMode};
 
 use crate::Refused;
 use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
-use crate::gate::gate_direct_inner;
+use crate::gate::{failed, gate_direct_inner};
 use crate::gpu::PendingReply;
 use crate::record::{ProcessRecord, WRITE_WINDOW};
 
@@ -785,6 +785,6 @@ where
         })),
         None,
     )
-    .expect("the content process's own gate");
+    .unwrap_or_else(|why| failed(record, why));
     (Registry::for_process(gate), shared)
 }

@@ -518,6 +518,9 @@ enum Message {
     LinePressed(usize),
     /// An answer of the question that a site's request brought up was pressed.
     QuestionAnswer(PermissionAnswer),
+    /// A picture has shown the site's question, as it appeared the time with this number: its
+    /// half second starts (rule PQ10).
+    QuestionSeen(u64),
     /// A site's question has scrolled.
     QuestionScrolled,
     /// The label that stands beside the site button while a question is open was pressed: the
@@ -1226,6 +1229,10 @@ impl App {
                 Task::none()
             },
             Message::QuestionAnswer(answer) => self.answer_question(answer),
+            Message::QuestionSeen(showing) => {
+                self.permissions.seen(showing);
+                Task::none()
+            },
             Message::QuestionScrolled if self.access.attached => self.survey(),
             Message::QuestionScrolled => Task::none(),
             Message::QuestionLabel => self.set_focus(Focus::Question(QuestionStop::Sentence)),
@@ -1566,6 +1573,14 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // The window can be closed while a proxy server is being typed: it is written, and
+        // nothing else is done with it, because nothing loads any more.
+        if let Some(page) = self.settings.as_mut() &&
+            page.draft.is_some()
+        {
+            page.take_draft();
+            self.loaded.keep(&page.profile);
+        }
         self.downloads.stop_all();
         // The value at the close counts, so that a change during the run works.
         if let Some(engine) = &self.engine {
@@ -1604,7 +1619,7 @@ fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
     Ok((directory, url))
 }
 
-fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
+pub(crate) fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
     let (width, height) = (screenshot.size.width, screenshot.size.height);
     let pixels = image::RgbaImage::from_raw(width, height, screenshot.rgba.to_vec())
         .ok_or_else(|| "the screenshot has the wrong number of bytes".to_string())?;

@@ -58,6 +58,7 @@ impl App {
                 self.set_focus(Focus::Address)
             },
             NoticePressed::Report => self.open_report(report_rules::Kind::Site),
+            NoticePressed::OpenSettings => self.open_settings(OpenAt::Proxy),
             NoticePressed::Load(url) => {
                 let tab = self.tabs.active_mut();
                 tab.address = crate::address::shown_address(url.as_str());
