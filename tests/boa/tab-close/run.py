@@ -7,17 +7,24 @@
 """Closes a tab whose script never ends, and fails unless that script ends (issue #855). Linux only.
 
     python3 tests/boa/tab-close/run.py target/debug/servoshell
-    python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
 
 First a tab with an idle page is closed, and the page's `pagehide` handler must still run: it sends a beacon to the
 test's server.
+
+Then a tab whose `pagehide` and `unload` handlers never end is closed: they must end, and another tab of the site must
+still run script (issue #1391). The two tabs have a script thread each here; two tabs that share one are below, and in
+`components/servo/tests/multiprocess/quit_handlers.rs`, which runs on SpiderMonkey.
 
 The endless script is in a tab of its own, on an origin of its own, and is driven through WebDriver. That it runs,
 and that it has ended, is read from the processor time of the program: the script ends without running its
 `finally`, so it cannot say so itself.
 
 Then a tab opens a second one on its own thread with `window.open`, the second is closed, and the first must still run
-script. `--one-tab` leaves this out, for the Boa build, which has no `window.open` yet.
+script.
+
+Last, a tab opens a second one the same way, whose `pagehide` handler changes the first one's document and never ends.
+When the second is closed, the first must run script again, its mutation observer must hear of that change and of a
+later one: on Boa an interrupt empties the microtask queue, and the observer's notification must not go with it.
 """
 
 import http.server
@@ -59,6 +66,19 @@ setTimeout(() => {
 
 IDLE = b"<!doctype html><title>A page that waits</title>"
 
+# Never ends its last handlers (issue #1391).
+STUCK = b"""<!doctype html>
+<title>A page that does not let go</title>
+<script>
+for (const what of ["pagehide", "unload"]) {
+    addEventListener(what, () => {
+        navigator.sendBeacon("/stuck-started");
+        for (;;) {}
+    });
+}
+</script>
+"""
+
 # Says that it is closed.
 LEAVING = b"""<!doctype html>
 <title>A page that says goodbye</title>
@@ -69,6 +89,9 @@ addEventListener("pagehide", () => navigator.sendBeacon("/gone"));
 
 # Set when the beacon of the page above arrives.
 GONE = threading.Event()
+
+# Set when a last handler of the page that never ends them has started.
+STUCK_STARTED = threading.Event()
 
 # Opens a tab of its own origin, which runs on the same thread, and counts in its title while its script runs.
 OPENER = b"""<!doctype html>
@@ -83,9 +106,40 @@ window.open("/idle");
 """
 
 
+# Counts in its title what its mutation observer has heard of, and opens a tab of its own origin that never lets go.
+# The endless handler starts after a change of this page's document, so the notification of that change is queued
+# when the handler is interrupted.
+WATCHER = b"""<!doctype html>
+<title>heard 0</title>
+<body>
+<div></div>
+<script>
+// Not the body: the parser adds the line break after this script to it, which the observer would count.
+let heard = 0;
+new MutationObserver((records) => {
+    heard += records.length;
+    document.title = "heard " + heard;
+}).observe(document.querySelector("div"), { childList: true });
+window.open("/holder");
+</script>
+"""
+
+HOLDER = b"""<!doctype html>
+<title>A page that changes its opener and does not let go</title>
+<script>
+addEventListener("pagehide", () => {
+    opener.document.querySelector("div").append("leaving");
+    for (;;) {}
+});
+</script>
+"""
+
+
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        body = {"/idle": IDLE, "/leaving": LEAVING, "/opener": OPENER}.get(self.path, PAGE)
+        body = {"/idle": IDLE, "/stuck": STUCK, "/leaving": LEAVING, "/opener": OPENER, "/watcher": WATCHER, "/holder": HOLDER}.get(
+            self.path, PAGE
+        )
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -95,6 +149,8 @@ class Page(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path == "/gone":
             GONE.set()
+        if self.path == "/stuck-started":
+            STUCK_STARTED.set()
         self.send_response(204)
         self.end_headers()
 
@@ -147,7 +203,7 @@ def wait_for_share(pid: int, wanted: Callable[[float], bool]) -> tuple[bool, flo
     return wanted(share), share
 
 
-def check(driver: str, pid: int, page: str, one_tab: bool) -> str:
+def check(driver: str, pid: int, page: str) -> str:
     """Gives what is wrong, or an empty text."""
     deadline = time.monotonic() + TIMEOUT
     while True:
@@ -171,6 +227,20 @@ def check(driver: str, pid: int, page: str, one_tab: bool) -> str:
     if not GONE.wait(TIMEOUT):
         return "the pagehide handler of a closed tab did not run"
     call(f"{base}/window", "POST", {"handle": first})
+
+    # Two tabs of one site, one of them with last handlers that never end.
+    call(f"{base}/url", "POST", {"url": f"{page}idle"})
+    open_tab(f"{page}stuck")
+    call(f"{base}/window", "DELETE")
+    call(f"{base}/window", "POST", {"handle": first})
+    if not STUCK_STARTED.wait(TIMEOUT):
+        return "the last handlers of a closed tab did not run"
+    time.sleep(EXIT_COMPONENT_WAIT + 1)
+    quiet, share = wait_for_share(pid, lambda share: share <= QUIET)
+    if not quiet:
+        return f"the last handlers of a closed tab go on: the program takes {share:.2f} of a processor"
+    if call(f"{base}/execute/sync", "POST", {"script": "return 6 * 7", "args": []}) != 42:
+        return "the other tab of the site no longer runs script"
     open_tab(page)
 
     busy, share = wait_for_share(pid, lambda share: share >= BUSY)
@@ -182,7 +252,7 @@ def check(driver: str, pid: int, page: str, one_tab: bool) -> str:
     quiet, share = wait_for_share(pid, lambda share: share <= QUIET)
     if not quiet:
         return f"the script goes on after its tab was closed: the program takes {share:.2f} of a processor"
-    return "" if one_tab else check_that_the_others_go_on(base, first, page)
+    return check_that_the_others_go_on(base, first, page) or check_that_observers_go_on(base, first, page)
 
 
 def title_count(base: str) -> int:
@@ -213,11 +283,49 @@ def check_that_the_others_go_on(base: str, first: str, page: str) -> str:
     return ""
 
 
+def open_from(base: str, first: str, url: str) -> str:
+    """Loads `url` in the first tab, and gives the handle of the tab that the page opens."""
+    call(f"{base}/window", "POST", {"handle": first})
+    before = call(f"{base}/window/handles", "GET")
+    call(f"{base}/url", "POST", {"url": url})
+    deadline = time.monotonic() + TIMEOUT
+    while not (new := [handle for handle in call(f"{base}/window/handles", "GET") if handle not in before]):
+        if time.monotonic() > deadline:
+            return ""
+        time.sleep(0.2)
+    return new[0]
+
+
+def wait_for_title(base: str, wanted: str) -> bool:
+    deadline = time.monotonic() + TIMEOUT
+    while call(f"{base}/title", "GET") != wanted:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def check_that_observers_go_on(base: str, first: str, page: str) -> str:
+    """Closing a tab with an endless `pagehide` must not leave the observers of the tab that opened it unnotified."""
+    second = open_from(base, first, f"{page}watcher")
+    if not second:
+        return "the page did not open a second tab"
+    call(f"{base}/window", "POST", {"handle": second})
+    # The tab is closed after its page has loaded, so that its handler is there.
+    if not wait_for_title(base, "A page that changes its opener and does not let go"):
+        return "the second tab did not load"
+    call(f"{base}/window", "DELETE")
+    call(f"{base}/window", "POST", {"handle": first})
+    if not wait_for_title(base, "heard 1"):
+        return "the observer did not hear of what the closed page changed"
+    call(f"{base}/execute/sync", "POST", {"script": "document.querySelector('div').append('later')", "args": []})
+    if not wait_for_title(base, "heard 2"):
+        return "the observer hears of nothing after the endless handler was ended"
+    return ""
+
+
 def main() -> int:
     arguments = sys.argv[1:]
-    one_tab = "--one-tab" in arguments
-    if one_tab:
-        arguments.remove("--one-tab")
     page = serve()
     port = free_port()
     with tempfile.TemporaryFile("w+") as log:
@@ -225,7 +333,7 @@ def main() -> int:
             [arguments[0], "--headless", f"--webdriver={port}", "about:blank"], stdout=log, stderr=subprocess.STDOUT
         )
         try:
-            problem = check(f"http://127.0.0.1:{port}", program.pid, page, one_tab)
+            problem = check(f"http://127.0.0.1:{port}", program.pid, page)
             if not problem and program.poll() is not None:
                 problem = f"servoshell ended with status {program.returncode}"
         except (OSError, urllib.error.URLError) as error:

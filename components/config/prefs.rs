@@ -76,6 +76,10 @@ pub fn set(preferences: Preferences) {
         "layout.css.masking.enabled",
         preferences.layout_css_masking_enabled
     );
+    stylo_static_prefs::set_pref!(
+        "layout.css.scroll-behavior.enabled",
+        preferences.layout_css_scroll_behavior_enabled
+    );
     // The `display: math` CSS value is part of the same experimental MathML feature
     // as the `MathMLElement` interface, so a single pref enables both.
     stylo_static_prefs::set_pref!(
@@ -407,12 +411,18 @@ pub struct Preferences {
     pub layout_css_font_variations_enabled: bool,
     /// Enable the `mask-image` property and the properties that go with it.
     pub layout_css_masking_enabled: bool,
+    /// Enable the `scroll-behavior` property.
+    pub layout_css_scroll_behavior_enabled: bool,
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
     /// Whether pages are told that the person wants less motion: `prefers-reduced-motion` then
     /// answers `reduce`. A change reaches the pages that are open.
     pub layout_prefers_reduced_motion: bool,
+    /// Whether steps of the wheel and of keys and smooth scrolls of scripts glide to their
+    /// place. An embedder turns it off when the system asks for less motion, which pages are
+    /// not told of by this.
+    pub layout_scroll_glide_enabled: bool,
     pub layout_style_sharing_cache_enabled: bool,
     pub layout_threads: u64,
     /// The minimum number of parallelizable jobs required before turning on parallelism
@@ -686,9 +696,11 @@ impl Preferences {
             layout_css_ellipse_corners_enabled: false,
             layout_css_font_variations_enabled: true,
             layout_css_masking_enabled: true,
+            layout_css_scroll_behavior_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
             layout_prefers_reduced_motion: false,
+            layout_scroll_glide_enabled: true,
             layout_style_sharing_cache_enabled: true,
             // TODO(mrobinson): This should likely be based on the number of processors.
             layout_threads: 3,

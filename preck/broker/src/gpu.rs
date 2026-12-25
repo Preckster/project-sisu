@@ -196,6 +196,13 @@ impl ProcessRecord {
         !gpu.closed && gpu.images.holds(key)
     }
 
+    /// Whether the first process gave the process `key`, whatever became of its image: the
+    /// process's display lists may name it (#1421). The lock is taken for this one question, as
+    /// for the text ([`ProcessRecord::may_draw_with`]).
+    pub(crate) fn knows_image_key(&self, key: ImageKey) -> bool {
+        self.gpu().images.knows(key)
+    }
+
     /// Whether a canvas or a WebGL context of the process may be given `key`.
     pub(crate) fn image_key_for_canvas(&self, key: ImageKey) -> ForCanvas {
         self.gpu().image_key_for_canvas(key)
@@ -231,6 +238,11 @@ impl ProcessRecord {
         let mut gpu = self.gpu();
         let plan = gpu.images.plan(painter, updates)?;
         Ok(gpu.images.commit(plan))
+    }
+
+    /// The images that `updates` add do not reach painting (#744).
+    pub(crate) fn lose_images(&self, updates: &[ImageUpdate]) {
+        self.gpu().images.lose(updates);
     }
 
     /// Those of `keys` whose next picture painting may wait for (check 18).

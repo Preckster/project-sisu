@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use layout_api::LayoutNode;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use style::selector_parser::PseudoElement;
+use style::values::specified::box_::DisplayInside as StyloDisplayInside;
 
 use crate::PropagatedBoxTreeData;
 use crate::context::LayoutContext;
@@ -16,12 +17,14 @@ use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::dom_traversal::{BoxTreeString, Contents, NodeAndStyleInfo, TraversalHandler};
 use crate::flow::inline::SharedInlineStyles;
 use crate::flow::inline::construct::InlineFormattingContextBuilder;
-use crate::flow::{BlockContainer, BlockFormattingContext, BlockFormattingContextKind};
+use crate::flow::{
+    BlockContainer, BlockContainerBuilder, BlockFormattingContext, BlockFormattingContextKind,
+};
 use crate::formatting_contexts::{
     IndependentFormattingContext, IndependentFormattingContextContents,
 };
 use crate::layout_box_base::LayoutBoxBase;
-use crate::style_ext::{ComputedValuesExt, DisplayGeneratingBox};
+use crate::style_ext::{ComputedValuesExt, DisplayGeneratingBox, DisplayOutside};
 
 /// A builder used for both flex and grid containers.
 pub(crate) struct ModernContainerBuilder<'a, 'dom> {
@@ -32,6 +35,9 @@ pub(crate) struct ModernContainerBuilder<'a, 'dom> {
     anonymous_info: OnceLock<NodeAndStyleInfo<'dom>>,
     propagated_data: PropagatedBoxTreeData,
     contiguous_text_runs: Vec<ModernContainerTextRun<'dom>>,
+    /// In a `-webkit-box`, the inline-level boxes and the text around them that are not yet
+    /// wrapped into an anonymous item.
+    contiguous_inline_content: Vec<InlineContent<'dom>>,
     /// To be run in parallel with rayon in `finish`
     jobs: Vec<ModernContainerJob<'dom>>,
     has_text_runs: bool,
@@ -50,10 +56,48 @@ enum ModernContainerJob<'dom> {
         box_slot: BoxSlot<'dom>,
     },
     TextRuns(Vec<ModernContainerTextRun<'dom>>, BoxSlot<'dom>),
+    InlineContent(Vec<InlineContent<'dom>>, BoxSlot<'dom>),
+}
+
+/// A piece of the inline content of an anonymous item of a `-webkit-box`.
+enum InlineContent<'dom> {
+    Text(ModernContainerTextRun<'dom>),
+    ElementOrPseudoElement {
+        info: NodeAndStyleInfo<'dom>,
+        display: DisplayGeneratingBox,
+        contents: Contents,
+        box_slot: BoxSlot<'dom>,
+        style_from_display_contents: Option<SharedInlineStyles>,
+    },
+}
+
+fn anonymous_item<'dom>(
+    builder: &ModernContainerBuilder<'_, 'dom>,
+    block_container: BlockContainer,
+    box_slot: BoxSlot<'dom>,
+) -> ModernItem<'dom> {
+    let block_formatting_context = BlockFormattingContext::from_block_container(
+        block_container,
+        BlockFormattingContextKind::new(builder.info),
+    );
+    let info = builder.anonymous_info();
+    let formatting_context = IndependentFormattingContext::new(
+        LayoutBoxBase::new(info.into(), info.style.clone()),
+        IndependentFormattingContextContents::Flow(block_formatting_context),
+        // The content is inline-level, so we don't need to worry about what kind of
+        // PropagatedBoxTreeData is used here.
+        Default::default(),
+    );
+
+    ModernItem {
+        kind: ModernItemKind::InFlow(formatting_context),
+        order: 0,
+        box_slot,
+    }
 }
 
 impl<'dom> ModernContainerJob<'dom> {
-    fn finish(self, builder: &ModernContainerBuilder) -> Option<ModernItem<'dom>> {
+    fn finish(self, builder: &ModernContainerBuilder<'_, 'dom>) -> Option<ModernItem<'dom>> {
         match self {
             ModernContainerJob::TextRuns(runs, box_slot) => {
                 let mut inline_formatting_context_builder = InlineFormattingContextBuilder::new(
@@ -99,25 +143,63 @@ impl<'dom> ModernContainerJob<'dom> {
                     )
                     .expect("Did not expect document white space only text runs");
 
-                let block_formatting_context = BlockFormattingContext::from_block_container(
+                Some(anonymous_item(
+                    builder,
                     BlockContainer::InlineFormattingContext(inline_formatting_context),
-                    BlockFormattingContextKind::new(builder.info),
-                );
-
-                let info = builder.anonymous_info();
-                let formatting_context = IndependentFormattingContext::new(
-                    LayoutBoxBase::new(info.into(), info.style.clone()),
-                    IndependentFormattingContextContents::Flow(block_formatting_context),
-                    // This is just a series of anonymous text runs, so we don't need to worry
-                    // about what kind of PropagatedBoxTreeData is used here.
-                    Default::default(),
-                );
-
-                Some(ModernItem {
-                    kind: ModernItemKind::InFlow(formatting_context),
-                    order: 0,
                     box_slot,
-                })
+                ))
+            },
+            ModernContainerJob::InlineContent(content, box_slot) => {
+                let mut block_container_builder = BlockContainerBuilder::new(
+                    builder.context,
+                    builder.anonymous_info(),
+                    builder.propagated_data,
+                );
+                let mut current_display_contents_style: Option<SharedInlineStyles> = None;
+                for piece in content {
+                    let style = match &piece {
+                        InlineContent::Text(run) => &run.style_from_display_contents,
+                        InlineContent::ElementOrPseudoElement {
+                            style_from_display_contents,
+                            ..
+                        } => style_from_display_contents,
+                    };
+                    let unchanged = match (&current_display_contents_style, style) {
+                        (None, None) => true,
+                        (Some(old_style), Some(new_style)) => old_style.ptr_eq(new_style),
+                        _ => false,
+                    };
+                    if !unchanged {
+                        if current_display_contents_style.is_some() {
+                            block_container_builder.leave_display_contents();
+                        }
+                        if let Some(new_style) = style {
+                            block_container_builder.enter_display_contents(new_style.clone());
+                        }
+                        current_display_contents_style = style.clone();
+                    }
+                    match piece {
+                        InlineContent::Text(run) => {
+                            block_container_builder.handle_text(&run.info, run.text)
+                        },
+                        InlineContent::ElementOrPseudoElement {
+                            info,
+                            display,
+                            contents,
+                            box_slot,
+                            ..
+                        } => block_container_builder
+                            .handle_element(&info, display, contents, box_slot),
+                    }
+                }
+                if current_display_contents_style.is_some() {
+                    block_container_builder.leave_display_contents();
+                }
+                Some(anonymous_item(
+                    builder,
+                    block_container_builder.finish(),
+                    box_slot,
+                ))
             },
             ModernContainerJob::ElementOrPseudoElement {
                 info,
@@ -235,6 +317,35 @@ impl<'dom> TraversalHandler<'dom> for ModernContainerBuilder<'_, 'dom> {
         contents: Contents,
         box_slot: BoxSlot<'dom>,
     ) {
+        // In a `-webkit-box`, neighbouring text and inline-level boxes are one item.
+        if self.info.style.get_box().display.inside() == StyloDisplayInside::WebkitBox &&
+            !matches!(
+                display,
+                DisplayGeneratingBox::OutsideInside {
+                    outside: DisplayOutside::Block,
+                    ..
+                }
+            )
+        {
+            self.contiguous_inline_content.extend(
+                std::mem::take(&mut self.contiguous_text_runs)
+                    .into_iter()
+                    .map(InlineContent::Text),
+            );
+            self.contiguous_inline_content
+                .push(InlineContent::ElementOrPseudoElement {
+                    info: info.clone(),
+                    display,
+                    contents,
+                    box_slot,
+                    style_from_display_contents: self
+                        .display_contents_shared_styles
+                        .last()
+                        .cloned(),
+                });
+            return;
+        }
+
         self.wrap_any_text_in_anonymous_block_container();
 
         self.jobs.push(ModernContainerJob::ElementOrPseudoElement {
@@ -258,6 +369,7 @@ impl<'a, 'dom> ModernContainerBuilder<'a, 'dom> {
             anonymous_info: Default::default(),
             propagated_data: propagated_data.disallowing_percentage_table_columns(),
             contiguous_text_runs: Vec::new(),
+            contiguous_inline_content: Vec::new(),
             jobs: Vec::new(),
             has_text_runs: false,
             display_contents_shared_styles: Vec::new(),
@@ -274,6 +386,17 @@ impl<'a, 'dom> ModernContainerBuilder<'a, 'dom> {
 
     fn wrap_any_text_in_anonymous_block_container(&mut self) {
         let runs = std::mem::take(&mut self.contiguous_text_runs);
+
+        // Text that follows an inline-level box of a `-webkit-box` belongs to its item.
+        if !self.contiguous_inline_content.is_empty() {
+            let mut content = std::mem::take(&mut self.contiguous_inline_content);
+            content.extend(runs.into_iter().map(InlineContent::Text));
+            let box_slot = self.anonymous_info().node.box_slot();
+            self.jobs
+                .push(ModernContainerJob::InlineContent(content, box_slot));
+            self.has_text_runs = true;
+            return;
+        }
 
         // If there is no text run or they all only contain document white space
         // characters, do nothing.
@@ -293,7 +416,13 @@ impl<'a, 'dom> ModernContainerBuilder<'a, 'dom> {
         self.wrap_any_text_in_anonymous_block_container();
 
         let jobs = std::mem::take(&mut self.jobs);
-        let mut children: Vec<_> = if self.context.should_parallelize(jobs.iter().len()) {
+        // An item made of inline content may make an anonymous table, which borrows the
+        // layout data of the container mutably, so it cannot be built beside another one.
+        let parallel = self.context.should_parallelize(jobs.len()) &&
+            !jobs
+                .iter()
+                .any(|job| matches!(job, ModernContainerJob::InlineContent(..)));
+        let mut children: Vec<_> = if parallel {
             jobs.into_par_iter()
                 .filter_map(|job| job.finish(&self))
                 .collect()

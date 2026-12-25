@@ -269,6 +269,8 @@ impl App {
     /// tab, or the tab that already shows it is brought forward (rule DL7). The engine is asked
     /// for nothing.
     pub(super) fn open_downloads(&mut self) -> Task<Message> {
+        // A proxy server that was typed is taken before its page is left.
+        self.take_settings_draft();
         self.site.close_panel();
         self.downloads_open = false;
         self.downloads_said = None;
