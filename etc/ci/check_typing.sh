@@ -18,26 +18,29 @@
 # Usage, from the root of the repository: bash etc/ci/check_typing.sh PATH-OF-PRECK-SHELL
 # It needs `strace`, `xvfb-run` and RUNNER_TEMP, a folder for the profiles and the traces.
 
-set -euo pipefail
+set -o errexit
+set -o nounset
+set -o pipefail
+
 program=$1
 typing() {
-  local run="$1"
+  local run="${1}"
   shift
-  trace="$RUNNER_TEMP/preck-shell-typing-$run.strace"
-  xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" "$program" --check-typing --profile "$RUNNER_TEMP/preck-typing-$run" "$@"
-  echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
+  trace="${RUNNER_TEMP}/preck-shell-typing-${run}.strace"
+  xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "${trace}" "${program}" --check-typing --profile "${RUNNER_TEMP}/preck-typing-${run}" "$@"
+  echo "${run}: $(wc -l < "${trace}") network calls, $(grep -c 'AF_INET' "${trace}" || true) of them to an internet address"
 }
 lookup='htons\(53\)|systemd/resolve|avahi-daemon'
 typing quiet
-if grep -E "AF_INET|$lookup" "$RUNNER_TEMP/preck-shell-typing-quiet.strace"; then
+if grep -E "AF_INET|${lookup}" "${RUNNER_TEMP}/preck-shell-typing-quiet.strace"; then
   echo "::error::typing in the address field used the network"
   exit 1
 fi
-python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/typing-server.log" 2>&1 &
+python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "${RUNNER_TEMP}/typing-server.log" 2>&1 &
 server=$!
-trap 'kill "$server"' EXIT
+trap 'kill "${server}"' EXIT
 sleep 2
 typing enter --check-typing-enter 127.0.0.1:8732/one.html
-grep -q 'htons(8732)' "$RUNNER_TEMP/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
+grep -q 'htons(8732)' "${RUNNER_TEMP}/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
 typing lookup --check-typing-enter tripwire.invalid/
-grep -qE "$lookup" "$RUNNER_TEMP/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
+grep -qE "${lookup}" "${RUNNER_TEMP}/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
