@@ -116,9 +116,10 @@ use crate::common::{ServoTest, evaluate_javascript};
 /// process id. The content processes of a test are this program again, and they inherit it.
 const CONTENT_PROCESS_LIST_VARIABLE: &str = "SERVO_TEST_CONTENT_PROCESS_LIST";
 
-/// Set in the environment, a content process reports its panics to the constellation through its
-/// log, as a shell's content processes do.
-const LOG_PANICS_VARIABLE: &str = "SERVO_TEST_CONTENT_PROCESS_LOGS_PANICS";
+/// With a file of this name in the list of content processes, a content process reports its panics
+/// to the constellation through its log, as `servoshell`'s content processes do. (A content
+/// process is given only the environment variables on a written list, so it is told by a file.)
+const LOG_PANICS_FILE: &str = "log-panics";
 
 /// The process ids that the content processes started so far have written down (see
 /// [`write_down_content_process`]), in the order they were started.
@@ -264,7 +265,9 @@ fn main() {
 
     if let Some(token) = token {
         write_down_content_process();
-        if std::env::var_os(LOG_PANICS_VARIABLE).is_some() {
+        let logs_panics = std::env::var_os(CONTENT_PROCESS_LIST_VARIABLE)
+            .is_some_and(|list| Path::new(&list).join(LOG_PANICS_FILE).exists());
+        if logs_panics {
             std::panic::set_hook(Box::new(|info| {
                 log::error!("{info}");
                 // The report goes before the news that the process has ended.

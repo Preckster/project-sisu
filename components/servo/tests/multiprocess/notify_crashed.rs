@@ -16,7 +16,7 @@ use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, LOG_PANICS_VARIABLE, content_processes, kill, page,
+    CONTENT_PROCESS_LIST_VARIABLE, LOG_PANICS_FILE, content_processes, kill, page,
     spin_for_at_most, wait_for_title,
 };
 
@@ -38,9 +38,10 @@ impl WebViewDelegate for Reports {
 /// Issue #1594: a content process that panics names its own event loop, so its report is passed
 /// on. It comes with a backtrace, which tells it from what the first process says itself.
 fn test_a_panic_in_a_content_process_is_reported() {
-    // SAFETY: the engine has not started, so no other thread of this program reads the
-    // environment.
-    unsafe { std::env::set_var(LOG_PANICS_VARIABLE, "1") };
+    let list = std::env::var_os(CONTENT_PROCESS_LIST_VARIABLE)
+        .expect("The test program should have been started with a list of content processes");
+    std::fs::write(PathBuf::from(list).join(LOG_PANICS_FILE), "")
+        .expect("The test should be able to ask its content processes to log their panics");
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.dom_servo_helpers_enabled = true;
