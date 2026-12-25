@@ -202,6 +202,8 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
         ("DiscardDocument", M::DiscardDocument),
         ("DiscardLeftPage", M::DiscardLeftPage),
         ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
+        ("PostRedirectedToGet", M::PostRedirectedToGet),
+        ("ResendForm", M::ResendForm),
         ("PipelineExited", M::PipelineExited),
         ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         (
@@ -372,7 +374,7 @@ fn check_37_the_channel_of_a_worker_manager_is_a_gate_that_applies_the_rule() {
     assert!(!record.has_passed(paint::CHANNEL));
     let scrolled = paint::rule(
         &record,
-        PaintMessage::ScrollViewportByDelta(webview, LayoutVector2D::zero()),
+        PaintMessage::ScrollViewportByKey(webview, LayoutVector2D::zero(), false),
     );
     assert!(scrolled.is_some());
     assert!(record.has_passed(paint::CHANNEL));
@@ -461,11 +463,11 @@ fn check_37_a_page_that_has_gone_is_not_spoken_for_by_the_manager_any_more() {
     // What `Constellation::handle_pipeline_exited` does for each manager: the page is released
     // from its record, as `Drop for Pipeline` does from its event loop's. Before, the manager
     // held every page that ever connected, for paint as well: after the tab had gone to a page
-    // of another site (another process), the manager still passed `ScrollViewportByDelta`,
+    // of another site (another process), the manager still passed `ScrollViewportByKey`,
     // `RemoveFonts` and the port messages for it (the second review of round 1, finding 1).
     let (record, webview, connected) = manager();
     let painter = PainterId::from(webview);
-    let scroll = || PaintMessage::ScrollViewportByDelta(webview, LayoutVector2D::zero());
+    let scroll = || PaintMessage::ScrollViewportByKey(webview, LayoutVector2D::zero(), false);
     let remove_fonts = || PaintMessage::RemoveFonts(painter, Vec::new(), Vec::new());
     let entangle = |record: &Arc<ProcessRecord>| {
         constellation::worker_rule(
