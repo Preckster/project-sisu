@@ -888,6 +888,22 @@ impl Layout for LayoutThread {
             .and_then(|tree| tree.paint_info.scroll_tree.scroll_offset(id))
     }
 
+    fn reachable_scroll_offset(
+        &self,
+        id: ExternalScrollId,
+        to: LayoutVector2D,
+    ) -> Option<LayoutVector2D> {
+        self.stacking_context_tree
+            .borrow()
+            .as_ref()
+            .and_then(|tree| {
+                tree.paint_info
+                    .scroll_tree
+                    .reachable_offset(id, to, ScrollType::Script)
+            })
+            .map(|(_, destination)| destination)
+    }
+
     fn needs_new_display_list(&self) -> bool {
         self.need_new_display_list.get()
     }

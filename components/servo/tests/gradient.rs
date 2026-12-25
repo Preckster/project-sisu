@@ -12,6 +12,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use euclid::Scale;
+use image::RgbaImage;
 use servo::WebViewBuilder;
 use url::Url;
 
@@ -32,6 +34,33 @@ const TOLERANCE: u8 = 6;
 /// Neighbors are 100 degrees of hue apart.
 fn color(index: usize) -> String {
     format!("oklch(0.7 0.1 {})", index * 100 % 360)
+}
+
+/// The picture of a page with `body`, at `scale` device pixels for each pixel of the page.
+fn picture(body: &str, scale: f32) -> RgbaImage {
+    let servo_test = ServoTest::new();
+    servo_test.set_deadline(Duration::from_secs(15));
+    let url = Url::parse(&format!("data:text/html,<!DOCTYPE html>{body}")).unwrap();
+    // The delegate paints each new frame: a picture is only taken when the page is painted.
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .hidpi_scale_factor(Scale::new(scale))
+        .url(url)
+        .build();
+
+    let screenshot = Rc::new(RefCell::new(None));
+    let callback_screenshot = screenshot.clone();
+    webview.take_screenshot(None, move |result| {
+        *callback_screenshot.borrow_mut() = Some(result);
+    });
+    servo_test.spin_for(
+        || "the picture of the page".to_owned(),
+        || screenshot.borrow().is_none(),
+    );
+    screenshot
+        .take()
+        .unwrap()
+        .expect("Should get a picture of the page")
 }
 
 /// Draws a gradient of 20 colors in `oklch`, for which layout makes about 1290 color stops, and
@@ -60,36 +89,16 @@ fn check_gradient(function: &str, shape: &str, end: f32, unit: &str) {
         .collect();
     let layers = layers.join(", ");
 
-    let servo_test = ServoTest::new();
-    servo_test.set_deadline(Duration::from_secs(15));
-    let url = Url::parse(&format!(
-        "data:text/html,<!DOCTYPE html>\
-         <style>\
-           div {{ position: absolute; top: 0; width: {SIZE}px; height: {SIZE}px }}\
-         </style>\
-         <div style='left: 0; background: {whole}'></div>\
-         <div style='left: {SECOND_BOX}px; background: {layers}'></div>"
-    ))
-    .unwrap();
-    // The delegate paints each new frame: a picture is only taken when the page is painted.
-    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-        .delegate(Rc::new(WebViewDelegateImpl::default()))
-        .url(url)
-        .build();
-
-    let screenshot = Rc::new(RefCell::new(None));
-    let callback_screenshot = screenshot.clone();
-    webview.take_screenshot(None, move |result| {
-        *callback_screenshot.borrow_mut() = Some(result);
-    });
-    servo_test.spin_for(
-        || "the picture of the page".to_owned(),
-        || screenshot.borrow().is_none(),
+    let screenshot = picture(
+        &format!(
+            "<style>\
+               div {{ position: absolute; top: 0; width: {SIZE}px; height: {SIZE}px }}\
+             </style>\
+             <div style='left: 0; background: {whole}'></div>\
+             <div style='left: {SECOND_BOX}px; background: {layers}'></div>"
+        ),
+        1.,
     );
-    let screenshot = screenshot
-        .take()
-        .unwrap()
-        .expect("Should get a picture of the page");
 
     let mut colors = HashSet::new();
     let mut worst: (u8, u32, u32) = (0, 0, 0);
@@ -127,4 +136,94 @@ fn test_radial_gradient_with_many_stops() {
 #[test]
 fn test_conic_gradient_with_many_stops() {
     check_gradient("conic-gradient", "from 0deg", 360., "deg");
+}
+
+/// Draws boxes that are red under a gradient in `direction`, which is lime at all its stops. Red
+/// in the picture is a gap between two stops.
+///
+/// WebRender draws one rectangle for each pair of stops and rounds its edges to device pixels.
+/// The second stop of each box is on half a device pixel at one of the scales.
+fn check_gaps(direction: &str, scale: f32) {
+    const STOPS: [(f32, f32); 9] = [
+        // At a scale of 1.
+        (0.2, 26.5),
+        (0.7, 29.5),
+        (1.2, 58.5),
+        // At a scale of 1.25.
+        (0.2, 3.6),
+        (0.2, 16.4),
+        (0.2, 58.8),
+        // At a scale of 1.5.
+        (0.2, 59.),
+        (0.7, 59.),
+        (1.2, 59.),
+    ];
+    let boxes: String = STOPS
+        .iter()
+        .enumerate()
+        .map(|(index, (first, second))| {
+            let across = 8 + index * 20;
+            let place = if direction == "to right" {
+                format!("left: 8px; top: {across}px; width: 100px; height: 20px")
+            } else {
+                format!("left: {across}px; top: 8px; width: 20px; height: 100px")
+            };
+            format!(
+                "<div style='position: absolute; {place}; \
+                 background: red linear-gradient({direction}, lime {first}px, lime {second}px)'>\
+                 </div>"
+            )
+        })
+        .collect();
+    let screenshot = picture(&boxes, scale);
+
+    let lime = screenshot
+        .pixels()
+        .filter(|pixel| pixel.0[0] <= TOLERANCE && pixel.0[1] >= 255 - TOLERANCE)
+        .count();
+    let expected = 100. * 180. * scale * scale;
+    assert!(
+        lime as f32 > expected * 0.9,
+        "The boxes should be drawn, but only {lime} pixels of about {expected} are lime"
+    );
+    // The page around the boxes is white, which has as much green as lime.
+    let gap = screenshot
+        .enumerate_pixels()
+        .find(|(_, _, pixel)| pixel.0[1] < 255 - TOLERANCE);
+    assert!(
+        gap.is_none(),
+        "Drawn {direction} at a scale of {scale}, a gradient has a gap: {gap:?}"
+    );
+}
+
+// One test for each scale, because a process can start Servo only once.
+
+#[test]
+fn test_linear_gradient_to_the_right_has_no_gap_at_1() {
+    check_gaps("to right", 1.);
+}
+
+#[test]
+fn test_linear_gradient_to_the_right_has_no_gap_at_1_25() {
+    check_gaps("to right", 1.25);
+}
+
+#[test]
+fn test_linear_gradient_to_the_right_has_no_gap_at_1_5() {
+    check_gaps("to right", 1.5);
+}
+
+#[test]
+fn test_linear_gradient_to_the_bottom_has_no_gap_at_1() {
+    check_gaps("to bottom", 1.);
+}
+
+#[test]
+fn test_linear_gradient_to_the_bottom_has_no_gap_at_1_25() {
+    check_gaps("to bottom", 1.25);
+}
+
+#[test]
+fn test_linear_gradient_to_the_bottom_has_no_gap_at_1_5() {
+    check_gaps("to bottom", 1.5);
 }

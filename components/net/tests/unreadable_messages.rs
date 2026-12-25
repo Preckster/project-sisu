@@ -393,7 +393,7 @@ fn an_unreadable_chunk_of_a_forms_body_is_counted_against_its_writer() {
     writer.hold_pipeline(form, tab, &own);
 
     let (stream, asked) = ipc::channel::<BodyChunkRequest>().expect("a channel");
-    let mut load = LoadData::new_for_new_unrelated_webview(url.url());
+    let mut load = LoadData::new_for_no_page(url.url());
     load.method = http::Method::POST;
     load.data = Some(RequestBody::new(stream, BodySource::Object, None));
     let said = ScriptToConstellationMessage::LoadUrl(
@@ -680,7 +680,6 @@ mod unfinished {
             carrier.send(api).expect("sent");
             let api = carried.recv().expect("a sender");
             // A window that is not the process's: painting's gate refuses it once it is read.
-            // An unreadable message would not do, as painting only logs one.
             api.generate_frame(vec![PainterId::next()]);
             move |process: &Process| {
                 let _keep = api;

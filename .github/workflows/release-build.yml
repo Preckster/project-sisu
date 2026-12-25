@@ -306,18 +306,30 @@ jobs:
             throw "preck-shell.exe --version says '$line', not 'preck-shell $env:VERSION' (the tag is $env:TAG)"
           }
           "preck-shell.exe --version says: $line"
-          # -NoNewWindow: what the program prints goes into this step's log. The wait is longer than
-          # the 180 seconds after which preck-shell --check says which step it was in.
-          $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru -NoNewWindow
-          # Read at once, or `ExitCode` can be empty after the program has ended.
-          $null = $p.Handle
-          if (-not $p.WaitForExit(210000)) {
-            Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
-            $p.Kill()
-            throw 'preck-shell.exe --check did not finish in 210 seconds'
+          # The check runs twice: as the program starts, and with `wgpu` asked for. On a machine
+          # with no graphics card the first draws with the processor (docs/shell.md), so only the
+          # second tries the finished zip with `wgpu`.
+          foreach ($way in 'as-it-starts', 'wgpu') {
+            if ($way -eq 'wgpu') { $env:ICED_BACKEND = 'wgpu' }
+            $said = Join-Path $work "check-$way.txt"
+            # The wait is longer than the 180 seconds after which preck-shell --check says which
+            # step it was in.
+            $p = Start-Process -FilePath "$unzipped\preck-shell.exe" -ArgumentList '--check' -WorkingDirectory $work -PassThru -NoNewWindow -RedirectStandardError $said
+            # Read at once, or `ExitCode` can be empty after the program has ended.
+            $null = $p.Handle
+            if (-not $p.WaitForExit(210000)) {
+              Write-Host "Window title: '$($p.MainWindowTitle)'; responding: $($p.Responding); DLLs loaded: $($p.Modules.Count)"
+              $p.Kill()
+              Get-Content $said
+              throw "preck-shell.exe --check ($way) did not finish in 210 seconds"
+            }
+            Get-Content $said
+            if ($p.ExitCode -ne 0) { throw "preck-shell.exe --check ($way) exited with code $($p.ExitCode)" }
+            if ($way -eq 'wgpu' -and -not (Select-String -Path $said -SimpleMatch 'the window is drawn with wgpu')) {
+              throw 'preck-shell.exe --check with ICED_BACKEND=wgpu did not draw the window with wgpu'
+            }
+            "preck-shell.exe --check ($way), started from the unzipped zip, finished with exit code 0"
           }
-          if ($p.ExitCode -ne 0) { throw "preck-shell.exe --check exited with code $($p.ExitCode)" }
-          'preck-shell.exe --check, started from the unzipped zip, finished with exit code 0'
 
       # `--clobber` replaces a file of the same name, so that running this again after a
       # failure (or for the same tag a second time) leaves one zip and one checksum, from
