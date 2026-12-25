@@ -102,6 +102,12 @@ pub use servo_constellation::PrivateSession;
 pub use servo_geometry::{
     DeviceIndependentIntRect, DeviceIndependentPixel, convert_rect_to_css_pixel,
 };
+#[cfg(all(
+    feature = "media-gstreamer",
+    target_os = "linux",
+    not(target_env = "ohos")
+))]
+pub use servo_media_gstreamer::choose_playback_pipeline;
 #[doc(hidden)]
 pub use servo_tracing;
 pub use servo_url::ServoUrl;

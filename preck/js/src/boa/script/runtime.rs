@@ -55,9 +55,6 @@ pub mod wrappers2 {
     /// Puts a promise's result in `dest` (`js::rust::wrappers2::JS_GetPromiseResult`): the value that fulfilled it,
     /// or the reason that rejected it. A promise that is still pending has no result: `dest` is `undefined`.
     ///
-    /// A result that Boa has and the stand-in has no `JSVal` for (a symbol, a big integer) is not given: `dest` is
-    /// `undefined`, and a `TypeError` is pending, as for every conversion of this slice.
-    ///
     /// # Safety
     /// `promise` must hold a live object, and the thread's runtime must not be in use through another
     /// `&mut JSContext` for the length of the call (it is the thread's own context that converts the value).
@@ -95,7 +92,8 @@ pub mod jsapi {
 
     /// The global object of the realm that `obj` was made in (`js::jsapi::GetNonCCWObjectGlobal`), or null if the
     /// thread has no runtime. The realm is found as `AutoRealm::new` finds it (`stand-in-slice-1.md`, row 7): the
-    /// realm of a wrapper, of an object that `JS_NewObject` made, or of a global; the current realm for any other
+    /// realm of a wrapper, of an object that `JS_NewObject` made, of a function, or of a global or an
+    /// `Object.prototype` in the object's chain of prototypes; the current realm for any other
     /// object.
     ///
     /// # Safety

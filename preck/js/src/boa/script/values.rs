@@ -135,9 +135,8 @@ pub mod jsapi {
     }
 
     impl NativeCall {
-        /// The call of `callee` with `this` and `args`; with `new_target`, it is a construction. A symbol or a big
-        /// integer among the values, which the stand-in has no `JSVal` for, is a `TypeError` that is left pending,
-        /// and the result is `None`. The result is boxed because a `CallArgs` holds its address.
+        /// The call of `callee` with `this` and `args`; with `new_target`, it is a construction. Every value has a
+        /// `JSVal`, so the result is always `Some`. The result is boxed because a `CallArgs` holds its address.
         #[must_use]
         pub fn new(
             cx: &mut JSContext,
@@ -520,8 +519,12 @@ pub mod rust {
                 .map(|message| message.to_std_string_escaped())
                 .unwrap_or_default();
         }
-        let text = value
-            .to_string(ctx)
+        // `ToString` throws for a symbol; SpiderMonkey's report has its descriptive text.
+        let text = match value.as_symbol() {
+            Some(symbol) => Ok(symbol.descriptive_string()),
+            None => value.to_string(ctx),
+        };
+        let text = text
             .map(|text| text.to_std_string_escaped())
             .unwrap_or_else(|_| String::from("<a value that has no string>"));
         format!("uncaught exception: {text}")
@@ -582,8 +585,8 @@ pub mod rust {
 
     /// Takes the pending exception off the context, gives its value in `rval`, and tells what it says
     /// (`mozjs::rust::error_info_from_exception_stack`). `None` if no exception is pending, or if it cannot be
-    /// reported (an engine error that script cannot catch, a symbol or a big integer, which the stand-in has no
-    /// `JSVal` for); the exception is taken off the context either way, as it is on SpiderMonkey.
+    /// reported (an engine error that script cannot catch); the exception is taken off the context either way, as it
+    /// is on SpiderMonkey.
     pub fn error_info_from_exception_stack(
         cx: &mut JSContext,
         mut rval: MutableHandleValue,
@@ -594,7 +597,6 @@ pub mod rust {
             .is_some_and(|hooks| hooks.threw_muted(&error));
         let value = error.into_opaque(&mut cx.state().ctx).ok()?;
         let message = message_of(&mut cx.state().ctx, &value);
-        // The conversion sets a `TypeError` as the pending exception if the value has no `JSVal`.
         let Some(raw) = to_jsval(cx, &value) else {
             cx.clear_pending();
             return None;

@@ -10,6 +10,8 @@
 //! The sender of a shader is a content process. So the thread takes the page's own source, and
 //! only what ANGLE makes of it here goes to the driver.
 
+use std::sync::Arc;
+
 use glow::NativeShader;
 use rustc_hash::FxHashMap;
 use servo_canvas_traits::shader_translation::ShaderTarget;
@@ -20,14 +22,50 @@ use servo_canvas_traits::webgl::{
 /// So many shaders are kept in mind before GL is asked which ones are gone.
 const LEAST_KEPT: usize = 64;
 
-/// The shaders of one context, and what they are translated for. Nothing of this is asked of the
-/// content process.
+/// What the shaders of one context are translated for.
 #[derive(Debug)]
-pub(crate) struct Shaders {
+struct Target {
     webgl_version: WebGLVersion,
     api_type: GlType,
     glsl_version: WebGLSLVersion,
     limits: GLLimits,
+}
+
+/// A page's shader that is to be translated, with all that this needs, so that any thread can.
+#[derive(Debug)]
+pub(crate) struct ShaderSource {
+    target: Arc<Target>,
+    kind: u32,
+    source: String,
+    extensions: ShaderExtensions,
+}
+
+impl ShaderSource {
+    /// How many bytes the page's source has.
+    pub(crate) fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    /// What the driver gets, or `None` if the source is not valid in the languages of the
+    /// context's version of WebGL.
+    pub(crate) fn translate(self) -> Option<String> {
+        let target = ShaderTarget {
+            webgl_version: self.target.webgl_version,
+            api_type: self.target.api_type,
+            glsl_version: self.target.glsl_version,
+            limits: &self.target.limits,
+        };
+        target
+            .translate(self.kind, &self.source, self.extensions)
+            .source
+    }
+}
+
+/// The shaders of one context, and what they are translated for. Nothing of this is asked of the
+/// content process.
+#[derive(Debug)]
+pub(crate) struct Shaders {
+    target: Arc<Target>,
     /// `VERTEX_SHADER` or `FRAGMENT_SHADER`, for each shader that the thread made.
     kinds: FxHashMap<NativeShader, u32>,
     /// With so many of them, the thread asks GL which ones are gone.
@@ -53,10 +91,12 @@ impl Shaders {
         limits: GLLimits,
     ) -> Shaders {
         Shaders {
-            webgl_version,
-            api_type,
-            glsl_version,
-            limits,
+            target: Arc::new(Target {
+                webgl_version,
+                api_type,
+                glsl_version,
+                limits,
+            }),
             kinds: FxHashMap::default(),
             look_again_at: LEAST_KEPT,
         }
@@ -78,22 +118,31 @@ impl Shaders {
         self.kinds.insert(shader, kind);
     }
 
-    /// What the driver gets for the page's `source`, or `None` if it is not valid in the
-    /// languages of the context's version of WebGL.
+    /// The page's `source` for this shader, or `None` if the thread did not make the shader.
+    pub(crate) fn source(
+        &self,
+        shader: NativeShader,
+        source: String,
+        extensions: ShaderExtensions,
+    ) -> Option<ShaderSource> {
+        Some(ShaderSource {
+            target: self.target.clone(),
+            kind: *self.kinds.get(&shader)?,
+            source,
+            extensions,
+        })
+    }
+
+    /// What the driver gets for the page's `source`.
+    #[cfg(test)]
     pub(crate) fn translate(
         &self,
         shader: NativeShader,
         source: &str,
         extensions: ShaderExtensions,
     ) -> Option<String> {
-        let kind = *self.kinds.get(&shader)?;
-        let target = ShaderTarget {
-            webgl_version: self.webgl_version,
-            api_type: self.api_type,
-            glsl_version: self.glsl_version,
-            limits: &self.limits,
-        };
-        target.translate(kind, source, extensions).source
+        self.source(shader, source.to_owned(), extensions)?
+            .translate()
     }
 }
 

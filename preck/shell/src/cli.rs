@@ -87,6 +87,12 @@ Options:
                        address, one of whose addresses is never answered; the load is stopped
                        with the button and with Escape. Cannot be combined with an address or
                        another check.
+  --check-windows      Run the page test of a second window: a small server on the loopback
+                       address sets a cookie for a page of the first window, \"New window\"
+                       opens a second, whose page reads the cookie, and the windows are
+                       closed one after the other. Cannot be combined with an address or
+                       another check. With --screenshot FILE it saves pictures of the second
+                       window and of the menu beside FILE.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -121,6 +127,9 @@ Options:
                        and the processor where there is no card that can.
   --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
                        them. A card that is lost is not yet survived by the pages.
+  --share-picture      With --card-for-pages, on Windows: hand the page's picture to the window
+                       on the graphics card, without a copy through memory. Where that cannot
+                       be done, it is copied.
   --lose-card          With --check: take the graphics device away under the window, which must
                        go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
@@ -238,6 +247,8 @@ pub struct Options {
     pub check_smooth: bool,
     /// Run the page test of stopping a load in the window (`check_stop.rs`).
     pub check_stop: bool,
+    /// Run the page test of a second window (`app/windows/check.rs`).
+    pub check_windows: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
     /// Lock the content processes down; `multiprocess` is then set too.
@@ -246,6 +257,9 @@ pub struct Options {
     pub software: bool,
     /// `--card-for-pages`: the engine draws the pages on the system's graphics adapter.
     pub card_for_pages: bool,
+    /// `--share-picture`: with `--card-for-pages`, the picture is handed to the window as a
+    /// shared texture (Windows).
+    pub share_picture: bool,
     /// `--lose-card`: with `--check`, the graphics device is destroyed under the window, which
     /// must go on with a new one.
     pub lose_card: bool,
@@ -289,10 +303,12 @@ impl Default for Options {
             check_place: false,
             check_smooth: false,
             check_stop: false,
+            check_windows: false,
             multiprocess: false,
             sandbox: false,
             software: false,
             card_for_pages: false,
+            share_picture: false,
             lose_card: false,
         }
     }
@@ -309,8 +325,12 @@ impl Options {
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
     /// ends by itself once it has saved a picture.
     pub fn has_time_limit(&self) -> bool {
-        self.screenshot.is_some() ||
-            self.check ||
+        self.screenshot.is_some() || self.check_windows || self.has_another_check()
+    }
+
+    /// Whether a check other than that of a second window was asked for.
+    fn has_another_check(&self) -> bool {
+        self.check ||
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
@@ -333,6 +353,35 @@ pub enum Command {
     Run(Options),
     Help,
     Version,
+}
+
+impl Options {
+    /// The options of a window that "New window" opens (rule WN1): those of the program, without
+    /// what only its first window does: the address it was given, a check or a picture.
+    pub fn for_another_window(&self) -> Options {
+        Options {
+            address: None,
+            then_open: None,
+            welcome: false,
+            check: false,
+            check_start_pages: false,
+            check_tabs: false,
+            check_tabs_again: false,
+            check_tabs_restarted: false,
+            check_typing: false,
+            check_typing_enter: None,
+            screenshot: None,
+            after_notification: false,
+            stats: false,
+            check_downloads: false,
+            check_place: false,
+            check_smooth: false,
+            check_stop: false,
+            check_windows: false,
+            lose_card: false,
+            ..self.clone()
+        }
+    }
 }
 
 /// Reads the arguments that follow the program's name.
@@ -360,6 +409,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--check-place" => options.check_place = true,
             "--check-smooth" => options.check_smooth = true,
             "--check-stop" => options.check_stop = true,
+            "--check-windows" => options.check_windows = true,
             "--downloads-folder" => {
                 let path = args
                     .next()
@@ -370,6 +420,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--sandbox" => options.sandbox = true,
             "--software" => options.software = true,
             "--card-for-pages" => options.card_for_pages = true,
+            "--share-picture" => options.share_picture = true,
             "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
@@ -431,6 +482,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     options.multiprocess |= options.sandbox;
     if options.card_for_pages && options.software {
         return Err("give --card-for-pages or --software, not both".to_string());
+    }
+    if options.share_picture && !options.card_for_pages {
+        return Err("--share-picture needs --card-for-pages".to_string());
     }
     if options.lose_card && (!options.check || options.software) {
         return Err(
@@ -522,6 +576,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     .to_string(),
             );
         }
+    }
+    if options.check_windows &&
+        (options.address.is_some() || options.welcome || options.has_another_check())
+    {
+        return Err("--check-windows runs alone, with no address".to_string());
     }
     if options.check_typing_enter.is_some() && !options.check_typing {
         return Err("--check-typing-enter is a part of --check-typing".to_string());
@@ -645,13 +704,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             sandbox: options.sandbox,
             software: options.software,
             card_for_pages: options.card_for_pages,
+            share_picture: options.share_picture,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
                  --lists, --colours, --palette, --system-title-bar, --software, \
-                 --card-for-pages, --multiprocess and --sandbox"
+                 --card-for-pages, --share-picture, --multiprocess and --sandbox"
                     .to_string(),
             );
         }
@@ -778,6 +838,8 @@ mod tests {
         assert!(!Options::default().card_for_pages);
         assert!(parse_all(&["--check-smooth", "--card-for-pages"]).is_ok());
         assert!(parse_all(&["--card-for-pages", "--software"]).is_err());
+        assert!(parse_all(&["--check-smooth", "--card-for-pages", "--share-picture"]).is_ok());
+        assert!(parse_all(&["--share-picture"]).is_err());
     }
 
     #[test]

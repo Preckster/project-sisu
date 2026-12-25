@@ -1,0 +1,409 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The windows of the program (`docs/design/ux/windows.md`): Iced's daemon, which holds an
+//! [`App`] for each window, hands each its messages, opens a window when one asks for it and
+//! ends the program when the last one is closed (rules WN1 and WN7).
+
+use iced::advanced::widget::Operation;
+use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable, TextInput};
+use iced_runtime::{Action, task};
+
+use super::events::subscription;
+use super::*;
+
+mod check;
+
+/// A message, and whom it is for.
+#[derive(Clone, Debug)]
+pub(super) enum Routed {
+    /// For the window with this id.
+    One(window::Id, Message),
+    /// For every window: the engine woke the program, or the system changed.
+    Every(Message),
+    /// The window with this id has been closed.
+    Closed(window::Id),
+    /// The page test of a second window looks again.
+    Check,
+    /// A picture that the page test asked for.
+    Picture(Screenshot),
+}
+
+/// The windows that are open.
+pub(super) struct Windows {
+    open: Vec<(window::Id, App)>,
+    /// The window that had the keyboard last: the first to be told what is for every window,
+    /// such as the address that a second start of the program hands over.
+    front: window::Id,
+    /// Set once the last window has been closed. It is kept until the program ends, and is
+    /// told nothing more.
+    ended: bool,
+    check: Option<check::Run>,
+}
+
+/// How a window is opened, at `size` logical pixels.
+fn settings(options: &Options) -> window::Settings {
+    let (width, height) = options.size;
+    window::Settings {
+        size: Size::new(width as f32, height as f32),
+        min_size: Some(Size::from(crate::toolbar::MIN_WINDOW)),
+        // AccessKit's adapter must be attached before the window is first shown, so on a
+        // system that has one the window is opened hidden and shown once it is attached.
+        visible: !bridge::HIDE_UNTIL_INSTALLED,
+        // The window draws its own title bar unless the system's is asked for.
+        decorations: options.system_title_bar || !OWN_TITLE_BAR,
+        ..window::Settings::default()
+    }
+}
+
+/// Opens the first window and runs until the last window is closed.
+pub(super) fn run(options: Options) -> iced::Result {
+    iced::daemon(
+        move || Windows::boot(options.clone()),
+        Windows::update,
+        Windows::view,
+    )
+    .title(Windows::title)
+    .subscription(subscription)
+    .theme(Windows::theme)
+    .font(fonts::REGULAR_BYTES)
+    .font(fonts::BOLD_BYTES)
+    .default_font(fonts::REGULAR)
+    .scale_factor(Windows::scale_factor)
+    .run()
+}
+
+impl Windows {
+    fn boot(mut options: Options) -> (Windows, Task<Routed>) {
+        let settings = settings(&options);
+        // The pictures of the page test are its own, not those of a run for one picture.
+        let check = options
+            .check_windows
+            .then(|| check::Run::start(options.screenshot.take()));
+        let (mut app, started) = App::boot(options);
+        let (id, opened) = window::open(settings);
+        app.access.window = Some(id);
+        let windows = Windows {
+            open: vec![(id, app)],
+            front: id,
+            ended: false,
+            check,
+        };
+        (windows, when_open(id, opened, started))
+    }
+
+    fn at(&self, id: window::Id) -> Option<usize> {
+        self.open.iter().position(|(window, _)| *window == id)
+    }
+
+    fn app(&self, id: window::Id) -> Option<&App> {
+        self.open
+            .iter()
+            .find_map(|(window, app)| (*window == id).then_some(app))
+    }
+
+    pub(super) fn apps(&self) -> impl Iterator<Item = &App> {
+        self.open.iter().map(|(_, app)| app)
+    }
+
+    /// The window that was opened first of those that are open.
+    pub(super) fn first(&self) -> Option<(window::Id, &App)> {
+        self.open.first().map(|(window, app)| (*window, app))
+    }
+
+    /// Whether the page test of a second window runs.
+    pub(super) fn checks(&self) -> bool {
+        self.check.is_some()
+    }
+
+    fn title(&self, id: window::Id) -> String {
+        self.app(id).map(App::title).unwrap_or_default()
+    }
+
+    fn theme(&self, id: window::Id) -> Option<iced::Theme> {
+        self.app(id).map(|app| app.paint.theme())
+    }
+
+    fn scale_factor(&self, id: window::Id) -> f32 {
+        self.app(id).map_or(1.0, |app| app.text_scale)
+    }
+
+    fn view(&self, id: window::Id) -> Element<'_, Routed> {
+        let Some(app) = self.app(id) else {
+            return Space::new().into();
+        };
+        // The container says whose the widgets in it are (`Scoped`).
+        container(app.view().map(move |message| Routed::One(id, message)))
+            .id(mark(id))
+            .width(Fill)
+            .height(Fill)
+            .into()
+    }
+
+    fn update(&mut self, routed: Routed) -> Task<Routed> {
+        if self.ended {
+            return Task::none();
+        }
+        match routed {
+            Routed::One(id, message) => self.one(id, message),
+            Routed::Every(message) => self.every(&message),
+            Routed::Closed(id) => self.closed(id),
+            Routed::Check => self.check_step(),
+            Routed::Picture(picture) => self.check_picture(&picture),
+        }
+    }
+
+    fn one(&mut self, id: window::Id, message: Message) -> Task<Routed> {
+        let Some(at) = self.at(id) else {
+            return Task::none();
+        };
+        if matches!(message, Message::WindowFocused) {
+            self.front = id;
+        }
+        let task = scoped(id, self.open[at].1.update(message));
+        let others = self.follow(Some(id));
+        Task::batch([task, others, self.open_asked()])
+    }
+
+    /// Hands a message to every window, the front one first.
+    fn every(&mut self, message: &Message) -> Task<Routed> {
+        let front = self.front;
+        let mut ids: Vec<window::Id> = self.open.iter().map(|(id, _)| *id).collect();
+        ids.sort_by_key(|id| *id != front);
+        let mut tasks = Vec::new();
+        for id in ids {
+            if let Some(at) = self.at(id) {
+                tasks.push(scoped(id, self.open[at].1.update(message.clone())));
+            }
+        }
+        tasks.push(self.follow(None));
+        tasks.push(self.open_asked());
+        Task::batch(tasks)
+    }
+
+    /// Has the windows other than `but` see what has changed in what they all share.
+    fn follow(&mut self, but: Option<window::Id>) -> Task<Routed> {
+        if self.open.len() < 2 {
+            return Task::none();
+        }
+        Task::batch(
+            self.open
+                .iter_mut()
+                .filter(|(id, _)| Some(*id) != but)
+                .map(|(id, app)| scoped(*id, app.follow_other_window()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Opens the window that a command "New window" asked for (rule WN1).
+    fn open_asked(&mut self) -> Task<Routed> {
+        let Some(asked) = self
+            .open
+            .iter_mut()
+            .find_map(|(_, app)| std::mem::take(&mut app.wants_window).then_some(app))
+        else {
+            return Task::none();
+        };
+        let (mut app, started) = asked.another();
+        let (id, opened) = window::open(settings(&app.options));
+        app.access.window = Some(id);
+        self.open.push((id, app));
+        self.front = id;
+        when_open(id, opened, started)
+    }
+
+    /// A window has been closed, with its tabs (rule WN7). The program ends with the last.
+    fn closed(&mut self, id: window::Id) -> Task<Routed> {
+        let Some(at) = self.at(id) else {
+            return Task::none();
+        };
+        if self.open.len() == 1 {
+            self.ended = true;
+            return exit();
+        }
+        drop(self.open.remove(at));
+        bridge::remove(id);
+        frame::remove(id);
+        if self.front == id &&
+            let Some((last, _)) = self.open.last()
+        {
+            self.front = *last;
+        }
+        // The tabs kept for the next start are those of a window that is still open.
+        for (_, app) in &mut self.open {
+            app.remembered = SavedTabs::default();
+        }
+        self.follow(None)
+    }
+}
+
+/// What is done once the window `id` is open: it is told so, and then what it started with,
+/// which needs the window's widgets, is done.
+fn when_open(id: window::Id, opened: Task<window::Id>, started: Task<Message>) -> Task<Routed> {
+    opened
+        .then(move |_| Task::done(Routed::One(id, Message::Opened(id))))
+        .chain(scoped(id, started))
+}
+
+/// The id of the container that holds all that the window `id` draws.
+fn mark(id: window::Id) -> widget::Id {
+    widget::Id::from(format!("window-{id:?}"))
+}
+
+/// The task of one window as the program's: its messages come back to that window, and what it
+/// does to widgets is done to that window's alone. Iced runs an operation on the widgets of
+/// every window, and the windows' widgets have the same ids.
+fn scoped(id: window::Id, task: Task<Message>) -> Task<Routed> {
+    let Some(stream) = task::into_stream(task) else {
+        return Task::none();
+    };
+    // Every other action is passed on as it came. Iced has no call that does this.
+    Task::stream(stream).then(move |action: Action<Message>| match action {
+        Action::Output(message) => Task::done(Routed::One(id, message)),
+        Action::Widget(operation) => {
+            task::effect(Action::Widget(Box::new(Scoped::new(mark(id), operation))))
+        },
+        Action::LoadFont { bytes, channel } => task::effect(Action::LoadFont { bytes, channel }),
+        Action::Clipboard(action) => task::effect(Action::Clipboard(action)),
+        Action::Window(action) => task::effect(Action::Window(action)),
+        Action::System(action) => task::effect(Action::System(action)),
+        Action::Image(action) => task::effect(Action::Image(action)),
+        Action::Reload => task::effect(Action::Reload),
+        Action::Exit => task::effect(Action::Exit),
+    })
+}
+
+/// An operation on widgets that sees those inside the container with the id `mark`, and no
+/// others. Every operation that the window uses goes through the whole tree (`traverse` calls
+/// what it is given with itself), which is what this one does for it.
+struct Scoped<T> {
+    mark: widget::Id,
+    operation: Box<dyn Operation<T>>,
+    /// Whether the container that was just told of is the window's.
+    next: bool,
+    inside: bool,
+}
+
+impl<T> Scoped<T> {
+    fn new(mark: widget::Id, operation: Box<dyn Operation<T>>) -> Scoped<T> {
+        Scoped {
+            mark,
+            operation,
+            next: false,
+            inside: false,
+        }
+    }
+}
+
+impl<T: 'static> Operation<T> for Scoped<T> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        let was = self.inside;
+        self.inside |= std::mem::take(&mut self.next);
+        operate(self);
+        self.inside = was;
+    }
+
+    fn container(&mut self, id: Option<&widget::Id>, bounds: Rectangle) {
+        if self.inside {
+            self.operation.container(id, bounds);
+        } else {
+            self.next = id == Some(&self.mark);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        translation: iced::Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        if self.inside {
+            self.operation
+                .scrollable(id, bounds, content_bounds, translation, state);
+        }
+    }
+
+    fn focusable(&mut self, id: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if self.inside {
+            self.operation.focusable(id, bounds, state);
+        }
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&widget::Id>,
+        bounds: Rectangle,
+        state: &mut dyn TextInput,
+    ) {
+        if self.inside {
+            self.operation.text_input(id, bounds, state);
+        }
+    }
+
+    fn text(&mut self, id: Option<&widget::Id>, bounds: Rectangle, text: &str) {
+        if self.inside {
+            self.operation.text(id, bounds, text);
+        }
+    }
+
+    fn custom(&mut self, id: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if self.inside {
+            self.operation.custom(id, bounds, state);
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        match self.operation.finish() {
+            Outcome::Chain(next) => Outcome::Chain(Box::new(Scoped::new(self.mark.clone(), next))),
+            done => done,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::widget::operation::focusable;
+    use iced::advanced::{Layout, layout};
+    use iced::widget::{column, text_input};
+
+    use super::*;
+
+    type FieldState =
+        text_input::State<<iced::Renderer as iced::advanced::text::Renderer>::Paragraph>;
+
+    /// Two windows have a field with the same id. What is done to one window's leaves the
+    /// other's as it was.
+    #[test]
+    fn an_operation_of_one_window_leaves_the_other_alone() {
+        let renderer = crate::drawing::processor_renderer(iced::Font::DEFAULT, iced::Pixels(16.0));
+        let size = Size::new(600.0, 500.0);
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let ids = [window::Id::unique(), window::Id::unique()];
+        let focused = ids.map(|window| {
+            let mut view: Element<'_, (), iced::Theme, iced::Renderer> =
+                container(column![text_input("", "").id("field")])
+                    .id(mark(window))
+                    .into();
+            let mut tree = Tree::new(&view);
+            let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let mut operation = Scoped::new(
+                mark(ids[0]),
+                Box::new(focusable::focus::<()>(widget::Id::new("field"))),
+            );
+            view.as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut operation);
+            // A container has the tree of what it holds: here the column's.
+            tree.children[0]
+                .state
+                .downcast_ref::<FieldState>()
+                .is_focused()
+        });
+        assert_eq!(focused, [true, false]);
+    }
+}

@@ -261,6 +261,14 @@ pub fn adapter() -> Option<Adapter> {
 #[cfg(feature = "window")]
 pub trait Draws {
     fn drawer(&self) -> Drawer;
+
+    /// Draws the engine's picture that is on the graphics card (issue #1225).
+    #[cfg(windows)]
+    fn draw_shared(
+        &mut self,
+        bounds: iced::Rectangle,
+        picture: std::sync::Arc<crate::shared_picture::Picture>,
+    );
 }
 
 #[cfg(feature = "window")]
@@ -270,6 +278,19 @@ impl Draws for iced::Renderer {
             iced_renderer::fallback::Renderer::Primary(_) => Drawer::Card,
             iced_renderer::fallback::Renderer::Secondary(_) => Drawer::Processor,
         }
+    }
+
+    #[cfg(windows)]
+    fn draw_shared(
+        &mut self,
+        bounds: iced::Rectangle,
+        picture: std::sync::Arc<crate::shared_picture::Picture>,
+    ) {
+        iced_wgpu::primitive::Renderer::draw_primitive(
+            self,
+            bounds,
+            crate::shared_picture::Drawing(picture),
+        );
     }
 }
 
