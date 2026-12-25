@@ -321,12 +321,26 @@ impl Drop for FontGate {
     }
 }
 
-/// The process's own channel for its requests for a pipeline namespace (check 31).
+/// A request for a pipeline namespace that has passed a process's gate, with whose it is.
+pub type NamespaceAsked = (
+    Arc<ProcessRecord>,
+    Result<PipelineNamespaceRequest, SendError>,
+);
+
+/// The process's own channel for its requests for a pipeline namespace (check 31). What passes
+/// arrives in `asked` with the process's record, on which the answerer notes the namespace
+/// (check 64).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
-    target: GenericSender<PipelineNamespaceRequest>,
+    asked: Sender<NamespaceAsked>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    profilers::namespace_gate(record, target)
+    profilers::namespace_gate(
+        record,
+        profilers::NamedAsker {
+            record: Arc::clone(record),
+            asked,
+        },
+    )
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process
@@ -395,13 +409,17 @@ pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> 
 /// gate of its own. A channel that all processes shared would be in a group that they all share.
 pub fn admit_callback<T, F>(
     record: &Arc<ProcessRecord>,
-    callback: F,
+    mut callback: F,
 ) -> Result<GenericCallback<T>, SendError>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     F: FnMut(Result<T, SendError>) + Send + 'static,
 {
-    GenericCallback::new_in_group(record.router_group(), callback)
+    let writer = record.unreadable_report();
+    GenericCallback::new_in_group(writer.group(), move |message| {
+        let _end = writer.end_at_panic();
+        callback(message)
+    })
 }
 
 /// The process's own sender in place of `target`, a sender of the first process that has no rules
@@ -414,15 +432,19 @@ where
     let (sender, receiver) =
         generic_channel::channel::<T>().expect("a channel for the content process");
     let receiver = receiver.into_ipc().expect("several processes");
+    let writer = record.unreadable_report();
     ROUTER.add_typed_route_in_group(
         receiver,
-        record.router_group(),
-        Box::new(move |message| match message {
-            // An error of the send means that the first process is shutting down.
-            Ok(message) => {
-                let _ = target.send(message);
-            },
-            Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+        writer.group(),
+        Box::new(move |message| {
+            let _end = writer.end_at_panic();
+            match message {
+                // An error of the send means that the first process is shutting down.
+                Ok(message) => {
+                    let _ = target.send(message);
+                },
+                Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+            }
         }),
     );
     sender

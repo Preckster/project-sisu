@@ -464,6 +464,15 @@ pub struct Constellation<STF, SWF> {
     #[cfg(feature = "multiprocess")]
     pub(crate) redirect_sender: Sender<(PipelineId, Redirected)>,
 
+    /// The requests for a pipeline namespace of the processes that have a gate, each with the
+    /// record of the process that asked.
+    #[cfg(feature = "multiprocess")]
+    process_namespace_receiver: Receiver<preck_broker::NamespaceAsked>,
+
+    /// What the gate of a new process is given to put its requests into.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) process_namespace_sender: Sender<preck_broker::NamespaceAsked>,
+
     /// What content processes say about their media processes, through their gates.
     #[cfg(feature = "multiprocess")]
     media_receiver: RoutedReceiver<MediaProcessRequest>,
@@ -896,6 +905,8 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+                #[cfg(feature = "multiprocess")]
+                let (process_namespace_sender, process_namespace_receiver) = unbounded();
 
                 #[cfg(feature = "multiprocess")]
                 let (media_ipc_sender, media_ipc_receiver) =
@@ -978,6 +989,10 @@ where
                     redirect_receiver,
                     #[cfg(feature = "multiprocess")]
                     redirect_sender,
+                    #[cfg(feature = "multiprocess")]
+                    process_namespace_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    process_namespace_sender,
                     #[cfg(feature = "multiprocess")]
                     media_receiver,
                     #[cfg(feature = "multiprocess")]
@@ -1433,7 +1448,7 @@ where
             redirect: redirect.map(Box::new),
         };
         let is_in_its_tab = self.a_new_page_belongs_to_its_tab(parent_pipeline_id);
-        let mut pipeline = match Pipeline::spawn(
+        let pipeline = match Pipeline::spawn(
             new_pipeline_info,
             event_loop,
             self,
@@ -1443,7 +1458,6 @@ where
             Ok(pipeline) => pipeline,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
-        pipeline.sandboxing_flags = sandboxing_flags;
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
@@ -1571,6 +1585,9 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            /// The same from a process that has a gate of its own, with its record.
+            #[cfg(feature = "multiprocess")]
+            ProcessPipelineNamespace(PipelineNamespaceRequest, Arc<preck_broker::ProcessRecord>),
             #[cfg(feature = "multiprocess")]
             MediaProcess(MediaProcessRequest),
             #[cfg(feature = "multiprocess")]
@@ -1617,9 +1634,15 @@ where
         sel.recv(&self.media_receiver);
         #[cfg(feature = "multiprocess")]
         sel.recv(&self.redirect_receiver);
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.process_namespace_receiver);
 
         // The lifelines of the processes come after the receivers above.
-        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 9 } else { 7 };
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") {
+            10
+        } else {
+            7
+        };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1677,6 +1700,13 @@ where
                         .expect("The constellation holds a sender of the redirects");
                     Ok(Request::Redirect(pipeline_id, redirect))
                 },
+                #[cfg(feature = "multiprocess")]
+                9 => {
+                    let (record, request) = oper
+                        .recv(&self.process_namespace_receiver)
+                        .expect("Unexpected namespace channel panic in constellation");
+                    request.map(|request| Request::ProcessPipelineNamespace(request, record))
+                },
                 _ => {
                     // A process has ended and has been collected.
                     let process_index = index - FIRST_LIFELINE;
@@ -1713,8 +1743,13 @@ where
                 self.handle_request_from_service_worker_manager(message, is_private);
             },
             Request::PipelineNamespace(message) => {
-                self.handle_request_for_pipeline_namespace(message)
+                self.handle_request_for_pipeline_namespace(message, |_| {})
             },
+            #[cfg(feature = "multiprocess")]
+            Request::ProcessPipelineNamespace(message, record) => self
+                .handle_request_for_pipeline_namespace(message, |namespace| {
+                    record.note_namespace(namespace)
+                }),
             #[cfg(feature = "multiprocess")]
             Request::MediaProcess(message) => self.handle_media_process_request(message),
             #[cfg(feature = "multiprocess")]
@@ -1805,10 +1840,16 @@ where
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_request_for_pipeline_namespace(&mut self, request: PipelineNamespaceRequest) {
+    fn handle_request_for_pipeline_namespace(
+        &mut self,
+        request: PipelineNamespaceRequest,
+        note: impl FnOnce(PipelineNamespaceId),
+    ) {
         let PipelineNamespaceRequest(sender) = request;
         match self.next_pipeline_namespace_id() {
             Some(namespace_id) => {
+                // Before the answer: the process names numbers of it as soon as it has it.
+                note(namespace_id);
                 let _ = sender.send(namespace_id);
             },
             None => {
@@ -3281,7 +3322,7 @@ where
                 preck_broker::admit_font_service(record, &senders.system_font_service_sender);
             senders.namespace_request_sender = preck_broker::admit_namespace_requests(
                 record,
-                senders.namespace_request_sender.clone(),
+                self.process_namespace_sender.clone(),
             );
             return Some(record.clone());
         }
@@ -4106,9 +4147,11 @@ where
                     system_font_service_sender,
                     namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
-                // What a manager that is a process writes for painting and for namespaces is read
-                // in its own group of the router (#1450). No rules are applied to it (F21). Its
-                // channel to the constellation is the gate above.
+                // What a manager that is a process writes for painting is read in its own group of
+                // the router (#1450); no rules are applied to it (F21). Its requests for
+                // namespaces pass a gate with the rate of check 31, and what it is given is noted
+                // on its record, for its service workers' numbers (check 64). Its channel to the
+                // constellation is the gate above.
                 #[cfg(feature = "multiprocess")]
                 let sw_senders = match &manager_record {
                     Some(record) if opts::get().multiprocess => SWManagerSenders {
@@ -4116,6 +4159,10 @@ where
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
                             record.router_group(),
+                            {
+                                let writer = record.unreadable_report();
+                                move || writer.end_at_panic()
+                            },
                             |message| match message {
                                 Ok(message) => Some(message),
                                 Err(error) => {
@@ -4125,10 +4172,13 @@ where
                             },
                         )
                         .expect("a channel for the content process"),
-                        namespace_request_sender: preck_broker::admit_relay(
-                            record,
-                            sw_senders.namespace_request_sender,
-                        ),
+                        namespace_request_sender: {
+                            record.serves_service_workers_of(&origin);
+                            preck_broker::admit_namespace_requests(
+                                record,
+                                self.process_namespace_sender.clone(),
+                            )
+                        },
                         ..sw_senders
                     },
                     _ => sw_senders,
@@ -6256,7 +6306,7 @@ where
             .get(&webview_id)
             .is_none_or(|webview| webview.hidden());
         self.place_page(Some(parent_pipeline_id), new_pipeline_id, webview_id);
-        let mut pipeline = Pipeline::new_already_spawned(
+        let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             browsing_context_id,
             webview_id,
@@ -6269,10 +6319,10 @@ where
             true,
             self.a_new_page_belongs_to_its_tab(Some(parent_pipeline_id)),
             self.tab_page_of(parent_pipeline_id),
-        );
-        pipeline.sandboxing_flags = sandbox_limits::of_nested_page(
-            self.sandboxing_flags_of(parent_pipeline_id),
-            target_snapshot_params.sandboxing_flags,
+            sandbox_limits::of_nested_page(
+                self.sandboxing_flags_of(parent_pipeline_id),
+                target_snapshot_params.sandboxing_flags,
+            ),
         );
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
@@ -6516,7 +6566,7 @@ where
             &load_data,
             popup_sandboxing_flags,
         );
-        let mut pipeline = Pipeline::new_already_spawned(
+        let pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
             new_browsing_context_id,
             new_webview_id,
@@ -6532,8 +6582,8 @@ where
             false,
             true,
             None,
+            popup_sandboxing_flags,
         );
-        pipeline.sandboxing_flags = popup_sandboxing_flags;
         let _ = response_sender.send(Some(AuxiliaryWebViewCreationResponse {
             new_webview_id,
             new_pipeline_id,
@@ -7294,19 +7344,18 @@ where
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
                 let load_data = load_for_parent(load_data);
-                if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
-                    warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
-                    return None;
-                }
-                let msg = ScriptThreadMessage::NavigateIframe(
+                match parent_loop.navigate_iframe(
                     parent_pipeline_id,
                     browsing_context_id,
                     load_data,
                     history_handling,
                     frame_request,
-                );
-                if let Err(e) = parent_loop.send(msg) {
-                    self.handle_send_error(parent_pipeline_id, e);
+                ) {
+                    Ok(true) => {},
+                    Ok(false) => {
+                        warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
+                    },
+                    Err(e) => self.handle_send_error(parent_pipeline_id, e),
                 }
 
                 None

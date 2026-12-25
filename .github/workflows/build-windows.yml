@@ -108,6 +108,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      # A panic in a callback of an IPC router ends the process, so that no test passes over it
+      # (docs/design/process-broker/917-router-panic.md).
+      PRECK_IPC_ROUTER_PANIC: abort
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -1058,7 +1061,7 @@ jobs:
           # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
           # is pressed through UI Automation and the row is gone. After the window has ended, the
           # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
-          # with `ZoneId=3` and the address of the file (rule DL12).
+          # with `ZoneId=3` and the site of the file, without its path (rule DL12).
           $downloadsFiles = Join-Path $env:RUNNER_TEMP 'uia-downloads-files'
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsFiles
           $downloadsProfile = Join-Path $env:RUNNER_TEMP 'uia-downloads-profile'
@@ -1097,7 +1100,7 @@ jobs:
           "Zone.Identifier of the downloaded file:"
           $zone
           if ($zone -notmatch 'ZoneId=3') { throw 'the downloaded file has no ZoneId=3 in its Zone.Identifier stream' }
-          if ($zone -notmatch 'HostUrl=http://127\.0\.0\.1:8732/download-sample\.bin') { throw 'the Zone.Identifier stream does not name the address of the file' }
+          if ($zone -notmatch '(?m)^HostUrl=http://127\.0\.0\.1:8732/\r?$') { throw 'the Zone.Identifier stream does not name the site of the file, or names more than the site' }
 
           # The census page (docs/design/accessibility-page-content/census/page.html, issue #121):
           # one of each kind of content, among them headings and links, a password field that

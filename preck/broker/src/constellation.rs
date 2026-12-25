@@ -461,6 +461,45 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     Ok(())
 }
 
+/// **Check 64.** A message port router, a broadcast channel router and a new message port are
+/// named by the namespace of the thread that made them and a counter, which a process can write
+/// for any other process's. What a message gives as the sender's own router, or as a port that the
+/// sender has just made, is of a namespace that the constellation gave to the sender.
+fn its_own_port_numbers(
+    record: &ProcessRecord,
+    content: &ScriptToConstellationMessage,
+) -> Result<(), Refused> {
+    use ScriptToConstellationMessage as M;
+    let (router, port) = match content {
+        M::NewMessagePortRouter(router, _) |
+        M::RemoveMessagePortRouter(router) |
+        M::CompleteMessagePortTransfer(router, _) |
+        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
+        M::NewBroadcastChannelRouter(router, ..) |
+        M::RemoveBroadcastChannelRouter(router, _) |
+        M::NewBroadcastChannelNameInRouter(router, ..) |
+        M::RemoveBroadcastChannelNameInRouter(router, ..) |
+        M::ScheduleBroadcast(router, _) => (router.namespace_id, None),
+        _ => return Ok(()),
+    };
+    if !record.may_name_as_its_own(router) {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("it named a router of {router:?}, a namespace that it was not given"),
+        ));
+    }
+    if let Some(port) = port &&
+        !record.may_name_as_its_own(port)
+    {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("it made a port of {port:?}, a namespace that it was not given"),
+        ));
+    }
+    Ok(())
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -493,7 +532,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
         )
-        .asked_by_a_page_if(record.has_gone(pipeline)));
+        .asked_by_a_page_if(record.has_gone_from(pipeline, webview)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -513,6 +552,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
             ),
         ));
     }
+
+    its_own_port_numbers(record, content)?;
 
     match content {
         // Nothing but the sender is in it, or what is in it is the constellation's to check
@@ -1147,7 +1188,7 @@ pub fn worker_rule(record: &std::sync::Arc<ProcessRecord>, message: Message) -> 
     if worker_may_send(&message.2) {
         // A shared worker goes on to speak for the page that made it after that page has gone.
         // It is refused, and that is not the manager's fault (check 50).
-        let breaks_a_rule = !record.has_gone(message.1);
+        let breaks_a_rule = !record.has_gone_from(message.1, message.0);
         return rule_as(record, message, breaks_a_rule);
     }
     record.refuse(
@@ -1245,13 +1286,16 @@ fn rule_as(
                     // Noted here, in the order of the process's messages: the frame's script may
                     // change its history before the constellation has heard of the frame. An
                     // answer to the constellation's question has no load of its own.
+                    // The page around the frame has its flags from the constellation: the
+                    // frame has no fewer, whatever the process states.
                     if load.info.frame_request.is_none() {
                         record.note_blank_page(
                             load.info.new_pipeline_id,
                             load.info.parent_pipeline_id,
                             &load.load_data,
                             load.load_data.creation_sandboxing_flag_set |
-                                load.info.target_snapshot_params.sandboxing_flags,
+                                load.info.target_snapshot_params.sandboxing_flags |
+                                record.sandboxing_of(load.info.parent_pipeline_id),
                         );
                     }
                 },
