@@ -33,4 +33,4 @@ The reader printed the depth of every message that it read, in a run of the engi
 
 ## Tests
 
-The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response` (read to one level), and a port with a waiting message (`StructuredSerializedData`).
+The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response` (read to one level), and a port with a waiting message (`StructuredSerializedData`). `components/servo/tests/multiprocess/nested_values.rs` holds the caps of a script's result and of a key, with pages in content processes: 100 arrays inside one another arrive, 101 are the error. The cap of the console's preview has no test: the preview is sent only to a connected developer tool.

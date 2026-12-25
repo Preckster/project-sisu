@@ -284,6 +284,18 @@ impl<T> Deref for TruncatedDebug<T> {
     }
 }
 
+/// The extensions of WebGL 1 that add to its shader language, and whether the page has enabled
+/// them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct ShaderExtensions {
+    /// `OES_standard_derivatives`
+    pub standard_derivatives: bool,
+    /// `EXT_shader_texture_lod`
+    pub shader_texture_lod: bool,
+    /// `EXT_frag_depth`
+    pub frag_depth: bool,
+}
+
 /// WebGL Commands for a specific WebGLContext
 #[derive(Debug, Deserialize, Serialize)]
 pub enum WebGLCommand {
@@ -316,7 +328,8 @@ pub enum WebGLCommand {
     DepthRange(f32, f32),
     Enable(u32),
     Disable(u32),
-    CompileShader(WebGLShaderId, String),
+    /// The page's own source. The WebGL thread translates it (`shader_translation`).
+    CompileShader(WebGLShaderId, String, ShaderExtensions),
     CopyTexImage2D(u32, i32, u32, i32, i32, i32, i32, i32),
     CopyTexSubImage2D(u32, i32, i32, i32, i32, i32, i32, i32),
     CreateBuffer(GenericSender<Option<WebGLBufferId>>),
@@ -2022,7 +2035,7 @@ pub struct GLContextAttributes {
     pub preserve_drawing_buffer: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct GLLimits {
     pub max_vertex_attribs: u32,
     pub max_tex_size: u32,

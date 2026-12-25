@@ -50,6 +50,7 @@ mod multiprocess {
     pub(crate) mod form_resubmission;
     pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
+    pub(crate) mod history_of_replaced_page;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
     pub(crate) mod large_glyphs;
@@ -62,6 +63,7 @@ mod multiprocess {
     pub(crate) mod loaded_again;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
+    pub(crate) mod nested_values;
     pub(crate) mod no_cors_body;
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
@@ -81,6 +83,7 @@ mod multiprocess {
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
     pub(crate) mod unanswered_script;
+    pub(crate) mod unbuilt_gates;
     pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;

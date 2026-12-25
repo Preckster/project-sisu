@@ -761,6 +761,39 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "window")]
+    #[test]
+    fn the_knob_of_the_panels_switch_slides() {
+        use std::time::{Duration, Instant};
+
+        use crate::animate::tests::Held;
+        use crate::look::{Colours, Scheme, System, Variant};
+
+        let paint = crate::paint::Paint::new(Colours::new(
+            Scheme::Fjord,
+            Variant::Light,
+            &System::default(),
+        ));
+        let drawn = |blocking| {
+            let panel = Panel::new(&facts(
+                "https://example.org/",
+                Connection::Encrypted,
+                Some(blocking),
+                0,
+            ));
+            crate::site_view::panel(paint, &panel, 1.0, crate::focus::Focus::Page, |_| 1)
+        };
+        let start = Instant::now();
+        let mut held = Held::new(drawn(Blocking::On));
+        assert!(!held.picture(start, None), "at rest");
+        held = held.view(drawn(Blocking::OffHere));
+        assert!(
+            held.picture(start + Duration::from_millis(1), None),
+            "it slides"
+        );
+        assert!(!held.picture(start + Duration::from_secs(1), None));
+    }
+
     #[test]
     fn the_blocking_section_has_a_switch_a_row_and_show() {
         let panel = Panel::new(&facts(

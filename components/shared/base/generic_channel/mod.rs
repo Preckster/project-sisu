@@ -147,6 +147,15 @@ fn serialize_generic_sender_variants<T: Serialize, S: Serializer>(
     }
 }
 
+impl<T: Serialize> GenericSender<T> {
+    /// A sender that leads nowhere, for when the channel that was wanted could not be made: a
+    /// send fails, and in several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        let (sender, _) = crossbeam_channel::unbounded();
+        GenericSender(GenericSenderVariants::Crossbeam(sender))
+    }
+}
+
 impl<T: Serialize> Serialize for GenericSender<T> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         serialize_generic_sender_variants(&self.0, s)
