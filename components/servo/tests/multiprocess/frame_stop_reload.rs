@@ -251,6 +251,20 @@ fn log(servo_test: &ServoTest, webview: &WebView) -> String {
     }
 }
 
+/// The log of a page that has not loaded: [`evaluate_javascript`] would wait for its `load`.
+fn log_while_loading(servo_test: &ServoTest, webview: &WebView) -> String {
+    let answer = Rc::new(RefCell::new(None));
+    let saved = answer.clone();
+    webview.evaluate_javascript("log.join(' ')", move |result| {
+        *saved.borrow_mut() = Some(result);
+    });
+    servo_test.spin(|| answer.borrow().is_none());
+    match answer.take() {
+        Some(Ok(JSValue::String(log))) => log,
+        other => panic!("The log of the page gave {other:?}"),
+    }
+}
+
 /// Issue #1322: the person stops while the frame's reload waits for the page around it, which
 /// is busy. The frame is not loaded again, and takes a new `src` afterwards as before.
 fn test_stop_ends_the_reload_of_a_frame(multiprocess: bool) {
@@ -373,19 +387,25 @@ fn test_a_reload_that_waits_takes_the_flags_of_the_iframe(multiprocess: bool) {
     let on_go = "frame.sandbox = 'allow-scripts'; \
                  const sibling = document.createElement('iframe'); \
                  sibling.src = `${there}/sibling`; \
+                 let loaded = false, answered = false; \
+                 const ping = () => loaded && answered && \
+                     sibling.contentWindow.postMessage('ping', '*'); \
+                 sibling.onload = () => { loaded = true; ping(); }; \
                  document.body.append(sibling); \
                  addEventListener('message', (event) => { \
                      log.push(event.data); \
-                     if (event.data === 'null') sibling.contentWindow.postMessage('ping', '*'); \
+                     if (event.data === 'null') { answered = true; ping(); } \
                  });";
     let (_server, page, _asked) = server(on_go, "location.href = '/busy'", 500, false);
     let (webview, _navigations) = open(&servo_test, page);
 
-    assert!(comes_true(
-        &servo_test,
-        &webview,
-        "log.includes('done') && log.includes('pong')"
-    ));
+    // Twice as long as usual: with several processes on Windows this can take over 10 s.
+    let answered = "log.includes('done') && log.includes('pong')";
+    assert!(
+        comes_true(&servo_test, &webview, answered) || comes_true(&servo_test, &webview, answered),
+        "{}",
+        log(&servo_test, &webview)
+    );
     let log = log(&servo_test, &webview);
     let answers: Vec<&str> = log
         .split(' ')
@@ -423,7 +443,7 @@ fn test_the_old_page_that_ends_late_leaves_the_new_src(multiprocess: bool) {
     assert!(!late, "{:?}", asked.lock().unwrap());
     // The new page is not answered yet, and the old one has ended: nothing has loaded.
     spin_for_at_most(&servo_test, Duration::from_secs(1), || true);
-    assert_eq!(log(&servo_test, &webview), "");
+    assert_eq!(log_while_loading(&servo_test, &webview), "");
 
     assert!(comes_true(
         &servo_test,
