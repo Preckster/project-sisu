@@ -470,6 +470,9 @@ impl DedicatedWorkerGlobalScope {
             .name(format!("WW:{}", worker_url.debug_compact()))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
                 ScriptEventLoopId::install(event_loop_id);
 

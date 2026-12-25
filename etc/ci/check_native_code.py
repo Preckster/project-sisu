@@ -27,6 +27,9 @@ builds that it is in. The check exits with 1 when a crate has no line, when a li
 the ones that Cargo gives, when a line's crate is gone, and when a crate of the kind `compiled` that
 is in a build of today is not named in docs/licences-native.md, which says what notice it needs.
 
+It also fails when the window is built with a crate of NOT_IN_THE_WINDOW: a part of the engine that the
+window offers no use of and is built without (issue #1609), however a feature came to turn it on.
+
 It needs the crates in Cargo's cache; in the `Dependencies` check `cargo deny` has just put them
 there. It builds nothing, so it does not see whether a build script compiles what it carries: that
 is what the kind on the list says, and a person has to read the build script for it.
@@ -55,6 +58,10 @@ BUILDS = {
     "servoshell": ["-p", "servoshell", "--no-default-features", "--features", "default_base"],
     NEXT: ["-p", "servoshell", "--no-default-features", "--features", "default_engine,boa"],
 }
+
+# What the window is built without: Bluetooth (issue #1609). Nothing in it offers it, and what is not
+# built in needs no guarding.
+NOT_IN_THE_WINDOW = {"servo-bluetooth", "servo-bluetooth-traits"}
 
 KINDS = {
     "compiled": "C, C++ or assembly of the crate is compiled into the program",
@@ -144,6 +151,17 @@ def builds_text(places: set[tuple[str, str]]) -> str:
     return " ".join(words)
 
 
+def judge_window(build: str, system: str, crates: set[tuple[str, str]]) -> list[str]:
+    """What is wrong with the crates of one build: the window has none of NOT_IN_THE_WINDOW."""
+    if build != "window":
+        return []
+    return [
+        f"the window on {system} is built with {name}: a dependency's feature `bluetooth` is on "
+        f"(`cargo tree -p preck-shell -e features -i {name}` says whose)."
+        for name in sorted({name for name, _version in crates} & NOT_IN_THE_WINDOW)
+    ]
+
+
 def read_list(text: str) -> dict[str, tuple[str, str]]:
     """The lines of the list: crate -> (kind, builds)."""
     entries: dict[str, tuple[str, str]] = {}
@@ -181,17 +199,19 @@ def judge(found: dict[str, tuple[str, list[str]]], entries: dict[str, tuple[str,
     return problems
 
 
-def find() -> dict[str, tuple[str, list[str]]]:
+def find() -> tuple[dict[str, tuple[str, list[str]]], list[str]]:
     # With all features, so that the packages of every build are among them. The builds themselves come from
     # `cargo tree`: `cargo metadata` puts the features of all programs of the workspace together.
     metadata = json.loads(cargo("metadata", "--locked", "--all-features", "--format-version", "1"))
     packages = {(package["name"], package["version"]): package for package in metadata["packages"]}
     options = ["--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}"]
     places: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    unwanted: list[str] = []
     for build, arguments in BUILDS.items():
         for system, target in SYSTEMS.items():
             crates = crates_in(cargo("tree", "--locked", *arguments, "--target", target, *options))
             print(f"{build} on {system}: {len(crates)} crates")
+            unwanted += judge_window(build, system, crates)
             for crate in crates:
                 places.setdefault(crate, set()).add((build, system))
     # Two versions of a crate share one line: their builds and their signs are put together.
@@ -202,7 +222,7 @@ def find() -> dict[str, tuple[str, list[str]]]:
             all_places, all_signs = joined.setdefault(crate[0], (set(), []))
             all_places |= where
             all_signs += [sign for sign in signs if sign not in all_signs]
-    return {name: (builds_text(where), signs) for name, (where, signs) in joined.items()}
+    return {name: (builds_text(where), signs) for name, (where, signs) in joined.items()}, unwanted
 
 
 def self_test() -> int:
@@ -250,6 +270,12 @@ def self_test() -> int:
         (Path(tmp) / "h/src/lib.rs").write_text(links, encoding="utf-8")
         assert signs_of(crate) == []
 
+    with_bluetooth = {("servo-bluetooth", "0.9.0"), ("servo", "0.9.0")}
+    problems = judge_window("window", "linux", with_bluetooth)
+    assert len(problems) == 1 and problems[0].startswith("the window on linux is built with servo-bluetooth:")
+    assert judge_window("servoshell", "linux", with_bluetooth) == []
+    assert judge_window("window", "linux", {("servo", "0.9.0")}) == []
+
     both = {(build, system) for build in BUILDS for system in SYSTEMS}
     assert builds_text(both) == "window servoshell boa", builds_text(both)
     assert builds_text(both - {("window", "linux")}) == "window/windows servoshell boa"
@@ -295,11 +321,13 @@ def main() -> int:
         return self_test()
     try:
         entries = read_list((ROOT / LIST).read_text(encoding="utf-8"))
-        found = find()
+        found, unwanted = find()
     except Failure as failure:
         print(f"check_native_code.py: {failure}", file=sys.stderr)
         return 2
     problems = judge(found, entries, (ROOT / LICENCES).read_text(encoding="utf-8"))
+    for problem in unwanted:
+        print(f"check_native_code.py: {problem}", file=sys.stderr)
     for kind, meaning in KINDS.items():
         crates = sorted(crate for crate, entry in entries.items() if entry[0] == kind)
         print(f"{kind} ({meaning}): {', '.join(crates)}")
@@ -314,7 +342,7 @@ def main() -> int:
         )
         return 1
     print("Every crate that can bring C, C++ or assembly is on the list.")
-    return 0
+    return 1 if unwanted else 0
 
 
 if __name__ == "__main__":

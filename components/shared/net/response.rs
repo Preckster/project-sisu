@@ -162,6 +162,20 @@ pub struct ResponseInit {
     pub location_url: Option<Result<ServoUrl, String>>,
 }
 
+/// A redirect of a navigation to another site, which the process of the new site follows in place
+/// of the one that was given it (issue #941): what the network answered with, as the first process
+/// read it, and what the request had been at.
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct PendingRedirect {
+    /// The answer, to hand back to the network with the redirected request. Of its headers only
+    /// `Location` and `Referrer-Policy` are here: the others are the other site's.
+    pub response: ResponseInit,
+    /// The referrer policy of the request after the redirect.
+    pub referrer_policy: ReferrerPolicy,
+    /// The address list of the request, with the address that answered.
+    pub url_list: Vec<ServoUrl>,
+}
+
 /// A [Response](https://fetch.spec.whatwg.org/#concept-response) as defined by the Fetch spec
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct Response {

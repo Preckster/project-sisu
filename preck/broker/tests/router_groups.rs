@@ -180,8 +180,9 @@ impl Caches {
         }
     }
 
-    /// Ask for the cache `c` as the process of `record` does, through its gate's rule; with
-    /// `then_has`, ask right after whether it is there, for the same callback.
+    /// Ask for the cache `c` for the process of `record`; with `then_has`, ask right after
+    /// whether it is there, for the same callback, through the gate's rule. `OpenCache` goes
+    /// straight to the cache thread: the gate gives no process a handle (F43).
     fn open(
         &self,
         record: &Arc<ProcessRecord>,
@@ -195,24 +196,23 @@ impl Caches {
             bottle_id: 41,
             handle: self.client_storage.clone(),
         };
-        let mut messages = vec![CacheStorageThreadMessage::OpenCache {
-            cache_name: "c".to_owned(),
-            callback: callback.clone(),
-            proxy: proxy.clone(),
-            origin: page.origin(),
-            // What a process says here does not count.
-            writer: Default::default(),
-        }];
+        self.thread
+            .send(CacheStorageThreadMessage::OpenCache {
+                cache_name: "c".to_owned(),
+                callback: callback.clone(),
+                proxy: proxy.clone(),
+                origin: page.origin(),
+                writer: record.unreadable_report(),
+            })
+            .expect("sent");
         if then_has {
-            messages.push(CacheStorageThreadMessage::HasCache {
+            let has = CacheStorageThreadMessage::HasCache {
                 cache_name: "c".to_owned(),
                 callback,
                 proxy,
                 origin: page.origin(),
-            });
-        }
-        for message in messages {
-            let passed = cache_storage_rule(record, message)
+            };
+            let passed = cache_storage_rule(record, has)
                 .unwrap_or_else(|| panic!("the rule passes it: {:?}", record.refusals()));
             self.thread.send(passed).expect("sent");
         }
