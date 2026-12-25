@@ -1226,11 +1226,12 @@ mod test {
     use gleam::gl;
     use image::Rgba;
     use surfman::{Connection, ContextAttributeFlags, ContextAttributes, Error, GLApi, GLVersion};
+    use webrender_api::units::DeviceIntRect;
 
     use super::Framebuffer;
     use crate::rendering_context::{
-        EGL_LISTS_VARIABLE, MESA_EGL_LIST, SoftwareRenderingContext, require_software,
-        software_variables,
+        EGL_LISTS_VARIABLE, MESA_EGL_LIST, RenderingContext, SoftwareRenderingContext,
+        require_software, software_variables,
     };
 
     #[test]
