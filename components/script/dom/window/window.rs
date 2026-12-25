@@ -798,6 +798,12 @@ impl Window {
         *self.endpoints_list.borrow_mut() = endpoints;
     }
 
+    /// The window proxy, discarded or not.
+    #[cfg(not(feature = "spidermonkey"))]
+    pub(crate) fn window_proxy_if_any(&self) -> Option<DomRoot<WindowProxy>> {
+        self.window_proxy.get()
+    }
+
     /// Returns the window proxy if it has not been discarded.
     /// <https://html.spec.whatwg.org/multipage/#a-browsing-context-is-discarded>
     pub(crate) fn undiscarded_window_proxy(&self) -> Option<DomRoot<WindowProxy>> {
