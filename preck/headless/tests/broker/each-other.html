@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Pages of two sites that hold frames of each other</title>
+<!-- The smoke test's check that two script threads never wait for each other for the origins of
+     the pages above (issue #1260). Three chains of frames go from this site to the other one and
+     back, and three start with a frame of this site, so that both script threads make pages at the
+     same time whose parent is in the other one. The frames are levels.html; the last of each chain
+     says its `ancestorOrigins`. The test reads the text. -->
+<pre id="state">each other: waiting</pre>
+<script>
+  const other = "localhost";
+  const here = location.hostname;
+  const state = document.getElementById("state");
+  const chains = new Map();
+  for (let number = 0; number < 6; number++) {
+    const [first, second] = number % 2 ? [here, other] : [other, here];
+    chains.set("chain " + number, [first, second, first, second]);
+  }
+  const heard = new Map();
+
+  addEventListener("message", function (event) {
+    const { who, ancestors } = event.data;
+    // The page that holds the last frame says "refused" some time after the frame's load event,
+    // whether the frame has spoken or not. No frame is refused here, and on a busy machine the
+    // frame's own message can be the later one: only that message counts. A frame that never
+    // speaks leaves the page waiting, which fails the check.
+    if (ancestors === "refused" || heard.has(who)) {
+      return;
+    }
+    // The pages above the last frame, the nearest first.
+    const above = [here, ...chains.get(who).slice(0, -1)].reverse();
+    const wanted = above.map((host) => "http://" + host + ":" + location.port).join(" ");
+    heard.set(who, ancestors === wanted ? "" : who + " saw " + ancestors + ", not " + wanted);
+    if (heard.size === chains.size) {
+      const wrong = Array.from(heard.values()).filter(Boolean).sort();
+      state.textContent =
+        "each other: " + (wrong.length ? wrong.join("; ") : "all " + heard.size + " right") + ".";
+    }
+  });
+
+  for (const [who, [host, ...rest]] of chains) {
+    const frame = document.createElement("iframe");
+    const query = new URLSearchParams({ who, hosts: rest.join(), page: "levels.html" });
+    frame.src = "http://" + host + ":" + location.port + "/levels.html?" + query;
+    document.body.append(frame);
+  }
+</script>
