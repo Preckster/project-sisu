@@ -1363,7 +1363,7 @@ fn layout_block_level_child(
     let rect = LogicalRect {
         start_corner: LogicalVec2::zero(),
         size: LogicalVec2 {
-            inline: placement_state.containing_block.size.inline,
+            inline: placement_state.containing_block.size.inline_size,
             block: Au::zero(),
         },
     };
@@ -1377,10 +1377,10 @@ fn layout_block_level_child(
         ]),
         false, /* is_line_box */
     );
-    return Some(FragmentAndLogicalRect::new(
+    Some(FragmentAndLogicalRect::new(
         Fragment::Positioning(wrapper),
         rect,
-    ));
+    ))
 }
 
 /// A fragment that holds the placeholders of absolutely positioned boxes.

@@ -1442,10 +1442,10 @@ impl InlineFormattingContextLayout<'_> {
             FragmentChildren(fragments),
             true, /* is_line_box */
         ));
-        if line_fate == LineFate::Hidden {
-            if let Some(base) = fragment.base() {
-                base.set_hidden_by_line_clamp(true);
-            }
+        if line_fate == LineFate::Hidden &&
+            let Some(base) = fragment.base()
+        {
+            base.set_hidden_by_line_clamp(true);
         }
         self.fragments
             .push(WithLogicalRect::new(fragment, logical_line_rect));
