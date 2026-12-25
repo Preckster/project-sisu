@@ -12,8 +12,8 @@ has gone on meanwhile.
 
 The first process now keeps, for as long as the answer is out, which router it sent them to. An
 answer from any other router, or about a port for which no answer is out, is refused and counted,
-and leaves the port as it is. A global always names the router that the messages came to, also when
-it manages no port any more.
+and leaves the port as it is. An answer about a port that no longer exists is ignored, not counted.
+A global always names the router that the messages came to, also when it manages no port any more.
 
 **Not covered here:** who may ask to take a port (`CompleteMessagePortTransfer`), and the other
 messages that name a port.

@@ -3537,9 +3537,8 @@ where
         source_pipeline_id: PipelineId,
     ) {
         for port_id in ports.into_iter() {
-            if let Some(TransferState::CompletionInProgress(expected)) =
-                self.message_ports.get(&port_id).map(|info| &info.state) &&
-                *expected != router_id
+            if let Some(info) = self.message_ports.get(&port_id) &&
+                !info.state.may_answer(router_id)
             {
                 self.refuse_port_transfer_result(source_pipeline_id, port_id);
                 continue;
@@ -3584,7 +3583,7 @@ where
         for (port_id, transfer_info) in ports.into_iter() {
             // Looked at before the entry is taken out: what is refused leaves the port as it is.
             if let Some(info) = self.message_ports.get(&port_id) &&
-                info.state.sent_to() != Some(router_id)
+                !info.state.may_answer(router_id)
             {
                 self.refuse_port_transfer_result(source_pipeline_id, port_id);
                 continue;

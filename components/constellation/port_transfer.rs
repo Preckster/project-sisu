@@ -47,9 +47,14 @@ impl TransferState {
         )
     }
 
+    /// Whether an answer from this router about how a transfer ended is taken.
+    pub(crate) fn may_answer(&self, router: MessagePortRouterId) -> bool {
+        self.sent_to() == Some(router)
+    }
+
     /// The router that was sent what waited for the port, and has not answered for it: the only
     /// one that may say how that transfer ended.
-    pub(crate) fn sent_to(&self) -> Option<MessagePortRouterId> {
+    fn sent_to(&self) -> Option<MessagePortRouterId> {
         match self {
             TransferState::CompletionInProgress(router) |
             TransferState::CompletionFailed(router, _) |
@@ -92,18 +97,33 @@ mod tests {
         PipelineNamespace::install(PipelineNamespaceId(1));
         let (first, second) = (MessagePortRouterId::new(), MessagePortRouterId::new());
 
+        // No answer is out: none is taken, from whoever.
+        for state in [
+            TransferState::Managed(first),
+            TransferState::TransferInProgress(PortBacklog::default()),
+        ] {
+            assert!(!state.may_answer(first), "{state:?}");
+            assert!(!state.may_answer(second), "{state:?}");
+        }
+
+        // `first` was sent the messages. In the last state another global asks before `first`
+        // has given them back.
+        for state in [
+            TransferState::CompletionInProgress(first),
+            TransferState::CompletionFailed(first, PortBacklog::default()),
+            TransferState::CompletionRequested(second, first, PortBacklog::default()),
+        ] {
+            assert!(state.may_answer(first), "{state:?}");
+            assert!(!state.may_answer(second), "{state:?}");
+        }
+
+        // Sending the port on does not change who was sent the messages.
         let mut state = TransferState::Managed(first);
-        assert_eq!(state.sent_to(), None);
         state.shipped();
-        assert_eq!(state.sent_to(), None);
-
+        assert!(!state.may_answer(first));
         let mut state = TransferState::CompletionInProgress(first);
-        assert_eq!(state.sent_to(), Some(first));
         state.shipped();
-        assert_eq!(state.sent_to(), Some(first));
-
-        // Another global asks before the first has given the messages back.
-        let state = TransferState::CompletionRequested(second, first, PortBacklog::default());
-        assert_eq!(state.sent_to(), Some(first));
+        assert!(state.may_answer(first));
+        assert!(!state.may_answer(second));
     }
 }
