@@ -4,15 +4,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What a page is told about the graphics card (`WEBGL_debug_renderer_info`, issue #1735).
+//! What a page is told about the graphics card: WebGL's `WEBGL_debug_renderer_info` (issue #1735)
+//! and WebGPU's `GPUAdapterInfo` (issue #1741).
 //!
 //! The driver's own words name the exact model and often the driver's version, which helps to
 //! recognise a person again. A page gets the maker and the family of the card instead. Every
 //! answer is a fixed string, so nothing of the driver's text can be in it.
 
-/// The answer to `UNMASKED_VENDOR_WEBGL` and `UNMASKED_RENDERER_WEBGL`.
+/// The maker and the family of a graphics card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoarseGpuName {
+pub struct CoarseGpuName {
     pub vendor: &'static str,
     pub renderer: &'static str,
 }
@@ -73,8 +74,9 @@ fn is_nouveau_chip(word: &str) -> bool {
     })
 }
 
-/// The coarse name for a driver's `GL_VENDOR` and `GL_RENDERER`.
-pub(crate) fn coarse_gpu_name(vendor: &str, renderer: &str) -> CoarseGpuName {
+/// The coarse name for the two strings of a driver: who made the card and what it is called, as
+/// OpenGL's `GL_VENDOR` and `GL_RENDERER` give them.
+pub fn coarse_gpu_name(vendor: &str, renderer: &str) -> CoarseGpuName {
     if is_software(renderer) {
         return SOFTWARE;
     }

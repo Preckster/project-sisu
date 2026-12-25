@@ -43,6 +43,8 @@ KINDS = (".md", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 READ_BY_TESTS = (
     # preck/blocker/tests/tables.rs reads the model, and the model reads this.
     "docs/design/own-requests.md",
+    # preck/broker/tests/inventory.rs
+    "docs/design/process-broker.md",
     # preck/broker/tests/embedder.rs
     "docs/design/process-broker/398-embedder-messages.md",
     # components/config/prefs.rs

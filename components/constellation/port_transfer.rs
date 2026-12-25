@@ -7,6 +7,7 @@
 //! Where a message port is on its way, and which global was last given what waited for it
 //! (docs/design/process-broker/1600-port-returns.md).
 
+use log::warn;
 #[cfg(feature = "multiprocess")]
 use preck_broker::ProcessRecord;
 #[cfg(feature = "multiprocess")]
@@ -80,6 +81,30 @@ impl TransferState {
         }
     }
 
+    /// The global of `router` asks to take the port. What waits for it, if it is to be sent
+    /// now: else a global that was sent it has not answered yet, or nothing is to be done, and
+    /// the state stays one in which the port is kept.
+    pub(crate) fn asked(&mut self, router: MessagePortRouterId) -> Option<PortBacklog> {
+        match self {
+            TransferState::TransferInProgress(buffer) => {
+                let buffer = std::mem::take(buffer);
+                *self = TransferState::CompletionInProgress(router);
+                return Some(buffer);
+            },
+            // Still awaiting the return of the buffer from the global that failed: note who
+            // asks now.
+            TransferState::CompletionFailed(sent_to, buffer) => {
+                *self =
+                    TransferState::CompletionRequested(router, *sent_to, std::mem::take(buffer));
+            },
+            TransferState::CompletionRequested(asker, ..) => *asker = router,
+            TransferState::Managed(_) | TransferState::CompletionInProgress(_) => {
+                warn!("Unexpected complete port transfer message received");
+            },
+        }
+        None
+    }
+
     /// The port has been sent off.
     pub(crate) fn shipped(&mut self) {
         match self {
@@ -142,6 +167,40 @@ mod tests {
         state.shipped();
         assert!(state.may_answer(first));
         assert!(!state.may_answer(second));
+    }
+
+    #[test]
+    fn a_request_to_take_a_port_never_loses_its_state() {
+        PipelineNamespace::install(PipelineNamespaceId(3));
+        let (first, second) = (MessagePortRouterId::new(), MessagePortRouterId::new());
+
+        // A port that a global has, or is being given, stays with it.
+        for mut state in [
+            TransferState::Managed(first),
+            TransferState::CompletionInProgress(first),
+        ] {
+            let before = format!("{state:?}");
+            assert!(state.asked(second).is_none());
+            assert_eq!(format!("{state:?}"), before);
+        }
+
+        let mut state = TransferState::TransferInProgress(PortBacklog::default());
+        assert!(state.asked(first).is_some());
+        assert!(matches!(state, TransferState::CompletionInProgress(router) if router == first));
+
+        let mut state = TransferState::CompletionFailed(first, PortBacklog::default());
+        assert!(state.asked(second).is_none());
+        assert!(matches!(
+            state,
+            TransferState::CompletionRequested(asker, sent_to, _)
+                if asker == second && sent_to == first
+        ));
+        assert!(state.asked(first).is_none());
+        assert!(matches!(
+            state,
+            TransferState::CompletionRequested(asker, sent_to, _)
+                if asker == first && sent_to == first
+        ));
     }
 
     #[cfg(feature = "multiprocess")]

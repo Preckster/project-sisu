@@ -512,6 +512,50 @@ fn its_own_port_numbers(
     Ok(())
 }
 
+/// **Check 65.** A process sends a message port on, asks to take it, or passes it on in a
+/// message only if it made the port or the constellation handed it the port
+/// ([`ProcessRecord::holds_port`]). Else any process could take another's port, with the
+/// messages that wait for it.
+fn only_ports_that_it_holds(
+    record: &ProcessRecord,
+    content: &ScriptToConstellationMessage,
+) -> Result<(), Refused> {
+    use ScriptToConstellationMessage as M;
+    let mut not_held = None;
+    let mut look = |port| {
+        if !record.holds_port(port) {
+            not_held = Some(port);
+        }
+    };
+    match content {
+        M::MessagePortShipped(port) => look(*port),
+        M::CompleteMessagePortTransfer(_, ports) => ports.iter().copied().for_each(look),
+        // The ports whose transfer ended are held to the router that was sent their messages
+        // ([`its_own_port_numbers`] and the constellation); here, what those given back carry.
+        M::MessagePortTransferResult(_, _, failed) => {
+            for info in failed.values() {
+                for task in &info.port_message_queue {
+                    task.data.for_each_port(&mut look);
+                }
+            }
+        },
+        M::RerouteMessagePort(_, task) => task.data.for_each_port(&mut look),
+        M::PostMessage { data, .. } => data.for_each_port(&mut look),
+        M::ForwardDOMMessage(message, _) => message.data.for_each_port(&mut look),
+        M::ConnectSharedWorker(request) => request.port.for_each_port(&mut look),
+        _ => return Ok(()),
+    }
+    match not_held {
+        // It does not count towards the end of the process: a way to a process that is not
+        // noted yet would end an honest one.
+        Some(port) => Err(Refused::asked_by_a_page(
+            variant_name(content),
+            format!("it named {port:?}, a port that it neither made nor was handed"),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -566,6 +610,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
     }
 
     its_own_port_numbers(record, content)?;
+    only_ports_that_it_holds(record, content)?;
 
     match content {
         // Nothing but the sender is in it, or what is in it is the constellation's to check
@@ -594,7 +639,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::PostRedirectedToGet |
         M::ResendForm |
         M::TopLevelHeadParsed |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -860,7 +905,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostRedirectedToGet |
         M::ResendForm |
         M::LogEntry(..) |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
@@ -1163,7 +1208,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::PostRedirectedToGet |
         M::ResendForm |
-        M::DiscardDocument |
+        M::DiscardDocument { .. } |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
         M::PipelineExited |
