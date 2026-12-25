@@ -33,6 +33,7 @@ use http::header;
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
+    ServiceWorkerAlgorithm,
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -217,23 +218,29 @@ fn load_data(
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
+    // Only the constellation says that a person made a load (check 8).
+    if load.user_navigation {
+        return Err(Refused::new(
+            message,
+            "it sent a load as if a person had made it".to_owned(),
+        ));
+    }
     only_what_the_engine_writes(message, load)?;
     // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
     // address and in the process of that address's site. The engine writes the address of the
     // document that it replaces, so another site's is the process's own text on that site.
-    // A `file:` address has no site, and the process that runs its page holds a `file:` page
-    // from then on (check 4): only a process that holds one already may give one its text.
     if load.js_eval_result.is_some() {
         address_of_a_held_site(record, message, &load.url)?;
-        if load.url.scheme() == "file" && !record.holds_file_page() {
-            return Err(Refused::new(
-                message,
-                format!(
-                    "it gave its own text as the page at {}, and it holds no file: page",
-                    load.url
-                ),
-            ));
-        }
+    }
+    // Check 4: the process that runs the page of a `file:` address holds a `file:` page from then
+    // on, so only a process that holds one already may ask for one. A redirect and a load from the
+    // history are no exception: what a load says of itself is the sender's word. What the person
+    // opens does not come from a content process.
+    if load.url.scheme() == "file" && !record.holds_file_page() {
+        return Err(Refused::new(
+            message,
+            format!("it made a load of {}, and it holds no file: page", load.url),
+        ));
     }
     // No wildcard arm: a new kind of origin does not compile here until someone has said
     // whether a content process may state it.
@@ -372,6 +379,7 @@ fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Re
 /// window for it or show something with it: whether the tab shows the page that one is sent for,
 /// and how much is needed for it to go on. `None` for every other message.
 ///
+/// * `AcquireWakeLock` keeps the screen on for as long as the tab shows the page.
 /// * `LoadUrl` of a page at the top: the window is asked about it, and shows an address that it
 ///   cannot open, before the constellation finds that the page is not shown and drops the load. A
 ///   frame's load goes into the frame, wherever that is, and the window lets it be.
@@ -398,6 +406,7 @@ fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown,
         M::MediaSessionEvent(named, _) => {
             Some((record.shown_page(*named, *webview), Shown::Lately))
         },
+        M::AcquireWakeLock(_) => Some((record.shown_page(*pipeline, *webview), Shown::Now)),
         M::ForwardKeyboardScroll(..) | M::FocusRemoteBrowsingContext(..) => {
             Some((record.shown_page(*pipeline, *webview), Shown::Now))
         },
@@ -422,7 +431,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
                 "it spoke for {:?} of {:?}, which does not show the page now (it was left, and is in the session history)",
                 message.1, message.0
             ),
-        ));
+        )
+        // A service worker speaks in the name of the page that registered it (check 50).
+        .asked_by_a_page_if(record.service_worker_outlived(message.1)));
     }
     Ok(())
 }
@@ -505,6 +516,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::TopLevelHeadParsed |
         M::LogEntry(..) |
         M::DiscardDocument |
@@ -758,6 +771,8 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::ActivateDocument |
         M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
@@ -1029,6 +1044,8 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ActivateDocument |
         M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::DiscardDocument |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
@@ -1146,6 +1163,14 @@ fn rule_as(
             if makes_a_page_for_a_closing_one(record, &message) {
                 answer_refusal(message.2);
                 return None;
+            }
+            // The worker goes on to speak for the page after it has closed (check 50). With
+            // service workers off, no honest engine registers one.
+            if servo_config::pref!(dom_serviceworker_enabled) &&
+                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
+                    &message.2
+            {
+                record.note_service_worker_registration(message.1, message.0);
             }
             the_act_is_the_persons(record, &mut message);
             // The page is at the address of its history entry from now on.
