@@ -7,7 +7,7 @@
 //! A message is read only if its values are nested no deeper than a limit of our `ipc-channel`
 //! fork (#1482, `docs/design/process-broker/1482-how-deep-a-message-is-nested.md`). The fork's
 //! own tests hold the count; these hold it for types of the browser that can hold themselves,
-//! and show that the deepest message that is read fits on the stack of an ordinary thread.
+//! and show that the deepest message that is read is read on an ordinary thread.
 
 use std::thread;
 
