@@ -26,7 +26,7 @@ use paint_api::{CrossProcessPaintApi, PaintMessage, image_keys_in_a_batch};
 use pixels::{DecodedRasterImage, DefaultImageCodec, ImageCodec};
 // For dummy Font Resolver
 use resvg::usvg::Font;
-use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_base::threadpool::ThreadPool;
 use servo_url::ServoUrl;
 use uuid::Uuid;
@@ -732,7 +732,7 @@ fn is_svg_shown(source: &[u8]) -> bool {
 
 fn is_picture_shown(
     cache: &Arc<dyn ImageCache>,
-    key_receiver: &Receiver<PipelineId>,
+    key_receiver: &Receiver<u32>,
     name: &str,
     mime_type: mime::Mime,
     source: &[u8],
@@ -1612,7 +1612,7 @@ fn test_svg_with_a_circle_has_the_limit_of_the_work_too() {
 /// Load an SVG at `url`, and wait until it is there.
 fn load_svg(
     cache: &Arc<dyn ImageCache>,
-    key_receiver: &Receiver<PipelineId>,
+    key_receiver: &Receiver<u32>,
     url: &ServoUrl,
 ) -> PendingImageId {
     load_svg_source(cache, key_receiver, url, svg_image_bytes())
@@ -1621,7 +1621,7 @@ fn load_svg(
 /// Load an SVG with this source at `url`, and wait until it is there.
 fn load_svg_source(
     cache: &Arc<dyn ImageCache>,
-    key_receiver: &Receiver<PipelineId>,
+    key_receiver: &Receiver<u32>,
     url: &ServoUrl,
     source: Vec<u8>,
 ) -> PendingImageId {
@@ -1663,7 +1663,7 @@ fn request_svg(cache: &Arc<dyn ImageCache>, url: &ServoUrl, source: Vec<u8>) -> 
 /// Rasterize an SVG for the inline SVG with the given id, and wait until that is done.
 fn rasterize_svg(
     cache: &Arc<dyn ImageCache>,
-    key_receiver: &Receiver<PipelineId>,
+    key_receiver: &Receiver<u32>,
     image_id: PendingImageId,
     svg_id: Uuid,
 ) {
