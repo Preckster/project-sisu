@@ -52,10 +52,15 @@
 //!   `Reflect.ownKeys(other)` is that list.
 //! - `Location`: the setter of `href` and `replace` are for another origin too; the rest is as for a window.
 //!
-//! **Known differences.** Every property that the proxy reports is `configurable: true`, also a `var` and a
-//! `[LegacyUnforgeable]` member of `Window` (ECMAScript's invariants allow no other answer about a property that
-//! the proxy's target does not have), and `Object.defineProperty` with `configurable: false` gives a `TypeError`.
-//! Numbers are not the names of child frames (`window[0]`).
+//! **Child frames.** An array index is the name of a child frame, which the host's [`set_window_child_hook`]
+//! gives: `window[0]` is read-only and enumerable, and no index can be set or defined on a window.
+//!
+//! **A property that is not configurable** and has a getter or setter (the `[LegacyUnforgeable]` members of
+//! `Window`: `window`, `document`, `location`, `top`) is reported as it is. ECMAScript allows that only for a
+//! property that the proxy's target has too, so the trap puts a copy on the target when it first reports one.
+//!
+//! **Known differences.** Every other property that the proxy reports is `configurable: true`, also a `var`, and
+//! `Object.defineProperty` with `configurable: false` gives a `TypeError`.
 //!
 //! A realm's `this` is made for the realms of `Window`s only (`Globals::WINDOW`): a worker's global is its own
 //! `this`. The `WindowProxy` of a browsing context whose page is in another script thread is an object of the same
@@ -65,9 +70,10 @@
 //! navigates to a page of this thread: the realm of that page has a proxy of its own for its `this`, so that
 //! another page's `WindowProxy` of the frame and the frame's `window` are two objects until 6e.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use boa_engine::native_function::NativeFunction;
+use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::{Context, JsNativeError, JsResult, JsSymbol, JsValue, js_string};
@@ -90,6 +96,9 @@ pub(super) struct WindowProxyData {
     /// Whether a `WindowProxy` has taken the proxy (`window_proxy_object`).
     #[unsafe_ignore_trace]
     taken: Cell<bool>,
+    /// The keys of the properties that the object with this data has, copied from the window it forwards to.
+    #[unsafe_ignore_trace]
+    copied: RefCell<Vec<PropertyKey>>,
 }
 
 /// What a realm that `reflect_as_window_global` made has in its host data: its global object, the proxy that is
@@ -117,6 +126,7 @@ pub(super) fn new_window_this(ctx: &mut Context) -> WindowThis {
         WindowProxyData {
             target: GcRefCell::new(None),
             taken: Cell::new(false),
+            copied: RefCell::default(),
         },
     );
     let handler = JsObject::with_null_proto();
@@ -147,7 +157,7 @@ pub(super) fn existing_window_this(proxy: JsObject) -> Option<WindowThis> {
 /// forwards where it did until [`set_window_proxy_target`] says otherwise.
 pub(super) fn install_window_this(ctx: &mut Context, this: WindowThis, global: &JsObject) {
     if let Some(handler) = &this.handler {
-        install_traps(ctx, handler, get_own_property_descriptor, define_property);
+        install_traps(ctx, handler, WINDOW_TRAPS);
         let target = window_data(&this.proxy).expect("a proxy that was just made has its data");
         set_target(&target, global.clone());
     }
@@ -300,12 +310,7 @@ fn target_of(data: &WindowProxyData) -> Option<JsObject> {
 pub fn create_window_checked_handler(cx: &mut impl ContextAccess, proto_id: u16) {
     let ctx = cx.boa_context();
     let handler = JsObject::with_null_proto();
-    install_traps(
-        ctx,
-        &handler,
-        own_property_descriptor_as_it_is,
-        define_own_property,
-    );
+    install_traps(ctx, &handler, LOCATION_TRAPS);
     mark_window_checked(&handler);
     set_world_proxy_handler(cx, proto_id, &handler);
 }
@@ -376,15 +381,40 @@ impl Forward {
 /// trap's arguments without the proxy's target.
 type Trap = fn(&mut Context, &Forward, JsValue, &[JsValue]) -> JsResult<JsValue>;
 
-/// Puts the traps of a window proxy, or of a `Location`, on `handler`. Every trap that `Proxy` has for an ordinary
-/// object is here, so that no operation reaches the target without the check. The two differ in how they report and
-/// take property descriptors.
-fn install_traps(
-    ctx: &mut Context,
-    handler: &JsObject,
+/// The traps in which a window proxy and a `Location` differ.
+struct Traps {
     get_own_property_descriptor: Trap,
     define_property: Trap,
-) {
+    has: Trap,
+    get: Trap,
+    set: Trap,
+    delete_property: Trap,
+    own_keys: Trap,
+}
+
+const WINDOW_TRAPS: Traps = Traps {
+    get_own_property_descriptor: window_get_own_property_descriptor,
+    define_property: window_define_property,
+    has: window_has,
+    get: window_get,
+    set: window_set,
+    delete_property: window_delete_property,
+    own_keys: window_own_keys,
+};
+
+const LOCATION_TRAPS: Traps = Traps {
+    get_own_property_descriptor: own_property_descriptor_as_it_is,
+    define_property: define_own_property,
+    has,
+    get,
+    set,
+    delete_property,
+    own_keys,
+};
+
+/// Puts the traps of a window proxy, or of a `Location`, on `handler`. Every trap that `Proxy` has for an ordinary
+/// object is here, so that no operation reaches the target without the check.
+fn install_traps(ctx: &mut Context, handler: &JsObject, own: Traps) {
     let traps: [(_, usize, Trap); 11] = [
         (js_string!("getPrototypeOf"), 1, get_prototype_of),
         (js_string!("setPrototypeOf"), 2, set_prototype_of),
@@ -393,14 +423,14 @@ fn install_traps(
         (
             js_string!("getOwnPropertyDescriptor"),
             2,
-            get_own_property_descriptor,
+            own.get_own_property_descriptor,
         ),
-        (js_string!("defineProperty"), 3, define_property),
-        (js_string!("has"), 2, has),
-        (js_string!("get"), 3, get),
-        (js_string!("set"), 4, set),
-        (js_string!("deleteProperty"), 2, delete_property),
-        (js_string!("ownKeys"), 1, own_keys),
+        (js_string!("defineProperty"), 3, own.define_property),
+        (js_string!("has"), 2, own.has),
+        (js_string!("get"), 3, own.get),
+        (js_string!("set"), 4, own.set),
+        (js_string!("deleteProperty"), 2, own.delete_property),
+        (js_string!("ownKeys"), 1, own.own_keys),
     ];
     for (name, length, trap) in traps {
         let function = NativeFunction::from_copy_closure_with_captures(
@@ -516,25 +546,6 @@ fn prevent_extensions(
     Ok(false.into())
 }
 
-fn get_own_property_descriptor(
-    ctx: &mut Context,
-    forward: &Forward,
-    global: JsValue,
-    args: &[JsValue],
-) -> JsResult<JsValue> {
-    let found = call(
-        ctx,
-        &forward.get_own_property_descriptor,
-        &[global, argument(args, 0)],
-    )?;
-    let Some(found) = found.as_object() else {
-        return Ok(found);
-    };
-    let descriptor = descriptor_of(ctx, &found)?;
-    descriptor.set(js_string!("configurable"), true, true, ctx)?;
-    Ok(descriptor.into())
-}
-
 /// `[[GetOwnProperty]]` of a `Location` for the same origin: the wrapper's own answer (it has its unforgeable
 /// members itself, and they are not configurable). The answer is handed on without a prototype: what reads a
 /// trap's result also reads inherited properties.
@@ -570,30 +581,6 @@ fn define_own_property(
         ctx,
         &forward.define_property,
         &[target, argument(args, 0), descriptor.into()],
-    )
-}
-
-fn define_property(
-    ctx: &mut Context,
-    forward: &Forward,
-    global: JsValue,
-    args: &[JsValue],
-) -> JsResult<JsValue> {
-    let Some(given) = argument(args, 1).as_object() else {
-        return Ok(false.into());
-    };
-    let descriptor = descriptor_of(ctx, &given)?;
-    if descriptor.has_own_property(js_string!("configurable"), ctx)? &&
-        !descriptor
-            .get(js_string!("configurable"), ctx)?
-            .to_boolean()
-    {
-        return Ok(false.into());
-    }
-    call(
-        ctx,
-        &forward.define_property,
-        &[global, argument(args, 0), descriptor.into()],
     )
 }
 
@@ -655,6 +642,220 @@ fn own_keys(
     call(ctx, &forward.own_keys, &[global])
 }
 
+/// The host's answer to which child frame of the window whose global object is `target` has the index `index`:
+/// the object of its `WindowProxy`, or `None` if the window has no child at that index.
+pub type WindowChildHook = fn(&mut Context, &JsObject, u32) -> JsResult<Option<*mut JSObject>>;
+
+thread_local! {
+    static CHILD_HOOK: Cell<Option<WindowChildHook>> = const { Cell::new(None) };
+}
+
+/// Sets the host's answer for this thread. Until it is called, no window has child frames.
+pub fn set_window_child_hook(hook: WindowChildHook) {
+    CHILD_HOOK.set(Some(hook));
+}
+
+/// The index that the property key `key` of a trap is, if it is an array index.
+fn array_index(key: &JsValue) -> Option<u32> {
+    match PropertyKey::from(key.as_string()?) {
+        PropertyKey::Index(index) => Some(index.get()),
+        _ => None,
+    }
+}
+
+fn child_window(ctx: &mut Context, global: &JsValue, index: u32) -> JsResult<Option<JsValue>> {
+    let (Some(hook), Some(global)) = (CHILD_HOOK.get(), global.as_object()) else {
+        return Ok(None);
+    };
+    Ok(hook(ctx, &global, index)?
+        .and_then(std::ptr::NonNull::new)
+        // SAFETY: the host gives a live object, and no script has run since.
+        .map(|child| unsafe { object_from_raw(child) }.into()))
+}
+
+/// HTML's `[[GetOwnProperty]]` of a `WindowProxy` for the same origin: a child frame for an array index, and else
+/// the global object's own property.
+fn window_get_own_property_descriptor(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let key = argument(args, 0);
+    if let Some(index) = array_index(&key) {
+        let Some(child) = child_window(ctx, &global, index)? else {
+            return Ok(JsValue::undefined());
+        };
+        let descriptor = JsObject::with_null_proto();
+        for (name, value) in [
+            (js_string!("value"), child),
+            (js_string!("writable"), false.into()),
+            (js_string!("enumerable"), true.into()),
+            (js_string!("configurable"), true.into()),
+        ] {
+            descriptor.create_data_property_or_throw(name, value, ctx)?;
+        }
+        return Ok(descriptor.into());
+    }
+    let found = call(
+        ctx,
+        &forward.get_own_property_descriptor,
+        &[global.clone(), key.clone()],
+    )?;
+    let Some(found) = found.as_object() else {
+        return Ok(found);
+    };
+    let descriptor = descriptor_of(ctx, &found)?;
+    let fixed = !descriptor
+        .get(js_string!("configurable"), ctx)?
+        .to_boolean();
+    if fixed && descriptor.has_own_property(js_string!("get"), ctx)? {
+        copy_to_target(ctx, &global, &key, &descriptor)?;
+    } else {
+        descriptor.set(js_string!("configurable"), true, true, ctx)?;
+    }
+    Ok(descriptor.into())
+}
+
+/// Puts the accessor `descriptor`, which is not configurable, on the target of the proxy of the window whose
+/// global object is `global`, so that the proxy may report it.
+fn copy_to_target(
+    ctx: &mut Context,
+    global: &JsValue,
+    key: &JsValue,
+    descriptor: &JsObject,
+) -> JsResult<()> {
+    let Some(data) = global
+        .as_object()
+        .and_then(|global| window_data(&outer_object(global)))
+    else {
+        return Ok(());
+    };
+    let key = key.to_property_key(ctx)?;
+    let property = PropertyDescriptor::builder()
+        .get(descriptor.get(js_string!("get"), ctx)?)
+        .set(descriptor.get(js_string!("set"), ctx)?)
+        .enumerable(descriptor.get(js_string!("enumerable"), ctx)?.to_boolean())
+        .configurable(false)
+        .build();
+    data.insert_property(key.clone(), property);
+    let held = data
+        .downcast_ref::<WindowProxyData>()
+        .expect("the data of a window proxy");
+    let mut copied = held.copied.borrow_mut();
+    if !copied.contains(&key) {
+        copied.push(key);
+    }
+    Ok(())
+}
+
+fn window_define_property(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    if array_index(&argument(args, 0)).is_some() {
+        return Ok(false.into());
+    }
+    let Some(given) = argument(args, 1).as_object() else {
+        return Ok(false.into());
+    };
+    let descriptor = descriptor_of(ctx, &given)?;
+    if descriptor.has_own_property(js_string!("configurable"), ctx)? &&
+        !descriptor
+            .get(js_string!("configurable"), ctx)?
+            .to_boolean()
+    {
+        return Ok(false.into());
+    }
+    call(
+        ctx,
+        &forward.define_property,
+        &[global, argument(args, 0), descriptor.into()],
+    )
+}
+
+fn window_has(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    if let Some(index) = array_index(&argument(args, 0)) &&
+        child_window(ctx, &global, index)?.is_some()
+    {
+        return Ok(true.into());
+    }
+    has(ctx, forward, global, args)
+}
+
+fn window_get(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    if let Some(index) = array_index(&argument(args, 0)) &&
+        let Some(child) = child_window(ctx, &global, index)?
+    {
+        return Ok(child);
+    }
+    get(ctx, forward, global, args)
+}
+
+fn window_set(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    if array_index(&argument(args, 0)).is_some() {
+        return Ok(false.into());
+    }
+    set(ctx, forward, global, args)
+}
+
+fn window_delete_property(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    if let Some(index) = array_index(&argument(args, 0)) {
+        return Ok(child_window(ctx, &global, index)?.is_none().into());
+    }
+    delete_property(ctx, forward, global, args)
+}
+
+/// The indices of the child frames, then the global object's own keys.
+fn window_own_keys(
+    ctx: &mut Context,
+    forward: &Forward,
+    global: JsValue,
+    args: &[JsValue],
+) -> JsResult<JsValue> {
+    let mut keys = Vec::new();
+    for index in 0..u32::MAX {
+        if child_window(ctx, &global, index)?.is_none() {
+            break;
+        }
+        keys.push(JsValue::from(js_string!(index.to_string())));
+    }
+    let own = own_keys(ctx, forward, global, args)?;
+    if keys.is_empty() {
+        return Ok(own);
+    }
+    let Some(own) = own.as_object() else {
+        return Ok(own);
+    };
+    let length = own.get(js_string!("length"), ctx)?.to_length(ctx)?;
+    for position in 0..length {
+        keys.push(own.get(position, ctx)?);
+    }
+    Ok(JsArray::from_iter(keys, ctx).into())
+}
+
 /// The window proxy that is the `this` of the current realm, which `reflect_as_window_global` made or was given:
 /// the object that the `WindowProxy` of the realm's window is. SpiderMonkey's `NewWindowProxy` makes the object;
 /// here the realm did.
@@ -701,6 +902,7 @@ pub fn new_window_proxy_object(window: HandleObject<'_>) -> *mut JSObject {
             target: GcRefCell::new(Some(window)),
             // It is its `WindowProxy`'s from the start.
             taken: Cell::new(true),
+            copied: RefCell::default(),
         },
     ))
 }
@@ -765,6 +967,23 @@ pub fn set_window_proxy_target(proxy: HandleObject<'_>, window: HandleObject<'_>
     // SAFETY: the handles hold live objects.
     let (proxy, window) = unsafe { (object_from_raw(proxy), object_from_raw(window)) };
     let data = window_data(&proxy).expect("the object is not a window proxy's");
+    // What was copied from the window that is left must not bind the next one. A property of the target cannot be
+    // removed from outside the engine; a configurable one binds nothing.
+    let copied = data
+        .downcast_ref::<WindowProxyData>()
+        .map(|data| data.copied.take())
+        .unwrap_or_default();
+    for key in copied {
+        data.insert_property(
+            key,
+            PropertyDescriptor::builder()
+                .value(JsValue::undefined())
+                .writable(false)
+                .enumerable(false)
+                .configurable(true)
+                .build(),
+        );
+    }
     set_target(&data, window);
 }
 
