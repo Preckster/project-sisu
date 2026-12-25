@@ -248,6 +248,8 @@ pub(crate) struct DownloadSplitter<T> {
     file: Option<Sender<DownloadEvent>>,
     /// The embedder stopped listening: the rest of the answer is dropped.
     stopped: bool,
+    /// Set once the target has been told of an answer.
+    answered: bool,
 }
 
 impl<T: FetchTaskTarget> DownloadSplitter<T> {
@@ -262,7 +264,13 @@ impl<T: FetchTaskTarget> DownloadSplitter<T> {
             cancellation,
             file: None,
             stopped: false,
+            answered: false,
         }
+    }
+
+    /// Whether the target has been told of an answer.
+    pub(crate) fn answered(&self) -> bool {
+        self.answered
     }
 
     fn send(&mut self, event: DownloadEvent) {
@@ -285,6 +293,7 @@ impl<T: FetchTaskTarget> FetchTaskTarget for DownloadSplitter<T> {
     }
 
     fn process_response(&mut self, request: &Request, response: &Response) {
+        self.answered = true;
         let (Some(webview_id), true) = (request.target_webview_id, is_download(request, response))
         else {
             self.inner.process_response(request, response);

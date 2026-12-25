@@ -1300,8 +1300,9 @@ impl WorkerGlobalScope {
     }
 
     /// Run what has come for a load that the running script waits for. `close()` lets that script
-    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end, and
-    /// nothing was run.
+    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end. No
+    /// handler was started after that; one that ran when the worker was told to end may have run,
+    /// at least in part.
     pub(crate) fn process_event_of_running_script(
         &self,
         msg: CommonScriptMsg,
