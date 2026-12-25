@@ -9,6 +9,7 @@
 
 use std::rc::Rc;
 
+use embedder_traits::JavaScriptEvaluationId;
 use layout_api::ScriptThreadFactory;
 use preck_broker::constellation::{Message, Pages, rule_named};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
@@ -31,6 +32,16 @@ fn embedded_in_process_of<Id: Eq>(
         return Some(false);
     };
     Some(process_of(parent)? == process_of(source)?)
+}
+
+/// [`Pages::was_asked_to_evaluate`]. `asked` is the page that the evaluation was sent to and that
+/// has not answered it. `None` for a sender that the constellation does not know.
+fn is_the_page_asked<Page: PartialEq>(
+    source_is_known: bool,
+    asked: Option<Page>,
+    source: Page,
+) -> Option<bool> {
+    source_is_known.then(|| asked == Some(source))
 }
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Constellation<STF, SWF> {
@@ -94,6 +105,20 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Pages for Const
                 .contains_key(&page.browsing_context_id)
         })
     }
+
+    fn was_asked_to_evaluate(
+        &self,
+        source: PipelineId,
+        evaluation: JavaScriptEvaluationId,
+    ) -> Option<bool> {
+        is_the_page_asked(
+            self.pipelines.contains_key(&source),
+            self.pending_javascript_evaluations
+                .get(&evaluation)
+                .copied(),
+            source,
+        )
+    }
 }
 
 impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<STF, SWF> {
@@ -151,7 +176,17 @@ impl<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory> Constellation<S
 mod tests {
     use servo_base::id::{PipelineId, PipelineNamespace, PipelineNamespaceId};
 
-    use super::embedded_in_process_of;
+    use super::{embedded_in_process_of, is_the_page_asked};
+
+    #[test]
+    fn a_script_is_answered_by_the_page_that_was_asked() {
+        assert_eq!(is_the_page_asked(true, Some(1), 1), Some(true));
+        assert_eq!(is_the_page_asked(true, Some(2), 1), Some(false));
+        // Never asked for, or answered already.
+        assert_eq!(is_the_page_asked(true, None, 1), Some(false));
+        // A page that has gone.
+        assert_eq!(is_the_page_asked(false, None, 1), None);
+    }
 
     #[test]
     fn an_iframe_is_one_that_a_page_of_the_process_embeds() {

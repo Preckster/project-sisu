@@ -88,6 +88,7 @@ mod multiprocess {
     pub(crate) mod unbuilt_gates;
     pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
+    pub(crate) mod webdriver_file_upload;
     pub(crate) mod webrtc_proxy;
 }
 
