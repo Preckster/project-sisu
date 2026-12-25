@@ -114,6 +114,8 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) new_frame_ready: Cell<bool>,
     pub(crate) new_frames: Cell<usize>,
     pub(crate) load_status_changed: Cell<bool>,
+    /// Every load status reported, in order.
+    pub(crate) load_statuses: RefCell<Vec<LoadStatus>>,
     pub(crate) controls_shown: RefCell<Vec<EmbedderControl>>,
     pub(crate) active_dialog: RefCell<Option<SimpleDialog>>,
     pub(crate) number_of_controls_shown: Cell<usize>,
@@ -139,6 +141,7 @@ impl WebViewDelegateImpl {
         self.new_frame_ready.set(false);
         self.new_frames.set(0);
         self.load_status_changed.set(false);
+        self.load_statuses.borrow_mut().clear();
         self.controls_shown.borrow_mut().clear();
         *self.active_dialog.borrow_mut() = None;
         self.number_of_controls_shown.set(0);
@@ -201,6 +204,7 @@ impl WebViewDelegate for WebViewDelegateImpl {
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.load_status_changed.set(true);
         }
+        self.load_statuses.borrow_mut().push(status);
     }
 
     fn show_embedder_control(&self, _: WebView, embedder_control: EmbedderControl) {

@@ -99,6 +99,15 @@ mod windows {
                 started_by_the_launcher(arguments[1].clone())
             },
             Some("--alone") if arguments.len() == 10 => alone(&arguments[1..]),
+            // A child that says that it is about to open the clipboard, opens it under no
+            // lockdown, and says what Windows answered (issue #1426).
+            Some("--open-the-clipboard") if arguments.len() == 1 => {
+                println!("trying");
+                println!(
+                    "{}",
+                    outcome(open_the_clipboard().map(|()| close_the_clipboard()))
+                );
+            },
             // A child that uses a handle that the test did or did not put on the list of those
             // that it inherits (issue #944).
             Some("--set-an-event") if arguments.len() == 3 => {
@@ -150,7 +159,7 @@ mod windows {
                     "usage: preck-process-windows-lockdown-child {CONTENT_PROCESS_ARGUMENT} \
                      <token> | --alone <handle> <first process> <bystander> <sibling> <port> \
                      <file> <library> <home> <window> | --a-handle-that-is-not-one <handle> <use> | \
-                     --set-an-event <handle> <event>"
+                     --set-an-event <handle> <event> | --open-the-clipboard"
                 );
                 exit(2);
             },
@@ -1273,36 +1282,65 @@ mod windows {
         std::fs::read(files.first()?).ok()
     }
 
+    /// How long a child goes on trying to open the clipboard.
+    const PATIENCE_WITH_THE_CLIPBOARD: Duration = Duration::from_millis(500);
+
+    /// Open the clipboard. One program at a time has it open, and another that asks meanwhile is
+    /// refused with error 5, as a lockdown refuses it (issue #1426); so try again for a short
+    /// time. What is returned after that is Windows' last answer.
+    fn open_the_clipboard() -> io::Result<()> {
+        type Open = unsafe extern "system" fn(*mut c_void) -> i32;
+        let open = of_the_window_system(c"OpenClipboard")?;
+        // SAFETY: `OpenClipboard` of the window system's library has this signature; it takes
+        // a window, or nothing.
+        #[allow(unsafe_code)]
+        let open = unsafe { mem::transmute::<Found, Open>(open) };
+        let started = Instant::now();
+        loop {
+            // SAFETY: see above.
+            #[allow(unsafe_code)]
+            if unsafe { open(ptr::null_mut()) } != 0 {
+                return Ok(());
+            }
+            let refused = last_error();
+            if started.elapsed() >= PATIENCE_WITH_THE_CLIPBOARD {
+                return refused;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Close the clipboard that `open_the_clipboard` opened.
+    fn close_the_clipboard() {
+        type Close = unsafe extern "system" fn() -> i32;
+        if let Ok(close) = of_the_window_system(c"CloseClipboard") {
+            // SAFETY: `CloseClipboard` of the window system's library has this signature.
+            #[allow(unsafe_code)]
+            unsafe {
+                mem::transmute::<Found, Close>(close)()
+            };
+        }
+    }
+
     /// Open the clipboard, ask for the text in it, and close it again. Nothing is changed. A
     /// clipboard with no text in it gives no text and no error, which counts as allowed.
     fn read_the_clipboard() -> io::Result<()> {
-        type Open = unsafe extern "system" fn(*mut c_void) -> i32;
         type Get = unsafe extern "system" fn(u32) -> *mut c_void;
-        type Close = unsafe extern "system" fn() -> i32;
         /// The format of text in UTF-16 (`CF_UNICODETEXT`).
         const TEXT: u32 = 13;
-        let open = of_the_window_system(c"OpenClipboard")?;
         let get = of_the_window_system(c"GetClipboardData")?;
-        let close = of_the_window_system(c"CloseClipboard")?;
-        // SAFETY: the three are functions of the window system's library with these
-        // signatures: `OpenClipboard` takes a window, or nothing; `GetClipboardData` takes a
-        // format and returns a handle that the clipboard goes on owning; `CloseClipboard`
-        // takes nothing.
+        open_the_clipboard()?;
+        // SAFETY: `GetClipboardData` of the window system's library has this signature: it
+        // takes a format and returns a handle that the clipboard goes on owning.
         #[allow(unsafe_code)]
-        unsafe {
-            let open = mem::transmute::<Found, Open>(open);
+        let (data, error) = unsafe {
             let get = mem::transmute::<Found, Get>(get);
-            let close = mem::transmute::<Found, Close>(close);
-            if open(ptr::null_mut()) == 0 {
-                return last_error();
-            }
             SetLastError(0);
-            let data = get(TEXT);
-            let error = GetLastError();
-            close();
-            if data.is_null() && error != 0 {
-                return Err(io::Error::from_raw_os_error(error as i32));
-            }
+            (get(TEXT), GetLastError())
+        };
+        close_the_clipboard();
+        if data.is_null() && error != 0 {
+            return Err(io::Error::from_raw_os_error(error as i32));
         }
         Ok(())
     }

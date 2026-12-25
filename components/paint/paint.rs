@@ -489,9 +489,24 @@ impl Paint {
                     );
                 }
             },
-            PaintMessage::ScrollViewportByDelta(webview_id, delta) => {
+            PaintMessage::ScrollNodeByKey(webview_id, pipeline_id, scroll_id, delta, repeat) => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
-                    painter.scroll_viewport_by_delta(webview_id, delta);
+                    painter.scroll_node_by_key(webview_id, pipeline_id, scroll_id, delta, repeat);
+                }
+            },
+            PaintMessage::SmoothScrollNode(webview_id, pipeline_id, scroll_id, offset) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.smooth_scroll_node(webview_id, pipeline_id, scroll_id, offset);
+                }
+            },
+            PaintMessage::StopScrollGlide(webview_id, pipeline_id, scroll_id, offset) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.stop_scroll_glide(webview_id, pipeline_id, scroll_id, offset);
+                }
+            },
+            PaintMessage::ScrollViewportByKey(webview_id, delta, repeat) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.scroll_viewport_by_key(webview_id, delta, repeat);
                 }
             },
             PaintMessage::UpdateEpoch {
@@ -523,6 +538,7 @@ impl Paint {
                 display_list_descriptor,
                 display_list_info,
                 display_list_data,
+                display_list_depth,
             } => {
                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
                     painter.install_display_list(
@@ -530,6 +546,7 @@ impl Paint {
                         display_list_descriptor,
                         *display_list_info,
                         display_list_data,
+                        display_list_depth,
                     );
                 }
             },

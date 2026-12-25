@@ -173,6 +173,14 @@ impl ConstellationWebView {
         self.browsing_context_group.clone()
     }
 
+    /// Move the tab to another browsing context group, and return the one that it was in.
+    pub(crate) fn set_browsing_context_group(
+        &mut self,
+        group: Rc<RefCell<BrowsingContextGroup>>,
+    ) -> Rc<RefCell<BrowsingContextGroup>> {
+        std::mem::replace(&mut self.browsing_context_group, group)
+    }
+
     /// Set the [`Theme`] on this [`ConstellationWebView`] returning true if the theme changed.
     pub(crate) fn set_theme(&mut self, new_theme: Theme) -> bool {
         let old_theme = std::mem::replace(&mut self.theme, new_theme);

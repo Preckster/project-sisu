@@ -402,6 +402,7 @@ impl ExtractedBody {
     pub(crate) fn into_net_request_body(
         self,
         cx: &mut JSContext,
+        keep_alive: bool,
     ) -> (RequestBody, DomRoot<ReadableStream>) {
         let ExtractedBody {
             stream,
@@ -441,6 +442,13 @@ impl ExtractedBody {
             BodySource::Object => NetBodySource::Object,
         };
 
+        // A `keepalive` request can be sent when the process of its page is gone, so its bytes
+        // go along with it (issue #1061).
+        let kept = in_memory
+            .as_ref()
+            .filter(|_| keep_alive)
+            .map(|data| data.to_vec());
+
         let body = match in_memory {
             Some(data) => SendableBody::InMemory { data, done: false },
             None if unreadable => SendableBody::Unreadable,
@@ -473,6 +481,9 @@ impl ExtractedBody {
         // Return `components::net` view into this request body,
         // which can be used by `net` to transmit it over the network.
         let request_body = RequestBody::new(chunk_request_sender, net_source, total_bytes);
+        if let Some(bytes) = kept {
+            request_body.keep(&bytes);
+        }
 
         // Also return the stream for this body, which can be used by script to consume it.
         (request_body, stream)
@@ -592,8 +603,8 @@ impl Extractable for Blob {
     fn extract(
         &self,
         cx: &mut js::context::JSContext,
-        _global: &GlobalScope,
-        _keep_alive: bool,
+        global: &GlobalScope,
+        keep_alive: bool,
     ) -> Fallible<ExtractedBody> {
         let blob_type = self.Type();
         let content_type = if blob_type.is_empty() {
@@ -602,7 +613,15 @@ impl Extractable for Blob {
             Some(blob_type)
         };
         let total_bytes = self.Size() as usize;
-        let stream = self.get_stream(cx)?;
+        // A `keepalive` body is read at once: a stream from the blob is read by tasks of the
+        // page, which do not run once the page is closed (issue #1061).
+        let bytes = (keep_alive && total_bytes <= 64 * 1024)
+            .then(|| self.get_bytes().ok())
+            .flatten();
+        let stream = match bytes {
+            Some(bytes) => stream_from_body_init_bytes(cx, global, bytes.to_vec())?,
+            None => self.get_stream(cx)?,
+        };
         Ok(ExtractedBody {
             stream,
             total_bytes: Some(total_bytes),

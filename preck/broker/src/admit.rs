@@ -23,7 +23,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_answering_late, gate_late, gate_late_with_claims};
+use crate::gate::{gate, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{Refused, constellation, embedder, fonts, paint, profilers, resource, storage};
 
@@ -101,13 +101,11 @@ pub fn admit_resource_threads(
 ) -> ResourceThreads {
     // A request that the process may not have answered into (it has as many senders in flight as
     // it may) is answered with a network error, so that the page does not wait for ever.
-    ResourceThreads::new(gate_answering_late(
+    record.cancel_at_close(resource_threads.core_thread.clone());
+    ResourceThreads::new(resource::gate(
         record,
-        resource::CHANNEL,
         resource_threads.core_thread.clone(),
         resource::rule,
-        resource::turned_away,
-        resource::late,
     ))
 }
 

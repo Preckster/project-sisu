@@ -158,6 +158,9 @@ use crate::dom::document::accessibility_data::AccessibilityData;
 use crate::dom::document::animation_manager::AnimationManager;
 use crate::dom::document::focus::{DocumentFocusHandler, FocusableArea};
 use crate::dom::document::iframe_collection::IFrameCollection;
+use crate::dom::document::name_filter::NameFilter;
+#[cfg(feature = "spidermonkey")]
+use crate::dom::document::named_access::NamedAccessCache;
 use crate::dom::document::script_animations::ScriptAnimations;
 use crate::dom::document::tree_ordered_index_map::TreeOrderedIndexMap;
 use crate::dom::document::websocket::WebSocket;
@@ -403,6 +406,8 @@ struct PendingScrollEvent {
     /// The kind of event.
     #[no_trace]
     event: Atom,
+    /// Whether this is a `scroll` of a box that is still on its way.
+    unfinished: bool,
 }
 
 impl PendingScrollEvent {
@@ -497,6 +502,12 @@ pub(crate) struct Document {
     embedder_controls: DocumentEmbedderControls,
     id_map: TreeOrderedIndexMap,
     name_map: TreeOrderedIndexMap,
+    /// The keys that `id_map` and `name_map` may hold, asked without making an atom.
+    #[no_trace]
+    name_filter: NameFilter,
+    /// Lets compiled code cache members of `document` although an element's name could hide them.
+    #[cfg(feature = "spidermonkey")]
+    named_access: NamedAccessCache,
     tag_map: DomRefCell<HashMapTracedValues<LocalName, Dom<HTMLCollection>, FxBuildHasher>>,
     tagns_map: DomRefCell<HashMapTracedValues<QualName, Dom<HTMLCollection>, FxBuildHasher>>,
     classes_map: DomRefCell<HashMapTracedValues<Vec<Atom>, Dom<HTMLCollection>, FxBuildHasher>>,
@@ -1267,6 +1278,9 @@ impl Document {
         // pictures of its canvases are there: the page would wait for that and never be painted
         // again.
         self.waiting_on_canvas_image_updates.set(false);
+        // The same for a stop of a smooth scroll: until its answer comes, the page takes in
+        // no offset of that node.
+        self.window().forget_scroll_stops();
         self.window().resume(cx);
         if let Some(media) = ServoMedia::try_get() {
             media.resume(&client_context_id);
@@ -1510,23 +1524,31 @@ impl Document {
     /// Remove any existing association between the provided id and any elements in this document.
     pub(crate) fn unregister_element_id(&self, cx: &mut JSContext, id: &Atom) {
         self.id_map.remove(id);
+        self.name_filter.remove(id);
         self.reset_form_owner_for_listeners(cx, id);
     }
 
     /// Associate an element present in this document with the provided id.
     pub(crate) fn register_element_id(&self, cx: &mut JSContext, element: &Element, id: &Atom) {
         self.id_map.add(id, element);
+        self.name_filter.add(id);
+        #[cfg(feature = "spidermonkey")]
+        self.named_access.name_added(id);
         self.reset_form_owner_for_listeners(cx, id);
     }
 
     /// Remove any existing association between the provided name and any elements in this document.
     pub(crate) fn unregister_element_name(&self, name: &Atom) {
         self.name_map.remove(name);
+        self.name_filter.remove(name);
     }
 
     /// Associate an element present in this document with the provided name.
     pub(crate) fn register_element_name(&self, element: &Element, name: &Atom) {
         self.name_map.add(name, element);
+        self.name_filter.add(name);
+        #[cfg(feature = "spidermonkey")]
+        self.named_access.name_added(name);
     }
 
     pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
@@ -1849,7 +1871,8 @@ impl Document {
             .borrow()
             .iter()
             .filter_map(|pending_event| {
-                if &*pending_event.event == "scroll" {
+                // A box that is still on its way has not ended its scroll.
+                if &*pending_event.event == "scroll" && !pending_event.unfinished {
                     Some(pending_event.target.as_rooted())
                 } else {
                     None
@@ -1887,6 +1910,7 @@ impl Document {
             pending_scroll_events.push(PendingScrollEvent {
                 target: target.as_traced(),
                 event: "scrollend".into(),
+                unfinished: false,
             });
         }
 
@@ -1944,12 +1968,14 @@ impl Document {
         // Step 3.
         // > If the element is already in doc’s pending scroll event targets, abort these steps.
         let event = "scroll".into();
-        if self
+        if let Some(existing) = self
             .pending_scroll_events
-            .borrow()
-            .iter()
-            .any(|existing| existing.equivalent(event_target, &event))
+            .borrow_mut()
+            .iter_mut()
+            .find(|existing| existing.equivalent(event_target, &event))
         {
+            // The newest report says whether the box has arrived.
+            existing.unfinished = false;
             return;
         }
 
@@ -1960,7 +1986,22 @@ impl Document {
             .push(PendingScrollEvent {
                 target: Dom::from_ref(event_target),
                 event: "scroll".into(),
+                unfinished: false,
             });
+    }
+
+    /// The box of this pending `scroll` event is still on its way: `scrollend` waits for
+    /// the report that it arrived.
+    pub(crate) fn expect_more_scrolling(&self, event_target: &EventTarget) {
+        let event = "scroll".into();
+        if let Some(pending) = self
+            .pending_scroll_events
+            .borrow_mut()
+            .iter_mut()
+            .find(|pending| pending.equivalent(event_target, &event))
+        {
+            pending.unfinished = true;
+        }
     }
 
     /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
@@ -2372,7 +2413,7 @@ impl Document {
         // Step 6.2. Set document's latest entry to entry.
         // TODO
         // Step 6.3. Restore the history object state given document and entry.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4. If documentIsNew is false, then:
         // TODO
         // Step 6.4.1. Assert: navigationType is not null.
@@ -2382,7 +2423,7 @@ impl Document {
         // Step 6.4.3. Fire an event named popstate at document's relevant global object, using PopStateEvent,
         // with the state attribute initialized to document's history object's state and hasUAVisualTransition
         // initialized to true if a visual transition, to display a cached rendered state of the latest entry, was done by the user agent.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4.4. Restore persisted state given entry.
         // TODO
 
@@ -2470,14 +2511,61 @@ impl Document {
             }));
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>
-    pub(crate) fn check_if_unloading_is_cancelled(
-        &self,
-        cx: &mut JSContext,
-        recursive_flag: bool,
-    ) -> bool {
+    /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>, for this
+    /// document and then its frames, each once. The frames that another script thread runs are
+    /// told by way of the constellation: nothing waits for them, and they cannot cancel.
+    pub(crate) fn check_if_unloading_is_cancelled(&self, cx: &mut JSContext) -> bool {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
+        self.incr_ignore_opens_during_unload_counter();
+        // Step 3-7.
+        let mut can_unload = true;
+        let mut asked = false;
+        if self.fire_beforeunload(cx) {
+            asked = true;
+            can_unload = self.ask_to_unload();
+        }
+        // Step 9. Also when one has cancelled, every document gets the event, and the user is
+        // asked once.
+        let frames = self.local_descendant_documents();
+        for document in &frames {
+            if document.fire_beforeunload(cx) && !asked {
+                asked = true;
+                can_unload = document.ask_to_unload();
+            }
+            if !document.salvageable() {
+                self.salvageable.set(false);
+            }
+        }
+        if self.iframes().iter().next().is_some() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
+        }
+        // Step 10
+        self.decr_ignore_opens_during_unload_counter();
+        can_unload
+    }
+
+    /// The documents of the frames of this document that this script thread runs, and of their
+    /// frames, in tree order. A frame below one of another thread is not among them.
+    fn local_descendant_documents(&self) -> Vec<DomRoot<Document>> {
+        let mut documents = Vec::new();
+        for iframe in self.iframes().iter() {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                let below = document.local_descendant_documents();
+                documents.push(document);
+                documents.extend(below);
+            }
+        }
+        documents
+    }
+
+    /// Fires `beforeunload` at this document alone, and says whether it asks to stay.
+    pub(crate) fn fire_beforeunload(&self, cx: &mut JSContext) -> bool {
+        // A handler that ran before this one may have removed the frame.
+        if self.window_detached() {
+            return false;
+        }
         self.incr_ignore_opens_during_unload_counter();
         // Step 3-5.
         let beforeunload_event = BeforeUnloadEvent::new(
@@ -2497,44 +2585,20 @@ impl Document {
         if has_listeners {
             self.salvageable.set(false);
         }
-        let mut can_unload = true;
-        // TODO: Step 8, also check sandboxing modals flag.
-        let default_prevented = event.DefaultPrevented();
-        let return_value_not_empty = !event
-            .downcast::<BeforeUnloadEvent>()
-            .unwrap()
-            .ReturnValue()
-            .is_empty();
-        if default_prevented || return_value_not_empty {
-            let (chan, port) = generic_channel::channel().expect("Failed to create IPC channel!");
-            let msg = EmbedderMsg::AllowUnload(self.webview_id(), chan);
-            self.send_to_embedder(msg);
-            // This can be Err when the window is closing as a result of exiting a pipeline.
-            can_unload = port
-                .recv()
-                .ok()
-                .is_none_or(|allowed| allowed == AllowOrDeny::Allow);
-        }
-        // Step 9
-        if !recursive_flag {
-            // `check_if_unloading_is_cancelled` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                can_unload = document.check_if_unloading_is_cancelled(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-                if !can_unload {
-                    break;
-                }
-            }
-        }
-        // Step 10
         self.decr_ignore_opens_during_unload_counter();
-        can_unload
+        // TODO: Step 8, also check sandboxing modals flag.
+        event.DefaultPrevented() || !beforeunload_event.ReturnValue().is_empty()
+    }
+
+    /// Asks the user whether the page may be left.
+    fn ask_to_unload(&self) -> bool {
+        let (chan, port) = generic_channel::channel().expect("Failed to create IPC channel!");
+        let msg = EmbedderMsg::AllowUnload(self.webview_id(), chan);
+        self.send_to_embedder(msg);
+        // This can be Err when the window is closing as a result of exiting a pipeline.
+        port.recv()
+            .ok()
+            .is_none_or(|allowed| allowed == AllowOrDeny::Allow)
     }
 
     /// Tells a frame that the page around it is left or closed: steps 10.1 to 10.3 of
@@ -3385,6 +3449,24 @@ impl Document {
     ) {
         *self.internal_ancestor_origin_objects_list.borrow_mut() =
             Some(internal_ancestor_origin_objects_list);
+        self.tell_constellation_origin_details();
+    }
+
+    /// Tell the constellation what pages below this one need to know of it. It answers them from
+    /// this, so that their script threads do not wait for this one (#1260). Only for the
+    /// document of a pipeline, not for one that a script makes.
+    pub(crate) fn tell_constellation_origin_details(&self) {
+        let ancestor_origins = self
+            .internal_ancestor_origin_objects_list
+            .borrow()
+            .clone()
+            .unwrap_or_default();
+        self.window().send_to_constellation(
+            ScriptToConstellationMessage::SetDocumentOriginDetails(
+                self.origin().snapshot(),
+                ancestor_origins,
+            ),
+        );
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-document-internal-ancestor-origin-objects-list>
@@ -3714,6 +3796,16 @@ impl Document {
         result
     }
 
+    #[cfg(feature = "spidermonkey")]
+    pub(crate) fn named_access(&self) -> &NamedAccessCache {
+        &self.named_access
+    }
+
+    /// Whether any element of the document has `name` as its `id` or `name`.
+    pub(crate) fn has_element_with_id_or_name(&self, name: &Atom) -> bool {
+        self.id_map.contains(name) || self.name_map.contains(name)
+    }
+
     pub(crate) fn id_map(&self) -> &TreeOrderedIndexMap {
         &self.id_map
     }
@@ -3731,14 +3823,14 @@ impl Document {
         locks.push(Dom::from_ref(lock));
     }
 
-    /// Releases the oldest wake lock, without telling the page.
-    fn take_wake_lock(&self) -> Option<DomRoot<WakeLockSentinel>> {
+    /// Releases the wake lock at `index` of the list, without telling the page.
+    fn take_wake_lock(&self, index: usize) -> Option<DomRoot<WakeLockSentinel>> {
         let mut locks = self.wake_locks.borrow_mut();
-        if locks.is_empty() {
+        if index >= locks.len() {
             return None;
         }
-        let lock = DomRoot::from_ref(&*locks[0]);
-        locks.remove(0);
+        let lock = DomRoot::from_ref(&*locks[index]);
+        locks.remove(index);
         if locks.is_empty() {
             self.window
                 .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
@@ -3751,7 +3843,20 @@ impl Document {
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
     pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
-        while let Some(lock) = self.take_wake_lock() {
+        while let Some(lock) = self.take_wake_lock(0) {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Releases one lock, for the page's own `release()`.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_wake_lock(&self, cx: &mut JSContext, lock: &WakeLockSentinel) {
+        let index = self
+            .wake_locks
+            .borrow()
+            .iter()
+            .position(|held| &**held == lock);
+        if let Some(lock) = index.and_then(|index| self.take_wake_lock(index)) {
             lock.fire_release_event(cx);
         }
     }
@@ -3764,7 +3869,7 @@ impl Document {
             .window
             .undiscarded_window_proxy()
             .and_then(|proxy| proxy.parent()?.document());
-        while let Some(lock) = self.take_wake_lock() {
+        while let Some(lock) = self.take_wake_lock(0) {
             let Some(parent) = parent.as_ref() else {
                 continue;
             };
@@ -4727,6 +4832,9 @@ impl Document {
             embedder_controls: DocumentEmbedderControls::new(window),
             id_map: TreeOrderedIndexMap::id(),
             name_map: TreeOrderedIndexMap::name(),
+            name_filter: Default::default(),
+            #[cfg(feature = "spidermonkey")]
+            named_access: Default::default(),
             // https://dom.spec.whatwg.org/#concept-document-encoding
             encoding: Cell::new(encoding),
             is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
@@ -7463,10 +7571,18 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-tree-accessors:dom-document-nameditem-filter>
     fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
-        if name.is_empty() {
+        // A read of a member of the document that no compiled code has cached comes here, mostly with a name that no
+        // element has: answer that first, and mostly without making the atom.
+        if name.is_empty() ||
+            (self.id_map.is_empty() && self.name_map.is_empty()) ||
+            !self.name_filter.may_contain(&name.str())
+        {
             return None;
         }
         let name = Atom::from(name);
+        if !self.has_element_with_id_or_name(&name) {
+            return None;
+        }
 
         // Step 1. Let elements be the list of named elements with the name name that are in a document tree
         // with the Document as their root.

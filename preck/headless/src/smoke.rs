@@ -30,6 +30,8 @@ use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result, ResultExt};
 use crate::expect::Expectation;
+#[cfg(target_os = "linux")]
+use crate::load::collect_text_when;
 use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, open_page};
 #[cfg(target_os = "linux")]
 use crate::server::Hit;
@@ -46,6 +48,11 @@ use crate::webdriver::Client;
 /// it. A page that is right at once costs none of it. The longest honest one is
 /// `media-reclaim-waits.html`, which gives each of its steps up to 60 seconds (#797).
 const PAGE_PATIENCE: Duration = Duration::from_secs(70);
+
+/// The same for the heavy pages of issue #532, and the bound of their load event: they need many
+/// rounds of answers, and the work of a debug build.
+#[cfg(target_os = "linux")]
+const HEAVY_PATIENCE: Duration = Duration::from_secs(600);
 
 /// The pages that the ordinary run leaves out, each with the number of the issue that says why.
 /// They fail now and then on a loaded machine. Run one with `--page NAME`.
@@ -171,6 +178,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
     report(check_sandbox_after_back(&server, &options.load));
     report(check_ancestors_on_several_levels(&server, &options.load));
+    report(check_frames_of_each_other(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -192,6 +200,28 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &server,
             &options.load,
         ));
+        #[cfg(target_os = "linux")]
+        report(check_heavy_frames_of_other_sites(
+            &server,
+            &options.pages_dir,
+            &options.load,
+            "400 fetches",
+            "total=400",
+            [400; 4].as_slice(),
+        ));
+        #[cfg(target_os = "linux")]
+        report(check_heavy_frames_of_other_sites(
+            &server,
+            &options.pages_dir,
+            &options.load,
+            "1,500 images",
+            "load=images&total=1500&delay=500",
+            [1500; 3].as_slice(),
+        ));
+        #[cfg(target_os = "linux")]
+        for result in check_heavy_pages(&server, &options.load) {
+            report(result);
+        }
         report(check_killed_engine(&server, &pages[0], &options.load));
         report(check_file_request_is_refused(&server, &options.load));
         report(check_shared_worker_is_refused(&server, &options.load));
@@ -1700,6 +1730,52 @@ fn check_ancestors_on_several_levels(server: &Server, options: &LoadOptions) -> 
     result
 }
 
+/// How often the page of two sites that hold frames of each other is loaded. Where one script
+/// thread asked the other, about every second load stopped for good.
+const EACH_OTHER_LOADS: usize = 25;
+
+/// Pages of two sites that hold frames of each other, all opened at once: every load ends, and the
+/// last frame of each chain names the pages above it (issue #1260). One engine loads the page
+/// again and again; the first load that does not end, ends the check.
+fn check_frames_of_each_other(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!(
+            "frames: two sites that hold frames of each other answer, {EACH_OTHER_LOADS} times"
+        ),
+        problems: Vec::new(),
+    };
+    let wanted = "each other: all 6 right.";
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = (1..=EACH_OTHER_LOADS).try_for_each(|load| {
+            let url = server.url(&format!("/each-other.html?load={load}"));
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            })
+            .map_err(|error| Error::new(format!("load {load}: {error}")))?;
+            if page.text.contains(wanted) {
+                return Ok(());
+            }
+            Err(Error::new(format!(
+                "load {load}: expected {wanted:?}, got {:?}; the log ends:\n{}",
+                page.text.trim(),
+                run.log_tail()
+            )))
+        });
+        run.finish();
+        outcome
+    });
+    if let Err(error) = outcome {
+        result.problems.push(error.to_string());
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
 /// The origin of a sandboxed frame is opaque. A frame below it that says `frame-ancestors 'self'`
 /// is refused, and asking does not crash the engine (issue #659).
 fn check_frame_below_a_sandboxed_frame(server: &Server, options: &LoadOptions) -> CheckResult {
@@ -2114,6 +2190,154 @@ fn check_first_process_raises_its_descriptor_limit(
         None => result
             .problems
             .push("the engine has no process id".to_owned()),
+    }
+    result
+}
+
+/// Several frames of other sites that are heavy at once (issue #532): all content
+/// processes together take from one budget of descriptors of the first process, and honest
+/// heavy pages must fit in it. Each frame is `gallery.html` on a loopback address of its own, so
+/// in a process of its own.
+#[cfg(target_os = "linux")]
+fn check_heavy_frames_of_other_sites(
+    server: &Server,
+    pages_dir: &Path,
+    options: &LoadOptions,
+    what: &str,
+    query: &str,
+    totals: &[usize],
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!(
+            "multi-process: {} frames of other sites with {what} each load at once",
+            totals.len()
+        ),
+        problems: Vec::new(),
+    };
+    let sites: Result<Vec<Server>> = (2..)
+        .take(totals.len())
+        .map(|host| Server::start_on(Ipv4Addr::new(127, 0, 0, host), pages_dir))
+        .collect();
+    let sites = match sites {
+        Ok(sites) => sites,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not serve the frames: {error}"));
+            return result;
+        },
+    };
+    let frames: Vec<String> = sites
+        .iter()
+        .map(|site| site.url(&format!("/gallery.html?{query}")))
+        .collect();
+    let url = server.url(&format!("/gallery-frames.html#{}", frames.join(",")));
+    // The load event waits for every frame's images, and three frames can take a debug build
+    // longer than one page may take. The check is that all arrive, not how fast.
+    let options = LoadOptions {
+        page_load_timeout: HEAVY_PATIENCE,
+        ..options.clone()
+    };
+    let mut run = match Run::start(&options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let all = format!("{0} of {0} fetched, 0 failed", totals[0]);
+    let all_say = |text: &str| text.matches(&all).count() == totals.len();
+    // (The load event has a bound of its own, `page_load_timeout`, set above.)
+    let page = collect_text_when(&mut run, &url, HEAVY_PATIENCE, all_say);
+    let content = run.content_processes();
+    run.finish();
+    match page {
+        Ok(text) if all_say(&text) => {},
+        Ok(text) => result.problems.push(format!(
+            "not every frame says that all its fetches arrived: {:?}",
+            text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    // The page's own process and one for each of the four sites.
+    match content {
+        Ok(content) if content.len() > totals.len() => {},
+        Ok(content) => result.problems.push(format!(
+            "the page and its frames ran in only {} content processes",
+            content.len()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not list the content processes: {error}")),
+    }
+    result
+}
+
+/// Heavy pages (issue #532), each of which asks for more at once than the first process answers
+/// into for one process (1,024): all of it arrives, because the content process has at most 100
+/// requests under way and the others wait in it.
+#[cfg(target_os = "linux")]
+fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult> {
+    [
+        ("1,500 fetches", "total=1500&delay=500", 1500),
+        ("1,500 images", "load=images&total=1500&delay=500", 1500),
+        (
+            "1,500 keepalive fetches",
+            "load=keepalive&total=1500&delay=500",
+            1500,
+        ),
+    ]
+    .into_iter()
+    .map(|(what, query, total)| {
+        let name = format!("multi-process: a page of {what} at once loads them all");
+        let url = server.url(&format!("/gallery.html?{query}"));
+        check_all_arrive(options, name, &url, total, 1)
+    })
+    .collect()
+}
+
+/// Load `url` and wait until it says `frames` times that all `total` arrived.
+#[cfg(target_os = "linux")]
+fn check_all_arrive(
+    options: &LoadOptions,
+    name: String,
+    url: &str,
+    total: usize,
+    frames: usize,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name,
+        problems: Vec::new(),
+    };
+    let mut run = match Run::start(options) {
+        Ok(run) => run,
+        Err(error) => {
+            result
+                .problems
+                .push(format!("could not start the engine: {error}"));
+            return result;
+        },
+    };
+    let all = format!("{total} of {total} fetched, 0 failed");
+    let all_say = |text: &str| text.matches(&all).count() == frames;
+    // Up to 100 rounds, and the work of a debug build.
+    let started = Instant::now();
+    let page = collect_text_when(&mut run, url, HEAVY_PATIENCE, all_say);
+    println!("        {}: {} s", result.name, started.elapsed().as_secs());
+    run.finish();
+    match page {
+        Ok(text) if all_say(&text) => {},
+        Ok(text) => result.problems.push(format!(
+            "the page does not say that all arrived: {:?}",
+            text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }

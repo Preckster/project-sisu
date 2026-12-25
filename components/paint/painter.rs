@@ -22,7 +22,7 @@ use image::RgbaImage;
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use paint_api::display_list::{
-    PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
+    DisplayListDepth, PaintDisplayListInfo, PaintTimingInfo, PaintTimingReport, ScrollType,
 };
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
@@ -1009,6 +1009,9 @@ impl Painter {
 
         webview_renderer.set_frame_tree(frame_tree);
         self.send_root_pipeline_display_list();
+        // A screenshot may wait for a page that has just been left.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
     }
 
     pub(crate) fn set_throttled(
@@ -1046,12 +1049,19 @@ impl Painter {
                 .is_some_and(|webview_renderer| {
                     webview_renderer.pipeline_exited(pipeline_id, pipeline_exit_source)
                 });
+        // A screenshot may wait for a page that is closing.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
 
         // Once every part of Servo has finished with this `Pipeline`, drop its
         // retained scene state (built display list, spatial/clip data) from
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            // The constellation names it in no further reply to a screenshot request.
+            if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+                webview_renderer.left_pipelines.remove(&pipeline_id);
+            }
             self.embedded_pages.remove(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
@@ -1162,15 +1172,68 @@ impl Painter {
         }
     }
 
-    pub(crate) fn scroll_viewport_by_delta(
+    pub(crate) fn scroll_node_by_key(
         &mut self,
         webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
         delta: LayoutVector2D,
+        repeat: bool,
     ) {
         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
             return;
         };
-        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
+        let scroll_results = webview_renderer.scroll_node_by_key(
+            pipeline_id,
+            external_scroll_id,
+            delta,
+            repeat,
+            Instant::now(),
+        );
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn smooth_scroll_node(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let scroll_results =
+            webview_renderer.smooth_scroll_node(pipeline_id, external_scroll_id, offset);
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn stop_scroll_glide(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let scroll_results =
+            webview_renderer.stop_scroll_glide(pipeline_id, external_scroll_id, offset);
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn scroll_viewport_by_key(
+        &mut self,
+        webview_id: WebViewId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let (pinch_zoom_result, scroll_results) =
+            webview_renderer.scroll_viewport_by_key(delta, repeat);
         let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
             did_pinch_zoom,
@@ -1223,6 +1286,8 @@ impl Painter {
             display_list_descriptor,
             display_list_info,
             display_list_data,
+            // Nobody has looked at how deep it goes.
+            DisplayListDepth::default(),
         );
     }
 
@@ -1232,6 +1297,7 @@ impl Painter {
         display_list_descriptor: BuiltDisplayListDescriptor,
         display_list_info: PaintDisplayListInfo,
         display_list_data: SerializableDisplayListPayload,
+        display_list_depth: DisplayListDepth,
     ) {
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
@@ -1250,12 +1316,16 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
-        if !self
-            .embedded_pages
-            .install(pipeline_id, &display_list_info.iframes)
-        {
-            return warn!("The display list of {pipeline_id:?} embeds a page that it may not");
-        }
+        let too_deep = match self.embedded_pages.install(
+            pipeline_id,
+            &display_list_info.iframes,
+            display_list_depth,
+        ) {
+            Ok(too_deep) => too_deep,
+            Err(reason) => {
+                return warn!("The display list of {pipeline_id:?} {reason}");
+            },
+        };
         let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
 
         details.install_new_scroll_tree_and_iframes(
@@ -1311,6 +1381,10 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        for page in too_deep {
+            warn!("The display list of {page:?} is too deep for the place that it is embedded in");
+            transaction.remove_pipeline(page);
+        }
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
         self.send_transaction(transaction);

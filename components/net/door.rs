@@ -47,7 +47,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tower::Service;
 use url::{Host, Url};
 
-use crate::connections::{ConnectionLimits, Counted, site_of};
+use crate::connections::{Asker, ConnectionLimits, Counted, site_of};
 use crate::connector::ConnectionError;
 use crate::hosts::replace_host;
 
@@ -327,6 +327,11 @@ impl ProxyConfig {
             exceptions: Vec::new(),
             handshake_limit: Duration::from_secs(pref!(network_connection_timeout)),
         }
+    }
+
+    /// How long setting up a connection may take, the tunnel and the TLS handshake included.
+    pub(crate) fn setup_limit(&self) -> Duration {
+        self.handshake_limit.saturating_mul(2)
     }
 
     /// The same configuration with another time limit for a proxy that opens a tunnel.
@@ -701,6 +706,8 @@ struct DirectConnector {
     site: Option<Arc<str>>,
     /// Told when the next connection has its place, so that what limits its time can start then.
     admitted: Option<Arc<Notify>>,
+    /// Who the next connection is for.
+    asker: Asker,
     gate: Gate,
 }
 
@@ -715,13 +722,16 @@ impl DirectConnector {
             limits,
             site: None,
             admitted: None,
+            asker: Asker::default(),
             gate,
         }
     }
 
+    /// Call this while the task of the asker is being polled: what connects may run later.
     fn for_destination(&self, dest: &Destination) -> Self {
         Self {
             site: Some(site_of(dest.host().unwrap_or_default())),
+            asker: Asker::current(),
             ..self.clone()
         }
     }
@@ -769,16 +779,25 @@ impl Service<Destination> for DirectConnector {
         let gate = self.gate.clone();
         let admitted = self.admitted.clone();
         let mut inner = self.inner.clone();
+        let asker = self.asker.clone();
         Box::pin(async move {
             // The connect timeout starts after the wait.
-            let place = limits.place(site).await;
-            if let Some(admitted) = admitted {
+            let setup = asker.admitted.clone();
+            let place = limits.place_for(site, asker).await;
+            for admitted in [admitted, setup].into_iter().flatten() {
                 admitted.notify_one();
             }
-            let stream = inner
-                .call(new_dest)
-                .await
-                .map_err(|error| ConnectionError::HttpError(Box::new(error)))?;
+            let stream = tokio::select! {
+                biased;
+                () = place.closed() => {
+                    return Err(ConnectionError::HttpError(Box::new(std::io::Error::other(
+                        "the connection was closed to make room",
+                    ))));
+                },
+                stream = inner.call(new_dest) => {
+                    stream.map_err(|error| ConnectionError::HttpError(Box::new(error)))?
+                },
+            };
             let stream = gate
                 .guard(stream.into_inner())
                 .map_err(|error| ConnectionError::ProxyError(Box::new(error)))?;
@@ -865,10 +884,6 @@ pub struct Door {
 }
 
 impl Door {
-    pub(crate) fn new(config: Arc<ProxyConfig>, gate: Gate) -> Self {
-        Self::with_limits(config, gate, ConnectionLimits::of_the_process())
-    }
-
     pub(crate) fn with_limits(
         config: Arc<ProxyConfig>,
         gate: Gate,

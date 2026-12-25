@@ -23,6 +23,9 @@ use crate::messaging::ScriptThreadSenders;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct ScriptWindowProxies {
     map: DomRefCell<HashMapTracedValues<BrowsingContextId, Dom<WindowProxy>, FxBuildHasher>>,
+    /// What `window.opener` gave for a browsing context that `map` does not hold. A page may
+    /// keep such a handle, so it must be found when the opener's tab is severed.
+    openers: DomRefCell<HashMapTracedValues<BrowsingContextId, Dom<WindowProxy>, FxBuildHasher>>,
 }
 
 impl ScriptWindowProxies {
@@ -31,6 +34,44 @@ impl ScriptWindowProxies {
             .borrow()
             .get(&id)
             .map(|context| DomRoot::from_ref(&**context))
+    }
+
+    pub(crate) fn find_opener_proxy(&self, id: BrowsingContextId) -> Option<DomRoot<WindowProxy>> {
+        self.openers
+            .borrow()
+            .get(&id)
+            .map(|context| DomRoot::from_ref(&**context))
+    }
+
+    pub(crate) fn insert_opener_proxy(
+        &self,
+        no_gc: &NoGC,
+        id: BrowsingContextId,
+        proxy: &WindowProxy,
+    ) {
+        self.openers
+            .safe_borrow_mut(no_gc)
+            .insert(id, Dom::from_ref(proxy));
+    }
+
+    /// Make every handle to a browsing context of the tab `webview_id` report `closed`, and
+    /// forget it, so that no name finds it. A later page of the tab is in another thread.
+    pub(crate) fn sever(&self, no_gc: &NoGC, webview_id: WebViewId) {
+        for map in [&self.map, &self.openers] {
+            let severed: Vec<BrowsingContextId> = map
+                .borrow()
+                .0
+                .iter()
+                .filter(|(_, proxy)| proxy.webview_id() == webview_id)
+                .map(|(id, proxy)| {
+                    proxy.discard_browsing_context();
+                    *id
+                })
+                .collect();
+            for id in severed {
+                map.safe_borrow_mut(no_gc).remove(&id);
+            }
+        }
     }
 
     pub(crate) fn top_level_window_proxies(&self) -> Vec<DomRoot<WindowProxy>> {
