@@ -76,6 +76,7 @@ use crate::dom::event::{EventBubbles, EventCancelable, EventComposed, EventFlags
 use crate::dom::gamepad::gamepad::{Gamepad, contains_user_gesture};
 #[cfg(feature = "gamepad")]
 use crate::dom::gamepad::gamepadevent::GamepadEventType;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::htmldialogelement::HTMLDialogElement;
 use crate::dom::html::htmlelement::HTMLElement;
@@ -2730,6 +2731,12 @@ impl DocumentEventHandler {
         }
 
         node.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+        // A key that a script made up is not the person's.
+        if event.upcast::<Event>().IsTrusted() &&
+            let Some(button) = node.downcast::<HTMLButtonElement>()
+        {
+            button.resend_the_form_of_a_notice();
+        }
         event.upcast::<Event>().mark_as_handled();
     }
 

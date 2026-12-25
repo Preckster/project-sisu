@@ -35,6 +35,10 @@ concurrency:
   group: release-build-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   windows:
     name: Windows zip of the browser window
