@@ -29,6 +29,7 @@ fn page(url: &str, title: &str, loaded: bool, loads: u64, changes: u64) -> PageS
         failure: None,
         reading_failure: false,
         icon: None,
+        proxy_asks: None,
     }
 }
 

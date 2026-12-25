@@ -734,7 +734,7 @@ mod tests {
                 address: "https://example.org/".to_owned(),
                 reason: format!("{REFUSED}{words_of_door}."),
             };
-            let screen = proxy_screen(&failure, choice, false);
+            let screen = proxy_screen(&failure, choice, None, false);
             assert_eq!(
                 screen.as_ref().map(|screen| screen.sentences[0].as_str()),
                 sentence,

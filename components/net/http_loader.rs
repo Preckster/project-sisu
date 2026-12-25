@@ -854,7 +854,7 @@ async fn obtain_response(
         if let Some(authorization) = proxy.authorization {
             request
                 .headers_mut()
-                .insert(header::PROXY_AUTHORIZATION, authorization.clone());
+                .insert(header::PROXY_AUTHORIZATION, authorization);
         }
         // The request line holds the whole address, and no user name or password belongs in it.
         without_credentials(request.uri_mut());
