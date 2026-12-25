@@ -43,7 +43,7 @@ use servo_base::id::{
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLChan;
-use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
+use servo_url::{ImmutableOrigin, MutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::client_storage::connection::ToClient;
 use storage_traits::webstorage_thread::WebStorageType;
@@ -279,6 +279,18 @@ impl LoadData {
             false,
             SandboxingFlagSet::empty(),
         )
+    }
+
+    /// Like [`Self::new_for_new_unrelated_webview`], for a load that a content process sends:
+    /// its initiator is an opaque origin, which is no page's. The request is the same. With the
+    /// process split, the first process refuses a content process that says that a load is its
+    /// own ([`LoadOrigin::Constellation`]) or WebDriver's.
+    pub fn new_for_no_page(url: ServoUrl) -> Self {
+        let nobody = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        Self {
+            load_origin: LoadOrigin::Script(nobody.snapshot()),
+            ..Self::new_for_new_unrelated_webview(url)
+        }
     }
 }
 
@@ -844,6 +856,11 @@ pub enum ScriptToConstellationMessage {
         usize,
         GenericSender<Option<BrowsingContextId>>,
     ),
+    /// Say the origin and the internal ancestor origin objects list of the sender's document. The
+    /// constellation keeps them and answers [`Self::GetDocumentOrigin`] and
+    /// [`Self::GetDocumentOriginDetails`] from them, so that no script thread waits for another
+    /// one for them.
+    SetDocumentOriginDetails(OriginSnapshot, Vec<ImmutableOrigin>),
     /// Get the origin of the document corresponding to the given pipeline
     GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
     /// If the document corresponding to the given pipeline is fully active
@@ -922,6 +939,9 @@ pub enum ScriptToConstellationMessage {
     DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,
+    /// The sender's page is about to be left, and has frames: fire `beforeunload` in those of
+    /// them that the sender's script thread does not run.
+    FireBeforeUnloadInFrames,
     /// Notifies the constellation that this pipeline has exited.
     PipelineExited,
     /// Send messages from postMessage calls from serviceworker
@@ -955,7 +975,7 @@ pub enum ScriptToConstellationMessage {
         Result<JSValue, JavaScriptEvaluationError>,
     ),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Notify the Constellation of the screenshot readiness of a given pipeline.
     RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
     /// Request the constellation to force garbage collection in all `ScriptThread`'s.

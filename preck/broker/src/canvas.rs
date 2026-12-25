@@ -39,7 +39,7 @@ use servo_canvas_traits::canvas::{CanvasCommand, CanvasId, CanvasMsg};
 use webrender_api::ImageKey;
 
 use crate::Refused;
-use crate::gate::gate_direct_inner;
+use crate::gate::try_gate_direct_then;
 use crate::gpu::{MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, interpose};
 use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
@@ -119,11 +119,12 @@ pub fn interpose_creation(
 
 /// The process's own channel to the canvas thread. When the process is gone, the canvases that it
 /// still held are destroyed, which the thread would never do (it keeps a canvas until it is told).
+/// `None`, refused and recorded, if the first process cannot make it.
 fn admit(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CanvasMsg>,
-) -> GenericSender<CanvasMsg> {
-    gate_direct_inner(
+) -> Option<GenericSender<CanvasMsg>> {
+    try_gate_direct_then(
         record,
         CHANNEL,
         target,
@@ -133,11 +134,10 @@ fn admit(
                 let _ = target.send((CanvasId(id), CanvasCommand::Destroy));
             }
         },
-        || {},
-        None,
         Some(Box::new(|record, message| check(record, message).is_ok())),
-        None,
     )
+    .map_err(|reason| record.refuse_asked(CHANNEL, "CreateCanvasPaintThread", reason))
+    .ok()
 }
 
 /// What the commands of one message do to the canvases that the process holds, worked out before

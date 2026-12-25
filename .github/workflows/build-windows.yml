@@ -487,6 +487,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
           if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
           if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
+          # The engine on the system's adapter: the runner's software adapter stands in.
+          target\debug\preck-shell.exe --check --card-for-pages 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --card-for-pages failed' }
+          if (-not ($said -match "pages are drawn on the system's graphics adapter")) { throw 'the pages were not drawn on the adapter' }
 
       # The title bar that the window draws itself (issue #546, docs/checks.md): the three buttons
       # are found by name, Windows is told where they are and that a tab is not title bar, and
@@ -1072,9 +1076,7 @@ jobs:
           # it. The link `Skip to the text` is the page's first; it leads to `#text` on the page.
           $census = ([System.Uri](Join-Path $PWD 'docs\design\accessibility-page-content\census\page.html')).AbsoluteUri
           "the census page: $census"
-          # `--software`, for this window alone, until the mend of issue #1358: with wgpu drawing,
-          # a request to put the keyboard on the link is sometimes lost.
-          Read-Window 'page' @('--software', $census) @(
+          Read-Window 'page' @($census) @(
             'expect-heading', 'Census heading one',
             'expect', 'Hyperlink', 'Skip to the text',
             'expect-heading', 'Form fields',

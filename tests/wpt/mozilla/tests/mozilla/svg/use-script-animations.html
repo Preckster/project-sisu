@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>A use element shows the animations that a script gives the original</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  rect { fill: red; }
+  .green { fill: #00aa00; }
+</style>
+<svg class="sprite">
+  <symbol id="early" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
+  <symbol id="late" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol>
+  <symbol id="ended" viewBox="0 0 10 10"><rect class="green" width="10" height="10"/></symbol>
+</svg>
+
+<!-- The animation is there before the first picture. -->
+<svg viewBox="0 0 10 10"><use href="#early"/></svg>
+<!-- It begins when there is a picture already. -->
+<svg viewBox="0 0 10 10"><use href="#late"/></svg>
+<!-- It is taken away again when there is a picture already. -->
+<svg viewBox="0 0 10 10"><use href="#ended"/></svg>
+<svg viewBox="0 0 10 10"><rect class="green" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect class="green" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect class="green" width="10" height="10"/></svg>
+<script>
+  const animate = (id, color) => document.querySelector(`#${id} rect`)
+    .animate([{ fill: color }, { fill: color }], { duration: 1000000 });
+  animate("early", "#00aa00");
+  const ended = animate("ended", "red");
+
+  window.onload = () => setTimeout(() => {
+    animate("late", "#00aa00");
+    ended.cancel();
+    setTimeout(() => document.documentElement.classList.remove("reftest-wait"), 500);
+  }, 500);
+</script>
+</html>

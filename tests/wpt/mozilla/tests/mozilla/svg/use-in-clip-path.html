@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A use element in a clip path and the like, where nothing is shown in its place</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .hidden { display: none; }
+  .by-variable { fill: var(--mask, #000); }
+</style>
+<!-- In a symbol of the same SVG. -->
+<svg viewBox="0 0 10 10">
+  <defs><rect id="clip-shape" width="10" height="10"/></defs>
+  <symbol id="clipped" viewBox="0 0 10 10"><clipPath id="clip"><use href="#clip-shape"/></clipPath><rect clip-path="url(#clip)" fill="#00aa00" width="10" height="10"/></symbol>
+  <use href="#clipped"/>
+</svg>
+<svg viewBox="0 0 10 10">
+  <defs><rect id="mask-shape" fill="#fff" width="10" height="10"/></defs>
+  <symbol id="masked" viewBox="0 0 10 10"><mask id="mask"><use href="#mask-shape"/></mask><rect mask="url(#mask)" fill="#00aa00" width="10" height="10"/></symbol>
+  <use href="#masked"/>
+</svg>
+<svg viewBox="0 0 10 10">
+  <defs><rect id="pattern-shape" fill="#00aa00" width="10" height="10"/></defs>
+  <symbol id="patterned" viewBox="0 0 10 10"><pattern id="pattern" patternUnits="userSpaceOnUse" width="10" height="10"><use href="#pattern-shape"/></pattern><rect fill="url(#pattern)" width="10" height="10"/></symbol>
+  <use href="#patterned"/>
+</svg>
+<svg viewBox="0 0 10 10">
+  <defs><rect id="marker-shape" fill="#00aa00" width="10" height="10"/></defs>
+  <symbol id="marked" viewBox="0 0 10 10"><marker id="marker" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10"><use href="#marker-shape"/></marker><path marker-start="url(#marker)" d="M0 0h1"/></symbol>
+  <use href="#marked"/>
+</svg>
+<!-- In something with display: none. -->
+<svg viewBox="0 0 10 10">
+  <defs><rect id="hidden-clip-shape" width="10" height="10"/></defs>
+  <g style="display: none"><clipPath id="hidden-clip"><use href="#hidden-clip-shape"/></clipPath></g>
+  <rect clip-path="url(#hidden-clip)" fill="#00aa00" width="10" height="10"/>
+</svg>
+<!-- The mask is white only with what the hidden element passes on. -->
+<svg viewBox="0 0 10 10">
+  <defs class="hidden" style="--mask: #fff"><rect id="hidden-mask-shape" class="by-variable" width="10" height="10"/><mask id="hidden-mask"><use href="#hidden-mask-shape"/></mask></defs>
+  <rect mask="url(#hidden-mask)" fill="#00aa00" width="10" height="10"/>
+</svg>

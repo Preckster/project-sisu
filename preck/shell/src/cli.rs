@@ -114,6 +114,8 @@ Options:
                        took.
   --software           Draw the window on the processor. Without it the graphics card draws it,
                        and the processor where there is no card that can.
+  --card-for-pages     Draw the pages on the graphics card too. Without it the processor draws
+                       them. A card that is lost is not yet survived by the pages.
   --lose-card          With --check: take the graphics device away under the window, which must
                        go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
@@ -223,6 +225,8 @@ pub struct Options {
     pub sandbox: bool,
     /// `--software`: the processor draws the window (`drawing.rs`).
     pub software: bool,
+    /// `--card-for-pages`: the engine draws the pages on the system's graphics adapter.
+    pub card_for_pages: bool,
     /// `--lose-card`: with `--check`, the graphics device is destroyed under the window, which
     /// must go on with a new one.
     pub lose_card: bool,
@@ -264,6 +268,7 @@ impl Default for Options {
             multiprocess: false,
             sandbox: false,
             software: false,
+            card_for_pages: false,
             lose_card: false,
         }
     }
@@ -332,6 +337,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--multiprocess" => options.multiprocess = true,
             "--sandbox" => options.sandbox = true,
             "--software" => options.software = true,
+            "--card-for-pages" => options.card_for_pages = true,
             "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
@@ -385,6 +391,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.address = Some(arg);
             },
         }
+    }
+    if options.card_for_pages && options.software {
+        return Err("give --card-for-pages or --software, not both".to_string());
     }
     if options.lose_card && (!options.check || options.software) {
         return Err(
@@ -602,12 +611,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             multiprocess: options.multiprocess,
             sandbox: options.sandbox,
             software: options.software,
+            card_for_pages: options.card_for_pages,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
-                 --lists, --colours, --palette, --system-title-bar, --software and --multiprocess"
+                 --lists, --colours, --palette, --system-title-bar, --software, \
+                 --card-for-pages and --multiprocess"
                     .to_string(),
             );
         }
@@ -708,6 +719,17 @@ mod tests {
         assert_eq!(options.address.as_deref(), Some("example.org"));
         assert!(options.stats);
         assert_eq!(options.size, (800, 600));
+    }
+
+    #[test]
+    fn the_card_draws_the_pages_only_when_asked() {
+        let Ok(Command::Run(options)) = parse_all(&["--card-for-pages"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.card_for_pages);
+        assert!(!Options::default().card_for_pages);
+        assert!(parse_all(&["--check-smooth", "--card-for-pages"]).is_ok());
+        assert!(parse_all(&["--card-for-pages", "--software"]).is_err());
     }
 
     #[test]
