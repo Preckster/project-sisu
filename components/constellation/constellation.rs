@@ -7969,7 +7969,6 @@ where
                                     states.push(new_history_state_id);
                                 }
                             },
-                            _ => {},
                         }
                     }
 
