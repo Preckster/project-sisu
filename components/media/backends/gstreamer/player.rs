@@ -652,12 +652,18 @@ impl GStreamerPlayer {
         }
 
         if let Some(ref audio_renderer) = self.audio_renderer {
-            let audio_sink =
-                gstreamer::ElementFactory::make("appsink")
-                    .build()
-                    .map_err(|error| {
-                        PlayerError::Backend(format!("appsink creation failed: {error:?}"))
-                    })?;
+            // The renderer reads 32-bit floats. Without caps the pipeline hands over what the
+            // decoder makes, which with `playbin` need not be that, and the page hears silence.
+            let caps = gstreamer::Caps::builder("audio/x-raw")
+                .field("format", gstreamer_audio::AUDIO_FORMAT_F32.to_str())
+                .field("layout", "interleaved")
+                .build();
+            let audio_sink = gstreamer::ElementFactory::make("appsink")
+                .property("caps", &caps)
+                .build()
+                .map_err(|error| {
+                    PlayerError::Backend(format!("appsink creation failed: {error:?}"))
+                })?;
 
             pipeline.set_property("audio-sink", &audio_sink);
 
