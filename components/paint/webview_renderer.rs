@@ -21,7 +21,7 @@ use paint_api::viewport_description::{
     DEFAULT_PAGE_ZOOM, MAX_PAGE_ZOOM, MIN_PAGE_ZOOM, ViewportDescription,
 };
 use paint_api::{PipelineExitSource, SendableFrameTree, WebViewTrait};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::id::{PipelineId, WebViewId};
 use servo_config::pref;
 use servo_constellation_traits::{
@@ -106,6 +106,9 @@ pub(crate) struct WebViewRenderer {
     pub webview: Box<dyn WebViewTrait>,
     /// The root [`PipelineId`] of the currently displayed page in this WebView.
     pub root_pipeline_id: Option<PipelineId>,
+    /// Pipelines that were in the frame tree and are no longer, because another page took their
+    /// place or they are closing. What they draw next may never arrive.
+    pub left_pipelines: FxHashSet<PipelineId>,
     /// The rectangle of the [`WebView`] in device pixels, which is the viewport.
     pub rect: DeviceRect,
     /// Tracks details about each active pipeline that `Paint` knows about.
@@ -177,6 +180,7 @@ impl WebViewRenderer {
             id: webview_id,
             webview: renderer_webview,
             root_pipeline_id: None,
+            left_pipelines: Default::default(),
             rect,
             pipelines: Default::default(),
             touch_handler: TouchHandler::new(webview_id),
@@ -264,6 +268,7 @@ impl WebViewRenderer {
         };
 
         pipeline.get_mut().exited.insert(source);
+        self.left_pipelines.insert(pipeline_id);
 
         // Do not remove pipeline details until both the Constellation and Script have
         // finished processing the pipeline shutdown. This prevents any followup messges
@@ -280,6 +285,7 @@ impl WebViewRenderer {
     }
 
     pub(crate) fn set_frame_tree(&mut self, frame_tree: &SendableFrameTree) {
+        let before = self.connected_pipeline_ids();
         let pipeline_id = frame_tree.pipeline.id;
         let old_pipeline_id = self.root_pipeline_id.replace(pipeline_id);
 
@@ -291,6 +297,17 @@ impl WebViewRenderer {
         }
 
         self.set_frame_tree_on_pipeline_details(frame_tree, None);
+
+        let now = self.connected_pipeline_ids();
+        note_frame_tree_change(&mut self.left_pipelines, &before, &now);
+    }
+
+    fn connected_pipeline_ids(&self) -> FxHashSet<PipelineId> {
+        let mut ids = FxHashSet::default();
+        self.for_each_connected_pipeline(&mut |details| {
+            ids.extend(details.pipeline.as_ref().map(|pipeline| pipeline.id));
+        });
+        ids
     }
 
     pub(crate) fn send_scroll_positions_to_layout_for_pipeline(
@@ -1740,6 +1757,17 @@ impl WebViewRenderer {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnknownWebView(pub WebViewId);
+
+/// Brings `left` up to date when the pipelines in a frame tree change from `before` to `now`.
+/// One that comes back, as with Back, is no longer left.
+pub(crate) fn note_frame_tree_change(
+    left: &mut FxHashSet<PipelineId>,
+    before: &FxHashSet<PipelineId>,
+    now: &FxHashSet<PipelineId>,
+) {
+    left.extend(before.difference(now));
+    left.retain(|pipeline_id| !now.contains(pipeline_id));
+}
 
 #[cfg(test)]
 mod tests {

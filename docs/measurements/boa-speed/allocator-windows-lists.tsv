@@ -1,0 +1,406 @@
+run	allocator	file	milliseconds	ended
+1	system	prelude	1.080	ok
+1	system	react.js	2.234	ok
+1	system	react-dom.js	10.830	ok
+1	system	lodash.js	15.645	ok
+1	system	moment.js	7.092	ok
+1	system	vue.js	12.427	ok
+1	system	d3.js	29.092	ok
+1	system	chart.js	21.443	ok
+1	system	three.js	46.139	ok
+1	system	echarts.js	123.472	ok
+1	system	babel.js	298.308	ok
+1	system	typescript.js	1427.952	ok
+1	system	peak MiB, scripts	340.8	ok
+1	system	objects	2202.915	ok
+1	system	peak MiB, all	340.8	ok
+1	front	prelude	1.432	ok
+1	front	react.js	1.964	ok
+1	front	react-dom.js	8.717	ok
+1	front	lodash.js	10.448	ok
+1	front	moment.js	5.067	ok
+1	front	vue.js	9.336	ok
+1	front	d3.js	28.168	ok
+1	front	chart.js	17.168	ok
+1	front	three.js	43.118	ok
+1	front	echarts.js	87.112	ok
+1	front	babel.js	209.069	ok
+1	front	typescript.js	1057.268	ok
+1	front	peak MiB, scripts	330.8	ok
+1	front	objects	1645.005	ok
+1	front	peak MiB, all	389.2	ok
+1	pool	prelude	1.208	ok
+1	pool	react.js	2.086	ok
+1	pool	react-dom.js	9.808	ok
+1	pool	lodash.js	12.188	ok
+1	pool	moment.js	6.365	ok
+1	pool	vue.js	10.640	ok
+1	pool	d3.js	25.635	ok
+1	pool	chart.js	17.936	ok
+1	pool	three.js	40.462	ok
+1	pool	echarts.js	92.672	ok
+1	pool	babel.js	242.284	ok
+1	pool	typescript.js	1240.689	ok
+1	pool	peak MiB, scripts	340.5	ok
+1	pool	objects	1729.459	ok
+1	pool	peak MiB, all	340.5	ok
+2	system	prelude	0.436	ok
+2	system	react.js	1.867	ok
+2	system	react-dom.js	10.494	ok
+2	system	lodash.js	12.242	ok
+2	system	moment.js	6.306	ok
+2	system	vue.js	10.585	ok
+2	system	d3.js	25.534	ok
+2	system	chart.js	18.646	ok
+2	system	three.js	40.043	ok
+2	system	echarts.js	96.220	ok
+2	system	babel.js	236.991	ok
+2	system	typescript.js	1266.665	ok
+2	system	peak MiB, scripts	340.9	ok
+2	system	objects	1979.892	ok
+2	system	peak MiB, all	340.9	ok
+2	front	prelude	0.592	ok
+2	front	react.js	2.179	ok
+2	front	react-dom.js	12.492	ok
+2	front	lodash.js	11.308	ok
+2	front	moment.js	5.131	ok
+2	front	vue.js	8.777	ok
+2	front	d3.js	24.453	ok
+2	front	chart.js	22.343	ok
+2	front	three.js	38.092	ok
+2	front	echarts.js	82.864	ok
+2	front	babel.js	207.633	ok
+2	front	typescript.js	1066.014	ok
+2	front	peak MiB, scripts	330.5	ok
+2	front	objects	1615.443	ok
+2	front	peak MiB, all	388.5	ok
+2	pool	prelude	0.437	ok
+2	pool	react.js	1.662	ok
+2	pool	react-dom.js	10.366	ok
+2	pool	lodash.js	12.011	ok
+2	pool	moment.js	6.307	ok
+2	pool	vue.js	10.929	ok
+2	pool	d3.js	26.042	ok
+2	pool	chart.js	19.735	ok
+2	pool	three.js	41.017	ok
+2	pool	echarts.js	97.482	ok
+2	pool	babel.js	246.560	ok
+2	pool	typescript.js	1253.913	ok
+2	pool	peak MiB, scripts	339.8	ok
+2	pool	objects	1718.343	ok
+2	pool	peak MiB, all	339.8	ok
+3	system	prelude	0.418	ok
+3	system	react.js	1.675	ok
+3	system	react-dom.js	10.841	ok
+3	system	lodash.js	12.407	ok
+3	system	moment.js	6.329	ok
+3	system	vue.js	11.386	ok
+3	system	d3.js	28.601	ok
+3	system	chart.js	20.748	ok
+3	system	three.js	43.475	ok
+3	system	echarts.js	109.657	ok
+3	system	babel.js	267.237	ok
+3	system	typescript.js	1330.766	ok
+3	system	peak MiB, scripts	340.8	ok
+3	system	objects	2028.596	ok
+3	system	peak MiB, all	340.8	ok
+3	front	prelude	0.503	ok
+3	front	react.js	1.997	ok
+3	front	react-dom.js	9.082	ok
+3	front	lodash.js	10.292	ok
+3	front	moment.js	5.110	ok
+3	front	vue.js	9.063	ok
+3	front	d3.js	22.270	ok
+3	front	chart.js	20.509	ok
+3	front	three.js	35.981	ok
+3	front	echarts.js	84.502	ok
+3	front	babel.js	213.006	ok
+3	front	typescript.js	1025.963	ok
+3	front	peak MiB, scripts	330.7	ok
+3	front	objects	1607.014	ok
+3	front	peak MiB, all	388.9	ok
+3	pool	prelude	0.435	ok
+3	pool	react.js	1.656	ok
+3	pool	react-dom.js	10.248	ok
+3	pool	lodash.js	11.972	ok
+3	pool	moment.js	6.227	ok
+3	pool	vue.js	10.902	ok
+3	pool	d3.js	25.542	ok
+3	pool	chart.js	18.456	ok
+3	pool	three.js	41.356	ok
+3	pool	echarts.js	97.993	ok
+3	pool	babel.js	247.847	ok
+3	pool	typescript.js	1239.169	ok
+3	pool	peak MiB, scripts	339.7	ok
+3	pool	objects	1711.093	ok
+3	pool	peak MiB, all	339.7	ok
+4	system	prelude	0.569	ok
+4	system	react.js	1.937	ok
+4	system	react-dom.js	10.985	ok
+4	system	lodash.js	12.280	ok
+4	system	moment.js	6.200	ok
+4	system	vue.js	10.739	ok
+4	system	d3.js	25.679	ok
+4	system	chart.js	18.667	ok
+4	system	three.js	40.020	ok
+4	system	echarts.js	97.203	ok
+4	system	babel.js	238.385	ok
+4	system	typescript.js	1274.039	ok
+4	system	peak MiB, scripts	340.4	ok
+4	system	objects	1979.162	ok
+4	system	peak MiB, all	340.4	ok
+4	front	prelude	0.598	ok
+4	front	react.js	1.895	ok
+4	front	react-dom.js	9.072	ok
+4	front	lodash.js	10.070	ok
+4	front	moment.js	5.099	ok
+4	front	vue.js	8.796	ok
+4	front	d3.js	21.830	ok
+4	front	chart.js	15.554	ok
+4	front	three.js	34.269	ok
+4	front	echarts.js	81.752	ok
+4	front	babel.js	208.069	ok
+4	front	typescript.js	1016.503	ok
+4	front	peak MiB, scripts	330.6	ok
+4	front	objects	1612.088	ok
+4	front	peak MiB, all	389.2	ok
+4	pool	prelude	0.550	ok
+4	pool	react.js	2.240	ok
+4	pool	react-dom.js	10.644	ok
+4	pool	lodash.js	12.085	ok
+4	pool	moment.js	6.286	ok
+4	pool	vue.js	10.675	ok
+4	pool	d3.js	25.373	ok
+4	pool	chart.js	18.195	ok
+4	pool	three.js	39.687	ok
+4	pool	echarts.js	91.946	ok
+4	pool	babel.js	230.128	ok
+4	pool	typescript.js	1250.981	ok
+4	pool	peak MiB, scripts	340.6	ok
+4	pool	objects	1716.185	ok
+4	pool	peak MiB, all	340.6	ok
+5	system	prelude	0.449	ok
+5	system	react.js	1.581	ok
+5	system	react-dom.js	11.236	ok
+5	system	lodash.js	12.230	ok
+5	system	moment.js	6.348	ok
+5	system	vue.js	10.463	ok
+5	system	d3.js	26.111	ok
+5	system	chart.js	18.647	ok
+5	system	three.js	40.874	ok
+5	system	echarts.js	97.285	ok
+5	system	babel.js	251.520	ok
+5	system	typescript.js	1274.472	ok
+5	system	peak MiB, scripts	339.7	ok
+5	system	objects	1963.929	ok
+5	system	peak MiB, all	339.7	ok
+5	front	prelude	0.539	ok
+5	front	react.js	1.568	ok
+5	front	react-dom.js	8.622	ok
+5	front	lodash.js	10.115	ok
+5	front	moment.js	4.951	ok
+5	front	vue.js	8.754	ok
+5	front	d3.js	21.830	ok
+5	front	chart.js	15.632	ok
+5	front	three.js	35.377	ok
+5	front	echarts.js	80.858	ok
+5	front	babel.js	210.086	ok
+5	front	typescript.js	1021.794	ok
+5	front	peak MiB, scripts	330.7	ok
+5	front	objects	1628.585	ok
+5	front	peak MiB, all	389.0	ok
+5	pool	prelude	0.444	ok
+5	pool	react.js	1.686	ok
+5	pool	react-dom.js	10.742	ok
+5	pool	lodash.js	12.538	ok
+5	pool	moment.js	6.477	ok
+5	pool	vue.js	11.204	ok
+5	pool	d3.js	26.920	ok
+5	pool	chart.js	19.072	ok
+5	pool	three.js	42.819	ok
+5	pool	echarts.js	104.139	ok
+5	pool	babel.js	251.636	ok
+5	pool	typescript.js	1274.862	ok
+5	pool	peak MiB, scripts	340.6	ok
+5	pool	objects	1711.163	ok
+5	pool	peak MiB, all	340.6	ok
+6	system	prelude	0.429	ok
+6	system	react.js	1.956	ok
+6	system	react-dom.js	10.287	ok
+6	system	lodash.js	12.423	ok
+6	system	moment.js	6.251	ok
+6	system	vue.js	10.825	ok
+6	system	d3.js	25.410	ok
+6	system	chart.js	18.446	ok
+6	system	three.js	39.451	ok
+6	system	echarts.js	97.128	ok
+6	system	babel.js	238.090	ok
+6	system	typescript.js	1262.315	ok
+6	system	peak MiB, scripts	340.5	ok
+6	system	objects	1956.851	ok
+6	system	peak MiB, all	340.5	ok
+6	front	prelude	0.479	ok
+6	front	react.js	1.898	ok
+6	front	react-dom.js	9.215	ok
+6	front	lodash.js	10.075	ok
+6	front	moment.js	4.989	ok
+6	front	vue.js	8.755	ok
+6	front	d3.js	21.448	ok
+6	front	chart.js	15.469	ok
+6	front	three.js	33.606	ok
+6	front	echarts.js	79.972	ok
+6	front	babel.js	204.181	ok
+6	front	typescript.js	1018.011	ok
+6	front	peak MiB, scripts	330.7	ok
+6	front	objects	1595.967	ok
+6	front	peak MiB, all	389.0	ok
+6	pool	prelude	0.434	ok
+6	pool	react.js	1.688	ok
+6	pool	react-dom.js	10.742	ok
+6	pool	lodash.js	12.036	ok
+6	pool	moment.js	6.254	ok
+6	pool	vue.js	10.615	ok
+6	pool	d3.js	25.778	ok
+6	pool	chart.js	18.210	ok
+6	pool	three.js	40.338	ok
+6	pool	echarts.js	94.241	ok
+6	pool	babel.js	231.757	ok
+6	pool	typescript.js	1242.044	ok
+6	pool	peak MiB, scripts	340.3	ok
+6	pool	objects	1710.773	ok
+6	pool	peak MiB, all	340.3	ok
+7	system	prelude	0.417	ok
+7	system	react.js	1.682	ok
+7	system	react-dom.js	10.245	ok
+7	system	lodash.js	12.391	ok
+7	system	moment.js	6.577	ok
+7	system	vue.js	10.646	ok
+7	system	d3.js	25.559	ok
+7	system	chart.js	18.462	ok
+7	system	three.js	39.833	ok
+7	system	echarts.js	95.919	ok
+7	system	babel.js	236.026	ok
+7	system	typescript.js	1250.815	ok
+7	system	peak MiB, scripts	340.5	ok
+7	system	objects	1952.376	ok
+7	system	peak MiB, all	340.5	ok
+7	front	prelude	0.540	ok
+7	front	react.js	1.843	ok
+7	front	react-dom.js	9.212	ok
+7	front	lodash.js	9.964	ok
+7	front	moment.js	5.029	ok
+7	front	vue.js	8.801	ok
+7	front	d3.js	21.702	ok
+7	front	chart.js	15.566	ok
+7	front	three.js	34.501	ok
+7	front	echarts.js	80.930	ok
+7	front	babel.js	206.249	ok
+7	front	typescript.js	1038.418	ok
+7	front	peak MiB, scripts	330.6	ok
+7	front	objects	1610.009	ok
+7	front	peak MiB, all	389.1	ok
+7	pool	prelude	0.431	ok
+7	pool	react.js	1.697	ok
+7	pool	react-dom.js	10.957	ok
+7	pool	lodash.js	12.074	ok
+7	pool	moment.js	6.320	ok
+7	pool	vue.js	10.922	ok
+7	pool	d3.js	25.168	ok
+7	pool	chart.js	18.472	ok
+7	pool	three.js	40.572	ok
+7	pool	echarts.js	94.227	ok
+7	pool	babel.js	232.387	ok
+7	pool	typescript.js	1249.385	ok
+7	pool	peak MiB, scripts	340.4	ok
+7	pool	objects	1733.806	ok
+7	pool	peak MiB, all	340.4	ok
+8	system	prelude	0.428	ok
+8	system	react.js	1.713	ok
+8	system	react-dom.js	10.264	ok
+8	system	lodash.js	12.707	ok
+8	system	moment.js	6.295	ok
+8	system	vue.js	10.791	ok
+8	system	d3.js	25.433	ok
+8	system	chart.js	18.463	ok
+8	system	three.js	39.683	ok
+8	system	echarts.js	98.716	ok
+8	system	babel.js	245.310	ok
+8	system	typescript.js	1274.442	ok
+8	system	peak MiB, scripts	340.4	ok
+8	system	objects	1957.759	ok
+8	system	peak MiB, all	340.4	ok
+8	front	prelude	0.418	ok
+8	front	react.js	1.498	ok
+8	front	react-dom.js	8.869	ok
+8	front	lodash.js	10.132	ok
+8	front	moment.js	4.969	ok
+8	front	vue.js	8.795	ok
+8	front	d3.js	22.007	ok
+8	front	chart.js	15.681	ok
+8	front	three.js	34.768	ok
+8	front	echarts.js	87.511	ok
+8	front	babel.js	214.186	ok
+8	front	typescript.js	1044.550	ok
+8	front	peak MiB, scripts	330.7	ok
+8	front	objects	1635.295	ok
+8	front	peak MiB, all	389.0	ok
+8	pool	prelude	0.617	ok
+8	pool	react.js	2.159	ok
+8	pool	react-dom.js	10.891	ok
+8	pool	lodash.js	12.400	ok
+8	pool	moment.js	6.345	ok
+8	pool	vue.js	10.703	ok
+8	pool	d3.js	25.755	ok
+8	pool	chart.js	18.351	ok
+8	pool	three.js	41.343	ok
+8	pool	echarts.js	98.748	ok
+8	pool	babel.js	249.159	ok
+8	pool	typescript.js	1277.937	ok
+8	pool	peak MiB, scripts	340.1	ok
+8	pool	objects	1805.673	ok
+8	pool	peak MiB, all	340.1	ok
+9	system	prelude	0.693	ok
+9	system	react.js	2.199	ok
+9	system	react-dom.js	11.301	ok
+9	system	lodash.js	12.660	ok
+9	system	moment.js	6.698	ok
+9	system	vue.js	11.378	ok
+9	system	d3.js	29.034	ok
+9	system	chart.js	20.252	ok
+9	system	three.js	44.079	ok
+9	system	echarts.js	115.944	ok
+9	system	babel.js	275.099	ok
+9	system	typescript.js	1331.759	ok
+9	system	peak MiB, scripts	340.8	ok
+9	system	objects	2027.996	ok
+9	system	peak MiB, all	340.8	ok
+9	front	prelude	0.448	ok
+9	front	react.js	1.509	ok
+9	front	react-dom.js	9.324	ok
+9	front	lodash.js	10.650	ok
+9	front	moment.js	5.310	ok
+9	front	vue.js	9.399	ok
+9	front	d3.js	22.822	ok
+9	front	chart.js	16.446	ok
+9	front	three.js	35.286	ok
+9	front	echarts.js	91.028	ok
+9	front	babel.js	223.779	ok
+9	front	typescript.js	1072.701	ok
+9	front	peak MiB, scripts	330.6	ok
+9	front	objects	1671.600	ok
+9	front	peak MiB, all	388.8	ok
+9	pool	prelude	0.577	ok
+9	pool	react.js	2.102	ok
+9	pool	react-dom.js	11.259	ok
+9	pool	lodash.js	12.674	ok
+9	pool	moment.js	6.492	ok
+9	pool	vue.js	10.847	ok
+9	pool	d3.js	26.639	ok
+9	pool	chart.js	20.165	ok
+9	pool	three.js	47.194	ok
+9	pool	echarts.js	109.771	ok
+9	pool	babel.js	257.337	ok
+9	pool	typescript.js	1254.134	ok
+9	pool	peak MiB, scripts	340.3	ok
+9	pool	objects	1717.450	ok
+9	pool	peak MiB, all	340.3	ok

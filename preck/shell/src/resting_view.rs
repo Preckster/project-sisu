@@ -163,8 +163,52 @@ impl<'a, M: 'a> From<RestingText> for Element<'a, M> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
+    use iced::advanced::graphics::text::font_system;
+
     use super::*;
     use crate::resting::resting;
+
+    /// The window's own letters have their own widths, so the rule is tried with them: no
+    /// address with a port is wider than its field, where the field would clip it. The field is
+    /// measured in the window's own pixels, of which two of the screen's make one at a text size
+    /// of 200%: the steps of half a pixel are each pixel of the screen there.
+    #[test]
+    fn a_port_is_never_clipped_in_a_narrow_field() {
+        for bytes in [fonts::REGULAR_BYTES, fonts::BOLD_BYTES] {
+            font_system()
+                .write()
+                .expect("the fonts")
+                .load_font(Cow::Borrowed(bytes));
+        }
+        let long = format!("http://www.{}.test:65535/", "long-name-".repeat(6));
+        for (address, port) in [
+            ("http://localhost:8188/", ":8188"),
+            (long.as_str(), ":65535"),
+        ] {
+            let address = resting(address);
+            let faces = faces(&address);
+            let total = |shown: &Shown| {
+                measured(shown.clone(), faces)
+                    .pieces
+                    .iter()
+                    .map(|(_, width)| width)
+                    .sum::<f32>()
+            };
+            // From a field three marks wide, which holds more than the mark alone.
+            let least = width_of("…", faces[1]) * 3.0;
+            for half_pixels in (least * 2.0).ceil() as u32..=600 {
+                let width = half_pixels as f32 / 2.0;
+                let shown = address.cut(|shown| total(shown) <= width);
+                assert!(total(&shown) <= width, "{width}: {shown:?}");
+                assert!(
+                    shown.after == port || shown.after.ends_with('…') || shown.strong.is_empty(),
+                    "{width}: {shown:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_page_of_ours_is_not_bold_and_a_site_name_is() {

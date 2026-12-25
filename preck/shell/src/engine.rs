@@ -178,6 +178,12 @@ struct Shared {
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
     crashed: RefCell<Option<String>>,
+    /// Whether the window has asked for a page since the crash. The crash is shown until a
+    /// document of what was asked for is there.
+    asked_after_crash: Cell<bool>,
+    /// Whether a title was not taken because the page had crashed: the title is read from the
+    /// engine again when the next document has loaded.
+    title_held: Cell<bool>,
     /// What the engine's own page for a load that failed says, while that page is on screen
     /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
     failure: RefCell<Option<LoadFailure>>,
@@ -503,11 +509,21 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, _webview: WebView, url: Url) {
+        // The page shown for a crash has the address of the page that was lost. Another address
+        // is another page, which something other than the window asked for.
+        if self.0.url.borrow().as_ref() != Some(&url) {
+            *self.0.crashed.borrow_mut() = None;
+        }
         *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
+        // The engine's page for a crash must not rename the tab.
+        if self.0.crashed.borrow().is_some() {
+            self.0.title_held.set(true);
+            return;
+        }
         *self.0.title.borrow_mut() = title;
         self.0.changed();
         read_failure(&self.0, &webview);
@@ -540,9 +556,25 @@ impl WebViewDelegate for Delegate {
         if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
             *self.0.replaced_failure.borrow_mut() = None;
         }
+        // What was asked for after a crash has a document now. Not `Stopped`: nothing came.
+        if matches!(
+            status,
+            LoadStatus::Started | LoadStatus::HeadParsed | LoadStatus::Complete
+        ) && self.0.asked_after_crash.take()
+        {
+            *self.0.crashed.borrow_mut() = None;
+        }
         // A page that was stopped has loaded all that it is going to.
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.0.loads.set(self.0.loads.get() + 1);
+        }
+        // The engine says nothing of a title that is the same as the one before, which may be
+        // one that was not taken.
+        if status == LoadStatus::Complete &&
+            self.0.crashed.borrow().is_none() &&
+            self.0.title_held.take()
+        {
+            *self.0.title.borrow_mut() = webview.page_title();
         }
         self.0.status.set(Some(status));
         self.0.changed();
@@ -676,6 +708,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         *self.0.crashed.borrow_mut() = Some(reason);
+        self.0.asked_after_crash.set(false);
         self.0.changed();
     }
 
@@ -1465,6 +1498,9 @@ impl Engine {
     /// Ends the thread that draws the shown page, for the test of what follows.
     #[doc(hidden)]
     pub fn break_drawing_for_testing(&self) {
+        // Says so in the log of a check: the panic that follows is not a fault (issue #1361).
+        eprintln!("preck-shell: ending drawing on purpose: WRSceneBuilder will panic");
+        crate::panics::drawing_ends_on_purpose();
         self.servo
             .break_drawing_thread_for_testing(&self.view().webview);
     }
@@ -1558,14 +1594,14 @@ impl Engine {
         if replaced.is_some() {
             *self.view().shared.replaced_failure.borrow_mut() = replaced;
         }
-        self.leave_crash();
+        self.ask_after_crash();
         self.forget_escape();
         self.view().webview.load(url);
     }
 
     pub fn go_back(&self) {
         if self.view().webview.can_go_back() {
-            self.leave_crash();
+            self.ask_after_crash();
             self.forget_escape();
             let _ = self.view().webview.go_back(1);
         }
@@ -1573,21 +1609,25 @@ impl Engine {
 
     pub fn go_forward(&self) {
         if self.view().webview.can_go_forward() {
-            self.leave_crash();
+            self.ask_after_crash();
             self.forget_escape();
             let _ = self.view().webview.go_forward(1);
         }
     }
 
     pub fn reload(&self) {
-        self.leave_crash();
+        self.ask_after_crash();
         self.forget_escape();
         self.view().webview.reload();
     }
 
-    /// The window asks for a page again: the tab that is shown is no longer one that crashed.
-    fn leave_crash(&self) {
-        *self.view().shared.crashed.borrow_mut() = None;
+    /// The window asks for a page. A tab that crashed stays one until another address or a new
+    /// document is there, so that the engine's own page for a crash is not uncovered meanwhile.
+    fn ask_after_crash(&self) {
+        let shared = &self.view().shared;
+        shared
+            .asked_after_crash
+            .set(shared.crashed.borrow().is_some());
     }
 
     /// Makes the page `size` physical pixels, at `scale` physical pixels to a logical one.
