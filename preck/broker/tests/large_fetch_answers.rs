@@ -12,6 +12,10 @@
 //! for a `data:` address. As a content process does, the test has **one** sender for all its
 //! fetches, and it reads **only after all is queued**, which is the worst that an honest process
 //! can be late.
+//!
+//! Only the first test has the engine's bounds and the sizes of the issue. The others divide both
+//! bounds and every size by the same number ([`SCALE`]): the queue decides alike, and hundreds of
+//! MiB of addresses do not cost minutes in every run.
 
 use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
@@ -25,7 +29,8 @@ use net_traits::{
     ResourceFetchTiming, ResourceTimingType,
 };
 use preck_broker::{
-    MOST_LARGE_UNSENT_BYTES, MOST_UNSENT_BYTES, ProcessRecord, gate_answering, resource,
+    AnswerBounds, MOST_LARGE_UNSENT_BYTES, MOST_UNSENT_BYTES, ProcessRecord, gate_answering,
+    resource,
 };
 use servo_base::generic_channel::{
     GenericCallback, GenericReceiver, GenericSender, TryReceiveError, channel, use_ipc,
@@ -38,7 +43,13 @@ use servo_url::ServoUrl;
 
 const MIB: usize = 1 << 20;
 
-/// The tests hold hundreds of MiB, so they run one at a time.
+/// What the bounds and the sizes of the small tests are divided by.
+const SCALE: usize = 16;
+
+/// One MiB of the engine's in a small test.
+const SMALL_MIB: usize = MIB / SCALE;
+
+/// The first test holds hundreds of MiB, so the tests run one at a time.
 fn ipc() -> MutexGuard<'static, ()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     static ONCE: Once = Once::new();
@@ -71,9 +82,23 @@ struct Page {
     network: GenericReceiver<CoreResourceMsg>,
 }
 
+/// A page whose process has the engine's bounds.
 fn page(label: &str) -> Page {
+    page_of(ProcessRecord::quiet(label))
+}
+
+/// A page whose process has the engine's bounds divided by [`SCALE`].
+fn small_page(label: &str) -> Page {
+    let bounds = AnswerBounds {
+        unsent_bytes: MOST_UNSENT_BYTES / SCALE,
+        large_unsent_bytes: MOST_LARGE_UNSENT_BYTES / SCALE,
+        ..AnswerBounds::default()
+    };
+    page_of(ProcessRecord::quiet_with_answer_bounds(label, bounds))
+}
+
+fn page_of(record: std::sync::Arc<ProcessRecord>) -> Page {
     let own = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
-    let record = ProcessRecord::quiet(label);
     record.hold_url(&own);
     record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &own);
     let (target, network) = channel::<CoreResourceMsg>().expect("a channel");
@@ -235,24 +260,27 @@ fn assert_all_arrive(page: &Page, sizes: &[usize]) {
 fn check_1617_a_data_address_of_32_mib_and_of_100_mib_reaches_its_page() {
     let _one = ipc();
     let page = page("large");
+    // The bounds of the engine, which the other tests divide.
+    let bounds = page.record.answers().bounds();
+    assert_eq!(bounds.unsent_bytes, MOST_UNSENT_BYTES);
+    assert_eq!(bounds.large_unsent_bytes, MOST_LARGE_UNSENT_BYTES);
     assert_all_arrive(&page, &[32 * MIB]);
-    assert_all_arrive(&page, &[100 * MIB]);
-    // Again: the room for large answers is free once they are written.
+    // It fits only if the room of the first is free again: 264 MiB are more than the 256.
     assert_all_arrive(&page, &[100 * MIB]);
 }
 
 #[test]
 fn check_1617_two_data_addresses_of_33_mib_at_once_both_arrive() {
     let _one = ipc();
-    assert_all_arrive(&page("two"), &[33 * MIB, 33 * MIB]);
+    assert_all_arrive(&small_page("two"), &[33 * SMALL_MIB, 33 * SMALL_MIB]);
 }
 
 #[test]
 fn check_1617_small_answers_that_wait_do_not_stop_a_large_one() {
     let _one = ipc();
-    let mut sizes = vec![5 * MIB; 8];
-    sizes.push(33 * MIB);
-    assert_all_arrive(&page("small-first"), &sizes);
+    let mut sizes = vec![5 * SMALL_MIB; 8];
+    sizes.push(33 * SMALL_MIB);
+    assert_all_arrive(&small_page("small-first"), &sizes);
 }
 
 /// A content process has one sender for all its fetches, so it does not see the channel close when
@@ -260,16 +288,16 @@ fn check_1617_small_answers_that_wait_do_not_stop_a_large_one() {
 #[test]
 fn check_1617_a_fetch_whose_answer_is_dropped_ends_in_an_error() {
     let _one = ipc();
-    let page = page("dropped");
+    let page = small_page("dropped");
     let (callback, received) = answer_channel();
     let ids = [
         // 200 MiB of the 256 of the large answers.
-        page.fetch(&callback, 100 * MIB, 3),
+        page.fetch(&callback, 100 * SMALL_MIB, 3),
         // The response fits, the body does not.
-        page.fetch(&callback, 40 * MIB, 2),
+        page.fetch(&callback, 40 * SMALL_MIB, 2),
         // Not even the response fits.
-        page.fetch(&callback, 100 * MIB, 1),
-        page.fetch(&callback, 100 * MIB, 1),
+        page.fetch(&callback, 100 * SMALL_MIB, 1),
+        page.fetch(&callback, 100 * SMALL_MIB, 1),
     ];
     assert_eq!(page.record.answers().dropped(), 3);
     let cut = Outcome {
@@ -283,23 +311,23 @@ fn check_1617_a_fetch_whose_answer_is_dropped_ends_in_an_error() {
     };
     assert_eq!(
         outcomes(&received, &ids),
-        [whole(100 * MIB), without_its_body, cut, cut]
+        [whole(100 * SMALL_MIB), without_its_body, cut, cut]
     );
 }
 
 #[test]
 fn check_1617_a_process_that_does_not_read_makes_the_first_process_keep_no_more() {
     let _one = ipc();
-    let page = page("does-not-read");
+    let page = small_page("does-not-read");
     let (callback, _unread) = answer_channel();
     for number in 0..6 {
-        page.fetch(&callback, 100 * MIB, if number == 0 { 3 } else { 1 });
+        page.fetch(&callback, 100 * SMALL_MIB, if number == 0 { 3 } else { 1 });
     }
     let answers = page.record.answers();
-    let most = MOST_UNSENT_BYTES + MOST_LARGE_UNSENT_BYTES + 2 * MIB;
+    let most = (MOST_UNSENT_BYTES + MOST_LARGE_UNSENT_BYTES) / SCALE + 2 * SMALL_MIB;
     assert!(
         answers.unsent_bytes() <= most,
-        "{} MiB wait for a process that reads nothing",
-        answers.unsent_bytes() / MIB
+        "{} KiB wait for a process that reads nothing",
+        answers.unsent_bytes() / 1024
     );
 }

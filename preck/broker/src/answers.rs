@@ -100,8 +100,8 @@ pub const MOST_UNSENT_BYTES: usize = 32 * 1024 * 1024;
 /// #1617). A `data:` address of 100 MiB is answered with two messages of that size, the response
 /// (which names the address) and the body, and the second is made while the first is still being
 /// written. An answer that comes to an empty queue is taken whatever its size. A process that does
-/// not read makes the first process keep the two bounds, or one such answer, and the ends of the
-/// streams that were cut.
+/// not read makes the first process keep 32 MiB, and 256 MiB or one larger answer, and the ends of
+/// the streams that were cut.
 pub const MOST_LARGE_UNSENT_BYTES: usize = 256 * 1024 * 1024;
 
 /// The same bound for the messages of message ports, which are counted apart: all that was kept

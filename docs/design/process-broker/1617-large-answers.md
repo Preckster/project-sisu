@@ -20,7 +20,7 @@ queue of each port keeps the first bound only, and the messages of message ports
 ([#728](728-messages-for-a-port.md)) are counted apart, under their own.
 
 **What a process that does not read can make the first process keep** in the queue of its answers:
-32 MiB and 256 MiB, or one larger answer that came to an empty queue, and the ends of the streams
+32 MiB, and 256 MiB or one larger answer that came to an empty queue, and the ends of the streams
 that were cut (below), at most one for each sender. The queue counts them
 (`Answers::unsent_bytes`).
 
