@@ -51,6 +51,7 @@ pub const SHOWN: &[&str] = &[
     "appearance.theme",
     "appearance.text_size",
     "keys.changed",
+    "accessibility.motion",
     "accessibility.motion_pages",
     "accessibility.zoom",
     "location.place",
@@ -332,6 +333,12 @@ pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
     (percent / 100.0).clamp(1.0, 2.0)
 }
 
+/// Whether the window's own parts stand still: the system asks for less motion (`system`), or the
+/// person does with the setting `accessibility.motion` (rule EY1).
+pub fn reduces_motion(profile: &Profile, context: &Context, system: bool) -> bool {
+    system || profile.in_force(context, "accessibility.motion") == "reduce"
+}
+
 /// Whether web pages are told that the person wants less motion (the setting
 /// `accessibility.motion_pages`).
 pub fn asks_less_motion(profile: &Profile, context: &Context) -> bool {
@@ -557,6 +564,24 @@ mod tests {
         assert!(!asks_less_motion(&page.profile, &context));
         page.click(switch);
         assert!(asks_less_motion(&page.profile, &context));
+    }
+
+    #[test]
+    fn the_window_stands_still_when_the_system_or_the_person_asks() {
+        let context = context();
+        let mut profile = Profile::new(&context);
+        assert!(!reduces_motion(&profile, &context, false));
+        assert!(reduces_motion(&profile, &context, true));
+        profile
+            .own
+            .insert("accessibility.motion".to_owned(), "reduce".to_owned());
+        assert!(reduces_motion(&profile, &context, false));
+        // The setting that tells web pages does not change the window.
+        let mut profile = Profile::new(&context);
+        profile
+            .own
+            .insert("accessibility.motion_pages".to_owned(), "on".to_owned());
+        assert!(!reduces_motion(&profile, &context, false));
     }
 
     #[test]

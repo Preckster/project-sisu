@@ -167,6 +167,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("TitleChanged", M::TitleChanged(world.page, "a".into())),
             ("SetFinalUrl", M::SetFinalUrl(own())),
             ("ActivateDocument", M::ActivateDocument),
+            ("TopLevelHeadParsed", M::TopLevelHeadParsed),
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
             ("PipelineExited", M::PipelineExited),

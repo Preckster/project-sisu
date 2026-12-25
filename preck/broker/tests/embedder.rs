@@ -564,7 +564,6 @@ const WINDOW_ONLY: &[&str] = &[
     "GetWindowRect",
     "GetScreenMetrics",
     "NotifyFullscreenStateChanged",
-    "NotifyLoadStatusChanged",
     "StopGeolocationWatch",
     "ShowConsoleApiMessage",
     "ShowEmbedderControl",
@@ -577,6 +576,7 @@ const FIRST_PROCESS_ONLY: &[&str] = &[
     "OnDevtoolsStarted",
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
+    "NotifyLoadStatusChanged",
 ];
 
 /// The ones that need more than a window (the clipboard, a permission, what follows an "allow", and
@@ -1488,13 +1488,13 @@ fn dropped(record: &Arc<ProcessRecord>, name: &str, webview: WebViewId, page: Pi
     passed.is_none() && record.refused() == before
 }
 
-/// Check 26, a late message (issue #695): a page sends its load status, the next page takes the
+/// Check 26, a late message (issue #695): a page sends its title, the next page takes the
 /// tab, and the first process reads the message then. It is not passed on and not counted.
 #[test]
-fn check_26_a_late_load_status_of_a_page_that_lost_the_tab_is_dropped_and_not_counted() {
+fn check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted() {
     let world = world();
     let (webview, page, next) = (world.webview, world.page, pipeline(1, 10));
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         // The next page is in the same process: its messages are the tab's, so what comes from
         // the process is passed on, as before.
         let same = record_of(webview, &[(page, false), (next, false)]);
@@ -1656,7 +1656,7 @@ fn check_26_only_the_active_top_level_page_updates_the_accessibility_tree() {
 
 /// Check 26, the tab's own things: `top_page_held` in `src/embedder.rs`.
 #[test]
-fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_load_state() {
+fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_or_icon() {
     let world = world();
     let (webview, page, frame) = (world.webview, world.page, world.frame);
     let (next, third) = (pipeline(1, 10), pipeline(1, 11));
@@ -1665,9 +1665,9 @@ fn check_26_a_frame_or_a_page_that_left_the_tab_does_not_set_its_title_icon_or_l
     // dropped.
     let late =
         |record: &Arc<ProcessRecord>, name: &'static str| dropped(record, name, webview, page);
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
-        // A page at the top whose navigation has started and that is not yet the window's page
-        // (the load status `Started` comes before that), and one that is.
+    for name in ["ChangePageTitle", "SetFavicon"] {
+        // A page at the top whose navigation has started and that is not yet the window's page,
+        // and one that is.
         let waiting = record_of(webview, &[(page, false)]);
         assert!(top(&waiting, name).is_ok(), "{name}: loading");
         waiting.activate_top_level(page, Epoch(1));
@@ -1798,7 +1798,7 @@ fn check_26_a_top_page_of_one_window_does_not_speak_for_another_window_of_the_pr
         true,
     );
     record.activate_top_level(page_a, Epoch(1));
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         assert!(
             says(&record, &message(name, a, page_a)).is_ok(),
             "{name}: window A, whose page it holds"
@@ -1812,7 +1812,7 @@ fn check_26_a_top_page_of_one_window_does_not_speak_for_another_window_of_the_pr
     }
     // Made active by the constellation, an iframe is still not window B's page.
     record.activate_top_level(frame_b, Epoch(2));
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         assert!(says(&record, &message(name, b, frame_b)).is_err(), "{name}");
     }
 }
@@ -1830,7 +1830,7 @@ fn check_26_a_navigation_in_one_window_leaves_the_active_pages_of_the_others() {
     record.activate_top_level(page_a, Epoch(3));
     record.activate_top_level(page_b, Epoch(7));
     // Both windows' pages speak for their windows, with the epochs that were set for them.
-    for name in ["ChangePageTitle", "SetFavicon", "NotifyLoadStatusChanged"] {
+    for name in ["ChangePageTitle", "SetFavicon"] {
         assert!(
             says(&record, &message(name, a, page_a)).is_ok(),
             "{name}: A"
@@ -1850,7 +1850,6 @@ fn check_26_a_navigation_in_one_window_leaves_the_active_pages_of_the_others() {
     assert!(says(&record, &tree_update(b, tree_of(page_b), 8)).is_err());
     assert!(says(&record, &message("ChangePageTitle", b, page_b)).is_ok());
     assert!(says(&record, &message("SetFavicon", b, page_b)).is_ok());
-    assert!(says(&record, &message("NotifyLoadStatusChanged", b, page_b)).is_ok());
     // Window A's old page is left (its tree is refused, the next page's goes on), and the page
     // that took its place speaks for the window.
     assert!(says(&record, &tree_update(a, tree_of(page_a), 3)).is_err());
