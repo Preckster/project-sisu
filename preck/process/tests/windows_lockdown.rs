@@ -1560,7 +1560,7 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
 
         for handle in &held {
             println!(
-                "handle|{description}|{}|{}|{:#x}|{}",
+                "handle|{description}|{}|{}|{:#x}|{}|{:?}|{:?}",
                 handle.kind,
                 handle.name,
                 handle.access,
@@ -1568,7 +1568,9 @@ fn every_handle_of_a_content_process_is_on_the_written_list() {
                     "own"
                 } else {
                     "shared"
-                }
+                },
+                handle.pipe_end,
+                handle.memory_only,
             );
         }
         // The question after the same object works: the child has a directory of Windows that

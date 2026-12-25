@@ -29,7 +29,10 @@ use crate::{
 };
 
 tests![
+    test_media_in_a_content_process_ends_at_its_duration,
     test_media_process,
+    test_media_process_ends_a_clip_at_its_duration,
+    test_media_process_idle,
     test_media_process_sound,
     test_media_process_without_a_device,
     test_media_process_whose_device_fails,
@@ -58,6 +61,27 @@ fn sockets(process: u32) -> std::collections::BTreeSet<PathBuf> {
         .collect()
 }
 
+/// The numbers (`st_ino`) of the memory files that `process` has mapped or open.
+fn memory_files(process: u32) -> std::collections::BTreeSet<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let maps = std::fs::read_to_string(format!("/proc/{process}/maps"))
+        .expect("The memory maps of the process should be readable");
+    let mapped = maps
+        .lines()
+        .filter(|line| line.contains("/memfd:"))
+        .filter_map(|line| line.split_whitespace().nth(4)?.parse().ok());
+    let open = std::fs::read_dir(format!("/proc/{process}/fd"))
+        .expect("The descriptors of the process should be readable")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = std::fs::read_link(&path).ok()?;
+            name.to_string_lossy()
+                .starts_with("/memfd:")
+                .then(|| Some(std::fs::metadata(&path).ok()?.ino()))?
+        });
+    mapped.chain(open).collect()
+}
+
 /// A page that can play a clip, in a locked-down content process whose players run in a media
 /// process.
 struct MediaPage {
@@ -72,11 +96,12 @@ struct MediaPage {
 }
 
 fn media_page() -> MediaPage {
-    media_page_playing_on("")
+    media_page_with(true, "")
 }
 
-/// [`media_page`], with the element that the first process plays the sound on.
-fn media_page_playing_on(sink: &str) -> MediaPage {
+/// [`media_page`], with the element that the first process plays the sound on. Without a
+/// media process the content process plays the clip itself, and is not locked down.
+fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
     let list = PathBuf::from(
         std::env::var(CONTENT_PROCESS_LIST_VARIABLE)
             .expect("The test program should have been started with a list of content processes"),
@@ -109,10 +134,10 @@ fn media_page_playing_on(sink: &str) -> MediaPage {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = true;
-        opts.sandbox = true;
+        opts.sandbox = media_process;
         opts.hard_fail = false;
         let mut prefs = prefs::Preferences::default();
-        prefs.media_process_enabled = true;
+        prefs.media_process_enabled = media_process;
         prefs.media_process_audio_sink = sink.to_owned();
         builder.opts(opts).preferences(prefs)
     });
@@ -221,10 +246,13 @@ fn test_media_process_sound() {
         server,
         url,
         ..
-    } = media_page_playing_on(&format!(
-        "identity sync=true ! filesink append=true buffer-mode=unbuffered location={}",
-        file.display()
-    ));
+    } = media_page_with(
+        true,
+        &format!(
+            "identity sync=true ! filesink append=true buffer-mode=unbuffered location={}",
+            file.display()
+        ),
+    );
     let real_time = |(seconds, duration): (f64, f64)| {
         assert!(
             seconds > duration * 0.9 && seconds < duration * 1.2 + 1.5,
@@ -298,7 +326,7 @@ fn plays_at_real_time_on(sink: &str) {
         delegate,
         server,
         ..
-    } = media_page_playing_on(sink);
+    } = media_page_with(true, sink);
     let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
     let (seconds, duration) = seconds_to_the_end(&servo_test, &webview);
     assert!(
@@ -346,6 +374,15 @@ fn test_media_process() {
         "One media process should have been started"
     );
     let media = started[0];
+    // Section 8.7 (B): the blocks of the frames go no further than the content process.
+    let blocks = memory_files(media);
+    assert!(!blocks.is_empty(), "The media process should hold frames");
+    let held_here = memory_files(std::process::id());
+    assert!(
+        blocks.is_disjoint(&held_here),
+        "The first process holds {:?} of the media process's memory",
+        blocks.intersection(&held_here).collect::<Vec<_>>()
+    );
     let mine = sockets(std::process::id());
     let theirs = sockets(media);
     // The sound's pipe: the media process writes it, this process only reads it, and nobody
@@ -509,6 +546,165 @@ fn test_media_process_that_ends_by_itself() {
     assert!(there, "The content process should still be there");
     server.close();
 }
+
+/// Issue #460: after the end of a clip, `currentTime` is its duration, `ended` is true and the
+/// element is paused, as the HTML standard says; `play()` begins again and ends the same way.
+fn test_media_ends_at_its_duration(media_process: bool) {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate: _delegate,
+        server,
+        ..
+    } = media_page_with(media_process, "");
+    const AT_THE_END: &str = "window.seconds > 0 && video.ended && video.paused && \
+                              video.currentTime === video.duration";
+    const STATE: &str = "`error ${video.error && video.error.message}, at ${video.currentTime} \
+                         of ${video.duration}, ended ${video.ended}, paused ${video.paused}, \
+                         seeking ${video.seeking}, readyState ${video.readyState}`";
+    let state = || evaluate_javascript(&servo_test, webview.clone(), STATE);
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    // The first player of a process can take seconds to set up, and the clip is 5 s long.
+    assert!(
+        comes_true(&servo_test, &webview, "video.currentTime > 0.5"),
+        "{:?}",
+        state()
+    );
+    assert!(
+        comes_true(&servo_test, &webview, AT_THE_END),
+        "{:?}",
+        state()
+    );
+    // What the player says after the end does not move the position.
+    spin_for_at_most(&servo_test, Duration::from_secs(1), || true);
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), AT_THE_END),
+        Ok(JSValue::Boolean(true)),
+        "{:?}",
+        state()
+    );
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.seconds = 0; video.play()",
+    );
+    assert!(
+        comes_true(
+            &servo_test,
+            &webview,
+            "!video.ended && video.currentTime > 0.5 && video.currentTime < 3"
+        ),
+        "It should begin again: {:?}",
+        state()
+    );
+    assert!(
+        comes_true(&servo_test, &webview, AT_THE_END),
+        "{:?}",
+        state()
+    );
+    server.close();
+}
+
+fn test_media_process_ends_a_clip_at_its_duration() {
+    test_media_ends_at_its_duration(true);
+}
+
+fn test_media_in_a_content_process_ends_at_its_duration() {
+    test_media_ends_at_its_duration(false);
+}
+
+/// How often the threads of `process` whose names begin with `name` have gone to sleep, which is
+/// once for each time they woke.
+fn sleeps(process: u32, name: &str) -> u64 {
+    std::fs::read_dir(format!("/proc/{process}/task"))
+        .expect("The threads of the process should be readable")
+        .filter_map(|task| {
+            let task = task.ok()?.path();
+            if !std::fs::read_to_string(task.join("comm"))
+                .ok()?
+                .starts_with(name)
+            {
+                return None;
+            }
+            std::fs::read_to_string(task.join("status"))
+                .ok()?
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .sum()
+}
+
+/// Section 8.6: a clip that has been loaded and never played wakes its media process and the
+/// proxy's threads a few times a second (the ping), and a seek of it is soon done.
+fn test_media_process_idle() {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate: _delegate,
+        server,
+        list,
+        ..
+    } = media_page();
+    let before = content_processes(&list);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.video = document.body.appendChild(document.createElement('video')); \
+         video.preload = 'auto'; video.src = 'clip.webm'",
+    );
+    assert!(comes_true(&servo_test, &webview, "video.readyState >= 2"));
+    let media = *content_processes(&list)
+        .iter()
+        .find(|process| !before.contains(process))
+        .expect("A media process should have been started");
+    // What the loading leaves to do.
+    spin_for_at_most(&servo_test, Duration::from_secs(3), || true);
+    let count = || {
+        let proxy: u64 = before
+            .iter()
+            .map(|process| sleeps(*process, "preck-media"))
+            .sum();
+        (sleeps(media, ""), proxy)
+    };
+    let start = count();
+    std::thread::sleep(Duration::from_secs(10));
+    let end = count();
+    let (media_wakes, proxy_wakes) = (end.0 - start.0, end.1 - start.1);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "video.onseeked = () => { window.seek = performance.now() - window.sought; }; \
+         window.sought = performance.now(); video.currentTime = 3",
+    );
+    assert!(comes_true(&servo_test, &webview, "window.seek >= 0"));
+    let seek = evaluate_javascript(&servo_test, webview.clone(), "window.seek");
+    println!(
+        "Idle for 10 s: {media_wakes} wakes of the media process, {proxy_wakes} of the proxy; \
+         a seek of the paused clip took {seek:?} ms"
+    );
+    assert!(
+        media_wakes <= MOST_IDLE_WAKES_OF_A_MEDIA_PROCESS,
+        "{media_wakes} wakes of the media process in 10 s"
+    );
+    assert!(
+        proxy_wakes <= MOST_IDLE_WAKES_OF_A_PROXY,
+        "{proxy_wakes} wakes of the proxy in 10 s"
+    );
+    let Ok(JSValue::Number(seek)) = seek else {
+        panic!("{seek:?}");
+    };
+    assert!(seek < 1000., "The seek took {seek} ms");
+    server.close();
+}
+
+/// The limits of section 8.6, in 10 seconds: all threads of the media process, and the threads of
+/// the content process that speak with it.
+const MOST_IDLE_WAKES_OF_A_MEDIA_PROCESS: u64 = 40;
+const MOST_IDLE_WAKES_OF_A_PROXY: u64 = 80;
 
 /// Issue #460: a report ends the media process of the content process that made it, and no
 /// other.

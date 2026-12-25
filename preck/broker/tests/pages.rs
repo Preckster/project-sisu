@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::{AnimationState, JSValue, JavaScriptEvaluationId, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
-use net_traits::request::{BodySource, RequestBody, UnreadableReport};
+use ipc_channel::ipc::IpcReceiver;
+use ipc_channel::{IpcError, TryRecvError};
+use net_traits::request::{BodyChunkRequest, BodySource, RequestBody, UnreadableReport};
 use paint_api::{
     ImageBundle, ImageUpdate, PaintMessage, PipelineExitSource, SerializableImageData,
     unused_font_instance_key, unused_font_key,
@@ -1287,10 +1289,10 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
 
 #[test]
 fn check_16_an_address_that_the_network_gave_one_page_is_not_another_pages() {
-    // A page that a redirect leads to another site is that site's, for that page and no other
-    // (F17 says that the constellation does not yet move it to the other site's process).
+    // A page that a redirect leads to another address of its site is at that address, for that
+    // page and no other. (A redirect to another site is another process's page, #941.)
     let world = world();
-    let bank = url("https://shop.other.example/login");
+    let bank = url("https://login.own.example/login");
     let attacker = url("http://www.own.example/redirect.html");
     let second = pipeline(1, 2);
     world.record.hold_pipeline(second, world.webview, &own());
@@ -2886,6 +2888,11 @@ fn body_saying(report: UnreadableReport) -> Option<RequestBody> {
 
 /// The report of the body that is in `message` once the gate has passed it on.
 fn passed_report(world: &World, message: M) -> UnreadableReport {
+    passed_body(world, message).unreadable_report()
+}
+
+/// The body that is in `message` once the gate has passed it on.
+fn passed_body(world: &World, message: M) -> RequestBody {
     let passed = constellation::rule(&world.record, (world.webview, world.page, message));
     let load = match passed {
         Some((_, _, M::LoadUrl(load, ..))) => load,
@@ -2893,7 +2900,7 @@ fn passed_report(world: &World, message: M) -> UnreadableReport {
         Some((_, _, M::CreateAuxiliaryWebView(request))) => request.load_data,
         _ => panic!("the load was refused: {:?}", world.record.refusals()),
     };
-    load.data.expect("a body").unreadable_report()
+    load.data.expect("a body")
 }
 
 /// Issue #835: whom a body says is told of it is not the process's to choose, in no message that
@@ -2946,24 +2953,135 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     let victim = ProcessRecord::quiet("victim");
     let frame = context(OWN_NAMESPACE, 9);
     let mut load = load_of(own(), Some(parent.page));
-    load.data = body_saying(writer.unreadable_report());
-    parent.record.carry_body(frame, &load);
+    let (stream, writers_end) = ipc_channel::ipc::channel().expect("a channel");
+    let mut body = RequestBody::new(stream, BodySource::Object, None);
+    body.set_unreadable_report(writer.unreadable_report());
+    load.data = Some(body);
+    assert!(parent.record.carry_body(parent.page, frame, &load));
 
     let back = || {
         let mut loaded = iframe_load(parent.page, parent.webview, PipelineId::new(), frame, own());
-        // What the parent writes in the report is not used.
+        // What the parent writes in the body is not used.
         loaded.load_data.data = body_saying(victim.unreadable_report());
-        passed_report(&parent, M::ScriptLoadedURLInIFrame(loaded))
+        passed_body(&parent, M::ScriptLoadedURLInIFrame(loaded))
     };
-    back().tell("not a message");
+    let carried = back();
+    carried
+        .clone_stream()
+        .lock()
+        .as_ref()
+        .expect("a stream")
+        .send(BodyChunkRequest::Chunk)
+        .expect("sent");
+    assert!(
+        writers_end
+            .try_recv_timeout(Duration::from_secs(10))
+            .is_ok(),
+        "the body does not have the writer's stream"
+    );
+    carried.unreadable_report().tell("not a message");
     assert_eq!(writer.refused(), 1);
     assert_eq!(parent.record.refused(), 0);
 
     // It was carried once: the next body is the parent's own.
-    back().tell("not a message");
+    back().unreadable_report().tell("not a message");
     assert_eq!(writer.refused(), 1);
     assert_eq!(parent.record.refused(), 1);
     assert_eq!(victim.refused(), 0);
+}
+
+/// A load with a body, and the end that the body's writer reads: it sees the channel close when
+/// nothing holds the body any more.
+fn load_with_a_stream(parent: PipelineId) -> (LoadData, IpcReceiver<BodyChunkRequest>) {
+    let (stream, writers_end) = ipc_channel::ipc::channel().expect("a channel");
+    let mut load = load_of(own(), Some(parent));
+    load.data = Some(RequestBody::new(stream, BodySource::Object, None));
+    (load, writers_end)
+}
+
+fn is_closed_for_its_writer(writers_end: &IpcReceiver<BodyChunkRequest>) -> bool {
+    matches!(
+        writers_end.try_recv_timeout(Duration::from_millis(100)),
+        Err(TryRecvError::IpcError(IpcError::Disconnected))
+    )
+}
+
+/// The first process lets go of the bodies it keeps when the page they are kept for goes, and when
+/// the process goes.
+#[test]
+fn a_kept_body_is_let_go_with_its_page_and_its_process() {
+    // A world takes the namespace of its thread, so each of the two cases has its own.
+    for closes in [false, true] {
+        thread::spawn(move || a_kept_body_is_let_go(closes))
+            .join()
+            .expect("the case passes");
+    }
+}
+
+fn a_kept_body_is_let_go(closes: bool) {
+    let world = world();
+    let (of_the_page, pages_writer) = load_with_a_stream(world.page);
+    let (for_an_iframe, iframes_writer) = load_with_a_stream(world.page);
+    world.record.name_navigation(world.page, &of_the_page);
+    assert!(
+        world
+            .record
+            .carry_body(world.page, context(OWN_NAMESPACE, 9), &for_an_iframe)
+    );
+    drop((of_the_page, for_an_iframe));
+    assert!(!is_closed_for_its_writer(&pages_writer), "not kept");
+    assert!(!is_closed_for_its_writer(&iframes_writer), "not kept");
+
+    if closes {
+        world.record.close();
+    } else {
+        world.record.release_pipeline(world.page);
+    }
+    assert!(
+        is_closed_for_its_writer(&pages_writer),
+        "the page's body is kept, closed: {closes}"
+    );
+    assert!(
+        is_closed_for_its_writer(&iframes_writer),
+        "the iframe's body is kept, closed: {closes}"
+    );
+}
+
+/// A process that does not send the bodies for its iframes back cannot make the first process keep
+/// more and more of them: over the bound the constellation is told not to send the load.
+#[test]
+fn only_so_many_bodies_are_kept_for_iframes() {
+    let world = world();
+    let frame = context(OWN_NAMESPACE, 9);
+    let (load, _writers_end) = load_with_a_stream(world.page);
+    for _ in 0..64 {
+        assert!(world.record.carry_body(world.page, frame, &load));
+    }
+    let (over, overs_writer) = load_with_a_stream(world.page);
+    assert!(!world.record.carry_body(world.page, frame, &over));
+    drop(over);
+    assert!(is_closed_for_its_writer(&overs_writer), "it was kept");
+    // A load with no body is sent as ever.
+    assert!(
+        world
+            .record
+            .carry_body(world.page, frame, &load_of(own(), Some(world.page)))
+    );
+    world.record.release_pipeline(world.page);
+    assert!(world.record.carry_body(world.page, frame, &load));
+}
+
+/// A load without a body, as the parent is sent a `javascript:` URL, takes none of the places.
+#[test]
+fn a_load_without_a_body_takes_no_place() {
+    let world = world();
+    let frame = context(OWN_NAMESPACE, 9);
+    let without = load_of(own(), Some(world.page));
+    for _ in 0..65 {
+        assert!(world.record.carry_body(world.page, frame, &without));
+    }
+    let (load, _writers_end) = load_with_a_stream(world.page);
+    assert!(world.record.carry_body(world.page, frame, &load));
 }
 
 /// Issue #844: a new page takes back that a process was told to end. A page that is being closed

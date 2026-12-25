@@ -13,15 +13,17 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use http::{HeaderName, HeaderValue, Method, header};
+use http::header::{self, LOCATION, REFERRER_POLICY};
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden_method};
 use net_traits::filemanager_thread::FileManagerThreadMsg;
+use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{
     BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
     RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
     is_cors_safelisted_method,
 };
-use net_traits::response::ResponseInit;
+use net_traits::response::{PendingRedirect, ResponseInit};
 use net_traits::{
     CookieSource, CoreResourceMsg, FetchChannels, FetchResponseMsg, NetworkError,
     ResourceFetchTiming, ResourceTimingType, WebSocketNetworkEvent,
@@ -413,6 +415,29 @@ fn redirect_that_the_network_answered(
                 "it followed a redirect that {} answered, for a request that is at {fetched}",
                 answer.url
             ),
+        ));
+    }
+    if !matches!(answer.status_code, 301 | 302 | 303 | 307 | 308) {
+        return Err(Refused::new(
+            message,
+            format!(
+                "it followed a redirect with the status {}, which is not one of a redirect",
+                answer.status_code
+            ),
+        ));
+    }
+    // The address is read as the network reads it (`location_url_for_response`).
+    let goes_to = answer
+        .headers
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| ServoUrl::parse_with_base(Some(&answer.url), value).ok());
+    if let Some(Ok(location)) = &answer.location_url &&
+        goes_to.as_ref().map(navigation_key) != Some(navigation_key(location))
+    {
+        return Err(Refused::new(
+            message,
+            format!("it followed a redirect to {location}, and its answer reads as {goes_to:?}"),
         ));
     }
     let followed = match (&answer.location_url, builder.pipeline_id, using) {
@@ -1565,10 +1590,87 @@ pub fn answer_refusal(message: CoreResourceMsg, reason: &str) {
 enum Watching {
     /// A navigation of this pipeline: the address of each answer, and the one that a redirect
     /// leads to, are the network's word, and are put in the record (check 8).
-    Navigation(PipelineId),
+    Navigation(Navigation),
     /// Any other request: an opaque answer reaches the process only as far as ORB lets it (check
     /// 12).
     Opaque(Box<OpaqueResponseBlocking>),
+}
+
+/// A navigation that was passed on, as far as its answers are read.
+struct Navigation {
+    pipeline: PipelineId,
+    /// The address list of the request that was passed on.
+    url_list: Vec<ServoUrl>,
+    /// The redirect led to another site, so the process is told nothing more.
+    taken_away: bool,
+}
+
+impl Navigation {
+    /// What to watch for in the answers to `builder`: `None` for a request that names no page.
+    fn watch(builder: &RequestBuilder) -> Option<Watching> {
+        let mut url_list: Vec<ServoUrl> = builder.url_list.iter().map(|url| url.url()).collect();
+        if url_list.is_empty() {
+            url_list.push(builder.url.url());
+        }
+        Some(Watching::Navigation(Navigation {
+            pipeline: builder.pipeline_id?,
+            url_list,
+            taken_away: false,
+        }))
+    }
+}
+
+/// Whether a redirect from `from` to `to` leads to a page that runs in another process.
+fn is_to_another_site(from: &ServoUrl, to: &ServoUrl) -> bool {
+    matches!(to.scheme(), "http" | "https") &&
+        registered_domain_name(from) != registered_domain_name(to)
+}
+
+/// **A redirect to another site** (#941). The page of that site runs in another process, which
+/// follows the redirect: this process is not told of it, does not come to hold the site and may
+/// not follow. `true` if someone takes the page over. If the answer is no such redirect, or no one
+/// does, it goes on to the process, which may not follow it all the same.
+fn leaves_for_another_site(
+    record: &ProcessRecord,
+    navigation: &Navigation,
+    response: &FetchResponseMsg,
+) -> bool {
+    let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response else {
+        return false;
+    };
+    let metadata = metadata.metadata();
+    let Some(Ok(location)) = &metadata.location_url else {
+        return false;
+    };
+    if !is_to_another_site(&metadata.final_url, location) {
+        return false;
+    }
+    // The network reads the address to go to from the header, not from `location_url`.
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = HeaderValue::from_str(location.as_str()) {
+        headers.insert(LOCATION, value);
+    }
+    if let Some(all) = &metadata.headers {
+        for value in all.0.get_all(REFERRER_POLICY) {
+            headers.append(REFERRER_POLICY, value.clone());
+        }
+    }
+    let mut url_list = navigation.url_list.clone();
+    url_list.push(metadata.final_url.clone());
+    record.redirected_to_another_site(
+        navigation.pipeline,
+        PendingRedirect {
+            response: ResponseInit {
+                url: metadata.final_url.clone(),
+                location_url: metadata.location_url.clone(),
+                headers,
+                referrer: metadata.referrer.clone(),
+                status_code: metadata.status.try_code().map_or(200, |code| code.as_u16()),
+            },
+            referrer_policy: metadata.referrer_policy,
+            url_list,
+        },
+    )
 }
 
 /// The network's answer to a navigation names an address: the one that answered (`final_url`) and,
@@ -1580,10 +1682,19 @@ fn note_answer(record: &ProcessRecord, pipeline: PipelineId, response: &FetchRes
     if let FetchResponseMsg::ProcessResponse(_, Ok(metadata)) = response {
         let metadata = metadata.metadata();
         let location = match &metadata.location_url {
-            Some(Ok(location)) => Some(location),
+            Some(Ok(location)) if !is_to_another_site(&metadata.final_url, location) => {
+                Some(location)
+            },
             _ => None,
         };
         record.hold_answer(pipeline, &metadata.final_url, location);
+        // What the redirect does to the method and the body of the load is for the
+        // constellation to keep, from the network's status.
+        if location.is_some() &&
+            let Some(status) = metadata.status.try_code()
+        {
+            record.redirected_within_the_site(pipeline, status.as_u16());
+        }
         if location.is_none() {
             record.page_answered(pipeline, &metadata.final_url);
         }
@@ -1616,8 +1727,15 @@ fn watching(
             return;
         };
         match &mut watching {
-            Watching::Navigation(pipeline) => {
-                note_answer(&record, *pipeline, &response);
+            Watching::Navigation(navigation) => {
+                if navigation.taken_away {
+                    return;
+                }
+                note_answer(&record, navigation.pipeline, &response);
+                if leaves_for_another_site(&record, navigation, &response) {
+                    navigation.taken_away = true;
+                    return;
+                }
                 let _ = target.send(response);
             },
             Watching::Opaque(blocking) => {
@@ -1725,13 +1843,13 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         {
             // (A navigation that was passed on is for a pipeline: `navigation_to_a_named_address`
             // refuses one that names none.)
-            let Some(pipeline) = builder.pipeline_id else {
+            let Some(watch) = Navigation::watch(&builder) else {
                 return Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
                 ));
             };
-            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+            match watching(record, callback.clone(), watch) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
@@ -1745,10 +1863,10 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             }
         },
         CoreResourceMsg::FetchRedirect(builder, answer, callback) => {
-            let Some(pipeline) = builder.pipeline_id else {
+            let Some(watch) = Navigation::watch(&builder) else {
                 return Some(CoreResourceMsg::FetchRedirect(builder, answer, callback));
             };
-            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+            match watching(record, callback.clone(), watch) {
                 Ok(callback) => Some(CoreResourceMsg::FetchRedirect(builder, answer, callback)),
                 Err(error) => unwatched(
                     record,
@@ -2009,17 +2127,49 @@ where
 /// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
 /// Every request is written over, so that a process cannot have its messages counted against
 /// another. The one exception is a navigation with a body that the constellation put into the
-/// process: the body was written by whoever submitted the form, and it is that process that is
-/// told of.
+/// process: the first process kept that body and writes it over the request's, so that the
+/// network reads the stream of whoever submitted the form, and it is that process that is told
+/// of. A request that asks for its answer to be kept for the Cache API names the asking process:
+/// no navigation of the engine does, and the handles that its answer carries are in the group of
+/// the router of the process that is named here (issue #1450). The gate takes that mark off every
+/// request before this (`keep_nothing_for_the_cache_api`): the two conditions on it are for the
+/// day the gate of section 6.0a of `docs/design/process-broker.md` lets the mark through.
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
-        let writer = match builder.pipeline_id {
-            Some(pipeline) if builder.mode == RequestMode::Navigate => record.body_writer(pipeline),
+        let carried = match builder.pipeline_id {
+            Some(pipeline)
+                if builder.mode == RequestMode::Navigate && !builder.retain_response_for_cache =>
+            {
+                record.navigation_body(pipeline)
+            },
             _ => None,
         };
-        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
+        // The page of a navigation can be released before this gate reads the request, and what
+        // was kept or noted for it goes with it. The stream that came with the request is then
+        // not asked: its chunks would be read as the asking process's. The request fails at the
+        // network.
+        if carried.is_none() &&
+            builder.mode == RequestMode::Navigate &&
+            !builder.retain_response_for_cache &&
+            let Some(body) = &builder.body
+        {
+            body.close_stream();
+        }
+        // A form that is sent again has no stream from elsewhere: the asking process writes
+        // the body.
+        builder.unreadable_report = match carried.flatten() {
+            Some(carried) => {
+                let report = carried.unreadable_report();
+                // A redirect that dropped the body has none to write over.
+                if let Some(body) = &mut builder.body {
+                    *body = carried;
+                }
+                report
+            },
+            None => record.unreadable_report(),
+        };
     }
 }
 

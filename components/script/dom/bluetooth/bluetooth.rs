@@ -4,7 +4,7 @@
 
 use js::gc::HandleValue;
 use script_bindings::reflector::{DomObject, reflect_dom_object};
-use servo_base::generic_channel::{GenericCallback, GenericSender};
+use servo_base::generic_channel::GenericCallback;
 use servo_base::text::Utf8CodeUnits;
 use servo_bluetooth_traits::{BluetoothError, BluetoothRequest, GATTType};
 use servo_bluetooth_traits::{BluetoothResponse, BluetoothResponseResult};
@@ -175,10 +175,6 @@ impl Bluetooth {
         reflect_dom_object(cx, Box::new(Bluetooth::new_inherited()), global)
     }
 
-    fn get_bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.global().as_window().bluetooth_thread()
-    }
-
     pub(crate) fn get_device_map(&self) -> &DomRefCell<HashMap<String, Dom<BluetoothDevice>>> {
         &self.device_instance_map
     }
@@ -255,9 +251,13 @@ impl Bluetooth {
 
         // Note: Step 3, 6 - 8 are implemented in
         // components/net/bluetooth_thread.rs in request_device function.
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::RequestDevice(option, sender))
-            .unwrap();
+        if let Err(error) = self
+            .global()
+            .as_window()
+            .send_to_bluetooth(BluetoothRequest::RequestDevice(option, sender))
+        {
+            p.reject_error(cx, error);
+        }
     }
 }
 
@@ -348,18 +348,20 @@ where
     // Note: Steps 6 - 7 are implemented in components/bluetooth/lib.rs in get_descriptor function
     // and in handle_response function.
     let sender = response_async(&p, attribute);
-    attribute
-        .global()
-        .as_window()
-        .bluetooth_thread()
-        .send(BluetoothRequest::GetGATTChildren(
-            instance_id,
-            result_uuid,
-            single,
-            child_type,
-            sender,
-        ))
-        .unwrap();
+    if let Err(error) =
+        attribute
+            .global()
+            .as_window()
+            .send_to_bluetooth(BluetoothRequest::GetGATTChildren(
+                instance_id,
+                result_uuid,
+                single,
+                child_type,
+                sender,
+            ))
+    {
+        p.reject_error(cx, error);
+    }
     p
 }
 
@@ -575,9 +577,13 @@ impl BluetoothMethods<crate::DomTypeHolder> for Bluetooth {
         // Step 1. We did not override the method
         // Step 2 - 3. in handle_response
         let sender = response_async(&p, self);
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::GetAvailability(sender))
-            .unwrap();
+        if let Err(error) = self
+            .global()
+            .as_window()
+            .send_to_bluetooth(BluetoothRequest::GetAvailability(sender))
+        {
+            p.reject_error(cx, error);
+        }
         p
     }
 
@@ -708,14 +714,18 @@ impl PermissionAlgorithm for Bluetooth {
                 // to check if one of the filters matches.
                 let (sender, receiver) =
                     generic_channel::channel(global.time_profiler_chan().clone()).unwrap();
-                status
-                    .get_bluetooth_thread()
-                    .send(BluetoothRequest::MatchesFilter(
-                        device_id.clone(),
-                        BluetoothScanfilterSequence::new(scan_filters),
-                        sender,
-                    ))
-                    .unwrap();
+                if let Err(error) =
+                    status
+                        .global()
+                        .as_window()
+                        .send_to_bluetooth(BluetoothRequest::MatchesFilter(
+                            device_id.clone(),
+                            BluetoothScanfilterSequence::new(scan_filters),
+                            sender,
+                        ))
+                {
+                    return promise.reject_error(cx, error);
+                }
 
                 match receiver.recv().unwrap() {
                     Ok(true) => (),

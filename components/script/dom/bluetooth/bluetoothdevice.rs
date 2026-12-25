@@ -12,7 +12,6 @@ use profile_traits::generic_channel;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::{DOMString, TracedDOMString};
 use script_bindings::reflector::reflect_dom_object;
-use servo_base::generic_channel::GenericSender;
 use servo_bluetooth_traits::{
     BluetoothCharacteristicMsg, BluetoothDescriptorMsg, BluetoothRequest, BluetoothResponse,
     BluetoothServiceMsg,
@@ -172,12 +171,16 @@ impl BluetoothDevice {
     pub(crate) fn is_represented_device_null(&self) -> bool {
         let (sender, receiver) =
             generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::IsRepresentedDeviceNull(
-                String::from(self.Id()),
-                sender,
-            ))
-            .unwrap();
+        let request = BluetoothRequest::IsRepresentedDeviceNull(String::from(self.Id()), sender);
+        // Without a channel to the Bluetooth thread there is no device that it could represent.
+        if self
+            .global()
+            .as_window()
+            .send_to_bluetooth(request)
+            .is_err()
+        {
+            return true;
+        }
         receiver.recv().unwrap()
     }
 
@@ -206,10 +209,6 @@ impl BluetoothDevice {
             Dom::from_ref(&bt_descriptor),
         );
         bt_descriptor
-    }
-
-    fn get_bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.global().as_window().bluetooth_thread()
     }
 
     /// <https://webbluetoothcg.github.io/web-bluetooth/#clean-up-the-disconnected-device>
@@ -249,13 +248,14 @@ impl BluetoothDevice {
 
         // Step 5, 6.4, 7.
         // TODO: Step 6: Implement `active notification context set` for BluetoothRemoteGATTCharacteristic.
-        let _ = self
-            .get_bluetooth_thread()
-            .send(BluetoothRequest::SetRepresentedToNull(
-                service_ids,
-                characteristic_ids,
-                descriptor_ids,
-            ));
+        let _ =
+            self.global()
+                .as_window()
+                .send_to_bluetooth(BluetoothRequest::SetRepresentedToNull(
+                    service_ids,
+                    characteristic_ids,
+                    descriptor_ids,
+                ));
 
         // Step 8.
         self.upcast::<EventTarget>()
@@ -278,12 +278,12 @@ impl BluetoothDevice {
         // Step 3.
         let (sender, receiver) =
             generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::GATTServerDisconnect(
+        self.global()
+            .as_window()
+            .send_to_bluetooth(BluetoothRequest::GATTServerDisconnect(
                 String::from(self.Id()),
                 sender,
-            ))
-            .unwrap();
+            ))?;
         receiver.recv().unwrap().map_err(Convert::convert)
     }
 }
@@ -322,12 +322,16 @@ impl BluetoothDeviceMethods<crate::DomTypeHolder> for BluetoothDevice {
         // TODO: Step 1.
         // Note: Steps 2 - 3 are implemented in components/bluetooth/lib.rs in watch_advertisements function
         // and in handle_response function.
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::WatchAdvertisements(
-                String::from(self.Id()),
-                sender,
-            ))
-            .unwrap();
+        if let Err(error) =
+            self.global()
+                .as_window()
+                .send_to_bluetooth(BluetoothRequest::WatchAdvertisements(
+                    String::from(self.Id()),
+                    sender,
+                ))
+        {
+            p.reject_error(cx, error);
+        }
         p
     }
 

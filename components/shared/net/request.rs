@@ -575,6 +575,16 @@ impl RequestBody {
         self.body_chunk_request_channel.clone()
     }
 
+    /// A copy with a stream end of its own: unlike a clone, [`close_stream`](Self::close_stream)
+    /// on the one leaves the other open.
+    pub fn detached_copy(&self) -> RequestBody {
+        let stream = self.body_chunk_request_channel.lock().clone();
+        RequestBody {
+            body_chunk_request_channel: Arc::new(Mutex::new(stream)),
+            ..self.clone()
+        }
+    }
+
     /// Clears the current process shared sender state for this "RequestBody" copy.
     ///
     /// This does not notify or mutate other deserialized "RequestBody" values in other processes.
