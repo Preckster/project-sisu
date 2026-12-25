@@ -48,7 +48,10 @@ const STEPS: &[(&str, &str)] = &[
     ("w.history.back()", " null [null]"),
     ("w.history.forward()", "#a null [null]"),
     // A fragment after an entry with a state.
-    ("w.history.pushState('pushed', '', '/pushed')", "/pushed pushed []"),
+    (
+        "w.history.pushState('pushed', '', '/pushed')",
+        "/pushed pushed []",
+    ),
     ("w.location.hash = 'b'", "/pushed#b null [null]"),
     ("w.history.back()", "/pushed pushed [pushed]"),
     ("w.history.forward()", "/pushed#b null [null]"),
@@ -63,13 +66,24 @@ const STEPS: &[(&str, &str)] = &[
     ("w.history.go(3)", "/pushed#c null [null]"),
     // A navigation to a fragment that replaces the entry leaves it without a state.
     ("w.history.back()", "/pushed#b new [new]"),
-    ("w.location.replace('#d')", "/pushed#d null [null]"),
+    // `replace` resolves against the document of the caller, so the path is named.
+    (
+        "w.location.replace(w.location.pathname + '#d')",
+        "/pushed#d null [null]",
+    ),
     ("w.history.back()", "/pushed pushed [pushed]"),
     ("w.history.forward()", "/pushed#d null [null]"),
     // An entry pushed after a fragment's leaves that one without a state.
-    ("w.history.pushState('after', '', '/after')", "/after after []"),
+    (
+        "w.history.pushState('after', '', '/after')",
+        "/after after []",
+    ),
     ("w.history.back()", "/pushed#d null [null]"),
     ("w.history.forward()", "/after after [after]"),
+    // A push right after a fragment navigation records that the fragment's entry has no state.
+    ("w.location.hash = 'e'", "/after#e null [null]"),
+    ("w.history.pushState('last', '', '/last')", "/last last []"),
+    ("w.history.back()", "/after#e null [null]"),
 ];
 
 fn check(servo_test: &ServoTest, url: &url::Url, in_frame: bool) {
