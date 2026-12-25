@@ -35,6 +35,10 @@ closed (`DisplayListDataReceiver`, `IpcReceiver::discard` in the fork). That nev
 sender: the data of a message larger than the pipe is not read. The limit: what arrives only in
 part, or in the instant of the drop, stays until the child ends.
 
+**Its size is bounded:** the first process copies at most 256 MiB of items out of a region
+(`MOST_SHARED_ITEMS_BYTES`). A list with more is refused as unreadable, before any copy. Without
+this the only limit would be the transport's, 2 GiB for one message.
+
 The count of a region goes with the region (`GenericSharedMemory::hold`), so it cannot be given
 back while the descriptor is open. **No copy is made before the message waits** any more; #713
 copied every picture and font on the router thread, which all processes share, and what waited

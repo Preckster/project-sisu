@@ -332,6 +332,11 @@ impl Drop for DisplayListDataReceiver {
 /// Above this many bytes, the items of a display list go to another process in shared memory.
 const ITEMS_IN_SHARED_MEMORY_ABOVE: usize = 64 * 1024;
 
+/// The most bytes of items that are taken from shared memory. The receiver copies them, and a
+/// sender can name a large region without having written it. The lists of the very long page of
+/// issue #1285 have 8.1 MB.
+pub const MOST_SHARED_ITEMS_BYTES: usize = 256 * 1024 * 1024;
+
 /// How the items of a display list are written for another process. A very long page has megabytes
 /// of them, several times for each letter that is typed, and copying those through the channel is
 /// slow ([#1285](https://github.com/preck-dev/project-sisu/issues/1285)). The receiver copies
@@ -366,7 +371,12 @@ mod items_bytes {
     ) -> Result<Vec<u8>, D::Error> {
         Ok(match Read::deserialize(deserializer)? {
             Read::Inline(items) => items,
-            Read::Shared(items) => items.to_vec(),
+            Read::Shared(items) if items.len() <= super::MOST_SHARED_ITEMS_BYTES => items.to_vec(),
+            Read::Shared(_) => {
+                return Err(serde::de::Error::custom(
+                    "a display list has too many bytes of items",
+                ));
+            },
         })
     }
 }
