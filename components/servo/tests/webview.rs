@@ -693,7 +693,9 @@ fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
         "allow-scripts allow-same-origin allow-popups",
         "<body><script>\
             const frame = document.body.appendChild(document.createElement('iframe'));\
-            frame.contentWindow.open('/inner');\
+            const script = frame.contentDocument.createElement('script');\
+            script.textContent = \"open('/inner')\";\
+            frame.contentDocument.body.appendChild(script);\
         </script>",
     );
     assert_eq!(limits, "sandboxed");
@@ -705,7 +707,12 @@ fn test_a_window_from_an_empty_frame_in_a_sandboxed_frame_is_sandboxed() {
 fn test_a_window_of_a_window_of_a_sandboxed_frame_is_sandboxed() {
     let limits = limits_below_a_sandboxed_frame(
         "allow-scripts allow-same-origin allow-popups",
-        "<script>window.open('').open('/inner')</script>",
+        "<script>\
+            const empty = window.open('').document;\
+            const script = empty.createElement('script');\
+            script.textContent = \"open('/inner')\";\
+            empty.body.appendChild(script);\
+        </script>",
     );
     assert_eq!(limits, "sandboxed");
 }

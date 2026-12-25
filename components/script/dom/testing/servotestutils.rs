@@ -20,6 +20,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
 use crate::dom::node::Node;
 use crate::dom::types::AccessibilityUpdateResult;
+use crate::navigation::state_no_sandboxing_flags;
 
 pub(crate) struct ServoTestUtils;
 
@@ -71,6 +72,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         println!("Current JS stack:");
         let rust_stack = Backtrace::new();
         println!("Current Rust stack:\n{:?}", rust_stack);
+    }
+
+    fn StateNoSandboxingFlags(_: &GlobalScope) {
+        state_no_sandboxing_flags();
     }
 
     fn Panic(_: &GlobalScope) {
