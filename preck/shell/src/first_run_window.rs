@@ -46,6 +46,8 @@ enum Message {
     Attached(Result<bool, String>),
     Platform(FromPlatform),
     Dark(theme::Mode),
+    /// Only Windows tells us of a contrast theme.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Contrast(Option<look::SystemColours>, bool),
     Frame,
     Screenshot(Screenshot),

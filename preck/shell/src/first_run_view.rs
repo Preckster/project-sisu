@@ -33,7 +33,7 @@ pub fn scroll_id() -> widget::Id {
     widget::Id::new("first-run")
 }
 
-fn words_of<'a, M: 'a>(words: impl text::IntoFragment<'a>, size: f32) -> text::Text<'a> {
+fn words_of<'a>(words: impl text::IntoFragment<'a>, size: f32) -> text::Text<'a> {
     text(words)
         .size(size)
         .line_height(text::LineHeight::Relative(look::FIRST_RUN_LINE))
@@ -75,14 +75,10 @@ fn action<'a>(
         screen.focus == stop,
         animate::button(
             paint,
-            button(
-                words_of::<Press>(label, look::TEXT)
-                    .height(Fill)
-                    .align_y(Center),
-            )
-            .height(height)
-            .padding([0.0, side])
-            .on_press(Press::Stop(stop)),
+            button(words_of(label, look::TEXT).height(Fill).align_y(Center))
+                .height(height)
+                .padding([0.0, side])
+                .on_press(Press::Stop(stop)),
             paint.button(),
             true,
         ),
@@ -189,7 +185,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Dashes {
 /// A place for legal words that are not written (rule FN9).
 fn marked<'a>(paint: Paint, legal_words: &'static str) -> Element<'a, Press> {
     let ground = paint.colour(Role::Panel);
-    let body = container(muted(paint, words_of::<Press>(legal_words, look::TEXT)))
+    let body = container(muted(paint, words_of(legal_words, look::TEXT)))
         .padding([look::FIRST_RUN_BOX_PAD, look::FIRST_RUN_BOX_SIDE])
         .width(Fill)
         .style(move |_| container::Style {
@@ -206,9 +202,9 @@ fn marked<'a>(paint: Paint, legal_words: &'static str) -> Element<'a, Press> {
 fn heading<'a>(paint: Paint, screen: &Screen, step: Option<&'static str>) -> Element<'a, Press> {
     let mut body = column![].spacing(look::FIRST_RUN_HEADING_GAP);
     if let Some(step) = step {
-        body = body.push(muted(paint, words_of::<Press>(step, look::SMALL_TEXT)));
+        body = body.push(muted(paint, words_of(step, look::SMALL_TEXT)));
     }
-    body = body.push(words_of::<Press>(screen.heading(), look::HEADING).font(fonts::BOLD));
+    body = body.push(words_of(screen.heading(), look::HEADING).font(fonts::BOLD));
     ring(paint, screen.focus == Stop::Heading, body.width(Fill))
 }
 
@@ -222,7 +218,7 @@ fn part<'a>(
 ) -> Element<'a, Press> {
     column![
         row![
-            plain(words_of::<Press>(name, look::SUBHEADING).font(fonts::BOLD)),
+            plain(words_of(name, look::SUBHEADING).font(fonts::BOLD)),
             Space::new().width(Fill),
             small(paint, screen, stop, words::SHOW_FULL),
         ]
@@ -260,17 +256,17 @@ fn choice<'a>(paint: Paint, screen: &Screen, mode: Mode, https_only: bool) -> El
             ..container::Style::default()
         });
     let mut says = column![
-        words_of::<Press>(mode.name(), look::TEXT).font(fonts::BOLD),
+        words_of(mode.name(), look::TEXT).font(fonts::BOLD),
         muted(
             paint,
-            words_of::<Press>(first_run::description(mode, https_only), look::SMALL_TEXT)
+            words_of(first_run::description(mode, https_only), look::SMALL_TEXT)
         ),
     ]
     .spacing(look::LINE_GAP)
     .width(Fill);
     // On a line of its own, in the ordinary colour (rule FM4).
     if mode == Mode::PrivacyFirst {
-        says = says.push(words_of::<Press>(words::PF_WARNING, look::SMALL_TEXT));
+        says = says.push(words_of(words::PF_WARNING, look::SMALL_TEXT));
     }
     let on = screen.mode.unwrap_or(Mode::UserFriendly) == mode;
     ring(
@@ -298,7 +294,7 @@ fn line<'a>(paint: Paint) -> Element<'a, Press> {
 fn table<'a>(paint: Paint, https_only: bool) -> Element<'a, Press> {
     let cells = |values: [&'static str; 3], bold: bool| {
         row(values.map(|value| {
-            let cell = words_of::<Press>(value, look::SMALL_TEXT).width(Fill);
+            let cell = words_of(value, look::SMALL_TEXT).width(Fill);
             if bold {
                 cell.font(fonts::BOLD).into()
             } else {
@@ -358,12 +354,12 @@ pub fn view<'a>(paint: Paint, screen: &Screen, https_only: bool) -> Element<'a, 
             body = body
                 .push(plain(muted(
                     paint,
-                    words_of::<Press>(format!("{}{id}", words::VERSION), look::SMALL_TEXT),
+                    words_of(format!("{}{id}", words::VERSION), look::SMALL_TEXT),
                 )))
                 .push(ring(
                     paint,
                     screen.focus == Stop::Region,
-                    words_of::<Press>(full, look::TEXT).width(Fill),
+                    words_of(full, look::TEXT).width(Fill),
                 ));
             row![large(paint, screen, Stop::Back, words::BACK)]
         },
@@ -410,7 +406,7 @@ pub fn view<'a>(paint: Paint, screen: &Screen, https_only: bool) -> Element<'a, 
     .center_x(Fill);
     let mut foot = column![].spacing(look::FIRST_RUN_PART_GAP - RING);
     if let Some(said) = &screen.line {
-        foot = foot.push(plain(words_of::<Press>(said.clone(), look::TEXT)));
+        foot = foot.push(plain(words_of(said.clone(), look::TEXT)));
     }
     foot = foot
         .push(container(buttons.spacing(look::FIRST_RUN_PART_GAP - 2.0 * RING)).align_right(Fill));
