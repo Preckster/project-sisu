@@ -233,9 +233,26 @@ pub const ANNOUNCE_PASSES_VARIABLE: &str = "PRECK_BROKER_ANNOUNCE";
 /// How many requests a record remembers that the process made: the identifiers that `Cancel` and
 /// `SetResponseBackpressure` may name. A request is remembered when it is passed on; the oldest is
 /// forgotten first, so a request that was made before that many others cannot be cancelled any
-/// more (a page that makes this many requests in the life of a process has them in flight for
-/// a short time each).
+/// more, unless the network still has it (`LiveRequest`). Until then no other request may have
+/// its number.
 pub const MOST_REQUESTS: usize = 65_536;
+
+/// A request that the network has, held by the callback that the first process put into it: the
+/// record knows the request until the network drops that, however many it has made since (issue
+/// #1519). What bounds how many there are is the descriptors that each holds.
+pub(crate) struct LiveRequest {
+    live: Arc<Mutex<HashMap<RequestId, bool>>>,
+    id: RequestId,
+}
+
+impl Drop for LiveRequest {
+    fn drop(&mut self) {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
 
 /// How long the `keepalive` requests of a process that has ended may go on.
 pub const KEEPALIVE_AFTER_CLOSE: Duration = Duration::from_secs(30);
@@ -897,6 +914,9 @@ struct Held {
     /// (check 19).
     requests: VecDeque<RequestId>,
     request_set: HashSet<RequestId>,
+    /// Those that the network still has, whether or not they are forgotten above, and whether
+    /// each is `keepalive`. Shared with [`LiveRequest`], which takes its own out.
+    live_requests: Arc<Mutex<HashMap<RequestId, bool>>>,
     /// Those of them that are `keepalive`, which may outlive the process for a moment.
     keepalive_requests: HashSet<RequestId>,
     /// The `keepalive` requests that were passed on too late for the list of the close, and
@@ -3551,10 +3571,17 @@ impl ProcessRecord {
             let Some(network) = held.network.take() else {
                 return;
             };
-            let (later, now): (Vec<RequestId>, Vec<RequestId>) = held
-                .requests
-                .iter()
-                .partition(|id| held.keepalive_requests.contains(id));
+            let live = held
+                .live_requests
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // The remembered ones, and those that are forgotten and still go on.
+            let forgotten = live.keys().filter(|id| !held.request_set.contains(id));
+            let (later, now): (Vec<RequestId>, Vec<RequestId>) =
+                held.requests.iter().chain(forgotten).partition(|id| {
+                    held.keepalive_requests.contains(id) || live.get(id) == Some(&true)
+                });
+            drop(live);
             (network, now, later)
         };
         // A network that is gone has no request left.
@@ -3619,9 +3646,25 @@ impl ProcessRecord {
         }
     }
 
-    /// Whether the process made the request `id` (and it is not forgotten yet).
+    /// The request `id` is on its way to the network with a callback that will hold what this
+    /// returns.
+    pub(crate) fn live_request(&self, id: RequestId, keep_alive: bool) -> LiveRequest {
+        let live = Arc::clone(&self.held().live_requests);
+        live.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, keep_alive);
+        LiveRequest { live, id }
+    }
+
+    /// Whether the process made the request `id`, and it is not forgotten yet or the network
+    /// still has it.
     pub fn made_request(&self, id: &RequestId) -> bool {
-        self.held().request_set.contains(id)
+        let held = self.held();
+        held.request_set.contains(id) ||
+            held.live_requests
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(id)
     }
 
     /// The process registers the cookie listener `id`. Says whether it is the process's: it is not

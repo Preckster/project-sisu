@@ -438,7 +438,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             pipeline_id,
             ..
         } => pipeline(record, "UpdateEpoch", *webview_id, *pipeline_id),
-        PaintMessage::GenerateImageKeysForPipeline(view, named) => {
+        PaintMessage::GenerateImageKeysForPipeline(view, named, _) => {
             pipeline(record, "GenerateImageKeysForPipeline", *view, *named)
         },
         PaintMessage::DelayNewFrameForCanvas(view, named, _, keys) => {

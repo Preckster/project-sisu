@@ -5,7 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Issue #1499: an address that the person asks for cuts a tab's ties also when the tab's page
-//! has crashed, crashes while the new one loads, or when a redirect leads to another site.
+//! has crashed, or when a redirect leads to another site. A crash while the address loads ends
+//! the load (issue #1383).
 //! The two sites are one server under its two names, `localhost` and `127.0.0.1`.
 
 use std::cell::{Cell, RefCell};
@@ -34,8 +35,7 @@ use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_
 tests![
     test_a_typed_address_over_a_crashed_page_cuts_its_ties,
     test_an_address_of_the_crashed_pages_site_keeps_its_ties,
-    test_a_typed_address_cuts_ties_when_the_old_page_crashes_while_it_loads,
-    test_a_typed_address_that_comes_before_the_crash_page_stays,
+    test_a_crash_ends_a_typed_address_on_its_way_and_typing_it_again_cuts_ties,
     test_a_typed_address_that_is_redirected_to_another_site_cuts_ties,
     test_a_page_that_is_redirected_to_another_site_keeps_its_ties,
     test_a_reload_after_a_crash_that_is_redirected_keeps_its_ties,
@@ -53,11 +53,9 @@ struct ServerState {
 /// What the tabs share: what to do when one of them crashes, and the tabs that pages opened.
 struct Tabs {
     rendering_context: Rc<dyn RenderingContext>,
-    server: Arc<ServerState>,
     opened: RefCell<Vec<WebView>>,
     crashes: Cell<u32>,
     load_on_crash: RefCell<Option<Url>>,
-    release_on_crash: Cell<bool>,
     reload_on_crash: Cell<bool>,
 }
 
@@ -72,9 +70,6 @@ impl WebViewDelegate for Delegate {
         self.0.crashes.set(self.0.crashes.get() + 1);
         if let Some(url) = self.0.load_on_crash.take() {
             webview.load(url);
-        }
-        if self.0.release_on_crash.get() {
-            self.0.server.released.store(true, Ordering::SeqCst);
         }
         if self.0.reload_on_crash.get() {
             webview.reload();
@@ -162,11 +157,9 @@ impl Test {
         let port = url.port().expect("the port of the server");
         let tabs = Rc::new(Tabs {
             rendering_context: servo_test.rendering_context.clone(),
-            server: server.clone(),
             opened: Default::default(),
             crashes: Default::default(),
             load_on_crash: Default::default(),
-            release_on_crash: Default::default(),
             reload_on_crash: Default::default(),
         });
         let opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
@@ -287,7 +280,7 @@ fn test_an_address_of_the_crashed_pages_site_keeps_its_ties() {
     test.comes_true(&test.opener, "!window.popup.closed");
 }
 
-fn test_a_typed_address_cuts_ties_when_the_old_page_crashes_while_it_loads() {
+fn test_a_crash_ends_a_typed_address_on_its_way_and_typing_it_again_cuts_ties() {
     let test = Test::new();
     let (popup, process) = test.popup_in_its_own_process("/popup");
     popup.load(test.url("localhost", "/held"));
@@ -295,30 +288,22 @@ fn test_a_typed_address_cuts_ties_when_the_old_page_crashes_while_it_loads() {
         test.server.held.load(Ordering::SeqCst) == 1
     });
     kill(process);
-    // A script runs only once the tab is said to be loaded, so this also sees that the address
-    // that is still on its way does not withhold that of the crash page.
+    test.until("the crash", || test.tabs.crashes.get() == 1);
     test.comes_true(
         &popup,
         "!!document.body?.textContent.includes('Servo crashed!')",
     );
+    // The answer comes after all, and nothing waits for it.
     test.server.released.store(true, Ordering::SeqCst);
-    test.shows(&popup, "localhost", "/held");
-    test.is_cut(&popup);
-}
-
-fn test_a_typed_address_that_comes_before_the_crash_page_stays() {
-    let test = Test::new();
-    let (popup, process) = test.popup_in_its_own_process("/popup");
-    popup.load(test.url("localhost", "/held"));
-    test.until("the request", || {
-        test.server.held.load(Ordering::SeqCst) == 1
-    });
-    // The crash page needs a new process, so the answer usually comes first.
-    test.tabs.release_on_crash.set(true);
-    kill(process);
-    test.shows(&popup, "localhost", "/held");
     test.settle();
-    test.shows(&popup, "localhost", "/held");
+    test.comes_true(
+        &popup,
+        "!!document.body?.textContent.includes('Servo crashed!')",
+    );
+    test.comes_true(&test.opener, "!window.popup.closed");
+
+    popup.load(test.url("localhost", "/typed"));
+    test.shows(&popup, "localhost", "/typed");
     test.is_cut(&popup);
 }
 

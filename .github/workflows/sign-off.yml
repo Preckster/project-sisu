@@ -36,7 +36,9 @@ jobs:
   sign-off:
     name: Sign-off
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # A release into main reads some hundred commits, and each one is fetched
+    # on its own (filter: tree:0, below): 10 minutes were not enough for 472.
+    timeout-minutes: 30
     steps:
       - name: Check out the history, without any files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
