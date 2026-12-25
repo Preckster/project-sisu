@@ -56,7 +56,13 @@ const SEEK_POLL: time::Duration = time::Duration::from_millis(10);
 /// How long the end of a stream is held back for a pipeline that has not prerolled.
 const PREROLL_PATIENCE: time::Duration = time::Duration::from_secs(2);
 
-/// Calls `push_end`, which ends the stream, once `pipeline` has prerolled.
+/// GStreamer guesses the type of a stream from its first 2 KiB, or from all of a shorter
+/// one once that has ended.
+const TYPEFIND_BYTES: u64 = 2048;
+
+/// Calls `push_end`, which ends the stream, once `pipeline` has prerolled. A stream of
+/// less than `TYPEFIND_BYTES` gets it at once, as it cannot preroll without it.
+/// `pushed` is the number of bytes that the pipeline got.
 ///
 /// A small file is in GStreamer's queues as a whole before the preroll. When the end
 /// follows it there, the sinks now and then never get it, and the media element waits
@@ -68,10 +74,13 @@ const PREROLL_PATIENCE: time::Duration = time::Duration::from_secs(2);
 fn end_once_prerolled(
     pipeline: gstreamer::Element,
     resets: Arc<AtomicU64>,
+    pushed: u64,
     patience: time::Duration,
     push_end: impl FnOnce() -> Result<(), PlayerError> + Send + 'static,
 ) -> Result<(), PlayerError> {
-    if pipeline.state(gstreamer::ClockTime::ZERO).0 != Ok(gstreamer::StateChangeSuccess::Async) {
+    if pushed < TYPEFIND_BYTES ||
+        pipeline.state(gstreamer::ClockTime::ZERO).0 != Ok(gstreamer::StateChangeSuccess::Async)
+    {
         return push_end();
     }
     let resets_before = resets.load(Ordering::SeqCst);
@@ -208,6 +217,8 @@ struct PlayerInner {
     /// Counts the seeks for other data and the stops. See `end_once_prerolled`.
     #[ignore_malloc_size_of = "A counter"]
     resets: Arc<AtomicU64>,
+    /// The bytes pushed since the last stop. See `end_once_prerolled`.
+    pushed: u64,
     audio_track: TrackChoice,
     video_track: TrackChoice,
 }
@@ -287,6 +298,7 @@ impl PlayerInner {
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
         self.resets.fetch_add(1, Ordering::SeqCst);
+        self.pushed = 0;
         self.player.stop();
         self.audio_track.player_stopped();
         self.video_track.player_stopped();
@@ -324,6 +336,7 @@ impl PlayerInner {
                     end_once_prerolled(
                         self.player.pipeline(),
                         self.resets.clone(),
+                        self.pushed,
                         PREROLL_PATIENCE,
                         move || {
                             source
@@ -377,9 +390,10 @@ impl PlayerInner {
             if self.enough_data.load(Ordering::Relaxed) {
                 return Err(PlayerError::EnoughData);
             }
+            let length = data.len() as u64;
             return source
                 .push_buffer(data)
-                .map(|_| ())
+                .map(|_| self.pushed += length)
                 .map_err(|_| PlayerError::BufferPushFailed);
         }
         Err(PlayerError::BufferPushFailed)
@@ -798,6 +812,7 @@ impl GStreamerPlayer {
             seek_lock: None,
             closing: Arc::new(AtomicBool::new(false)),
             resets: Arc::new(AtomicU64::new(0)),
+            pushed: 0,
             audio_track: TrackChoice::first(true),
             // Disabled above if there is nothing to show video with.
             video_track: TrackChoice::first(self.video_renderer.is_some()),
@@ -1351,6 +1366,7 @@ mod tests {
     /// hears when its end is pushed.
     fn end_of_a_pipeline_without_data(
         resets: Arc<AtomicU64>,
+        pushed: u64,
         patience: time::Duration,
     ) -> (
         gstreamer::Pipeline,
@@ -1365,18 +1381,38 @@ mod tests {
         source.link(&sink).unwrap();
         pipeline.set_state(gstreamer::State::Paused).unwrap();
         let (sender, receiver) = mpsc::channel();
-        end_once_prerolled(pipeline.clone().upcast(), resets, patience, move || {
-            let _ = sender.send(());
-            Ok(())
-        })
+        end_once_prerolled(
+            pipeline.clone().upcast(),
+            resets,
+            pushed,
+            patience,
+            move || {
+                let _ = sender.send(());
+                Ok(())
+            },
+        )
         .unwrap();
         (pipeline, source, receiver)
     }
 
     #[test]
+    fn a_stream_too_short_to_guess_its_type_gets_its_end_at_once() {
+        let (pipeline, _source, ended) = end_of_a_pipeline_without_data(
+            Default::default(),
+            TYPEFIND_BYTES - 1,
+            time::Duration::from_secs(60),
+        );
+        assert_eq!(ended.try_recv(), Ok(()));
+        pipeline.set_state(gstreamer::State::Null).unwrap();
+    }
+
+    #[test]
     fn the_end_waits_for_the_preroll() {
-        let (pipeline, source, ended) =
-            end_of_a_pipeline_without_data(Default::default(), time::Duration::from_secs(60));
+        let (pipeline, source, ended) = end_of_a_pipeline_without_data(
+            Default::default(),
+            TYPEFIND_BYTES,
+            time::Duration::from_secs(60),
+        );
         assert!(
             ended
                 .recv_timeout(time::Duration::from_millis(200))
@@ -1391,8 +1427,11 @@ mod tests {
 
     #[test]
     fn a_pipeline_that_does_not_preroll_gets_its_end() {
-        let (pipeline, _source, ended) =
-            end_of_a_pipeline_without_data(Default::default(), time::Duration::from_millis(100));
+        let (pipeline, _source, ended) = end_of_a_pipeline_without_data(
+            Default::default(),
+            TYPEFIND_BYTES,
+            time::Duration::from_millis(100),
+        );
         assert_eq!(ended.recv_timeout(time::Duration::from_secs(10)), Ok(()));
         pipeline.set_state(gstreamer::State::Null).unwrap();
     }
@@ -1400,8 +1439,11 @@ mod tests {
     #[test]
     fn a_seek_or_stop_drops_the_held_end() {
         let resets = Arc::new(AtomicU64::new(0));
-        let (pipeline, source, ended) =
-            end_of_a_pipeline_without_data(resets.clone(), time::Duration::from_secs(60));
+        let (pipeline, source, ended) = end_of_a_pipeline_without_data(
+            resets.clone(),
+            TYPEFIND_BYTES,
+            time::Duration::from_secs(60),
+        );
         resets.fetch_add(1, Ordering::SeqCst);
         source
             .push_buffer(gstreamer::Buffer::with_size(1).unwrap())
