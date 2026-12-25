@@ -916,6 +916,10 @@ impl WebViewDelegate for RunningAppState {
             std::process::exit(1);
         }
 
+        // The lost page will not answer WebDriver's running script. The channel of the answer
+        // closes only when this clone of its sender is dropped too.
+        self.set_script_command_interrupt_sender(None);
+
         self.platform_window_for_webview(&webview)
             .notify_crashed(webview, reason, backtrace);
     }

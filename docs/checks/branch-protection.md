@@ -14,9 +14,7 @@ Two branches are protected, and so is `servo-upstream`:
 - **`main`**, which moves only at a release. It has the same rules, with one change: only a merge commit can land a pull request on it.
 - **`servo-upstream`**, unchanged since #4.
 
-This page gives the changes needed from the state of the repository on 9 December 2026, read with `gh api repos/Preckster/project-sisu/rulesets`. There are three rulesets: `29120974` (`dev: pull requests and checks`), `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). The first two were made from the commands of issue #25 and require `Style`, `Dependencies` and `Sign-off`. Read any of them with `gh api repos/preck-dev/project-sisu/rulesets/<id>`.
-
-The change is to add the three jobs of issue #16 to the required checks of `dev` and `main`. It is applied after the pull request that adds the jobs has been merged and the jobs have proved stable, not before: a required check that no workflow produces would never report, and nothing could be merged.
+There are three rulesets: `29120974` (`dev: pull requests and checks`), `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). Read any of them with `gh api repos/preck-dev/project-sisu/rulesets/<id>`. The first two require the 15 checks of [The required checks](#the-required-checks) (since 25 December 2026), each pinned to GitHub Actions (`integration_id: 15368`).
 
 ## Rulesets, not classic branch protection
 
@@ -28,121 +26,13 @@ GitHub has two ways to say the same thing: classic branch protection rules (`PUT
 - **One place to look.** `gh api repos/preck-dev/project-sisu/rules/branches/<branch>` lists every rule that applies to a branch, from whatever source.
 - **GitHub's own direction.** Rulesets are where GitHub puts new rules.
 
-Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a `POST` twice. To change a ruleset, use `PUT` on its id with the whole body (the rules are replaced, not merged), as the commands below do.[4]
+Classic protection would do the job too. Its costs: no explicit empty bypass list, and the merge methods stay a repository-wide setting. Rulesets cost one more thing: `POST` creates a ruleset and never updates one, so do not run a `POST` twice. To change a ruleset, use `PUT` on its id with the whole body (the rules are replaced, not merged), as [the commands](#the-required-checks) do.[4]
 
 Neither kind is read by Gitea. The mirror (#8) needs its own protection settings.
 
-## The two commands: adding the three build jobs as required checks
+## Changing and reading the required checks
 
-Issue #16 adds the jobs `Clippy`, `Linux build and test` and `Windows build and test`. They are not required until the owner or the orchestrator runs the two commands below, **once the jobs have proved stable** (see [Before and after applying](#before-and-after-applying)). Until then they run and report on every pull request, and a red one does not stop a merge.
-
-Each command is a `PUT` on the id of an existing ruleset, with the whole body: the rules are replaced, not merged. Both bodies are what `gh api repos/preck-dev/project-sisu/rulesets/<id>` returns today, less the fields GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass`, `_links`), with exactly one change in each: three more entries in `required_status_checks`. Run them with `gh` logged in as an account that administers the repository. The names of the checks are those of the jobs; `15368` is the id of the GitHub Actions app, so that only a check made by Actions counts, not a status that someone set by hand with the same name.
-
-**1. `dev`** (ruleset `29120974`, `dev: pull requests and checks`):
-
-```sh
-gh api --method PUT repos/preck-dev/project-sisu/rulesets/29120974 --input - <<'JSON'
-{
-  "name": "dev: pull requests and checks",
-  "target": "branch",
-  "enforcement": "active",
-  "bypass_actors": [],
-  "conditions": {
-    "ref_name": {
-      "include": ["refs/heads/dev"],
-      "exclude": []
-    }
-  },
-  "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
-    {
-      "type": "pull_request",
-      "parameters": {
-        "required_approving_review_count": 0,
-        "dismiss_stale_reviews_on_push": false,
-        "required_reviewers": [],
-        "require_code_owner_review": false,
-        "require_last_push_approval": false,
-        "required_review_thread_resolution": false,
-        "require_extra_approval_for_unattributed_changes": true,
-        "allowed_merge_methods": ["merge", "squash", "rebase"]
-      }
-    },
-    {
-      "type": "required_status_checks",
-      "parameters": {
-        "strict_required_status_checks_policy": false,
-        "do_not_enforce_on_create": false,
-        "required_status_checks": [
-          { "context": "Style", "integration_id": 15368 },
-          { "context": "Dependencies", "integration_id": 15368 },
-          { "context": "Sign-off", "integration_id": 15368 },
-          { "context": "Clippy", "integration_id": 15368 },
-          { "context": "Linux build and test", "integration_id": 15368 },
-          { "context": "Windows build and test", "integration_id": 15368 }
-        ]
-      }
-    }
-  ]
-}
-JSON
-```
-
-**2. `main`** (ruleset `29118210`, `main: pull requests and checks`). The same, with `refs/heads/main`, and with `allowed_merge_methods` `["merge"]` as it is today:
-
-```sh
-gh api --method PUT repos/preck-dev/project-sisu/rulesets/29118210 --input - <<'JSON'
-{
-  "name": "main: pull requests and checks",
-  "target": "branch",
-  "enforcement": "active",
-  "bypass_actors": [],
-  "conditions": {
-    "ref_name": {
-      "include": ["refs/heads/main"],
-      "exclude": []
-    }
-  },
-  "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
-    {
-      "type": "pull_request",
-      "parameters": {
-        "required_approving_review_count": 0,
-        "dismiss_stale_reviews_on_push": false,
-        "required_reviewers": [],
-        "require_code_owner_review": false,
-        "require_last_push_approval": false,
-        "required_review_thread_resolution": false,
-        "require_extra_approval_for_unattributed_changes": true,
-        "allowed_merge_methods": ["merge"]
-      }
-    },
-    {
-      "type": "required_status_checks",
-      "parameters": {
-        "strict_required_status_checks_policy": false,
-        "do_not_enforce_on_create": false,
-        "required_status_checks": [
-          { "context": "Style", "integration_id": 15368 },
-          { "context": "Dependencies", "integration_id": 15368 },
-          { "context": "Sign-off", "integration_id": 15368 },
-          { "context": "Clippy", "integration_id": 15368 },
-          { "context": "Linux build and test", "integration_id": 15368 },
-          { "context": "Windows build and test", "integration_id": 15368 }
-        ]
-      }
-    }
-  ]
-}
-JSON
-```
-
-The ruleset for `servo-upstream` (`29118211`) needs no change. Running a command a second time changes nothing.
-
-Afterwards, read the result (these only read):
+The commands that write the list of names into the two rulesets, and the way back, are in [The required checks](#the-required-checks). These only read:
 
 ```sh
 gh api repos/preck-dev/project-sisu/rulesets/29120974 --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
@@ -152,7 +42,7 @@ gh api repos/preck-dev/project-sisu/rules/branches/main --jq '.[].type'
 gh api repos/preck-dev/project-sisu/rulesets/29118210 --jq '.rules[] | select(.type == "pull_request") | .parameters.allowed_merge_methods'
 ```
 
-The first two should each print the six names, `Style`, `Dependencies`, `Sign-off`, `Clippy`, `Linux build and test` and `Windows build and test`. The third and fourth should each print `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks` (in some order). The fifth should still print `["merge"]`.
+The first two should each print the 15 names. The third and fourth should each print `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks` (in some order). The fifth should print `["merge"]`.
 
 ## What each setting does, and why
 
@@ -161,7 +51,7 @@ The first two should each print the six names, `Style`, `Dependencies`, `Sign-of
 | Setting | Value | Why |
 | --- | --- | --- |
 | Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `dev` or `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
-| Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` today; with issue #16, also `Clippy`, `Linux build and test` and `Windows build and test` | The point of [the six checks](../checks.md#the-six-checks). A pull request cannot be merged until all of them have passed on its latest commit. |
+| Required checks (`required_status_checks`) | the 15 names of [The required checks](#the-required-checks) | The point of [the checks](../checks.md#the-checks). A pull request cannot be merged until all of them have passed on its latest commit. |
 | Checks pinned to GitHub Actions (`integration_id: 15368`) | on | Anyone with write access can set a commit status by hand. Pinning the source means only the real workflow's result counts. |
 | Branch must be up to date (`strict_required_status_checks_policy`) | off | [Below](#why-a-branch-need-not-be-up-to-date). |
 | No bypass (`bypass_actors: []`) | nobody | With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
@@ -173,7 +63,7 @@ The first two should each print the six names, `Style`, `Dependencies`, `Sign-of
 
 ### Why a branch need not be up to date
 
-With it on, every merge would force every other open pull request to be updated and to run all six checks again, which is about 18 to 24 minutes of waiting for the slowest of them.
+With it on, every merge would force every other open pull request to be updated and to run all the checks again, which is about 18 to 24 minutes of waiting for the slowest of them.
 The checks run again on `dev` after every merge (the `push` trigger), which finds a clash between two pull requests that were each green on their own.
 
 **`main`** (the same rules, except for the one below)
@@ -193,20 +83,65 @@ The ruleset does not say that only `dev` may be the head of a pull request into 
 | Deletion blocked (`deletion`) | on | The branch is the record of the last Servo commit we merged. |
 | Anything else | not set | In particular there is no pull request rule and no `update` rule. The branch is moved by an ordinary fast-forward push, directly, once a month: `git push origin "$NEW:refs/heads/servo-upstream"`. Those are not force pushes, so the ruleset lets them through. |
 
-## Before and after applying
+## Trying the rules
 
-- **When to apply the two commands.** After the pull request of issue #16 is merged, the first push run on `dev` has passed all six checks (the merge itself starts it), and the jobs have been seen to pass on a few pull requests in a row, so that nothing red for a reason of the runner holds up a merge. Apply `dev` first, then `main`. Do not apply them in the middle of a release.
-- **Open pull requests do not get the new jobs by themselves.** GitHub starts a workflow for a pull request when the pull request is opened or pushed to, and it takes the workflow files from the merge of the branch with its base. A pull request that was last pushed to before #16 was merged has no run of the three new jobs, so, once they are required, it would wait for them for ever. Push to it again (or close and reopen it) to start them. Do this after the commands, and look at each open pull request.
-- **A required job that fails for a reason of the runner.** If GitHub changes the image of `ubuntu-24.04` or `windows-2022` and a job fails with no change of ours (the first thing the Windows job prints is the versions of the tools the image provides), the fix is a pull request that adapts the workflow. Until then, nothing can be merged. The commands can be undone with the same `PUT` and the three names taken out, which is the break-glass step; say so in the pull request if it is used.
-- Pull requests that were opened before the two-branch flow, against `main`, run under the old triggers. A pull request into `main` that is not a release has no place in the new flow: close it and open it again against `dev`.
-- Once the ruleset for `main` has `merge` as its only method (issue #25), the first release shows whether it works as intended: its pull request offers "Create a merge commit" only. Check that the `Sign-off` check passes on it, since it reads a release differently from other pull requests ([Sign-off](sign-off.md)). The build jobs run on that pull request too, since it is a pull request into `main`.
-- The decision record asks (section "Consequences for other issues", for #4) that once the branches are protected, someone tries "Sync fork" once to confirm that it is refused. Now that `dev` is the default branch, the button is on `dev`. It should be refused, since it writes to the branch without a pull request. If it is not, tell the owner: classic branch protection has an explicit `allow_fork_syncing` setting (default `false`) that would then be added on top.
-- The next monthly move of `servo-upstream` is the real test of its ruleset. Before it, `git push origin servo-upstream:refs/heads/servo-upstream` (the branch pushed to itself, which changes nothing) must still be accepted.
-- Issue #16 stays open until the two commands have been run and the reads above give the expected answer.
+- **A required job that fails for a reason of the runner.** If GitHub changes the image of `ubuntu-24.04` or `windows-2022` and a job fails with no change of ours, the fix is a pull request that adapts the workflow. Until then, nothing can be merged. The break-glass step is the same `PUT` with the failing names taken out; say so in the pull request if it is used.
+- A pull request into `main` that is not a release has no place in the two-branch flow: close it and open it again against `dev`.
+- A release pull request offers "Create a merge commit" only, and `Sign-off` reads it differently from other pull requests ([Sign-off](sign-off.md)). The build jobs run on it too, since it is a pull request into `main`.
+- The next monthly move of `servo-upstream` tries its ruleset. Before it, `git push origin servo-upstream:refs/heads/servo-upstream` (the branch pushed to itself, which changes nothing) must still be accepted.
 
-## Checked against GitHub's documentation
+## The required checks
 
-The shape of the bodies of both commands was compared with GitHub's published description of the REST API (the 2022-11-28 version, from `github/rest-api-description`), field by field: the top-level fields `name`, `target`, `enforcement`, `bypass_actors`, `conditions.ref_name.include/exclude` and `rules`, which the update call (`PUT`, operation `repos/update-repo-ruleset`) takes; the rule types `deletion`, `non_fast_forward`, `pull_request` and `required_status_checks`; the five fields that `pull_request` requires (`required_approving_review_count`, `dismiss_stale_reviews_on_push`, `require_code_owner_review`, `require_last_push_approval`, `required_review_thread_resolution`), the two optional ones that GitHub returns for both rulesets (`required_reviewers` and `require_extra_approval_for_unattributed_changes`), and the two that `required_status_checks` requires (`required_status_checks`, `strict_required_status_checks_policy`); `allowed_merge_methods` taking `merge`, `squash` and `rebase`; and `integration_id` as an integer. The bodies were also compared with the output of `gh api repos/preck-dev/project-sisu/rulesets/29120974` and of `.../29118210`, read on 9 December 2026: leaving out the fields that GitHub fills in itself (`id`, `source_type`, `source`, `node_id`, `created_at`, `updated_at`, `current_user_can_bypass` and `_links`), the only difference is the three added entries in `required_status_checks`. The commands themselves were not run, because workers may not write through `gh api`.
+**Why (issue #592).** Each build workflow used to end in a job of the workflow's name that waited for the parts and was the one required. It ran for some seconds, and stood at the end of the queue for a runner for 10 to 40 minutes. With the parts required by their own names, GitHub works out the result itself and no job waits for another. A commit status reported by the last part was not taken: it needs a right to write statuses in a job that runs the pull request's code.
+
+These are the 15 names that the rulesets of `dev` and `main` require. `etc/ci/check_checks_doc.py`, a step of `Style`, fails if this list and the names in the workflows differ.
+
+- `Clippy`
+- `Dependencies`
+- `Sign-off`
+- `Style`
+- `Linux changed files`
+- `Linux part (build, smoke tests, window)`
+- `Linux part (engine tests)`
+- `Linux part (page tests)`
+- `Linux part (servoshell on Boa)`
+- `Linux part (unit tests)`
+- `Windows changed files`
+- `Windows part (browser window, UI Automation)`
+- `Windows part (build, smoke tests, crates)`
+- `Windows part (servoshell on Boa)`
+- `Windows part (unit tests)`
+
+**How they hold.**
+
+- A job that GitHub skips counts as passed. So a part that the run does not want (documents only) passes under its own name, and the two `changed files` jobs must be required: without them, a first job that failed would skip every part and all of them would pass.
+- A failed or cancelled job does not pass.
+- In a draft the two `changed files` jobs have the names `... (draft)`, so the required name is missing until the whole run is there, although the parts that a short run leaves out show as skipped. For a moment after a pull request is marked ready, the new `changed files` job can have passed while GitHub has not yet made the checks of the parts and the skipped ones of the short run still stand. `Clippy`, which runs again too and takes minutes, is not green in that moment.
+- Each of the two Linux parts that renders the build-check page hands on its pictures and then looks for the other's, so the later one compares them.
+
+**Changing the rulesets**, for the owner or the orchestrator, when a name in the list changes. The new name has to be on `dev` with its job first. A pull request whose last run is older than the job can lack the name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; the first block writes nothing to GitHub.
+
+```sh
+sed -n '/^## The required checks$/,/^## Sources$/p' docs/checks/branch-protection.md | sed -n 's/^- `\([^`]*\)`$/\1/p' |
+  jq -R '{context: ., integration_id: 15368}' | jq -s . > checks.json
+test "$(jq length checks.json)" = 15 || echo 'STOP: the list is not whole'
+for id in 29120974 29118210; do
+  gh api repos/preck-dev/project-sisu/rulesets/$id |
+    jq '{name, target, enforcement, bypass_actors, conditions, rules}' > before-$id.json
+  jq --slurpfile checks checks.json '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) = $checks[0]' before-$id.json > after-$id.json
+  diff before-$id.json after-$id.json
+done
+```
+
+Read the two differences: only the list of names may differ. Then, in the same folder (running the block above again after this would overwrite the way back):
+
+```sh
+for id in 29120974 29118210; do
+  gh api --method PUT repos/preck-dev/project-sisu/rulesets/$id --input after-$id.json
+done
+```
+
+**The way back**, to the names before the change: `gh api --method PUT repos/preck-dev/project-sisu/rulesets/<id> --input before-<id>.json`, for both ids. A name in that list that no workflow makes any more never reports, and nothing could be merged.
 
 ## Sources
 

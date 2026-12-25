@@ -44,8 +44,8 @@ use net_traits::blob_url_store::{BlobTokenCommunicator, UrlWithBlobClaim};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{
-    BodyChunkRequest, BodyChunkResponse, BodySource, Destination, RedirectMode, Referrer, Request,
-    RequestBody, RequestBuilder, RequestMode,
+    BodyChunkRequest, BodyChunkResponse, BodySource, Destination, InsecureRequestsPolicy, Origin,
+    RedirectMode, Referrer, Request, RequestBody, RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::response::{CacheState, Response, ResponseBody, ResponseType};
 use net_traits::{
@@ -400,6 +400,66 @@ fn test_cors_preflight_fetch() {
         ResponseBody::Done(ref body) => assert_eq!(&**body, ACK),
         _ => panic!(),
     };
+}
+
+/// The safelisted headers may hold 1,024 bytes together. With one byte more the other site is
+/// asked first, about each of their names.
+#[test]
+fn test_cors_preflight_when_safelisted_headers_are_too_long_together() {
+    // In the last case the page sets no `Accept`: fetch adds one, which does not count either.
+    for (first, more, expected) in [
+        (header::ACCEPT, 0, None),
+        (
+            header::ACCEPT,
+            1,
+            Some("accept,accept-language,content-language"),
+        ),
+        (header::CONTENT_LANGUAGE, 0, None),
+    ] {
+        let asked = Arc::new(Mutex::new(None));
+        let asked_by_server = asked.clone();
+        let handler =
+            move |request: HyperRequest<Incoming>,
+                  response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+                response
+                    .headers_mut()
+                    .typed_insert(AccessControlAllowOrigin::ANY);
+                if request.method() == Method::OPTIONS {
+                    *asked_by_server.lock().unwrap() = request
+                        .headers()
+                        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+                        .map(|names| names.to_str().unwrap().to_owned());
+                    response.headers_mut().insert(
+                        header::ACCESS_CONTROL_ALLOW_HEADERS,
+                        HeaderValue::from_static("accept,accept-language,content-language"),
+                    );
+                }
+            };
+        let (server, url) = make_server(handler);
+
+        let long = HeaderValue::from_str(&"a".repeat(128)).unwrap();
+        let mut headers = HeaderMap::new();
+        for _ in 0..4 {
+            headers.append(first.clone(), long.clone());
+            headers.append(header::CONTENT_LANGUAGE, long.clone());
+        }
+        // Without this one, fetch adds an `Accept-Language` of its own, which does not count.
+        if more > 0 {
+            headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("a"));
+        }
+        let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
+            .policy_container(Default::default())
+            .origin(mock_origin())
+            .mode(RequestMode::CorsMode)
+            .unsafe_request(true)
+            .headers(headers)
+            .build();
+        let response = fetch(request, None);
+        let _ = server.close();
+
+        assert!(!response.is_network_error(), "{more}");
+        assert_eq!(asked.lock().unwrap().as_deref(), expected, "{more}");
+    }
 }
 
 #[test]
@@ -2170,6 +2230,86 @@ fn a_blob_answers_ranges_as_fetch_says() {
     let url = ServoUrl::parse(&format!("blob:{}{}", origin.as_str(), id.simple())).unwrap();
 
     assert_local_ranges(&context, url, origin.origin());
+}
+
+#[test]
+fn a_failed_timing_allow_check_hides_the_secure_connection_start() {
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            if request.uri().path() == "/allowed" {
+                response
+                    .headers_mut()
+                    .insert("Timing-Allow-Origin", HeaderValue::from_static("*"));
+            }
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, mut url) = make_ssl_server(handler);
+    url.as_mut_url().set_scheme("https").unwrap();
+
+    // The path, what the answer is for, whether a frame asks, and whether the time is shown.
+    let cases = [
+        ("/", Destination::Image, false, false),
+        ("/allowed", Destination::Image, false, true),
+        ("/", Destination::IFrame, false, false),
+        // A link followed inside a frame.
+        ("/", Destination::Document, true, false),
+        // The tab's own page.
+        ("/", Destination::Document, false, true),
+    ];
+
+    for (path, destination, is_nested_browsing_context, shown) in cases {
+        let mut context = new_fetch_context(None, None, None);
+        for certificate in server.certificates.as_ref().unwrap().iter() {
+            context.state.override_manager.add_override(certificate);
+        }
+
+        let mut url = url.clone();
+        url.as_mut_url().set_path(path);
+        let navigation = destination != Destination::Image;
+        let client = RequestClient {
+            preloaded_resources: Default::default(),
+            policy_container: Default::default(),
+            origin: Origin::Origin(mock_origin()),
+            is_nested_browsing_context,
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            upgrade_insecure_navigations_set: Default::default(),
+            has_trustworthy_ancestor_origin: false,
+            network_partition_key: None,
+            top_level_url: None,
+        };
+        let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
+            .destination(destination)
+            .mode(if navigation {
+                RequestMode::Navigate
+            } else {
+                RequestMode::NoCors
+            })
+            .origin(mock_origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+            .client(client)
+            .build();
+        let response = fetch_with_context(request, &mut context);
+
+        assert!(
+            !response.is_network_error(),
+            "{:?}",
+            response.get_network_error()
+        );
+        let secure_connection_start = response
+            .resource_timing
+            .inner()
+            .final_connection_timing_info
+            .as_ref()
+            .and_then(|info| info.secure_connection_start_time);
+        assert_eq!(
+            secure_connection_start.is_some(),
+            shown,
+            "{path} {destination:?}, in a frame: {is_nested_browsing_context}"
+        );
+    }
+    server.close();
 }
 
 #[test]

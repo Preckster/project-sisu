@@ -218,6 +218,7 @@ mod tests {
 
     fn request(answer: Answer, address: &str) -> Seen {
         Seen::Answered {
+            document: None,
             cause: Cause::Page,
             answer,
             kind: RequestKind::Script,
@@ -236,7 +237,7 @@ mod tests {
         count.see(&stop(), 20_000);
         count.see(&stop(), 20_000);
         count.see(&request(Answer::LetGo, "https://example.org/a.css"), 20_000);
-        count.see(&Seen::NewDocument, 20_000);
+        count.see(&Seen::NewDocument((1, 1)), 20_000);
         count.save();
         let text = std::fs::read_to_string(folder.path().join(FILE)).expect("written");
         // Compared as values: the order of the two keys depends on how serde_json is built.

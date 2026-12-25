@@ -81,8 +81,8 @@ pub struct Pipeline {
 
     /// The most recently loaded URL in this pipeline.
     /// Note that this URL can change, for example if the page navigates
-    /// to a hash URL.
-    pub url: ServoUrl,
+    /// to a hash URL. Written by [`Pipeline::set_url`] alone, which tells the first process too.
+    url: ServoUrl,
 
     /// Whether this is an iframe of another page.
     is_frame: bool,
@@ -260,6 +260,30 @@ impl Pipeline {
         pipeline.send_webview_hidden(webview_hidden);
 
         pipeline
+    }
+
+    /// The most recently loaded URL in this pipeline.
+    pub(crate) fn url(&self) -> &ServoUrl {
+        &self.url
+    }
+
+    /// A step in the history moves this pipeline's document to another of its entries. An
+    /// address that the document could not have is refused, and the answer is `false`.
+    pub(crate) fn move_to_entry(
+        &mut self,
+        history_state_id: Option<HistoryStateId>,
+        url: ServoUrl,
+    ) -> bool {
+        if !self.url.can_be_rewritten_to(&url) {
+            warn!(
+                "{}: Ignoring a history entry that is not of this document",
+                self.id
+            );
+            return false;
+        }
+        self.history_state_id = history_state_id;
+        self.set_url(url);
+        true
     }
 
     /// The page is at `url` from now on. The frames of a page at the top of a tab are judged by

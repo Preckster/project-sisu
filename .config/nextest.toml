@@ -7,16 +7,32 @@ status-level = "leak"
 fail-fast = false
 
 # One waits for a content process to be ended 30 seconds after it was told to end, the other 20
-# seconds that one is NOT ended (#844): longer than the default allows.
+# seconds that one is NOT ended (#844): longer than the default allows. A third ends a process and
+# loads its tab again (#1305), and is to fail with its own message.
 [[profile.default.overrides]]
-filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes) | test(=test_a_page_that_is_refused_all_the_time_does_not_end_its_process))'
+filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_content_process_of_a_removed_frame_is_ended_and_no_tab_crashes) | test(=test_a_page_that_is_refused_all_the_time_does_not_end_its_process) | test(=test_a_content_process_that_breaks_the_rules_is_ended_and_its_tab_loads_again))'
 slow-timeout = { period = "20s", terminate-after = 4 }
+
+# Each of these loads more than 20 pages, twice.
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(/_is_loaded_again$/)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
+# Loads about twenty pages, one after the other, also in several processes.
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(test_link_headers)'
+slow-timeout = { period = "15s", terminate-after = 4 }
 
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
 [[profile.default.overrides]]
-filter = 'test(test_media_process)'
+filter = 'test(test_media_process) | test(test_media_in_a_content_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }
+
+# Runs itself twice, each time with Servo and several content processes (#1114).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(=test_a_process_cannot_state_fewer_sandboxing_flags)'
+slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Each quits a browser that a page holds up, and waits out the time that a quit allows (issue #1140).
 [[profile.default.overrides]]
@@ -27,6 +43,20 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 # took 11.6 s on 32 cores, and the runners are slower.
 [[profile.default.overrides]]
 filter = 'test(test_sandboxed_page_with_many_workers)'
+slow-timeout = { period = "15s", terminate-after = 4 }
+
+# Four workers, 300 pictures and 16,484 messages through ports (issue #728).
+[[profile.default.overrides]]
+filter = 'test(test_messages_for_a_port_on_its_way)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'test(test_a_port_that_another_site_keeps_on_its_way) | test(test_a_port_that_another_site_takes_and_later)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
+# It waits for the cancel of late `keepalive` requests, 30 seconds (issue #1061).
+[[profile.default.overrides]]
+filter = 'test(late_keepalive_fetches_are_cancelled)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
 [profile.ci.junit]

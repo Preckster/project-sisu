@@ -279,6 +279,36 @@ fn check_532_what_watches_an_answer_is_in_the_budget() {
     }
 }
 
+/// #744: the constellation closes the record of a process that it does not start. That ends the
+/// gates that were made for it, and all that was charged for them comes back.
+#[test]
+fn check_744_a_process_that_is_not_started_gives_back_its_descriptors() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let start = budget.used();
+    let record = ProcessRecord::quiet_with_budget(
+        "not-started",
+        AnswerBounds::with_channels(8),
+        Arc::clone(&budget),
+    );
+    let (resources, _requests) = channel().expect("a channel");
+    let (client_storage, _client) = channel().expect("a channel");
+    let (indexed_db, _indexed) = channel().expect("a channel");
+    let (web_storage, _web) = channel().expect("a channel");
+    let (cache_storage, _cache) = channel().expect("a channel");
+    let (embedder_chan, _embedder) = crossbeam_channel::unbounded();
+    drop(admit_with(
+        Arc::clone(&record),
+        &ResourceThreads::new(resources),
+        &StorageThreads::new(client_storage, indexed_db, web_storage, cache_storage),
+        embedder_chan,
+        Box::new(NoWaker),
+    ));
+    record.close();
+    drop(record);
+    wait_until("all of it to be given back", || budget.used() == start);
+}
+
 /// Many processes (cross-site frames), each waiting for as many answers as one may: what the
 /// first process makes for them is in the budget, so the budget's count stands for what the
 /// program really holds, with the gates of each process in its
@@ -379,7 +409,7 @@ fn image_key_request(webview: WebViewId) -> PaintMessage {
 
 /// The requests for keys that painting has not answered are in the budget: two processes that
 /// send them without end leave the first process its reserve, and a third process its keys (the
-/// figures of the second review of #645). The receivers of display lists are not counted (#744).
+/// figures of the second review of #645).
 #[test]
 fn check_532_key_requests_that_wait_are_in_the_budget() {
     let _one = ipc();
@@ -560,7 +590,9 @@ fn check_532_the_requests_of_a_process_that_ended_are_cancelled() {
         GenericCallback::<FetchResponseMsg>::new_blocking().expect("a callback");
     let mut ids = Vec::new();
     for index in 0..10 {
-        let builder = request().keep_alive(index == 0);
+        let builder = request()
+            .keep_alive(index == 0)
+            .pipeline_id(Some(TEST_PIPELINE_ID));
         ids.push(builder.id);
         gate.send(CoreResourceMsg::Fetch(
             builder,
@@ -579,8 +611,9 @@ fn check_532_the_requests_of_a_process_that_ended_are_cancelled() {
     assert_eq!(cancelled, ids[1..]);
 }
 
-/// What a process sends after its record is closed is never cancelled, so none of its requests
-/// is passed on. A prefetch carries no sender, so the closed answers do not turn it away.
+/// What a process sends after its record is closed is on no list of the close, so none of its
+/// requests is passed on, except a few honest `keepalive` ones (issue #1061, `tests/late.rs`).
+/// A prefetch carries no sender, so the closed answers do not turn it away.
 #[test]
 fn check_532_a_closed_record_passes_no_request() {
     let _one = ipc();
@@ -588,6 +621,11 @@ fn check_532_a_closed_record_passes_no_request() {
     let (record, gate, target, port) = with_the_rules("closed", &budget);
     record.cancel_at_close(target);
     record.close();
+    // The close itself says that the page of the unknown numbers is gone (#1325).
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(CoreResourceMsg::ForgetPreloadsOfPage(_))
+    ));
     for _ in 0..200 {
         gate.send(CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch))
             .expect("the gate takes it");
@@ -624,6 +662,7 @@ fn check_532_a_request_passed_on_while_the_record_closes_is_cancelled() {
             .unwrap_or_else(|_| panic!("nothing more arrived"))
     };
     assert!(matches!(next(), CoreResourceMsg::Cancel(ids) if ids == [id]));
+    assert!(matches!(next(), CoreResourceMsg::ForgetPreloadsOfPage(_)));
     assert!(matches!(next(), CoreResourceMsg::Fetch(..)));
     assert!(matches!(next(), CoreResourceMsg::Cancel(ids) if ids == [id]));
 }

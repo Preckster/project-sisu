@@ -8,6 +8,7 @@
 //! for and again when the parent's event loop answers, as the page may have been left by then.
 
 use script_traits::DocumentActivity;
+use servo_constellation_traits::LoadData;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum FrameLoad {
@@ -38,9 +39,41 @@ pub(crate) fn route_frame_load(
     }
 }
 
+/// The load that the parent's event loop is sent. A `javascript:` URL is run and not fetched,
+/// so it takes no body with it.
+pub(crate) fn load_for_parent(mut load_data: LoadData) -> LoadData {
+    if load_data.url.scheme() == "javascript" {
+        load_data.data = None;
+    }
+    load_data
+}
+
 #[cfg(test)]
 mod tests {
+    use net_traits::request::{BodySource, RequestBody};
+    use servo_url::ServoUrl;
+
     use super::*;
+
+    fn load_with_a_body(url: &str) -> LoadData {
+        let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
+        let url = ServoUrl::parse(url).expect("a URL");
+        let mut load = LoadData::new_for_new_unrelated_webview(url);
+        load.data = Some(RequestBody::new(stream, BodySource::Object, None));
+        load
+    }
+
+    #[test]
+    fn a_javascript_url_takes_no_body_to_the_parent() {
+        let load = load_for_parent(load_with_a_body("javascript:void(0)"));
+        assert!(load.data.is_none());
+    }
+
+    #[test]
+    fn a_load_that_is_fetched_keeps_its_body() {
+        let load = load_for_parent(load_with_a_body("https://example.com/"));
+        assert!(load.data.is_some());
+    }
 
     #[test]
     fn a_page_that_was_left_loads_nothing_from_another_event_loop() {

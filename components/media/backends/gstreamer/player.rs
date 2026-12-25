@@ -336,6 +336,12 @@ impl PlayerInner {
         Err(PlayerError::BufferPushFailed)
     }
 
+    /// Only `push_data` makes this false, in the caller's thread, so the answer holds for the
+    /// caller's next push.
+    pub fn has_room(&self) -> bool {
+        !self.enough_data.load(Ordering::Relaxed)
+    }
+
     pub fn set_src(&mut self, source: PlayerSource) {
         self.source = Some(source);
     }
@@ -806,7 +812,7 @@ impl GStreamerPlayer {
         let weak_inner = Arc::downgrade(inner);
         let observer = self.observer.clone();
         signal_adapter.connect_media_info_updated(move |_, info| {
-            let Ok(metadata) = metadata_from_media_info(info) else {
+            let Ok(mut metadata) = metadata_from_media_info(info) else {
                 return;
             };
 
@@ -814,6 +820,17 @@ impl GStreamerPlayer {
                 return;
             };
             let mut inner = inner_clone.lock().unwrap();
+
+            // GstPlay posts the first media information before it has asked the pipeline for
+            // the duration. A media element that reaches HAVE_METADATA without a duration has
+            // nothing seekable, and drops a seek that a page makes on `loadedmetadata`.
+            if metadata.duration.is_none() {
+                metadata.duration = inner
+                    .player
+                    .pipeline()
+                    .query_duration::<gstreamer::ClockTime>()
+                    .map(time::Duration::from);
+            }
 
             if inner.last_metadata.as_ref() == Some(&metadata) {
                 return;
@@ -1137,6 +1154,15 @@ impl Player for GStreamerPlayer {
     inner_player_proxy!(set_playback_rate, playback_rate, f64);
     inner_player_proxy_getter!(playback_rate, f64, DEFAULT_PLAYBACK_RATE);
     inner_player_proxy!(push_data, data, Vec<u8>);
+
+    fn has_room(&self) -> bool {
+        // A player that cannot be set up takes the bytes: `push_data` says what is wrong.
+        self.setup().is_err() ||
+            self.inner
+                .borrow()
+                .as_ref()
+                .is_none_or(|inner| inner.lock().unwrap().has_room())
+    }
     inner_player_proxy!(seek, time, f64);
     inner_player_proxy!(set_volume, volume, f64);
     inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);

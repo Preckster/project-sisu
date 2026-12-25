@@ -36,6 +36,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::pin::pin;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::task::{self, Poll, Waker};
@@ -46,20 +47,23 @@ use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::context::{CompilationType as BoaCompilationType, CompileStrings, HostHooks};
 use boa_engine::error::ThrownBy;
 use boa_engine::job::{
-    FinalizationRegistryCleanupJob, GenericJob, Job, JobExecutor, NativeAsyncJob, PromiseJob,
+    FinalizationRegistryCleanupJob, GenericJob, Job, JobCallback, JobExecutor, NativeAsyncJob,
+    PromiseJob,
 };
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::JsObject;
-use boa_engine::object::builtins::JsPromise;
+use boa_engine::object::builtins::{JsFunction, JsPromise};
 use boa_engine::realm::Realm;
 use boa_engine::vm::ActiveRunnable;
-use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Script, Source};
+use boa_engine::{
+    Context, JsData, JsError, JsNativeError, JsResult, JsString, JsValue, Script, Source,
+};
 use boa_gc::{Finalize, Trace};
 
 use super::context::{JSContext, in_native_function};
 use super::gc::Heap;
 use super::jsapi::{CompilationType, JSObject};
-use super::object::object_to_raw;
+use super::object::{object_from_raw, object_to_raw};
 
 /// A job executor: a queue of the jobs that the engine enqueues, run by whoever calls `run_jobs` (the
 /// page's microtask checkpoint), in order, and nothing else. The jobs of the `FinalizationRegistry`s are kept
@@ -71,6 +75,21 @@ pub struct Jobs {
     ran: Cell<usize>,
     cleanups: RefCell<Vec<Cleanup>>,
     next_cleanup: Cell<u64>,
+}
+
+thread_local! {
+    /// What [`interrupt_ends_only_what_runs_while`] was given.
+    static OVERDUE: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+}
+
+/// While `overdue` says yes, an interrupt is for the script that has had its time and not for the whole thread (the
+/// last handlers of a closed tab, issue #1391): the executor then drops the promise jobs, which would be that
+/// script's next step, and runs the other jobs, the host's own microtasks. Other pages of the thread wait for
+/// those: a mutation observer's notification that is dropped is never queued again. Each of them runs with the
+/// interrupt request taken, so whoever asks for the interrupt asks again while script still runs, and asks again
+/// afterwards if the thread is to end. `None`: an interrupt drops every job.
+pub fn interrupt_ends_only_what_runs_while(overdue: Option<fn() -> bool>) {
+    OVERDUE.set(overdue);
 }
 
 /// A job of the queue.
@@ -143,7 +162,8 @@ impl JobExecutor for Jobs {
         loop {
             // A job of native functions only may make the next one without end, and the engine
             // looks at the flag nowhere in it.
-            if stop.load(Ordering::Relaxed) {
+            let overdue = OVERDUE.get().is_some_and(|overdue| overdue());
+            if !overdue && stop.load(Ordering::Relaxed) {
                 // Taken out first: dropping a job must not find the queue borrowed.
                 let dropped = std::mem::take(&mut *self.queue.borrow_mut());
                 drop(dropped);
@@ -155,8 +175,12 @@ impl JobExecutor for Jobs {
                 return Ok(());
             };
             match job {
+                Queued::Promise(_) | Queued::Import(_) if overdue => continue,
                 Queued::Promise(job) => run_promise_job(job, context)?,
                 Queued::Generic(job) => {
+                    if overdue {
+                        stop.store(false, Ordering::Relaxed);
+                    }
                     job.call(context)?;
                 },
                 // `NoModules` answers at once, so the job ends the first time it is polled.
@@ -201,53 +225,6 @@ impl ModuleLoader for NoModules {
             .with_message("modules are not supported")
             .into())
     }
-}
-
-/// What the host does around a promise job ([`surround_promise_jobs_with`]).
-#[derive(Clone, Copy)]
-struct PromiseJobScope {
-    enter: fn(&mut JSContext, *mut JSObject),
-    leave: fn(&mut JSContext, *mut JSObject),
-}
-
-/// Has every promise job of the runtime run between `enter` and `leave`, each given the global object of the job's
-/// realm: HostCallJobCallback's "prepare to run script" and "clean up after running script", which a host needs
-/// for its entry and incumbent settings objects. `leave` is called also if the job throws.
-///
-/// # Panics
-/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
-pub fn surround_promise_jobs_with(
-    cx: &mut JSContext,
-    enter: fn(&mut JSContext, *mut JSObject),
-    leave: fn(&mut JSContext, *mut JSObject),
-) {
-    runtime_jobs(cx)
-        .promise_scope
-        .set(Some(PromiseJobScope { enter, leave }));
-}
-
-fn run_promise_job(job: PromiseJob, context: &mut Context) -> JsResult<()> {
-    let scope = context
-        .get_data::<RuntimeJobs>()
-        .and_then(|jobs| jobs.promise_scope.get());
-    let Some(scope) = scope else {
-        job.call(context)?;
-        return Ok(());
-    };
-    let realm = job
-        .realm()
-        .cloned()
-        .unwrap_or_else(|| context.realm().clone());
-    // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
-    let left = context.enter_realm(realm);
-    let global = context.global_object();
-    context.enter_realm(left);
-    let pointer = object_to_raw(&global);
-    in_native_function(context, |cx| (scope.enter)(cx, pointer))?;
-    let result = job.call(context);
-    in_native_function(context, |cx| (scope.leave)(cx, pointer))?;
-    result?;
-    Ok(())
 }
 
 /// Has every `import()` of the runtime reject with the exception that `refuse` leaves pending. `refuse` is called
@@ -303,6 +280,72 @@ fn string_checks(context: &Context) -> Option<StringChecks> {
     context
         .get_data::<RuntimeJobs>()
         .and_then(|jobs| jobs.string_checks.get())
+}
+
+/// How the host prepares to run the code of a job: HTML's settings objects, which the engine knows nothing of.
+/// `script` has its settings stack behind these ([`settings_with`]).
+#[derive(Clone, Copy)]
+pub struct Settings {
+    /// The global object of the incumbent settings object, or null. Asked when the engine records a callback
+    /// (HostMakeJobCallback).
+    pub incumbent: fn(&mut JSContext) -> *mut JSObject,
+    /// HTML's "prepare to run script" and "clean up after running script" around `run`, with the global object
+    /// of the realm of a promise job, which makes it the entry settings object.
+    pub run_a_script: RunAround,
+    /// HTML's "prepare to run a callback" and "clean up after running a callback" around `run`, with the
+    /// global object that was incumbent when the callback was recorded (HostCallJobCallback).
+    pub run_a_callback: RunAround,
+}
+
+/// Runs the closure between two steps of the host, for the settings object of the global object.
+pub type RunAround = fn(&mut JSContext, *mut JSObject, &mut dyn FnMut(&mut JSContext));
+
+/// Has every promise job of the runtime run as `settings` prepares it, and every callback that the engine
+/// records keep the settings object that was incumbent then.
+///
+/// # Panics
+/// If the context is not a [`Runtime`](super::rust::Runtime)'s.
+pub fn settings_with(cx: &mut JSContext, settings: Settings) {
+    runtime_jobs(cx).settings.set(Some(settings));
+}
+
+fn settings_of(context: &Context) -> Option<Settings> {
+    context
+        .get_data::<RuntimeJobs>()
+        .and_then(|jobs| jobs.settings.get())
+}
+
+/// The `[[HostDefined]]` of a callback: the global object that was incumbent when it was recorded.
+#[derive(Finalize, Trace, JsData)]
+struct Incumbent(JsObject);
+
+/// Runs a promise job as the host prepares it, if its realm is that of a DOM object's global.
+fn run_promise_job(job: PromiseJob, context: &mut Context) -> JsResult<()> {
+    // A job that names no realm runs in the current one.
+    let realm = job
+        .realm()
+        .cloned()
+        .unwrap_or_else(|| context.realm().clone());
+    let global = settings_of(context).and_then(|settings| {
+        // `Realm::global_object` is private to Boa: enter the realm, read the global, leave it.
+        let left = context.enter_realm(realm);
+        let global = context.global_object();
+        context.enter_realm(left);
+        super::dom::wrapper_world(&global).map(|_| (settings, global))
+    });
+    let Some((settings, global)) = global else {
+        return job.call(context).map(drop);
+    };
+    let mut job = Some(job);
+    let mut result = Ok(());
+    in_native_function(context, |cx| {
+        (settings.run_a_script)(cx, object_to_raw(&global), &mut |cx| {
+            if let Some(job) = job.take() {
+                result = job.call(&mut cx.state().ctx).map(drop);
+            }
+        });
+    })?;
+    result
 }
 
 /// The pointer of `value` if it is an object, and null if not.
@@ -400,6 +443,39 @@ pub fn unhandled(log: &[Rejection]) -> Vec<String> {
 }
 
 impl HostHooks for Hooks {
+    /// The callback keeps the incumbent settings object of the time it was recorded.
+    fn make_job_callback(&self, callback: JsFunction, context: &mut Context) -> JobCallback {
+        let incumbent = settings_of(context)
+            .and_then(|settings| in_native_function(context, settings.incumbent).ok())
+            .and_then(NonNull::new)
+            // SAFETY: the host gives a global object that it keeps alive.
+            .map(|global| unsafe { object_from_raw(global) });
+        match incumbent {
+            Some(global) => JobCallback::new(callback, Incumbent(global)),
+            None => JobCallback::new(callback, ()),
+        }
+    }
+
+    fn call_job_callback(
+        &self,
+        job: &JobCallback,
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let incumbent = job.host_defined().downcast_ref::<Incumbent>();
+        let (Some(settings), Some(Incumbent(global))) = (settings_of(context), incumbent) else {
+            return job.callback().call(this, args, context);
+        };
+        let mut result = Ok(JsValue::undefined());
+        in_native_function(context, |cx| {
+            (settings.run_a_callback)(cx, object_to_raw(global), &mut |cx| {
+                result = job.callback().call(this, args, &mut cx.state().ctx);
+            });
+        })?;
+        result
+    }
+
     /// The global object of a realm that `reflect_as_global` is making is the DOM object's wrapper; any other realm
     /// (the context's first, one that `JS_NewGlobalObject` makes) has Boa's own.
     #[cfg(target_pointer_width = "64")]
@@ -642,8 +718,8 @@ pub(crate) struct RuntimeJobs {
     refuse_modules: Cell<Option<fn(&mut JSContext)>>,
     /// What decides what `eval` and the function constructors compile ([`check_compiled_strings_with`]).
     string_checks: Cell<Option<StringChecks>>,
-    /// What runs before and after each promise job ([`surround_promise_jobs_with`]).
-    promise_scope: Cell<Option<PromiseJobScope>>,
+    /// What the host does before the code of a job runs ([`settings_with`]).
+    settings: Cell<Option<Settings>>,
 }
 
 impl RuntimeJobs {
@@ -666,7 +742,7 @@ impl RuntimeJobs {
             hooks,
             refuse_modules: Cell::new(None),
             string_checks: Cell::new(None),
-            promise_scope: Cell::new(None),
+            settings: Cell::new(None),
         });
         context
     }

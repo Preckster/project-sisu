@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     `window.open` and the other members that give a window (issue #1243). run.py serves this folder on two origins
+     and loads this page with the address of the second one as its query. Every line "W1243 ..." must say PASS, and
+     the last one DONE. -->
+<meta charset="utf-8">
+<title>open</title>
+<body>
+<script>
+function say(name, ok) { console.log("W1243 " + (ok ? "PASS " : "FAIL ") + name); }
+function tried(name, f) {
+  try { say(name, f() === true); } catch (e) { say(name + " threw " + e, false); }
+}
+// Whether nothing of the document of `w` can be read: an exception, or nothing.
+function unreadable(w) {
+  try { return w.document === undefined; } catch (e) { return true; }
+}
+async function until(condition) {
+  for (let i = 0; i < 600; i++) {
+    if (condition()) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return false;
+}
+async function run() {
+  const blank = window.open();
+  tried("open(): a blank window that can be written", () => {
+    blank.document.body.textContent = "written";
+    return blank !== window && blank.document.body.textContent === "written" && blank.opener === window;
+  });
+  blank.close();
+  tried("close()", () => blank.closed === true);
+
+  const same = window.open("child.html?opened", "named");
+  say("same origin: loaded", await until(() => same.childName === "?opened"));
+  tried("same origin: document and opener", () => same.document.title === "child?opened" && same.opener === window);
+  tried("same origin: the same name gives the same window", () => window.open("", "named") === same);
+  tried("same origin: document.open() with three arguments", () => document.open("", "named", "") === same);
+  tried("noopener gives null", () => window.open("child.html?alone", "_blank", "noopener") === null);
+  tried("noreferrer gives null", () => window.open("child.html?quiet", "_blank", "noreferrer") === null);
+  tried("an address that does not parse", () => {
+    try { window.open("http://["); return false; } catch (e) { return e.name === "SyntaxError"; }
+  });
+
+  tried("MessageEvent with a window as its source", () =>
+    new MessageEvent("m", { source: same }).source === same &&
+    new MessageEvent("m", { source: window }).source === window &&
+    new MessageEvent("m").source === null);
+  tried("initMessageEvent with a window as its source", () => {
+    const event = new MessageEvent("m");
+    event.initMessageEvent("m", false, false, null, "", "", same);
+    return event.source === same;
+  });
+  tried("a source that is no window", () => {
+    try { new MessageEvent("m", { source: {} }); return false; } catch (e) { return e.name === "TypeError"; }
+  });
+  same.close();
+
+  const second = location.search.slice(1);
+  // Another origin of the same site (another port).
+  const other = window.open(second + "child.html?origin");
+  say("another origin: nothing can be read", other !== null && await until(() => unreadable(other)));
+  tried("another origin: a source of an event", () => new MessageEvent("m", { source: other }).source === other);
+  // Another site.
+  const far = window.open(second.replace("127.0.0.1", "localhost") + "child.html?site");
+  say("another site: nothing can be read", far !== null && await until(() => unreadable(far)));
+  tried("another site: a source of an event", () => new MessageEvent("m", { source: far }).source === far);
+  console.log("W1243 DONE");
+}
+run().catch(e => { say("threw " + e, false); console.log("W1243 DONE"); });
+</script>

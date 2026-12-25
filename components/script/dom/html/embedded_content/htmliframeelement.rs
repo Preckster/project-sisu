@@ -59,7 +59,8 @@ use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::fetch::network_listener::ResourceTimingListener;
 use crate::navigation::{
     CreatorSandboxProvider, determine_creation_sandboxing_flags,
-    determine_iframe_element_referrer_policy,
+    determine_iframe_element_referrer_policy, may_load_a_file, refuse_the_file,
+    stated_sandboxing_flags,
 };
 
 #[derive(Clone, Copy, MallocSizeOf, PartialEq)]
@@ -112,6 +113,17 @@ pub(crate) struct HTMLIFrameElement {
     #[no_trace]
     sandboxing_flag_set: Cell<Option<SandboxingFlagSet>>,
     load_blocker: DomRefCell<Option<LoadBlocker>>,
+    /// The number made for a load that the page in the frame asked for, while the
+    /// constellation has not said whether it makes that load. It is kept beside what this
+    /// element loads itself, which the question must not end.
+    #[no_trace]
+    asked_pipeline_id: Cell<Option<PipelineId>>,
+    /// Holds back the load event of this element's document while `asked_pipeline_id` waits.
+    asked_load_blocker: DomRefCell<Option<LoadBlocker>>,
+    /// A page that finished loading while `asked_pipeline_id` waited. It gets its `load`
+    /// event only if it stays.
+    #[no_trace]
+    held_load: Cell<Option<PipelineId>>,
     #[conditional_malloc_size_of]
     script_window_proxies: Rc<ScriptWindowProxies>,
     /// <https://html.spec.whatwg.org/multipage/#current-navigation-was-lazy-loaded>
@@ -229,6 +241,15 @@ impl HTMLIFrameElement {
                 LazyLoadResumptionSteps::None;
         }
 
+        // A web page's frame does not show a local file: it keeps the page that it has.
+        if !may_load_a_file(&load_data, &self.owner_document()) {
+            refuse_the_file(cx, &self.owner_window(), &load_data.url);
+            if mode == ProcessingMode::FirstTime {
+                self.run_iframe_load_event_steps(cx);
+            }
+            return;
+        }
+
         self.start_new_pipeline(
             cx,
             load_data,
@@ -251,7 +272,12 @@ impl HTMLIFrameElement {
         let document = self.owner_document();
 
         {
-            let load_blocker = &self.load_blocker;
+            let load_blocker = if frame_request.is_some() {
+                self.held_load.set(None);
+                &self.asked_load_blocker
+            } else {
+                &self.load_blocker
+            };
             // Any oustanding load is finished from the point of view of the blocked
             // document; the new navigation will continue blocking it.
             LoadBlocker::terminate(cx, load_blocker);
@@ -278,12 +304,18 @@ impl HTMLIFrameElement {
         //   Eventually we should remove the task and invoke ScriptThread::navigate instead.
         let iframe = Trusted::new(self);
         let doc = Trusted::new(&*document);
+        let browsing_context_id = self.browsing_context_id();
         document
             .global()
             .task_manager()
             .networking_task_source()
             .queue(task!(navigate_to_javascript: move |cx| {
                 let this = iframe.root();
+                // The frame may have left its document and entered one again since. What was
+                // taken for this load is of the old document, so it is not for the new frame.
+                if this.browsing_context_id() != browsing_context_id {
+                    return;
+                }
                 let window_proxy = this.GetContentWindow();
                 if let Some(window_proxy) = window_proxy {
                     // If this method returns false we are not creating a new
@@ -340,9 +372,16 @@ impl HTMLIFrameElement {
 
         let window = self.owner_window();
         let new_pipeline_id = PipelineId::new();
-        self.pending_pipeline_id.set(Some(new_pipeline_id));
-        // The end of a load that history started is no longer waited for.
-        self.reloaded_pipeline_id.set(None);
+        if frame_request.is_some() {
+            self.asked_pipeline_id.set(Some(new_pipeline_id));
+        } else {
+            // Only a load that is sent ends a question, as in the constellation: a
+            // `javascript:` URL that gives no document sends none.
+            self.forget_asked_load(cx);
+            self.pending_pipeline_id.set(Some(new_pipeline_id));
+            // The end of a load that history started is no longer waited for.
+            self.reloaded_pipeline_id.set(None);
+        }
 
         let load_info = IFrameLoadInfo {
             parent_pipeline_id: window.pipeline_id(),
@@ -363,11 +402,12 @@ impl HTMLIFrameElement {
                 ..Default::default()
             });
 
-        let load_info = IFrameLoadInfoWithData {
+        let mut load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
             viewport_details,
         };
+        state_sandboxing_flags(&mut load_info);
         window
             .as_global_scope()
             .script_to_constellation_chan()
@@ -375,6 +415,80 @@ impl HTMLIFrameElement {
                 load_info,
             ))
             .unwrap();
+    }
+
+    /// Nothing waits for the answer about a load that the page in the frame asked for.
+    fn forget_asked_load(&self, cx: &mut JSContext) {
+        self.asked_pipeline_id.set(None);
+        self.held_load.set(None);
+        LoadBlocker::terminate(cx, &self.asked_load_blocker);
+    }
+
+    /// If `pipeline_id` is the number made for a load that the page in the frame asked for,
+    /// the constellation has made that load: it is now what this element loads.
+    fn adopt_asked_load(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+        if self.asked_pipeline_id.get() != Some(pipeline_id) {
+            return;
+        }
+        self.asked_pipeline_id.set(None);
+        self.held_load.set(None);
+        self.pending_pipeline_id.set(Some(pipeline_id));
+        self.reloaded_pipeline_id.set(None);
+        self.block_load_on_asked(cx);
+    }
+
+    /// The blocker of the question becomes that of the element's load.
+    fn block_load_on_asked(&self, cx: &mut JSContext) {
+        LoadBlocker::terminate(cx, &self.load_blocker);
+        // Swapped in place: the lint for unrooted values allows no local for the blocker.
+        std::mem::swap(
+            &mut *self.load_blocker.safe_borrow_mut(cx.no_gc()),
+            &mut *self.asked_load_blocker.safe_borrow_mut(cx.no_gc()),
+        );
+    }
+
+    /// Whether this element has sent a load of its own that is not shown yet. The hold on
+    /// `load` alone does not say so: the page that is shown may still be loading.
+    fn own_load_is_on_its_way(&self) -> bool {
+        self.load_blocker.borrow().is_some() &&
+            self.pending_pipeline_id.get() != self.pipeline_id.get()
+    }
+
+    /// The load that was asked for is not made, and the frame has the page `current`.
+    fn asked_load_is_not_made(&self, cx: &mut JSContext, current: PipelineId) -> bool {
+        if self.asked_pipeline_id.take().is_none() {
+            // This element has started a load of its own since.
+            return false;
+        }
+        let known = self.pipeline_id.get() == Some(current) ||
+            self.pending_pipeline_id.get() == Some(current);
+        // Asked before `pipeline_id` changes.
+        let own_load = self.own_load_is_on_its_way();
+        self.pipeline_id.set(Some(current));
+        if !own_load {
+            // Or the page before would pass for a load on its way at the next question.
+            self.pending_pipeline_id.set(Some(current));
+        }
+        if self.held_load.take() == Some(current) {
+            // It has loaded, and it stays.
+            self.reloaded_pipeline_id.set(Some(current));
+            self.load_finished(cx, current, false, false);
+            LoadBlocker::terminate(cx, &self.asked_load_blocker);
+        } else if known || own_load {
+            // A load of this element's own holds `load` already. Without one, nothing more is
+            // waited for: a page that asks for another while it loads is aborted
+            // (`navigate`), and never says that it has loaded.
+            if !own_load {
+                LoadBlocker::terminate(cx, &self.load_blocker);
+            }
+            LoadBlocker::terminate(cx, &self.asked_load_blocker);
+        } else {
+            // A page that this element did not hear of is still loading.
+            self.reloaded_pipeline_id.set(Some(current));
+            self.block_load_on_asked(cx);
+        }
+        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+        true
     }
 
     /// When an iframe is first inserted into the document,
@@ -716,11 +830,12 @@ impl HTMLIFrameElement {
             frame_request: None,
         };
 
-        let load_info = IFrameLoadInfoWithData {
+        let mut load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
             viewport_details,
         };
+        state_sandboxing_flags(&mut load_info);
         window
             .as_global_scope()
             .script_to_constellation_chan()
@@ -761,6 +876,8 @@ impl HTMLIFrameElement {
     fn destroy_nested_browsing_context(&self, no_gc: &NoGC) {
         self.pipeline_id.set(None);
         self.pending_pipeline_id.set(None);
+        self.asked_pipeline_id.set(None);
+        self.held_load.set(None);
         self.about_blank_pipeline_id.set(None);
         self.webview_id.set(None);
         if let Some(browsing_context_id) = self.browsing_context_id.take() {
@@ -778,6 +895,10 @@ impl HTMLIFrameElement {
         new_pipeline_id: PipelineId,
         reason: UpdatePipelineIdReason,
     ) -> bool {
+        if reason == UpdatePipelineIdReason::NotLoaded {
+            return self.asked_load_is_not_made(cx, new_pipeline_id);
+        }
+        self.adopt_asked_load(cx, new_pipeline_id);
         // For all updates except the one for the initial blank document,
         // we need to set the flag back to false because the navigation is complete,
         // because the goal is to, when a navigation is pending, to skip the async load
@@ -819,6 +940,9 @@ impl HTMLIFrameElement {
             webview_id: Cell::new(None),
             pipeline_id: Cell::new(None),
             pending_pipeline_id: Cell::new(None),
+            asked_pipeline_id: Cell::new(None),
+            asked_load_blocker: DomRefCell::new(None),
+            held_load: Cell::new(None),
             told_visible_part: Cell::new(None),
             reloaded_pipeline_id: Cell::new(None),
             about_blank_pipeline_id: Cell::new(None),
@@ -903,6 +1027,31 @@ impl HTMLIFrameElement {
     ) {
         // TODO(#9592): assert that the load blocker is present at all times when we
         //              can guarantee that it's created for the case of iframe.reload().
+        // A page that was asked for and is given up has shown nothing, so it is not adopted and
+        // the question ends here. No `NotLoaded` follows while history loads the frame again.
+        if aborted && self.asked_pipeline_id.get() == Some(loaded_pipeline) {
+            if let Some(current) = self.pipeline_id.get() {
+                self.asked_load_is_not_made(cx, current);
+            }
+            return;
+        }
+        self.adopt_asked_load(cx, loaded_pipeline);
+        // The page in the frame has asked for another: whether this one stays is not known yet.
+        if self.asked_pipeline_id.get().is_some() {
+            // Another page has ended than the one to come, whose hold on `load` this is: a load
+            // of this element's own is on its way, or the page that has ended was given up.
+            if (aborted || self.own_load_is_on_its_way()) &&
+                Some(loaded_pipeline) != self.pending_pipeline_id.get() &&
+                Some(loaded_pipeline) != self.reloaded_pipeline_id.get()
+            {
+                return;
+            }
+            if !aborted && !initial_about_blank {
+                self.held_load.set(Some(loaded_pipeline));
+            }
+            LoadBlocker::terminate(cx, &self.load_blocker);
+            return;
+        }
         // A document that history loaded again is not the one the element last asked for.
         if Some(loaded_pipeline) != self.pending_pipeline_id.get() &&
             Some(loaded_pipeline) != self.reloaded_pipeline_id.get()
@@ -989,10 +1138,13 @@ impl HTMLIFrameElement {
         let Some(browsing_context_id) = self.browsing_context_id() else {
             return;
         };
+        let mut target_snapshot_params = snapshot_self(self);
+        target_snapshot_params.sandboxing_flags =
+            stated_sandboxing_flags(target_snapshot_params.sandboxing_flags);
         self.owner_window().send_to_constellation(
             ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
                 browsing_context_id,
-                snapshot_self(self),
+                target_snapshot_params,
             ),
         );
     }
@@ -1035,6 +1187,7 @@ impl HTMLIFrameElement {
     fn destroy_child_navigable(&self, cx: &mut JSContext) {
         let blocker = &self.load_blocker;
         LoadBlocker::terminate(cx, blocker);
+        self.forget_asked_load(cx);
 
         // Step 1. Let navigable be container's content navigable.
         let Some(browsing_context_id) = self.browsing_context_id() else {
@@ -1450,6 +1603,14 @@ impl ResourceTimingListener for IframeContext {
     fn resource_timing_information(&self) -> (InitiatorType, ServoUrl) {
         (InitiatorType::LocalName("iframe".into()), self.url.clone())
     }
+}
+
+fn state_sandboxing_flags(load_info: &mut IFrameLoadInfoWithData) {
+    let params = &mut load_info.info.target_snapshot_params;
+    params.sandboxing_flags = stated_sandboxing_flags(params.sandboxing_flags);
+    let load_data = &mut load_info.load_data;
+    load_data.creation_sandboxing_flag_set =
+        stated_sandboxing_flags(load_data.creation_sandboxing_flag_set);
 }
 
 fn snapshot_self(iframe: &HTMLIFrameElement) -> TargetSnapshotParams {

@@ -122,7 +122,10 @@ use crate::dom::node::node::NodeTraits;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
-use crate::navigation::{SourceSnapshotParams, navigate, snapshot_source_snapshot_params};
+use crate::navigation::{
+    SourceSnapshotParams, may_open, navigate, refuse_the_file, snapshot_source_snapshot_params,
+    stated_sandboxing_flags,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum WindowOpenType {
@@ -554,7 +557,7 @@ impl WindowProxy {
             None,
             HashSet::new(),
             false,
-            sandboxing_flag_set,
+            stated_sandboxing_flags(sandboxing_flag_set),
         );
         load_data.is_initial_about_blank = true;
         let load_info = AuxiliaryWebViewCreationRequest {
@@ -808,6 +811,14 @@ impl WindowProxy {
         let Some(source_browsing_context) = source_document.browsing_context() else {
             return Ok(None);
         };
+
+        // Before a target is chosen: a refusal opens no tab.
+        if let Some(url) = &url_record &&
+            !may_open(url, &source_document)
+        {
+            refuse_the_file(cx, source_document.window(), url);
+            return Ok(None);
+        }
 
         let (chosen, window_type) = match self.choose_a_navigable(
             cx,

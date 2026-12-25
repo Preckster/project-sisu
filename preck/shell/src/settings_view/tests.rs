@@ -17,6 +17,7 @@ use crate::settings::describe::describe;
 use crate::settings::keys::Keymap;
 use crate::settings::page::{Facts, OpenAt};
 use crate::settings::profile::{Context, Profile};
+use crate::settings::proxy;
 use crate::settings::tree::Cat;
 
 const WIDTH: f32 = 700.0;
@@ -183,6 +184,30 @@ fn a_tap_anywhere_on_the_row_of_a_palette_chooses_it() {
         }
     }
     assert_eq!(palettes, 4);
+}
+
+#[test]
+fn the_list_of_the_proxys_kinds_has_the_name_and_its_label_above_it() {
+    let context = Context::model();
+    let profile = Profile::new(&context).with_own(&[(proxy::CHOICE, proxy::MANUAL)]);
+    let items = describe(&Page::open(
+        context,
+        Keymap::model(),
+        profile,
+        Facts::default(),
+        OpenAt::Menu,
+    ));
+    let list = items
+        .iter()
+        .position(|item| item.stop == Some(Stop::Thing(proxy::SERVER)))
+        .expect("the list");
+    let (_, places) = cards(&items, None);
+    // The same row, as any other that holds fields.
+    let mut other = items;
+    other[list].stop = None;
+    let (_, without) = cards(&other, None);
+    let room = place(&places, list).y - place(&without, list).y;
+    assert!(room >= look::TEXT + look::SMALL_TEXT, "{room}");
 }
 
 #[test]

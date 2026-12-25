@@ -100,6 +100,7 @@ use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
+use crate::unbuilt_gates;
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
 use crate::webview_delegate::{
     AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, EmbedderControl,
@@ -397,6 +398,9 @@ struct ServoInner {
     /// This thread needs to be joined when exiting to prevent us initializing the RNG
     /// during shutdown, which caused aborts.
     tls_prewarm_thread: Option<JoinHandle<()>>,
+    /// Whether the embedder gave a [`WakeLockDelegate`]. Without one nothing keeps the system
+    /// awake, so a page's request for a screen wake lock is refused.
+    has_wake_lock_delegate: bool,
 }
 
 impl ServoInner {
@@ -464,7 +468,18 @@ impl ServoInner {
         while let Some(message) = selector.try_recv_one_message() {
             match message {
                 Message::FromUnknown(message) => self.handle_embedder_message(message),
-                Message::FromNet(message) => self.handle_net_embedder_message(message),
+                Message::FromNet(message) => {
+                    // The channels are read in no order. What was said before a request is heard
+                    // before it, so that a frame's request comes after the announcement of the
+                    // page that the frame is in.
+                    for _ in 0..self.embedder_receiver.len() {
+                        let Ok(queued) = self.embedder_receiver.try_recv() else {
+                            break;
+                        };
+                        self.handle_embedder_message(queued);
+                    }
+                    self.handle_net_embedder_message(message)
+                },
                 Message::FromConstellation(message) => {
                     self.handle_constellation_embedder_message(message)
                 },
@@ -765,6 +780,11 @@ impl ServoInner {
                         .get_text(webview, StringRequest::new(result_sender, reader));
                 }
             },
+            EmbedderMsg::ClipboardReadRefused(webview_id, source) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.clipboard_delegate().read_refused(webview, source);
+                }
+            },
             EmbedderMsg::SetClipboardText(webview_id, string) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.clipboard_delegate().set_text(webview, string);
@@ -787,11 +807,11 @@ impl ServoInner {
                         .notify_unused_middle_press(webview, press);
                 }
             },
-            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url, link) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview
                         .delegate()
-                        .notify_middle_clicked_link(webview, url, document_url);
+                        .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
             EmbedderMsg::SetFavicon(webview_id, image) => {
@@ -804,9 +824,14 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
+            EmbedderMsg::NotifyNewDocument(webview_id, pipeline_id) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.page_says_load_status(load_status, shown_again);
+                    webview.delegate().notify_new_document(webview, pipeline_id);
+                }
+            },
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, may_be_outdated) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.page_says_load_status(load_status, may_be_outdated);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {
@@ -825,7 +850,13 @@ impl ServoInner {
                 }
             },
             EmbedderMsg::RequestPermission(webview_id, requested_feature, source, callback) => {
-                if let Some(webview) = self.get_webview_handle(webview_id) {
+                if matches!(requested_feature, PermissionFeature::ScreenWakeLock(_)) &&
+                    !self.has_wake_lock_delegate
+                {
+                    if let Err(error) = callback.send(PermissionAnswer::Deny) {
+                        warn!("Failed to refuse a screen wake lock: {error}");
+                    }
+                } else if let Some(webview) = self.get_webview_handle(webview_id) {
                     let permission_request = PermissionRequest {
                         requested_feature,
                         source,
@@ -1195,6 +1226,8 @@ impl Servo {
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
             );
+            // Features whose checks are not built (issue #1403).
+            unbuilt_gates::say(&prefs::get());
         }
 
         // Reserving a namespace to create WebViewId.
@@ -1301,6 +1334,10 @@ impl Servo {
             })
         };
 
+        let has_wake_lock_delegate = builder.wake_lock_delegate.is_some();
+        let wake_lock_delegate = builder
+            .wake_lock_delegate
+            .unwrap_or_else(|| Box::new(DefaultWakeLockDelegate));
         create_constellation(
             embedder_to_constellation_receiver,
             &paint.borrow(),
@@ -1320,7 +1357,7 @@ impl Servo {
             private_session_threads.clone(),
             new_private_session_threads,
             builder.image_decoder,
-            builder.wake_lock_delegate,
+            wake_lock_delegate,
         );
 
         let tls_prewarm_thread = net::connector::prewarm_tls();
@@ -1330,6 +1367,10 @@ impl Servo {
         // Also with one process: there the event loops share the preferences, but their
         // documents still have to be told of a change.
         prefs::add_observer(Box::new(constellation_proxy.clone()));
+
+        if opts::get().multiprocess && opts::get().sandbox {
+            prefs::add_observer(Box::new(unbuilt_gates::SayWhenTurnedOn));
+        }
 
         Servo(Rc::new(ServoInner {
             delegate: RefCell::new(Rc::new(DefaultServoDelegate)),
@@ -1366,6 +1407,7 @@ impl Servo {
             event_loop_waker,
             geolocation_watches: Default::default(),
             tls_prewarm_thread,
+            has_wake_lock_delegate,
         }))
     }
 
@@ -1438,6 +1480,16 @@ impl Servo {
     pub fn set_preference(&self, name: &str, value: PrefValue) {
         let mut preferences = prefs::get().clone();
         preferences.set_value(name, value);
+        prefs::set(preferences);
+    }
+
+    /// Like [`Servo::set_preference`] for several at once, so that nothing ever sees one of them
+    /// changed without the others, as with the three of the proxy (`docs/design/proxy.md`, XP10).
+    pub fn set_preferences(&self, values: Vec<(&str, PrefValue)>) {
+        let mut preferences = prefs::get().clone();
+        for (name, value) in values {
+            preferences.set_value(name, value);
+        }
         prefs::set(preferences);
     }
 
@@ -1941,7 +1993,7 @@ pub struct ServoBuilder {
     event_loop_waker: Box<dyn EventLoopWaker>,
     protocol_registry: ProtocolRegistry,
     image_decoder: Arc<dyn ImageCodec>,
-    wake_lock_delegate: Box<dyn WakeLockDelegate>,
+    wake_lock_delegate: Option<Box<dyn WakeLockDelegate>>,
 }
 
 impl Default for ServoBuilder {
@@ -1952,7 +2004,7 @@ impl Default for ServoBuilder {
             event_loop_waker: Box::new(DefaultEventLoopWaker),
             protocol_registry: Default::default(),
             image_decoder: Arc::new(DefaultImageCodec),
-            wake_lock_delegate: Box::new(DefaultWakeLockDelegate),
+            wake_lock_delegate: None,
         }
     }
 }
@@ -1989,10 +2041,10 @@ impl ServoBuilder {
         self
     }
 
-    /// Set what keeps the system awake while a page holds a screen wake lock. The default
-    /// does nothing.
+    /// Set what keeps the system awake while a page holds a screen wake lock. Without one,
+    /// a page's request for a lock is refused.
     pub fn wake_lock_delegate(mut self, wake_lock_delegate: Box<dyn WakeLockDelegate>) -> Self {
-        self.wake_lock_delegate = wake_lock_delegate;
+        self.wake_lock_delegate = Some(wake_lock_delegate);
         self
     }
 }

@@ -311,8 +311,63 @@ pub const SUGG_NOT_SENT: &str = "Not sent: cookies, or anything else that identi
 pub const SUGG_NONE: &str = "{engine} does not offer suggestions.";
 pub const SUGG_CHANGED: &str = "Turned off because the search engine changed.";
 
+// The words of the Network group (section 12.1, changed with the proxy, #539).
+pub const GROUP_NETWORK: &str = "Network";
+pub const SET_PROXY_NAME: &str = "Proxy";
+pub const SET_PROXY_SAYS: &str = "Decides whether this browser connects to sites itself or sends everything, names included, through a proxy, which then sees which sites you contact.";
+pub const PROXY_NONE: &str = "No proxy";
+pub const PROXY_SYSTEM: &str = "The system's proxy settings";
+pub const PROXY_MANUAL: &str = "A proxy you set";
+pub const SET_SERVER_NAME: &str = "Proxy server";
+pub const SET_SERVER_SAYS: &str = "The proxy that everything is sent to when you set one; your user name and password reach it unencrypted.";
+pub const SERVER_KIND: &str = "Kind";
+pub const SERVER_HTTP: &str = "HTTP";
+pub const SERVER_SOCKS: &str = "SOCKS5";
+pub const SERVER_HOST: &str = "Server";
+pub const SERVER_PORT: &str = "Port";
+pub const SERVER_INCOMPLETE: &str =
+    "Pages will not load until the server and the port are filled in.";
+pub const SET_BYPASS_NAME: &str = "Sites that do not use the proxy";
+pub const SET_BYPASS_SAYS: &str = "These sites are contacted directly, so they see your internet address and your system looks up their names.";
+pub const SYSTEM_USES: &str = "Your system names {server}.";
+pub const SYSTEM_NONE: &str = "Your system names no proxy, so this browser connects directly.";
+pub const SYSTEM_ENV_ONLY: &str =
+    "Only the proxy environment variables are read, not your desktop's settings.";
+pub const SYSTEM_UNREADABLE: &str = "Your system's proxy settings cannot be used. Pages will not load until you choose another setting here.";
+pub const PROXY_UNREADABLE: &str = "Your settings cannot be read, so the browser does not know whether you use a proxy. Pages will not load until you choose here.";
+pub const SYSTEM_STAR: &str =
+    "Your system's exception \u{201c}*\u{201d} is not used: everything goes through the proxy.";
+pub const PROXY_OFF_QUESTION: &str = "Stop using the proxy?";
+pub const PROXY_OFF_SAYS: &str =
+    "Sites will see your internet address, and your system will look up their names.";
+pub const PROXY_OFF_YES: &str = "Stop using the proxy";
+pub const PROXY_DOWN: &str =
+    "The proxy did not answer. The page was not loaded, and nothing was sent around the proxy.";
+pub const PROXY_REFUSED: &str =
+    "The proxy refused the user name or password. Nothing was sent around the proxy.";
+pub const PROXY_BAD: &str = "The proxy cannot be used as it is set. Nothing was sent around it.";
+pub const ONION_NO_PROXY: &str =
+    "An address ending in .onion can be opened only through a proxy that reaches it.";
+pub const RESET_PROXY_KEPT: &str = "Your proxy settings are not changed.";
+
 // Words that this build has and no specification gives. Each stands for a fact that the page must
 // state and that the specification of the page does not foresee (`docs/shell.md`, "Settings").
+
+/// The heading of the page for a load that failed because of the proxy.
+pub const PROXY_PAGE_HEADING: &str = "The page was not loaded";
+/// The button of that page (section 6 of the design of proxy settings).
+pub const OPEN_SETTINGS: &str = "Open settings";
+/// The one line of the list of sites that do not use the proxy while it is empty.
+pub const BYPASS_EMPTY: &str = "No sites. Everything goes through the proxy.";
+/// The question of "Remove all" under the sites that do not use the proxy (rule EP5).
+pub const Q_BYPASS_ALL_HEADING: &str = "Remove all {n} sites from the list?";
+pub const Q_BYPASS_ALL_BODY: &str = "They will be reached through the proxy again.";
+/// What a person loses on Windows while a proxy is set (rules EG6 and XP14).
+pub const PROXY_CERTIFICATES: &str = "While a proxy is set, a certificate that was revoked is not noticed, and a site whose server leaves out its intermediate certificate does not load. A root certificate that a workplace installed still works.";
+
+/// Under "The system's proxy settings" where a proxy can be used for one kind of address only, as
+/// where only `http_proxy` is set.
+pub const SYSTEM_ONLY: &str = "Your system's proxy {server} can be used only for {only} addresses. Nothing is sent to {other} addresses, so those pages will not load.";
 
 /// The list of engines is empty until the owner decides which engine the browser starts with.
 pub const ENGINE_NONE: &str = "No search engine is chosen yet.";

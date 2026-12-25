@@ -334,8 +334,8 @@ fn test_reload_of_a_crashed_blank_window() {
     until_says(&servo_test, &popup, empty, "about:blank []");
 }
 
-/// The crash page of a page at `about:srcdoc` is the fetched one too. Reload gives the error
-/// page again: only the `srcdoc` attribute makes a page at that address.
+/// The crash page of a tab at `about:srcdoc` is the fetched one too. A reload shows the error
+/// page again, as the first load did.
 #[test]
 fn test_reload_of_a_crashed_srcdoc_page() {
     let servo_test = crashing_servo_test();
@@ -347,16 +347,13 @@ fn test_reload_of_a_crashed_srcdoc_page() {
         webview.clone(),
         "location.href = 'about:srcdoc'; null",
     );
-    until_says(&servo_test, &webview, "location.href", "about:srcdoc");
+    let error_page = "location.href + ' ' + \
+                      document.body?.textContent.includes('Could not load the requested page')";
+    until_says(&servo_test, &webview, error_page, "about:srcdoc true");
 
     crash(&servo_test, &webview, &delegate);
     webview.reload();
-    until_says(
-        &servo_test,
-        &webview,
-        "String(document.body?.textContent.includes('Unsupported scheme'))",
-        "true",
-    );
+    until_says(&servo_test, &webview, error_page, "about:srcdoc true");
 }
 
 /// A crash page that was discarded and made again from the history still brings the page back.

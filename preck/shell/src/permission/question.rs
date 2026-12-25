@@ -185,36 +185,40 @@ pub enum Pressed {
     Dropped,
 }
 
-/// The question as it is open: when it appeared, so that the half second can be kept, and how
-/// many presses it dropped.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The question as it is open: when the first picture showed it, so that the half second can be
+/// kept, and how many presses it dropped.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Open {
-    shown_at: u64,
+    /// `None` until a picture has shown the question.
+    seen_at: Option<u64>,
     dropped: u32,
 }
 
 impl Open {
-    /// A question that appeared at `now`, in milliseconds.
-    pub fn new(now: u64) -> Open {
-        Open {
-            shown_at: now,
-            dropped: 0,
-        }
+    /// A question that no picture has shown yet: its half second has not started.
+    pub fn new() -> Open {
+        Open::default()
+    }
+
+    /// A picture that shows the question was made at `now`, in milliseconds: the first one
+    /// starts the half second (rule PQ10).
+    pub fn seen(&mut self, now: u64) {
+        self.seen_at.get_or_insert(now);
     }
 
     /// The question appears again, because its tab or its window came to the front: the half
-    /// second starts again (rule PQ10).
-    pub fn shown_again(&mut self, now: u64) {
-        self.shown_at = now;
+    /// second starts again, with the next picture that shows it (rule PQ10).
+    pub fn shown_again(&mut self) {
+        self.seen_at = None;
     }
 
     /// A click or a key press on an answer. "Block" acts at once: refusing cannot harm. The two
-    /// that allow do nothing for half a second after the question appeared, and the half second
-    /// starts again from the press.
+    /// that allow do nothing until half a second after the first picture that showed the
+    /// question, and the half second starts again from a press that came in it.
     pub fn press(&mut self, answer: Answer, now: u64) -> Pressed {
-        if answer.allows() && now.saturating_sub(self.shown_at) < GUARD_MS {
+        if answer.allows() && !self.waited(now) {
             self.dropped += 1;
-            self.shown_at = now;
+            self.seen_at = self.seen_at.map(|_| now);
             return Pressed::Dropped;
         }
         Pressed::Answered(answer)
@@ -224,7 +228,13 @@ impl Open {
     /// second click of a double click does not take away a question that the first one brought
     /// up (rule PK9). The click reaches the page either way.
     pub fn click_elsewhere_closes(&self, now: u64) -> bool {
-        now.saturating_sub(self.shown_at) >= GUARD_MS
+        self.waited(now)
+    }
+
+    /// Whether the question has been seen for half a second at `now`.
+    fn waited(&self, now: u64) -> bool {
+        self.seen_at
+            .is_some_and(|at| now.saturating_sub(at) >= GUARD_MS)
     }
 
     /// How many presses were dropped.
@@ -445,6 +455,13 @@ mod tests {
         }
     }
 
+    /// A question whose first picture was made at `now`.
+    fn seen_at(now: u64) -> Open {
+        let mut open = Open::new();
+        open.seen(now);
+        open
+    }
+
     /// The question as a machine that takes one key or click at a time, as the specification's
     /// model did. `Open` is the part the window uses as well.
     struct Run {
@@ -465,7 +482,7 @@ mod tests {
                 focus,
                 before: None,
                 at: 0,
-                shown: Open::new(0),
+                shown: seen_at(0),
                 outcome: None,
                 remembered: None,
                 page_got: Vec::new(),
@@ -845,6 +862,27 @@ mod tests {
         }
     }
 
+    /// Rule PQ10: the half second counts from the first picture that shows the question, not
+    /// from the request, and a later picture does not move it.
+    #[test]
+    fn the_half_second_starts_with_the_first_picture() {
+        let mut open = Open::new();
+        assert_eq!(open.press(Answer::Once, 2000), Pressed::Dropped);
+        assert!(!open.click_elsewhere_closes(2000));
+        // A press on a question that nobody has seen does not start the half second either.
+        assert_eq!(open.press(Answer::Always, 9000), Pressed::Dropped);
+        open.seen(10_000);
+        open.seen(10_400);
+        assert!(open.click_elsewhere_closes(10_500));
+        assert_eq!(
+            open.press(Answer::Once, 10_500),
+            Pressed::Answered(Answer::Once)
+        );
+        // One that appears again waits for its picture again.
+        open.shown_again();
+        assert_eq!(open.press(Answer::Once, 20_000), Pressed::Dropped);
+    }
+
     /// Rule PK4: Tab visits the answers in the order in which they stand, and comes round.
     #[test]
     fn tab_goes_round_the_answers_in_the_order_they_stand() {
@@ -878,7 +916,7 @@ mod tests {
     /// Rule PQ10: the half second starts again from a dropped press, and "Block" acts at once.
     #[test]
     fn the_two_answers_that_allow_wait_half_a_second_and_block_does_not() {
-        let mut open = Open::new(1000);
+        let mut open = seen_at(1000);
         assert_eq!(open.press(Answer::Once, 1200), Pressed::Dropped);
         // The half second now runs from 1200.
         assert_eq!(open.press(Answer::Always, 1600), Pressed::Dropped);
@@ -887,16 +925,17 @@ mod tests {
             Pressed::Answered(Answer::Always)
         );
         assert_eq!(open.dropped(), 2);
-        let mut open = Open::new(1000);
+        let mut open = seen_at(1000);
         assert_eq!(
             open.press(Answer::Block, 1000),
             Pressed::Answered(Answer::Block)
         );
         // A question that appears again, because its tab came to the front, waits again.
-        let mut open = Open::new(0);
-        open.shown_again(5000);
+        let mut open = seen_at(0);
+        open.shown_again();
+        open.seen(5000);
         assert_eq!(open.press(Answer::Once, 5100), Pressed::Dropped);
-        assert!(!Open::new(0).click_elsewhere_closes(499));
-        assert!(Open::new(0).click_elsewhere_closes(500));
+        assert!(!seen_at(0).click_elsewhere_closes(499));
+        assert!(seen_at(0).click_elsewhere_closes(500));
     }
 }

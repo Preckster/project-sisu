@@ -55,8 +55,8 @@ use webrender_api::units::{
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
     DocumentId, DynamicProperties, Epoch as WebRenderEpoch, ExternalScrollId, FontInstanceKey,
-    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, ImageData,
-    ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
+    FontInstanceOptions, FontInstancePlatformOptions, FontKey, FontVariation, IdNamespace,
+    ImageData, ImageDescriptor, ImageKey, NativeFontHandle, PipelineId as WebRenderPipelineId,
     PropertyBinding, PropertyBindingKey, PropertyValue, ReferenceFrameKind, RenderReasons,
     SampledScrollOffset, SpaceAndClipInfo, SpatialId, TransformStyle,
 };
@@ -159,6 +159,9 @@ pub(crate) struct Painter {
     /// Whether the threads of WebRender still draw. Once they do not, this painter makes no
     /// call into WebRender any more.
     pub(crate) drawing: DrawingWatch,
+
+    /// Drawing has ended because the graphics device is lost.
+    device_lost: Cell<bool>,
 
     /// Whether the end of drawing has been acted on.
     drawing_end_noticed: bool,
@@ -334,6 +337,7 @@ impl Painter {
             },
             fonts: Default::default(),
             drawing,
+            device_lost: Cell::default(),
             drawing_end_noticed: false,
             animation_image_cache: FxHashMap::default(),
             web_content_animator: WebContentAnimator::new(
@@ -391,16 +395,38 @@ impl Painter {
         }
     }
 
+    /// Whether the graphics device is lost, by what making the context current said or by
+    /// `error`, the answer of `glGetError`. If it is, drawing has ended (#1416). Ask before
+    /// anything is asserted of the answer: reading it clears it.
+    pub(crate) fn device_is_lost(&self, error: gleam::gl::GLenum) -> bool {
+        if !is_loss(error) && !self.rendering_context.is_device_lost() {
+            return false;
+        }
+        self.device_lost.set(true);
+        self.drawing.end();
+        true
+    }
+
+    /// Returns whether the device is lost, which is not a GL error to assert on.
     #[track_caller]
-    fn assert_no_gl_error(&self) {
-        debug_assert_eq!(self.webrender_gl.get_error(), gleam::gl::NO_ERROR);
+    fn check_gl_error(&self) -> bool {
+        let error = self.webrender_gl.get_error();
+        if self.device_is_lost(error) {
+            return true;
+        }
+        debug_assert_eq!(error, gleam::gl::NO_ERROR);
+        false
     }
 
     #[track_caller]
     fn assert_gl_framebuffer_complete(&self) {
+        let error = self.webrender_gl.get_error();
+        if self.device_is_lost(error) {
+            return;
+        }
         debug_assert_eq!(
             (
-                self.webrender_gl.get_error(),
+                error,
                 self.webrender_gl
                     .check_frame_buffer_status(gleam::gl::FRAMEBUFFER)
             ),
@@ -481,7 +507,9 @@ impl Painter {
         if let Err(error) = self.rendering_context.make_current() {
             error!("Failed to make the rendering context current: {error:?}");
         }
-        self.assert_no_gl_error();
+        if self.check_gl_error() {
+            return;
+        }
 
         self.rendering_context.prepare_for_rendering();
 
@@ -490,8 +518,9 @@ impl Painter {
             None,
             time_profiler_channel.clone(),
             || {
+                // A renderer that panics, as it may on a lost device, ends the drawing.
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
-                    renderer.update();
+                    self.drawing.guard(|| renderer.update());
                 }
 
                 // Paint the scene.
@@ -499,10 +528,16 @@ impl Painter {
                 self.clear_background();
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
                     let size = self.rendering_context.size2d().to_i32();
-                    renderer.render(size, 0 /* buffer_age */).ok();
+                    self.drawing
+                        .guard(|| renderer.render(size, 0 /* buffer_age */).ok());
                 }
             }
         );
+
+        // The device may have gone while the frame was drawn: then there is no picture of it.
+        if self.device_is_lost(self.webrender_gl.get_error()) || self.drawing.has_ended() {
+            return;
+        }
 
         // We've painted the default target, which means that from the embedder's perspective,
         // the scene no longer needs to be repainted.
@@ -727,9 +762,13 @@ impl Painter {
             return false;
         }
         self.drawing_end_noticed = true;
+        let what = if self.device_lost.get() {
+            "The graphics device is lost"
+        } else {
+            "WebRender's drawing has ended"
+        };
         error!(
-            "WebRender's drawing thread has ended. {} cannot draw any more: \
-             the browser has to be started again.",
+            "{what}. {} cannot draw any more: the browser has to be started again.",
             self.painter_id
         );
         self.screenshot_taker.fail_all_requests();
@@ -1009,6 +1048,9 @@ impl Painter {
 
         webview_renderer.set_frame_tree(frame_tree);
         self.send_root_pipeline_display_list();
+        // A screenshot may wait for a page that has just been left.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
     }
 
     pub(crate) fn set_throttled(
@@ -1046,12 +1088,19 @@ impl Painter {
                 .is_some_and(|webview_renderer| {
                     webview_renderer.pipeline_exited(pipeline_id, pipeline_exit_source)
                 });
+        // A screenshot may wait for a page that is closing.
+        self.screenshot_taker
+            .prepare_screenshot_requests_for_render(&*self);
 
         // Once every part of Servo has finished with this `Pipeline`, drop its
         // retained scene state (built display list, spatial/clip data) from
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
         if fully_exited {
+            // The constellation names it in no further reply to a screenshot request.
+            if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+                webview_renderer.left_pipelines.remove(&pipeline_id);
+            }
             self.embedded_pages.remove(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
@@ -1162,15 +1211,68 @@ impl Painter {
         }
     }
 
-    pub(crate) fn scroll_viewport_by_delta(
+    pub(crate) fn scroll_node_by_key(
         &mut self,
         webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
         delta: LayoutVector2D,
+        repeat: bool,
     ) {
         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
             return;
         };
-        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
+        let scroll_results = webview_renderer.scroll_node_by_key(
+            pipeline_id,
+            external_scroll_id,
+            delta,
+            repeat,
+            Instant::now(),
+        );
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn smooth_scroll_node(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let scroll_results =
+            webview_renderer.smooth_scroll_node(pipeline_id, external_scroll_id, offset);
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn stop_scroll_glide(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        external_scroll_id: webrender_api::ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let scroll_results =
+            webview_renderer.stop_scroll_glide(pipeline_id, external_scroll_id, offset);
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+    }
+
+    pub(crate) fn scroll_viewport_by_key(
+        &mut self,
+        webview_id: WebViewId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let (pinch_zoom_result, scroll_results) =
+            webview_renderer.scroll_viewport_by_key(delta, repeat);
         let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
             did_pinch_zoom,
@@ -1212,19 +1314,20 @@ impl Painter {
         display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
         display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
     ) {
-        let Ok(display_list_info) = display_list_info_receiver.recv() else {
+        let Ok(mut display_list_info) = display_list_info_receiver.recv() else {
             return log::error!("Could not receive display list info");
         };
         let Ok(display_list_data) = display_list_data_receiver.recv() else {
             return log::error!("Could not receive display list data");
         };
+        // Layout in this process says how large the list is. Nobody has looked at how deep it goes.
+        let display_list_depth = std::mem::take(&mut display_list_info.depth);
         self.install_display_list(
             webview_id,
             display_list_descriptor,
             display_list_info,
             display_list_data,
-            // Nobody has looked at how deep it goes.
-            DisplayListDepth::default(),
+            display_list_depth,
         );
     }
 
@@ -1253,12 +1356,12 @@ impl Painter {
 
         let old_scale = webview_renderer.device_pixels_per_page_pixel();
         let pipeline_id = display_list_info.pipeline_id;
-        let too_deep = match self.embedded_pages.install(
+        let left_out = match self.embedded_pages.install(
             pipeline_id,
             &display_list_info.iframes,
             display_list_depth,
         ) {
-            Ok(too_deep) => too_deep,
+            Ok(left_out) => left_out,
             Err(reason) => {
                 return warn!("The display list of {pipeline_id:?} {reason}");
             },
@@ -1318,8 +1421,11 @@ impl Painter {
         }
 
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
-        for page in too_deep {
-            warn!("The display list of {page:?} is too deep for the place that it is embedded in");
+        for page in left_out {
+            warn!(
+                "The display list of {page:?} is too deep or too large for its place, or too \
+                 large for the window"
+            );
             transaction.remove_pipeline(page);
         }
 
@@ -1462,6 +1568,11 @@ impl Painter {
         if let Some(transaction) = self.fonts.add(font) {
             self.send_transaction(transaction);
         }
+    }
+
+    /// What [`crate::font_resources::new_font_keys`] takes the keys of this window from.
+    pub(crate) fn fonts_of_the_window(&mut self) -> (IdNamespace, &mut KnownFonts) {
+        (self.webrender_api.get_namespace_id(), &mut self.fonts)
     }
 
     pub(crate) fn add_font_instance(
@@ -1992,6 +2103,12 @@ pub(crate) enum PaintMetricState {
     ),
     /// The metric has been sent to the constellation and no more work needs to be done.
     Sent,
+}
+
+/// Whether `glGetError` says that the context is lost: `GL_CONTEXT_LOST`, which `gleam` does not
+/// name.
+fn is_loss(error: gleam::gl::GLenum) -> bool {
+    error == 0x0507
 }
 
 /// Hook implementation to boost webrender thread priority.
