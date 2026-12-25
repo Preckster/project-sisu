@@ -24,7 +24,8 @@ tests![test_ports_that_are_passed_on_are_the_receivers_to_take];
 
 /// The frame is of another site, so of another process. Its port comes with a `postMessage`
 /// between windows. The second port waits inside the first while that is on its way, and the
-/// third is sent when the frame has it. The last goes to a shared worker.
+/// third is sent when the frame has it. The last goes to a shared worker. Each port is sent into
+/// after its receiver has spoken through it: only a receiver that was let take it hears that.
 const PAGE: &str = r#"<!doctype html><title>starting</title>
     <iframe></iframe>
     <script>
@@ -32,6 +33,7 @@ const PAGE: &str = r#"<!doctype html><title>starting</title>
     function channel(name) {
         const made = new MessageChannel();
         made.port1.onmessage = event => {
+            if (event.data == "here") return made.port1.postMessage(name);
             got.push(name + "-" + event.data);
             if (got.length == 3) document.title = got.sort().join(" ");
         };
@@ -54,7 +56,9 @@ const FRAME: &str = r#"<!doctype html><script>
     onmessage = event => {
         const first = event.ports[0];
         first.onmessage = message => {
-            message.ports[0].postMessage(message.data);
+            const passed = message.ports[0];
+            passed.onmessage = reply => passed.postMessage(reply.data);
+            passed.postMessage("here");
             if (message.data == "waited") first.postMessage("ready");
         };
     };
@@ -62,7 +66,11 @@ const FRAME: &str = r#"<!doctype html><script>
 
 const SHARED: &str = r#"
     onconnect = event => {
-        event.ports[0].onmessage = message => message.ports[0].postMessage(message.data);
+        event.ports[0].onmessage = message => {
+            const passed = message.ports[0];
+            passed.onmessage = reply => passed.postMessage(reply.data);
+            passed.postMessage("here");
+        };
     };
     "#;
 
