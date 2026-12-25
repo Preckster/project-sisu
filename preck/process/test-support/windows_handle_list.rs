@@ -9,71 +9,85 @@
 //! and `preck-headless smoke --sandbox` those of servoshell's content processes (issue #945).
 //! The module that includes this one includes `windows_handles.rs` beside it.
 
-use super::windows_handles::Held;
+use super::windows_handles::{Held, PipeEnd};
+
+/// The access of an entry whose highest access is not known yet.
+pub const ANY: u32 = u32::MAX;
+
+/// What the name of every channel of `ipc-channel` begins with.
+const A_CHANNEL: &str = r"\Device\NamedPipe\rust-ipc-";
 
 /// The written list (issue #944, item 10 of the work list): what a content process may hold a
-/// handle of when it has entered and started. An entry is a type of object and the name of the
-/// object as [`as_written`] writes it; a name that ends in `*` is what a name begins with. A
-/// handle that no entry covers fails the test, and so a new one is looked at before it is
-/// written here.
+/// handle of when it has entered and started. An entry is a type of object, the name of the
+/// object as [`as_written`] writes it, and the highest access that the handle may have (issue
+/// #1566); a name that ends in `*` is what a name begins with. A handle that no entry covers,
+/// or with a right that its entry does not give, fails the test, and so a new one is looked at
+/// before it is written here.
 ///
 /// There is no process, no thread and no token among them.
-const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str)] = &[
+const THE_HANDLES_OF_A_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
     // What the program's start-up and Windows' own libraries make, with no name.
-    ("Event", ""),
-    ("IoCompletion", ""),
-    ("IRTimer", ""),
-    ("TpWorkerFactory", ""),
-    ("WaitCompletionPacket", ""),
-    ("SchedulerSharedData", ""),
+    ("Event", "", ANY),
+    ("IoCompletion", "", ANY),
+    ("IRTimer", "", ANY),
+    ("TpWorkerFactory", "", ANY),
+    ("WaitCompletionPacket", "", ANY),
+    ("SchedulerSharedData", "", ANY),
     // The connection to Windows' own server process, and what reports events to Windows'
     // tracing. Neither can be asked for a name from outside.
-    ("ALPC Port", ""),
-    ("EtwRegistration", "(cannot be copied)"),
+    ("ALPC Port", "", ANY),
+    ("EtwRegistration", "(cannot be copied)", ANY),
     // Where Windows keeps the libraries that are loaded already, and the names of the session.
-    ("Directory", r"\KnownDlls"),
-    ("Directory", r"\Sessions\N\BaseNamedObjects"),
+    ("Directory", r"\KnownDlls", ANY),
+    ("Directory", r"\Sessions\N\BaseNamedObjects", ANY),
     (
         "Mutant",
         r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N",
+        ANY,
     ),
     (
         "Semaphore",
         r"\Sessions\N\BaseNamedObjects\SMN:N:N:WilStaging_N_p*",
+        ANY,
     ),
     // Keys of the registry that were opened before the token could refuse it.
-    ("Key", r"\REGISTRY\MACHINE"),
+    ("Key", r"\REGISTRY\MACHINE", ANY),
     (
         "Key",
         r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
+        ANY,
     ),
-    ("Key", r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Ole"),
+    ("Key", r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Ole", ANY),
     (
         "Key",
         r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Nls\Sorting\Versions",
+        ANY,
     ),
     (
         "Key",
         r"\REGISTRY\MACHINE\SYSTEM\ControlSetN\Control\Session Manager",
+        ANY,
     ),
     (
         "Key",
         r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings",
+        ANY,
     ),
     (
         "Key",
         r"\REGISTRY\USER\S-N-N-N-N-N-N-N_Classes\Local Settings\Software\Microsoft",
+        ANY,
     ),
     // The random numbers of the system.
-    ("File", r"\Device\CNG"),
+    ("File", r"\Device\CNG", ANY),
     // Windows Server 2022 alone: semaphores with no name, and the device of the part of
     // Windows' kernel that does its cryptography for programs.
-    ("Semaphore", ""),
-    ("File", r"\Device\KsecDD"),
+    ("Semaphore", "", ANY),
+    ("File", r"\Device\KsecDD", ANY),
     // The control pipe and the channels of the launcher.
-    ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    ("File", r"\Device\NamedPipe\rust-ipc-*", ANY),
     // The folder that the process was started in, which every process holds.
-    ("File", "(the working directory)"),
+    ("File", "(the working directory)", ANY),
 ];
 
 /// What a child may hold that the first process holds too: the object itself, and not one like
@@ -92,6 +106,9 @@ const SHARED_WITH_THE_FIRST_PROCESS: &[(&str, &str)] = &[
 /// their names is not answered. Such an answer says nothing about the file, so these are
 /// counted, and a child holds no more than the two.
 const FILES_THAT_CANNOT_BE_NAMED: usize = 2;
+
+/// The highest access of such a file.
+const THE_ACCESS_OF_A_FILE_THAT_CANNOT_BE_NAMED: u32 = ANY;
 
 /// The two directories of Windows that are on the list. A child holds no more than one handle
 /// of each: a second one would be of the same object, and pass as the first does.
@@ -127,6 +144,58 @@ fn covers(entry: &str, name: &str) -> bool {
         .map_or(name == entry, |beginning| name.starts_with(beginning))
 }
 
+/// Why `handle`, which the process `other` holds too, may not be shared with it; `None` if it
+/// may. A channel is shared by its sending end only, and shared memory is memory only (issue
+/// #1566).
+fn not_to_be_shared(
+    handle: &Held,
+    name: &str,
+    other: &str,
+    more_shared: &[(&str, &str)],
+) -> Option<String> {
+    let on = |(kind, entry): &(&str, &str)| handle.kind == *kind && covers(entry, name);
+    if !SHARED_WITH_THE_FIRST_PROCESS
+        .iter()
+        .chain(more_shared)
+        .any(on)
+    {
+        Some(format!("is an object of {other}"))
+    } else if handle.kind == "File" &&
+        handle.name.starts_with(A_CHANNEL) &&
+        handle.pipe_end != Some(PipeEnd::Client)
+    {
+        Some(format!(
+            "is shared with {other} and is not the sending end of a channel"
+        ))
+    } else if handle.kind == "Section" && handle.memory_only != Some(true) {
+        Some(format!("is shared with {other} and is not memory only"))
+    } else {
+        None
+    }
+}
+
+/// What of `held`, the handles of one content process with [`Held::shared_with`] about those of
+/// the process `other`, may not be shared with it, in words that begin with `under`.
+pub fn wrongly_shared(
+    under: &str,
+    held: &[Held],
+    other: &str,
+    more_shared: &[(&str, &str)],
+) -> Vec<String> {
+    held.iter()
+        .filter(|handle| !handle.shared_with.is_empty())
+        .filter_map(|handle| {
+            let name = as_written(&handle.name);
+            not_to_be_shared(handle, &name, other, more_shared).map(|why| {
+                format!(
+                    "{under}: {} {name:?} (access {:#x}) {why}",
+                    handle.kind, handle.access
+                )
+            })
+        })
+        .collect()
+}
+
 /// What of `held`, the handles of one content process, is not as the written list has it, in
 /// words that begin with `under`; nothing, if everything is listed. `more` is what this process
 /// may hold besides what is on the list, and `more_shared` what it may share with the first
@@ -134,10 +203,10 @@ fn covers(entry: &str, name: &str) -> bool {
 pub fn not_on_the_list(
     under: &str,
     held: &[Held],
-    more: &[(&str, &str)],
+    more: &[(&str, &str, u32)],
     more_shared: &[(&str, &str)],
 ) -> Vec<String> {
-    let mut not_listed = Vec::new();
+    let mut not_listed = wrongly_shared(under, held, "the first process", more_shared);
     for directory in DIRECTORIES_HELD_ONCE {
         let handles = held
             .iter()
@@ -152,28 +221,29 @@ pub fn not_on_the_list(
     let mut not_named = 0;
     for handle in held {
         let name = as_written(&handle.name);
-        let on = |(kind, entry): &(&str, &str)| handle.kind == *kind && covers(entry, &name);
-        if !handle.shared_with.is_empty() &&
-            !SHARED_WITH_THE_FIRST_PROCESS
-                .iter()
-                .chain(more_shared)
-                .any(on)
-        {
-            not_listed.push(format!(
-                "{under}: {} {name:?} (access {:#x}) is an object of the first process",
-                handle.kind, handle.access
-            ));
-        }
-        if handle.kind == "File" && ["(cannot be asked)", "(no answer)"].contains(&&*name) {
-            not_named += 1;
-            continue;
-        }
-        if !THE_HANDLES_OF_A_CONTENT_PROCESS.iter().chain(more).any(on) {
-            not_listed.push(format!(
-                "{under}: {} {name:?} (access {:#x})",
-                handle.kind, handle.access
-            ));
-        }
+        // The highest access of all the entries that cover the handle, taken together.
+        let listed = THE_HANDLES_OF_A_CONTENT_PROCESS
+            .iter()
+            .chain(more)
+            .filter(|(kind, entry, _)| handle.kind == *kind && covers(entry, &name))
+            .map(|(_, _, access)| *access)
+            .reduce(|one, other| one | other);
+        let highest =
+            if handle.kind == "File" && ["(cannot be asked)", "(no answer)"].contains(&&*name) {
+                not_named += 1;
+                Some(THE_ACCESS_OF_A_FILE_THAT_CANNOT_BE_NAMED)
+            } else {
+                listed
+            };
+        let why = match highest {
+            None => "is not on the list",
+            Some(highest) if handle.access & !highest != 0 => "has more access than the list gives",
+            Some(_) => continue,
+        };
+        not_listed.push(format!(
+            "{under}: {} {name:?} (access {:#x}) {why}",
+            handle.kind, handle.access
+        ));
     }
     if not_named > FILES_THAT_CANNOT_BE_NAMED {
         not_listed.push(format!(

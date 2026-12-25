@@ -46,7 +46,9 @@ use crate::shell::{
 };
 use crate::webdriver::Client;
 #[cfg(windows)]
-use crate::windows_handle_list::not_on_the_list;
+use crate::windows_handle_list::{ANY, not_on_the_list, wrongly_shared};
+#[cfg(windows)]
+use crate::windows_handles::{Held, PipeEnd};
 
 /// How long a page is given to finish after its load event, before its rules are held against
 /// it. A page that is right at once costs none of it. The longest honest one is
@@ -2573,15 +2575,15 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
 /// list of `preck-process` (`windows_handle_list.rs`), which is that of the probe's child: what
 /// the engine itself holds when it has drawn a page.
 #[cfg(windows)]
-const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
+const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str, u32)] = &[
     // The engine's own threads. A thread of another process is not covered.
-    ("Thread", "of its own"),
-    ("Mutant", ""),
+    ("Thread", "of its own", ANY),
+    ("Mutant", "", ANY),
     // Memory with no name, which the engine shares to pass large data.
-    ("Section", ""),
-    ("WaitCompletionPacket", "(cannot be copied)"),
+    ("Section", "", ANY),
+    ("WaitCompletionPacket", "(cannot be copied)", ANY),
     // What is left of a channel of the engine whose receiving end is gone.
-    ("File", "(a pipe whose other end is closed)"),
+    ("File", "(a pipe whose other end is closed)", ANY),
 ];
 
 /// What such a process may hold that is an object of servoshell too, besides the directories
@@ -2595,9 +2597,37 @@ const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
     ("Section", ""),
 ];
 
-/// With `--sandbox` on Windows, every handle that a content process of servoshell holds after it
-/// has drawn a page is on the written list (issue #945): a handle that is already open gives a
-/// process what its token would refuse it.
+/// The handles of the content processes of servoshell at one moment.
+#[cfg(windows)]
+struct Look {
+    /// Each process with its handles, compared with those of servoshell.
+    content: Vec<(u32, Vec<Held>)>,
+    /// Each pair of processes with the handles of the second, compared with those of the first.
+    between: Vec<(u32, u32, Vec<Held>)>,
+}
+
+#[cfg(windows)]
+fn look_at_the_handles(run: &Run) -> Result<Look> {
+    let engine = run
+        .engine_process()
+        .ok_or_else(|| Error::new("servoshell is not running"))?;
+    let pids = run.content_processes()?;
+    let mut content = Vec::new();
+    let mut between = Vec::new();
+    for (number, &pid) in pids.iter().enumerate() {
+        content.push((pid, handles_held(pid, engine)?));
+        for &other in &pids[..number] {
+            between.push((other, pid, handles_held(pid, other)?));
+        }
+    }
+    Ok(Look { content, between })
+}
+
+/// With `--sandbox` on Windows, every handle that a content process of servoshell holds is on
+/// the written list (issue #945): a handle that is already open gives a process what its token
+/// would refuse it. They are looked at when a page is drawn, and again after a navigation to a
+/// page with a frame of another site, when the content processes are also compared with each
+/// other (issue #1566). The whole list of each is printed.
 #[cfg(windows)]
 fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     let mut result = CheckResult {
@@ -2613,19 +2643,20 @@ fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> 
             return result;
         },
     };
-    let read = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
-        let engine = run
-            .engine_process()
-            .ok_or_else(|| Error::new("servoshell is not running"))?;
-        let mut content = Vec::new();
-        for pid in run.content_processes()? {
-            content.push((pid, handles_held(pid, engine)?));
+    let looks = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
+        let first = look_at_the_handles(&run)?;
+        let url = server.url("/cross-site-frame.html");
+        let shown = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            !page.text.contains("waiting")
+        })?;
+        if !shown.text.contains("the frame of another site loaded") {
+            return Err(Error::new("the frame of another site did not load"));
         }
-        Ok(content)
+        Ok([first, look_at_the_handles(&run)?])
     });
     run.finish();
-    let content = match read {
-        Ok(content) => content,
+    let looks = match looks {
+        Ok(looks) => looks,
         Err(error) => {
             result
                 .problems
@@ -2633,34 +2664,70 @@ fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> 
             return result;
         },
     };
-    if content.is_empty() {
-        result
-            .problems
-            .push("servoshell has no content process to look at".to_owned());
+    // A page and a frame of another site are in two processes, or nothing is compared.
+    if looks[1].content.len() < 2 {
+        result.problems.push(format!(
+            "with a frame of another site servoshell has {} content processes to look at, \
+             and not two",
+            looks[1].content.len()
+        ));
     }
-    for (pid, held) in content {
-        let shared = held
-            .iter()
-            .filter(|held| !held.shared_with.is_empty())
-            .count();
-        println!(
-            "        handles of content process {pid}: {}, of objects of servoshell too: {shared}",
-            held.len()
-        );
-        // The questions work: the process has its pipes, and a directory of Windows that
-        // servoshell has open too.
-        if shared == 0 || !held.iter().any(|held| held.kind == "File") {
+    for (number, look) in (1..).zip(looks) {
+        if look.content.is_empty() {
             result.problems.push(format!(
-                "content process {pid}: the list of its handles shows no file, or nothing that \
-                 servoshell holds too"
+                "look {number}: servoshell has no content process to look at"
             ));
         }
-        result.problems.extend(not_on_the_list(
-            &format!("content process {pid}"),
-            &held,
-            MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
-            MORE_SHARED_WITH_SERVOSHELL,
-        ));
+        for (pid, held) in look.content {
+            for handle in &held {
+                println!(
+                    "        handle|look {number}|{pid}|{}|{}|{:#x}|{}",
+                    handle.kind,
+                    handle.name,
+                    handle.access,
+                    if handle.shared_with.is_empty() {
+                        "own"
+                    } else {
+                        "shared"
+                    }
+                );
+            }
+            let under = format!("look {number}, content process {pid}");
+            // The questions work: the process has its pipes, a directory of Windows that
+            // servoshell has open too, and a sending end of a channel to it.
+            if !held.iter().any(|held| held.kind == "File") ||
+                !held.iter().any(|held| {
+                    !held.shared_with.is_empty() && held.pipe_end == Some(PipeEnd::Client)
+                })
+            {
+                result.problems.push(format!(
+                    "{under}: the list of its handles shows no file, or no sending end of a \
+                     channel to servoshell"
+                ));
+            }
+            result.problems.extend(not_on_the_list(
+                &under,
+                &held,
+                MORE_OF_SERVOSHELLS_CONTENT_PROCESS,
+                MORE_SHARED_WITH_SERVOSHELL,
+            ));
+        }
+        for (first, pid, held) in look.between {
+            let under = format!("look {number}, content process {pid}");
+            let other = format!("content process {first}");
+            // The comparison works: the two hold a directory of Windows that is one object.
+            if !held.iter().any(|held| !held.shared_with.is_empty()) {
+                result.problems.push(format!(
+                    "{under}: nothing is seen to be held by {other} too"
+                ));
+            }
+            result.problems.extend(wrongly_shared(
+                &under,
+                &held,
+                &other,
+                MORE_SHARED_WITH_SERVOSHELL,
+            ));
+        }
     }
     result
 }
