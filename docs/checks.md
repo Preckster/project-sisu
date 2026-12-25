@@ -15,7 +15,7 @@ The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("Wha
 | Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
 | `Style` | `.github/workflows/style.yml` | Listed below the table | 2 min 10 s |
-| `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; that no code that a content process on Windows could reach calls `OpenProcess`; and that the three licence pages are what `cargo-about` writes for the current `Cargo.lock` | 6 min 50 s (1 min 15 s of it before the licence pages; the pages add 5 min 30 s, see [Dependencies](#dependencies)) |
+| `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; that no code that a content process on Windows could reach calls `OpenProcess`; that every crate that can bring C, C++ or assembly into a program is on a list; and that the three licence pages are what `cargo-about` writes for the current `Cargo.lock` | 6 min 50 s (1 min 15 s of it before the licence pages; the pages add 5 min 30 s, see [Dependencies](#dependencies)) |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 | `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace, and over our own crates with their tests | 8 min, and about 3 min more for our crates and their tests |
 | `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests, and the same page rendered by a build of it on Boa, in five parts that run at the same time | 18 to 22 min (about 41 before issue #477) |
@@ -194,6 +194,15 @@ python3 etc/ci/check_no_openprocess.py
 ```
 
 What it does in full, and why: [Dependencies](checks/dependencies.md).
+
+**No new C or C++ unseen.** The step is `python3 etc/ci/check_native_code.py` (after its own `--self-test`; issue #1244). What is left of other languages in the programs, and what is to replace it, is in [design/rust-swaps.md](design/rust-swaps.md).
+
+- **What it reads.** It asks Cargo (`cargo tree --locked`) which crates `preck-shell`, `servoshell` and `servoshell` on Boa are built from, on Windows and on Linux, with the features of a published build. Build dependencies and procedural macros are left out: they run on the build machine.
+- **What it looks for.** A crate with a build script that has a compiler of C or C++ (`cc`, `cmake` and the like) as a build dependency, that carries C, C++, assembly or a compiled library, that has a `links` key, or whose build script can have a library linked (`rustc-link-lib` is in its source).
+- **The list.** Each such crate has a line in `etc/ci/native_code.txt`: its kind (`compiled`, `system` or `rust`), the builds that it is in, and what it is.
+- **When it fails.** A crate has no line; a crate is in other builds than its line says; a line has no crate any more; or a crate of the kind `compiled` in a build of today is not named in [licences-native.md](licences-native.md). The message names the crate and the signs. Read its build script, and leave the crate out if you can. If not, give it a line, and say in the pull request why it is needed.
+- **What it does not see.** Whether a crate on the list compiles more than it did (a new version, or a feature such as `log` of `wayland-backend`), assembly written inside Rust (`asm!`), libraries that a program opens by name while it runs, and libraries that a crate links without one of the signs: with `#[link]` in its Rust code, or through `pkg-config` in its build script. Four crates of today have such a build script and no `links` key: `wayland-sys`, `khronos-egl`, `tiny-xlib` and `smithay-client-toolkit`. What they can link are libraries of the system.
+- **Run it yourself**, in a checkout whose crates Cargo has fetched (`cargo fetch --locked`): `python3 etc/ci/check_native_code.py`. It takes under half a minute.
 
 ### Sign-off
 
