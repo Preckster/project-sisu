@@ -1727,19 +1727,60 @@ fn test_a_password_that_is_written_is_never_asked_for() {
     assert_eq!(questions.try_iter().count(), 0);
 }
 
-/// A proxy that has forwarded a request wants no other password: a 407 that comes later is
-/// taken for the site's.
+/// An HTTP proxy that gives the next of `replies` to each request, one request to a
+/// connection, and reports every request head.
+fn proxy_in_turn(replies: &'static [&'static str]) -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (sender, heads) = channel();
+    std::thread::spawn(move || {
+        for (stream, reply) in listener.incoming().zip(replies) {
+            let mut stream = stream.unwrap();
+            let Some(head) = read_head(&mut stream) else {
+                return;
+            };
+            let _ = sender.send(head);
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    (address, heads)
+}
+
+const SERVED: &str = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\
+                      Connection: close\r\n\r\n";
+
+const WANTS_PASSWORD: &str = "HTTP/1.1 407 Proxy Authentication Required\r\n\
+                              Proxy-Authenticate: Basic\r\nContent-Length: 0\r\n\
+                              Connection: close\r\n\r\n";
+
+/// A proxy that lets some sites through without a password still asks for it: what it served
+/// without one says nothing about the next 407.
 #[test]
-fn test_a_later_407_through_a_proxy_that_served_asks_nothing() {
-    let (address, _heads) = fake_proxy(&[
-        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n",
-        "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n\
-         Content-Length: 0\r\n\r\n",
-    ]);
+fn test_a_407_after_a_request_served_without_a_password_asks() {
+    let (address, heads) = proxy_in_turn(&[SERVED, WANTS_PASSWORD, SERVED]);
     let mut context = context(manual(&format!("http://name@{address}"), ""));
     let questions = answering(&mut context, &[Some(SECRET)]);
     let url = "http://destination.invalid/";
     assert!(served(&ask_for(&mut context, url, true)));
+    assert_eq!(questions.try_iter().count(), 0);
+    let response = ask_for(&mut context, url, true);
+    assert!(served(&response), "{response:?}");
+    assert_eq!(questions.try_iter().count(), 1);
+    let sent: Vec<String> = heads.try_iter().collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent[2].contains(&secret_basic()), "{sent:?}");
+}
+
+/// A proxy that has forwarded a request with the given password wants no other one: a 407 that
+/// comes later is taken for the site's.
+#[test]
+fn test_a_later_407_through_a_proxy_that_served_asks_nothing() {
+    let (address, _heads) = proxy_in_turn(&[WANTS_PASSWORD, SERVED, WANTS_PASSWORD]);
+    let mut context = context(manual(&format!("http://name@{address}"), ""));
+    let questions = answering(&mut context, &[Some(SECRET)]);
+    let url = "http://destination.invalid/";
+    assert!(served(&ask_for(&mut context, url, true)));
+    assert_eq!(questions.try_iter().count(), 1);
     assert!(
         ask_for(&mut context, url, true)
             .get_network_error()

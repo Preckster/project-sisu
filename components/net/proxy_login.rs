@@ -36,8 +36,8 @@ struct Login {
     answer: Option<Answer>,
     /// Counts the answers, so that the rejection of an old one does not throw a newer one away.
     generation: u64,
-    /// The proxy has served a request with what is held now, so a 407 to a forwarded request
-    /// may be the site's, passed on by the proxy.
+    /// The proxy has served a request that was sent with the answer held now, so a 407 to a
+    /// forwarded request may be the site's, passed on by the proxy.
     accepted: bool,
     /// The question was closed without an answer. Only a navigation asks again.
     declined: bool,
@@ -81,11 +81,14 @@ impl Logins {
             .is_some_and(|login| login.accepted)
     }
 
-    /// The proxy served a request that was sent with the answer of `generation`.
+    /// The proxy served a request that was sent when `generation` answers had been given. With
+    /// no answer held, that says nothing about whether the proxy wants a password: it may let
+    /// some sites through without one.
     pub(crate) fn accept(&self, key: &LoginKey, generation: u64) {
-        let mut logins = self.0.logins.lock();
-        let login = logins.entry(key.clone()).or_default();
-        if login.generation == generation {
+        if let Some(login) = self.0.logins.lock().get_mut(key) &&
+            login.answer.is_some() &&
+            login.generation == generation
+        {
             login.accepted = true;
         }
     }
