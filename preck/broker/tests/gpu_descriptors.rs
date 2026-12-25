@@ -358,11 +358,11 @@ fn webgl_thread(
 }
 
 fn create(
-    painter: PainterId,
+    webview: WebViewId,
     reply: GenericSender<Result<WebGLCreateContextResult, String>>,
 ) -> WebGLMsg {
     WebGLMsg::CreateContext(
-        painter,
+        webview,
         WebGLVersion::WebGL1,
         Size2D::new(1, 1),
         attributes(),
@@ -373,7 +373,7 @@ fn create(
 /// The WebGL gate, with a WebGL thread that has fallen behind: each command carries the sender of
 /// an answer.
 fn a_webgl_thread_that_does_not_read() {
-    let (record, painter, ..) = process();
+    let (record, _, webview, _) = process();
     let (allowed, release) = (
         Arc::new(AtomicUsize::new(1)),
         Arc::new(AtomicBool::new(false)),
@@ -389,7 +389,7 @@ fn a_webgl_thread_that_does_not_read() {
         .0;
     // A context for the process, so that its commands are allowed; the thread then stops reading.
     let (reply, answers) = channel().expect("a channel");
-    gate.send(create(painter, reply)).expect("the gate");
+    gate.send(create(webview, reply)).expect("the gate");
     let context = answers
         .recv()
         .expect("an answer")
@@ -436,7 +436,7 @@ fn a_webgl_thread_that_does_not_read() {
 /// the socket is full the answer waits.
 fn webgl_refusals_that_are_never_read() {
     let (record, ..) = process();
-    let foreign = PainterId::from(IdNamespace(4));
+    let foreign = WebViewId::new(PainterId::from(IdNamespace(4)));
     let (allowed, release) = (
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(true)),

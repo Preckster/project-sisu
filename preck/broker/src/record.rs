@@ -4031,14 +4031,10 @@ impl ProcessRecord {
         self.refuse_as(channel, message, reason, !our_own);
     }
 
-    /// [`refuse`](ProcessRecord::refuse) for what a page's script can make an honest engine
-    /// send: it is not one of the refusals that end a process (check 50).
-    pub(crate) fn refuse_asked(
-        &self,
-        channel: &'static str,
-        message: &'static str,
-        reason: String,
-    ) {
+    /// [`refuse`](ProcessRecord::refuse) for what an honest process can run into, such as what a
+    /// page's script can make it send: it is not one of the refusals that end a process
+    /// (check 50).
+    pub fn refuse_asked(&self, channel: &'static str, message: &'static str, reason: String) {
         self.refuse_as(channel, message, reason, false);
     }
 

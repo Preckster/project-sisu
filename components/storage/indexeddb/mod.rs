@@ -435,6 +435,11 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
     }
 
     fn mark_request_handled(&mut self, txn: u64, request_id: u64) {
+        // The page may still be handling an error of a transaction that has finished:
+        // nothing would remove what was noted for it.
+        if !self.txn_info.contains_key(&txn) {
+            return;
+        }
         let current = self
             .handled_next_unhandled_request_id
             .get(&txn)
@@ -509,12 +514,23 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
         candidates.into_iter().map(|(txn, _)| txn).collect()
     }
 
+    /// Forget the requests of a transaction that has ended, and answer each one that has not
+    /// run: a request that no engine will see still has a page waiting for it.
+    fn drop_transaction_requests(&mut self, txn: u64) {
+        let Some(transaction) = self.transactions.remove(&txn) else {
+            return;
+        };
+        for request in transaction.requests {
+            request.operation.notify_error(BackendError::Abort);
+        }
+    }
+
     fn finish_transaction(&mut self, txn: u64) {
         if let Some(info) = self.txn_info.get_mut(&txn) {
             info.live = false;
         }
         self.txn_info.remove(&txn);
-        self.transactions.remove(&txn);
+        self.drop_transaction_requests(txn);
         self.queued_readonly.retain(|queued| *queued != txn);
         self.queued_readwrite.retain(|queued| *queued != txn);
         self.queued_readonly_set.remove(&txn);
@@ -555,7 +571,7 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
 
         // Keep scheduling metadata until script reports TransactionFinished.
         // https://w3c.github.io/IndexedDB/#transaction-lifetime
-        self.transactions.remove(&txn);
+        self.drop_transaction_requests(txn);
         self.queued_readonly.retain(|queued| *queued != txn);
         self.queued_readwrite.retain(|queued| *queued != txn);
         self.queued_readonly_set.remove(&txn);
@@ -840,11 +856,12 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
             return false;
         }
 
-        for callback in self
-            .take_pending_commit_callbacks(transaction)
-            .into_iter()
-            .chain(abort_callbacks)
-        {
+        // The waiting requests are answered here, before the transaction is reported as
+        // aborted: the standard has their errors first.
+        let commit_callbacks = self.take_pending_commit_callbacks(transaction);
+        self.abort_transaction(transaction);
+
+        for callback in commit_callbacks.into_iter().chain(abort_callbacks) {
             if callback.send(message()).is_err() {
                 error!(
                     "Failed to send deferred abort completion for \
@@ -853,7 +870,6 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
             }
         }
 
-        self.abort_transaction(transaction);
         self.schedule_transactions(origin.clone(), database_name);
         true
     }
@@ -1145,6 +1161,8 @@ impl IndexedDBManager {
                         // Queues an operation for a transaction without starting it
                         db.queue_operation(&store_name, txn, mode, operation);
                         db.schedule_transactions(origin, &db_name);
+                    } else {
+                        operation.notify_error(BackendError::DbNotFound);
                     }
                 },
                 IndexedDBThreadMsg::EngineTxnBatchComplete {
@@ -2584,11 +2602,16 @@ impl IndexedDBManager {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use profile_traits::generic_callback::GenericCallback;
     use servo_base::generic_channel;
     use servo_base::threadpool::ThreadPool;
     use servo_url::ImmutableOrigin;
     use servo_url::origin::Scheme;
-    use storage_traits::indexeddb::{IndexedDBTxnMode, KeyPath};
+    use storage_traits::indexeddb::{
+        AsyncOperation, AsyncReadWriteOperation, IndexedDBTxnMode, KeyPath,
+    };
     use url::Host;
 
     use super::{IndexedDBDescription, IndexedDBEnvironment};
@@ -2636,6 +2659,68 @@ mod tests {
         env.restore_object_stores(&object_stores).unwrap();
 
         assert_eq!(env.object_store_names().unwrap(), Vec::<String>::new());
+    }
+
+    fn test_environment(base_dir: &tempfile::TempDir) -> IndexedDBEnvironment<SqliteEngine> {
+        let description = IndexedDBDescription {
+            name: "test_db".to_string(),
+            origin: test_origin(),
+        };
+        let engine = SqliteEngine::new(
+            base_dir.path().to_path_buf(),
+            true,
+            &description,
+            ThreadPool::global(),
+        )
+        .unwrap();
+        let (sender, _receiver) = generic_channel::channel().unwrap();
+        IndexedDBEnvironment::new(engine, sender)
+    }
+
+    #[test]
+    fn test_abort_answers_the_waiting_requests_before_it_reports_the_abort() {
+        let base_dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let mut env = test_environment(&base_dir);
+        env.register_transaction(1, IndexedDBTxnMode::Readwrite, vec![]);
+
+        // With one process a callback runs as it is sent to, so this is the order of sending.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..2 {
+            let sent = sent.clone();
+            let callback = GenericCallback::new(move |_| sent.lock().unwrap().push("request"))
+                .expect("Could not create callback");
+            env.queue_operation(
+                "books",
+                1,
+                IndexedDBTxnMode::Readwrite,
+                AsyncOperation::ReadWrite(AsyncReadWriteOperation::Clear(callback)),
+            );
+        }
+        let abort_sent = sent.clone();
+        let callback = GenericCallback::new(move |_| abort_sent.lock().unwrap().push("abort"))
+            .expect("Could not create callback");
+        env.pending_abort_callbacks
+            .entry(1)
+            .or_default()
+            .push(callback);
+
+        assert!(env.abort(&test_origin(), "test_db", 1));
+
+        assert_eq!(*sent.lock().unwrap(), ["request", "request", "abort"]);
+    }
+
+    #[test]
+    fn test_request_handled_after_the_transaction_finished_is_not_noted() {
+        let base_dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let mut env = test_environment(&base_dir);
+        env.register_transaction(1, IndexedDBTxnMode::Readwrite, vec![]);
+        env.finish_transaction(1);
+
+        env.mark_request_handled(1, 0);
+        env.mark_request_handled(1, 5);
+
+        assert!(env.handled_next_unhandled_request_id.is_empty());
+        assert!(env.handled_pending.is_empty());
     }
 
     #[test]
