@@ -4742,6 +4742,10 @@ where
             .filter(|pipeline_id| lost.contains(pipeline_id));
         if let Some(shown) = shown {
             self.end_loads_of_lost_tab(webview_id, shown);
+            // A send to the lost process that failed there has seen to all of this already.
+            if !self.pipelines.contains_key(&shown) {
+                return;
+            }
         }
         let Some(webview) = self.webviews.get(&webview_id) else {
             return warn!("Lost pages of unknown WebView: {webview_id:?}");
@@ -4939,6 +4943,23 @@ where
             .pipelines
             .get(&pipeline_id)
             .and_then(|pipeline| pipeline.opener);
+        // The crash page of the tab is lost before it is there. The load ends as by Stop, or
+        // the history would stay on the entry that the load was for (issue #1383).
+        let top_level = BrowsingContextId::from(webview_id);
+        if old_load_data.crash.is_some() &&
+            self.browsing_contexts.contains_key(&top_level) &&
+            self.pipelines
+                .get(&pipeline_id)
+                .is_some_and(|pipeline| pipeline.browsing_context_id == top_level)
+        {
+            self.drop_queued_history_traversals(webview_id);
+            let (_, pipelines_to_close) =
+                self.end_pending_load(webview_id, top_level, false, None);
+            self.notify_history_changed(webview_id);
+            self.close_ended_pipelines(webview_id, pipelines_to_close);
+            self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            return error!("crash page crashed");
+        }
         let Some(mut change) = self
             .webviews
             .get_mut(&webview_id)
