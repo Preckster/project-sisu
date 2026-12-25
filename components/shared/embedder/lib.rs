@@ -21,6 +21,7 @@ use std::fmt::{Debug, Display, Error, Formatter};
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use accesskit::TreeUpdate;
 use content_security_policy::Destination;
@@ -34,7 +35,8 @@ use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
-    GenericCallback, GenericSender, GenericSharedMemory, SendError, SendResult,
+    GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, RoutedReceiver,
+    SendError, SendResult,
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
@@ -1397,17 +1399,20 @@ impl ScriptToEmbedderChan {
     /// `None` has dealt with the message itself (docs/design/process-broker.md). The thread reads
     /// inside `scope`: the senders in a message are replaced by ones that the embedder answers
     /// into without waiting for the process (F31). The thread waits when the embedder is behind
-    /// by [`UNTAKEN_PER_GATE`] messages, so that what the process sends does not pile up in the
-    /// first process (#719).
+    /// by [`UNTAKEN_PER_GATE`] messages or [`UNTAKEN_BYTES_PER_GATE`] bytes, so that what the
+    /// process sends does not pile up in the first process (#719). `waited` is told how long
+    /// each such wait was.
     pub fn new_checked(
         embedder_chan: Sender<EmbedderMsg>,
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
+        mut waited: impl FnMut(Duration) + Send + 'static,
     ) -> Result<ScriptToEmbedderChan, SendError> {
         // The marker behind the last full batch, which the window may not have taken yet.
         let mut marker: Option<crossbeam_channel::Receiver<()>> = None;
         let mut since_marker = 0;
+        let mut bytes_since_marker = 0usize;
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1422,21 +1427,34 @@ impl ScriptToEmbedderChan {
                 let Some(msg) = rule(msg) else {
                     return;
                 };
+                // Without a thread of its own, this runs on the sender's thread and must not wait.
+                if !servo_base::generic_channel::use_ipc() {
+                    let _ = embedder_chan.send(msg);
+                    waker.wake();
+                    return;
+                }
+                // What the message holds here: its bytes, and the shared memory in it.
+                let bytes = servo_base::generic_channel::answer_size(&msg);
                 let _ = embedder_chan.send(msg);
                 since_marker += 1;
-                // Without a thread of its own, this runs on the sender's thread and must not wait.
-                if !servo_base::generic_channel::use_ipc() || since_marker < UNTAKEN_PER_GATE / 2 {
+                bytes_since_marker = bytes_since_marker.saturating_add(bytes);
+                if since_marker < UNTAKEN_PER_GATE / 2 &&
+                    bytes_since_marker < UNTAKEN_BYTES_PER_GATE / 2
+                {
                     waker.wake();
                     return;
                 }
                 since_marker = 0;
+                bytes_since_marker = 0;
                 let (taken, until_taken) = crossbeam_channel::bounded(0);
                 let previous = marker.replace(until_taken);
                 let _ = embedder_chan.send(EmbedderMsg::TakenByTheWindow(taken));
                 waker.wake();
                 // Nothing is sent into it: this returns when the sender is dropped.
                 if let Some(previous) = previous {
+                    let began = Instant::now();
                     let _ = previous.recv();
+                    waited(began.elapsed());
                 }
             },
         )?;
@@ -1455,14 +1473,43 @@ impl ScriptToEmbedderChan {
 }
 
 /// The most messages of one content process that wait for the window before its gate waits
-/// (#719). Not one: what a page says must not fall behind what the constellation says of it, as a
-/// title behind the end of its load, and a page says several things in one go.
-pub const UNTAKEN_PER_GATE: usize = 16;
+/// (#719). Many: the window takes them only when it runs its loop, a page that logs or moves the
+/// pointer says many small things, and what a page says must not fall behind what the
+/// constellation says of it, as a title behind the end of its load.
+pub const UNTAKEN_PER_GATE: usize = 512;
+
+/// The most bytes of those messages, with their shared memory (#719). One message larger than
+/// half of this is followed by a marker of its own.
+pub const UNTAKEN_BYTES_PER_GATE: usize = 4 << 20;
 
 /// The most messages of content processes that one of the constellation's readers holds before it
 /// takes no more (#719). Not one, for the same reason as [`UNTAKEN_PER_GATE`]: a reader that
 /// holds one lags behind what a script says to the window, and a load then ends out of order.
 pub const WAITING_FOR_THE_CONSTELLATION: usize = 16;
+
+/// The constellation's end of a channel that content processes send into (through their gates).
+/// With several processes, a sender waits while the constellation is behind, so that what a
+/// content process sends does not pile up in the first process (#719). The constellation never
+/// sends into such a channel itself. In a single process the queue stays without an end: a script
+/// thread and the constellation could otherwise each wait for the other to read.
+pub fn route_for_processes<T>(
+    receiver: GenericReceiver<T>,
+    several_processes: bool,
+) -> RoutedReceiver<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    if several_processes {
+        receiver.route_bounded(WAITING_FOR_THE_CONSTELLATION)
+    } else {
+        receiver.route_preserving_errors()
+    }
+}
+
+/// As [`route_for_processes`], for a queue that gates in the first process send into.
+pub fn queue_for_processes<T>() -> (crossbeam_channel::Sender<T>, crossbeam_channel::Receiver<T>) {
+    crossbeam_channel::bounded(WAITING_FOR_THE_CONSTELLATION)
+}
 
 /// What the load of a link says of the page that has it, for an embedder that opens the link in a
 /// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says

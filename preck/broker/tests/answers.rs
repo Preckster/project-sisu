@@ -666,6 +666,7 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
         Box::new(NoWaker),
         record.answers().scope_of("embedder"),
         Some,
+        |_| {},
     )
     .expect("a way to the embedder");
     // The embedder, a stand-in: it answers each message in the thread that takes it (the main

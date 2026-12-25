@@ -16,25 +16,31 @@ the process's own `send` blocks. Nothing is ended and no message is lost.
 
 | Reader | How it waits |
 |---|---|
-| The constellation: messages of script, media processes, hang alerts | `GenericReceiver::route_bounded`, 16 messages (`WAITING_FOR_THE_CONSTELLATION`) |
-| The constellation: requests for pipeline numbers | the queue behind the namespace gates holds 16 |
-| The window (embedder) | the gate waits when the window is behind by 16 of its messages (`UNTAKEN_PER_GATE`) |
+| The constellation: messages of script, media processes, hang alerts | `route_for_processes`, 16 messages (`WAITING_FOR_THE_CONSTELLATION`) |
+| The constellation: requests for pipeline numbers | the queue behind the namespace gates holds 16 (`queue_for_processes`) |
+| The window (embedder) | the gate waits when the window is behind by 512 of its messages (`UNTAKEN_PER_GATE`) or 4 MiB of them, shared memory counted (`UNTAKEN_BYTES_PER_GATE`) |
 
 The window keeps one queue for the constellation's and the processes' messages, so their order
 holds: a new document is announced before the page's first message. The gate puts a marker behind
-every 8th message and, before it puts the next marker, waits until the window has taken this one
-or the queue is gone.
+every half of the bound and, before it puts the next marker, waits until the window has taken this
+one or the queue is gone. The window takes messages only when it runs its loop, so the number is
+large: a page that logs 10,000 lines is not held to a few in each round.
 
-Neither number is one message: the constellation writes into the same queue without passing the gate, so a
+**Late through this wait is not counted.** While a gate waits, what the process sent meanwhile
+stays in the channel, and its page may be closed or left before it is read. After a wait of 1 s or
+more, a refusal about a window that the process held a page of is not counted towards ending the
+process, for `RELEASED_GRACE` (10 s). The message is still not passed on.
+
+Neither bound is one message: the constellation writes into the same queue without passing the gate, so a
 page's title that waits in the channel could come after the end of its load. A process that says
-more than 16 things while the window is busy can still be overtaken so. A constellation reader that
+more than the bound while the window is busy can still be overtaken so. A constellation reader that
 holds one message also lags the script: in tests under load, going back 21 entries was then refused
 as too far (the tests of trimmed history entries failed in 20 of 20 runs; with 16 in 8 of 20,
 with no bound in 7 of 20, so those tests are not steady under load either way, #1619). The tests of
 discarded entries failed in 20 of 20 runs with one message, in 4 with 16, in 3 with 64 and in 1
 with no bound; whether 16 is a little worse than no bound there is not settled by 20 runs.
 
-For each process there then waits, on these paths, at most 16 messages in the window's queue and
+For each process there then waits, on these paths, at most the window's bound (and one message over it) in the window's queue and
 at most 16 in each of the constellation's readers, plus the ones in the gates' hands.
 The readers above are shared: a process that floods one can slow the others' messages, and they
 go on as the reader does. The constellation never sends into its own channels, and neither reader
@@ -61,5 +67,6 @@ a gate with a thread of its own, not in `admit_relay`.
 **Test:** `preck/broker/tests/waiting_memory.rs`: a sender into a gate whose reader takes nothing
 gets at most a few messages of 1 MiB of data ahead (before, all 512 did), and with shared memory
 at most a few regions are mapped in the first process; all messages arrive once the reader goes
-on. For the window, through `admit_with`: at most 20 with a window that reads nothing; a document
-announced first is read first; and the gate goes on when the queue is dropped.
+on. For the window, through `admit_with`: at most 8 of 1 MiB with a window that reads nothing; 10,000 console lines reach a window that
+rounds every 16 ms within 2 s; what is read late after a long wait is not counted; a document
+announced first is read first; and the gate goes on when the queue is dropped. These tests run on Linux only.

@@ -695,6 +695,17 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 
 **Why it is not the default yet.** The engine does not yet survive a lost card: it makes its own drawing context anew, but nothing of the window does that for the card yet, and a page with WebGL ends the drawing ([device-loss.md](design/device-loss.md)); the window's own recovery covers only the window's device. None of that has been tried with a real loss.
 
+### The picture stays on the card (`--share-picture`)
+
+With `--card-for-pages --share-picture`, on Windows, the page's picture is not read back into memory (issue #1225; `src/shared_picture.rs`, which holds all the `unsafe` code of it). It is off without the option, and on other systems the option changes nothing.
+
+- **How.** ANGLE draws the page into a surface on a Direct3D 11 device. The surface's share handle is of the older kind, which Direct3D 12 cannot open, so each picture is copied, on the card, into one of three textures that have an NT handle. The window's `wgpu` opens them in Direct3D 12 and draws one as a primitive of its own, over the page's place; the menu, the tooltips and the rest are drawn over it as before.
+- **The lock.** Two shared fences. The window's queue waits until the engine has written the texture that it is about to draw; the engine's device waits until the window has stopped reading a texture before it writes it again (`src/picture_slots.rs`).
+- **The copy, by itself,** where the processor draws the window, where the window is not drawn with Direct3D 12, where the window and the pages are on different adapters, and where any step fails. It is not tried again until the next start. A line on standard error and `--check-smooth` say which way was used.
+- **Tested** on the system's software adapter only (`tests/shared_picture.rs`): the pixels against those of the copy, a new size, a new window device and a new device of the engine. **Not tried: a graphics card.**
+- **For a person, with a card:** `--check-smooth` with and without `--share-picture` at 1920x1080 and at 3840x2160; scroll, open the menu over the page, resize the window; move it to another screen, above all one that another card drives; update or restart the graphics driver (Ctrl+Win+Shift+B) while a page scrolls, and after sleep. The pages themselves do not yet survive a lost card (#1416).
+- **Linux** has no shared picture (issue #1733). It would take a DMA-BUF: the engine's picture exported from EGL (`EGL_MESA_image_dma_buf_export`, or a GBM buffer that the engine draws into) and imported into the window's Vulkan image (`VK_EXT_external_memory_dma_buf` with `VK_EXT_image_drm_format_modifier`), with a sync file as the lock. The window's GL fallback would keep the copy.
+
 ### What times the pictures
 
 One clock starts the pictures (issue #1224): the engine is given it as its `RefreshDriver`, in place of its own timer of 8 ms (`src/pace.rs`, `src/screen.rs`). A thread waits for the screen only while the engine or the input asks for a next picture, so a page that stands still costs nothing.

@@ -30,6 +30,7 @@ use net_traits::request::{
     PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use net_traits::response::PendingRedirect;
+use preck_media::Page;
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
@@ -46,7 +47,7 @@ use webrender_api::{FontInstanceKey, FontKey};
 use crate::answers::{AnswerBounds, Answers};
 use crate::budget::DescriptorBudget;
 use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner, SERVICE_WORKER_NAMESPACES};
-use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
+use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_PROCESSES, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
 use crate::page::PageAddress;
 use crate::trail::{Step, Told};
@@ -151,6 +152,11 @@ const MOST_LEFT_WEBVIEWS: usize = 1024;
 /// that was closed long ago is not a page that the process holds, and the web view that it was in
 /// is not one that the process may speak for because it once held a page of it.
 pub const RELEASED_GRACE: Duration = Duration::from_secs(10);
+
+/// From how long a wait of the embedder's gate for the window what the process had sent meanwhile
+/// may be judged too late (#719). What waits behind a gate is read in one or two rounds of the
+/// window, so it is [`RELEASED_GRACE`] late only if a round takes seconds.
+const LONG_WINDOW_WAIT: Duration = Duration::from_secs(1);
 
 /// How many allowed copies of session storage a record remembers (check 22). A window that a page
 /// opens is allowed one, and the page asks for it at once, unless it opens the window without an
@@ -377,11 +383,10 @@ enum Standing {
     Left,
 }
 
-/// The media process of a content process, as far as the first process knows (check 19).
-#[derive(Clone, Copy, Default)]
+/// The media process of one page of a content process, as far as the first process knows
+/// (check 19).
+#[derive(Clone, Copy)]
 enum Media {
-    #[default]
-    None,
     /// One was asked for and passed on, and has not ended. It is this number of them.
     Running(u64),
     /// It ended, and the process has not said so: one report of it is still to be expected.
@@ -816,6 +821,8 @@ struct Held {
     told_to_end: Option<Instant>,
     /// When the last refusals were, at most [`MOST_REFUSALS_IN_WINDOW`], the oldest first.
     recent_refusals: VecDeque<Instant>,
+    /// When the embedder's gate last ended a long wait for the window (#719).
+    kept_waiting_until: Option<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
     /// Whether a callback of the router for a route that the process writes has panicked, and
@@ -823,8 +830,8 @@ struct Held {
     callback_panicked: bool,
     /// How many requests were passed on after the record was closed (#1061).
     passed_after_close: u32,
-    /// The process's media process (check 19).
-    media: Media,
+    /// The process's media processes, by page (check 19).
+    media: HashMap<Page, Media>,
     /// How many media processes the process has been given, and when the last of them were,
     /// the oldest first (check 19).
     media_number: u64,
@@ -2533,6 +2540,29 @@ impl ProcessRecord {
             Self::made_by_process(&held, pipeline)
     }
 
+    /// The embedder's gate has waited `waited` for the window, and reads on (#719).
+    pub fn note_window_wait(&self, waited: Duration) {
+        if waited >= LONG_WINDOW_WAIT {
+            self.held().kept_waiting_until = Some(Instant::now());
+        }
+    }
+
+    /// Whether a message for `webview` may be late only because its gate waited for the window:
+    /// the process held a page of it, and a long wait ended [`RELEASED_GRACE`] ago or less
+    /// (#719). Its refusal is then not counted; the message is still not passed on.
+    pub(crate) fn late_for_the_window(&self, webview: WebViewId) -> bool {
+        let waited_lately = self
+            .held()
+            .kept_waiting_until
+            .is_some_and(|until| until.elapsed() <= RELEASED_GRACE);
+        waited_lately && self.has_held_webview(webview)
+    }
+
+    /// The refusals that count towards ending the process, of the last ones kept (check 50).
+    pub fn counted_refusals(&self) -> usize {
+        self.held().recent_refusals.len()
+    }
+
     /// Whether the process holds a page of `webview`.
     pub fn holds_webview(&self, webview: WebViewId) -> bool {
         Self::knows_webview(&self.held(), webview)
@@ -3419,10 +3449,16 @@ impl ProcessRecord {
 
     /// **Check 19.** The process asks for a media process: its number, counted from 1, if the
     /// process has none and has not been given too many lately.
-    pub(crate) fn start_media(&self) -> Result<u64, String> {
+    pub(crate) fn start_media(&self, page: Page) -> Result<u64, String> {
         let mut held = self.held();
-        if matches!(held.media, Media::Running(_)) {
+        if matches!(held.media.get(&page), Some(Media::Running(_))) {
             return Err("it asked for a second media process while it has one".to_owned());
+        }
+        let running = |media: &Media| matches!(media, Media::Running(_));
+        if held.media.values().filter(|media| running(media)).count() >= MOST_MEDIA_PROCESSES {
+            return Err(format!(
+                "it asked for a media process while it has {MOST_MEDIA_PROCESSES}"
+            ));
         }
         let now = Instant::now();
         while held
@@ -3440,17 +3476,22 @@ impl ProcessRecord {
         }
         held.media_starts.push_back(now);
         held.media_number += 1;
-        held.media = Media::Running(held.media_number);
-        Ok(held.media_number)
+        // Ends that were never reported are not kept without bound.
+        if held.media.len() >= 4 * MOST_MEDIA_PROCESSES {
+            held.media.retain(|_, media| running(media));
+        }
+        let number = held.media_number;
+        held.media.insert(page, Media::Running(number));
+        Ok(number)
     }
 
     /// **Check 19.** The process says that its media process is lost: the number of the one to
     /// end, or `None` if it has ended and been collected already.
-    pub(crate) fn report_media_lost(&self) -> Result<Option<u64>, String> {
-        match std::mem::take(&mut self.held().media) {
-            Media::Running(number) => Ok(Some(number)),
-            Media::Ended => Ok(None),
-            Media::None => Err("it reported a media process as lost, and it has none".to_owned()),
+    pub(crate) fn report_media_lost(&self, page: Page) -> Result<Option<u64>, String> {
+        match self.held().media.remove(&page) {
+            Some(Media::Running(number)) => Ok(Some(number)),
+            Some(Media::Ended) => Ok(None),
+            None => Err("it reported a media process as lost, and it has none".to_owned()),
         }
     }
 
@@ -3477,8 +3518,10 @@ impl ProcessRecord {
     /// first process has seen it (check 19).
     pub fn media_ended(&self, number: u64) {
         let mut held = self.held();
-        if matches!(held.media, Media::Running(running) if running == number) {
-            held.media = Media::Ended;
+        for media in held.media.values_mut() {
+            if matches!(media, Media::Running(running) if *running == number) {
+                *media = Media::Ended;
+            }
         }
     }
 
@@ -4000,14 +4043,10 @@ impl ProcessRecord {
         self.refuse_as(channel, message, reason, !our_own);
     }
 
-    /// [`refuse`](ProcessRecord::refuse) for what a page's script can make an honest engine
-    /// send: it is not one of the refusals that end a process (check 50).
-    pub(crate) fn refuse_asked(
-        &self,
-        channel: &'static str,
-        message: &'static str,
-        reason: String,
-    ) {
+    /// [`refuse`](ProcessRecord::refuse) for what an honest process can run into, such as what a
+    /// page's script can make it send: it is not one of the refusals that end a process
+    /// (check 50).
+    pub fn refuse_asked(&self, channel: &'static str, message: &'static str, reason: String) {
         self.refuse_as(channel, message, reason, false);
     }
 

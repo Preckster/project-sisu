@@ -7,8 +7,8 @@
 //! Issue #719: how much of the first process's memory what one content process sends can take.
 //!
 //! The content process is a pretended one: it writes into a gate as fast as it can. What the
-//! gate passes on goes to a reader of the first process that has fallen behind, read with
-//! `GenericReceiver::route_bounded` as the constellation reads, or the window's queue.
+//! gate passes on goes to a reader of the first process that has fallen behind, made with
+//! `route_for_processes` as the constellation's readers are, or the window's queue.
 
 #![cfg(target_os = "linux")]
 
@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::{
-    EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan, UNTAKEN_PER_GATE,
-    WAITING_FOR_THE_CONSTELLATION,
+    ConsoleLogLevel, Cursor, EmbedderMsg, EventLoopWaker, NamedCursor, ScriptToEmbedderChan,
+    UNTAKEN_BYTES_PER_GATE, UNTAKEN_PER_GATE, WAITING_FOR_THE_CONSTELLATION, queue_for_processes,
+    route_for_processes,
 };
 use net_traits::ResourceThreads;
 use preck_broker::{ProcessRecord, admit_with, gate};
@@ -44,8 +45,8 @@ const EACH: usize = 1 << 20;
 /// that wait, the one in the hand of the reading thread, the one in the gate's, and what the
 /// kernel's buffers of the two channels may hold of others.
 const MOST_AHEAD: usize = WAITING_FOR_THE_CONSTELLATION + 8;
-/// The same for the window, whose queue takes a few more before the gate waits.
-const MOST_AHEAD_OF_THE_WINDOW: usize = UNTAKEN_PER_GATE + 4;
+/// The same for the window, whose queue is bounded by bytes for messages this large.
+const MOST_AHEAD_OF_THE_WINDOW: usize = UNTAKEN_BYTES_PER_GATE / EACH + 4;
 
 fn several_processes() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -71,7 +72,7 @@ fn flood<T>(
     let record = ProcessRecord::quiet(label);
     let (target, port) = channel::<T>().expect("a channel");
     // The reader of the first process, which does not take anything for now.
-    let waiting = port.route_bounded(WAITING_FOR_THE_CONSTELLATION);
+    let waiting = route_for_processes(port, true);
     let gate = gate(&record, "test", target, |_, message| Some(message));
     let sent = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&sent);
@@ -242,7 +243,7 @@ fn what_one_process_says_to_a_window_that_is_behind_does_not_pile_up() {
     );
     // Its messages and two markers.
     assert!(
-        window.queue.len() <= UNTAKEN_PER_GATE + 2,
+        window.queue.len() <= MOST_AHEAD_OF_THE_WINDOW,
         "{} wait",
         window.queue.len()
     );
@@ -287,4 +288,84 @@ fn a_gate_that_waits_for_the_window_goes_on_when_the_windows_queue_is_dropped() 
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(sent.load(Ordering::SeqCst), MESSAGES);
+}
+
+#[test]
+fn the_queue_behind_the_namespace_gates_has_an_end() {
+    let (queue, _unread) = queue_for_processes::<()>();
+    assert_eq!(queue.capacity(), Some(WAITING_FOR_THE_CONSTELLATION));
+}
+
+fn log_line(webview: WebViewId) -> EmbedderMsg {
+    EmbedderMsg::ShowConsoleApiMessage(Some(webview), ConsoleLogLevel::Log, "x".repeat(100))
+}
+
+#[test]
+fn a_page_that_logs_much_is_not_held_to_a_few_lines_a_round_of_the_window() {
+    const LINES: usize = 10_000;
+    let window = window();
+    let process = window.process.clone();
+    let webview = window.webview;
+    let began = Instant::now();
+    let sender = thread::spawn(move || {
+        for _ in 0..LINES {
+            process.send(log_line(webview)).expect("the gate takes it");
+        }
+    });
+    let mut heard = 0;
+    while heard < LINES {
+        // A round of a window that paints: all that waits, then the next frame.
+        while let Ok(message) = window.queue.try_recv() {
+            if matches!(message, EmbedderMsg::ShowConsoleApiMessage(..)) {
+                heard += 1;
+            }
+        }
+        thread::sleep(Duration::from_millis(16));
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{heard} of {LINES} lines in 2 s"
+        );
+    }
+    sender.join().expect("the sender");
+    assert_eq!(window.record.refused(), 0);
+}
+
+/// Fill the gate of a window that reads nothing with `message`, so that some stay in the
+/// channel; take the page away with `go`; read everything 11 s later.
+fn read_late(message: fn(WebViewId) -> EmbedderMsg, go: fn(&ProcessRecord, PipelineId)) {
+    const SENT: usize = UNTAKEN_PER_GATE + 88;
+    let window = window();
+    for _ in 0..SENT {
+        window
+            .process
+            .send(message(window.webview))
+            .expect("the channel takes it");
+    }
+    thread::sleep(Duration::from_secs(1));
+    go(&window.record, window.page);
+    thread::sleep(Duration::from_secs(11));
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut heard = 0;
+    while heard + window.record.refused() < SENT {
+        match window.queue.recv_timeout(Duration::from_millis(100)) {
+            Ok(EmbedderMsg::TakenByTheWindow(_)) | Err(_) => {},
+            Ok(_) => heard += 1,
+        }
+        assert!(Instant::now() < until, "{heard} heard");
+    }
+    assert!(window.record.refused() > 0, "nothing was judged late");
+    assert_eq!(window.record.counted_refusals(), 0);
+}
+
+#[test]
+fn what_waited_for_the_window_is_not_counted_against_a_page_that_has_closed() {
+    read_late(log_line, |record, page| record.release_pipeline(page));
+}
+
+#[test]
+fn what_waited_for_the_window_is_not_counted_against_a_page_that_was_left() {
+    read_late(
+        |webview| EmbedderMsg::SetCursor(webview, Cursor::Named(NamedCursor::Pointer)),
+        |record, page| record.leave_tab(page),
+    );
 }

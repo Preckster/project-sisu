@@ -28,7 +28,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_late, gate_late_with_claims};
+use crate::gate::{gate, gate_answering_notify, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{
     Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
@@ -86,11 +86,13 @@ pub fn admit_with(
     let storage_threads = admit_storage_threads(&record, storage_threads);
 
     let checked = Arc::clone(&record);
+    let kept_waiting = Arc::clone(&record);
     let script_to_embedder_sender = ScriptToEmbedderChan::new_checked(
         embedder_chan,
         waker,
         record.answers().scope_of(EMBEDDER_CHANNEL),
         move |message| embedder::rule(&checked, message),
+        move |waited| kept_waiting.note_window_wait(waited),
     )
     .unwrap_or_else(|error| {
         record.fail_start(format!("no way to the embedder could be made: {error}"));
@@ -136,12 +138,14 @@ pub fn admit_storage_threads(
     record.set_client_storage_gate(client_storage.clone());
     StorageThreads::new(
         client_storage,
-        gate_late(
+        gate_answering_notify(
             record,
             storage::INDEXED_DB,
             storage_threads.sender(),
             storage::indexed_db_rule,
+            storage::answer_indexed_db_turned_away,
             |record, message| storage::check_indexed_db(record, message).is_ok(),
+            || {},
         ),
         gate_late(
             record,

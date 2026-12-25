@@ -137,7 +137,8 @@ fn window_held(
     Err(Refused::new(
         message,
         format!("it spoke for the window {webview:?}, of which it holds no page"),
-    ))
+    )
+    .asked_by_a_page_if(record.late_for_the_window(webview)))
 }
 
 /// **Check 50, a page that has closed.** For a refusal of a message that names `page` and
@@ -160,7 +161,12 @@ fn not_counted_if_closed(
 /// **Late is not refused.** A page that has just been left, and a frame that was made in one, need
 /// not know it: [`rule`] drops the message ([`Timing::TooLate`]) and answers it, and does not count
 /// it.
-fn shown_now(message: &'static str, webview: WebViewId, shown: Shown) -> Result<Timing, Refused> {
+fn shown_now(
+    record: &ProcessRecord,
+    message: &'static str,
+    webview: WebViewId,
+    shown: Shown,
+) -> Result<Timing, Refused> {
     match shown {
         Shown::Now => return Ok(Timing::InTime),
         Shown::Lately | Shown::MadeOutOfTab => return Ok(Timing::TooLate),
@@ -171,7 +177,8 @@ fn shown_now(message: &'static str, webview: WebViewId, shown: Shown) -> Result<
         format!(
             "it spoke for the window {webview:?}, which shows no page of its own now (a page that was left, in the session history)"
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.late_for_the_window(webview)))
 }
 
 /// As [`window_held`], and the window shows a page of the process now ([`shown_now`]).
@@ -181,7 +188,7 @@ fn window_shows_it(
     webview: WebViewId,
 ) -> Result<Timing, Refused> {
     window_held(record, message, webview)?;
-    shown_now(message, webview, record.shown_in(webview))
+    shown_now(record, message, webview, record.shown_in(webview))
 }
 
 /// As [`window_shows_it`], for the end of fullscreen, which is passed on for a page that was just
@@ -195,7 +202,7 @@ fn window_shows_it_or_did(
     window_held(record, message, webview)?;
     match record.shown_in(webview) {
         Shown::Lately => Ok(Timing::InTime),
-        shown => shown_now(message, webview, shown),
+        shown => shown_now(record, message, webview, shown),
     }
 }
 
@@ -207,6 +214,7 @@ fn control_shown(
 ) -> Result<Timing, Refused> {
     control_held(record, message, id)?;
     shown_now(
+        record,
         message,
         id.webview_id,
         record.shown_page(id.pipeline_id, id.webview_id),
@@ -309,7 +317,8 @@ fn top_page_held(
         format!(
             "it spoke for the top of the window {webview:?}, and it holds no page there that is the window's page now or is loading (an iframe, a page that was left, or one that was closed)"
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.late_for_the_window(webview)))
 }
 
 /// **Check 15, the address that comes with an icon** (#1627): an address that a page at the top of
@@ -329,7 +338,8 @@ fn address_of_an_icon(
             format!(
                 "it gave an icon for {url}, which no page of it at the top of the window {webview:?} may say it is at"
             ),
-        )),
+        )
+        .asked_by_a_page_if(record.late_for_the_window(webview))),
     }
 }
 
@@ -355,7 +365,8 @@ fn accessibility_of_the_active_page(
             "it sent the accessibility tree {tree_id:?}, epoch {}, for the window {webview:?}, and it holds no active top-level page there with that tree and an epoch that the constellation set",
             epoch.0
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.late_for_the_window(webview)))
 }
 
 /// **Check 28, writing to the clipboard.** A write or a clear is passed on only within
@@ -418,7 +429,7 @@ fn read_of_the_clipboard(
             document_that_asks(record, "GetClipboardText", webview, source)?;
             // One that is too late is not passed on, and uses up nothing.
             let shown = record.shown_page(source.pipeline_id, webview);
-            if shown_now("GetClipboardText", webview, shown)? == Timing::TooLate {
+            if shown_now(record, "GetClipboardText", webview, shown)? == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
             if record.use_activation(source.pipeline_id, webview, READ_WINDOW) {
@@ -700,7 +711,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 .map_err(outlived)?;
             // One that is too late is not asked, so it opens no question.
             let shown = record.shown_page(source.pipeline_id, *webview);
-            if shown_now(name, *webview, shown).map_err(outlived)? == Timing::TooLate {
+            if shown_now(record, name, *webview, shown).map_err(outlived)? == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
             if !record.open_question() {

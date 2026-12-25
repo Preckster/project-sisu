@@ -213,6 +213,7 @@ impl App {
             by_the_screen: timing.by_the_screen,
             window_drawer: crate::drawing::said(),
             window_adapter: crate::drawing::adapter(),
+            picture: self.engine.as_ref().map(Engine::picture_way),
         };
         print!("{}", smooth::report(&facts, &run.record));
         // The program's own page must move; a person's page may be too short to.
