@@ -9,9 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fonts_traits::{
-    LocalFontIdentifier, ProcessFontRequest, SystemFontServiceMessage, SystemFontServiceProxySender,
-};
+use fonts_traits::{ProcessFontRequest, SystemFontServiceMessage, SystemFontServiceProxySender};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{CoreResourceMsg, FetchChannels};
@@ -27,7 +25,7 @@ use servo_constellation_traits::{ServiceWorkerManagerMsg, ServiceWorkerState};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
-use stylo_atoms::Atom;
+use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
 
 fn url(text: &str) -> ServoUrl {
     ServoUrl::parse(text).expect("an address")
@@ -135,27 +133,30 @@ fn font_channel() -> (
     (record, gate.0, port)
 }
 
-fn a_font() -> LocalFontIdentifier {
-    LocalFontIdentifier {
-        path: Atom::from("/usr/share/fonts/a.ttf"),
-        face_index: 0,
-        named_instance_index: 0,
-    }
+/// A family to ask for. The request holds nothing that differs between systems, as the identifier
+/// of a system font does.
+fn a_family() -> SingleFontFamily {
+    SingleFontFamily::Generic(GenericFontFamily::SansSerif)
 }
 
-/// Ask for the data of a font and give the number that the request reaches the service with. The
+/// Ask for the fonts of a family and give the number that the request reaches the service with. The
 /// gate passes messages on in the order they were sent, so what was sent before has been judged.
 fn number_of_the_next_request(
     gate: &GenericSender<SystemFontServiceMessage>,
     port: &GenericReceiver<SystemFontServiceMessage>,
 ) -> u64 {
     let (reply, _answers) = channel().expect("a channel");
-    gate.send(SystemFontServiceMessage::GetFontData(a_font(), reply))
-        .expect("the gate takes it");
+    gate.send(SystemFontServiceMessage::GetFontTemplates(
+        None,
+        a_family(),
+        reply,
+    ))
+    .expect("the gate takes it");
     match port.try_recv_timeout(Duration::from_secs(10)) {
-        Ok(SystemFontServiceMessage::ForProcess(number, ProcessFontRequest::GetFontData(..))) => {
-            number
-        },
+        Ok(SystemFontServiceMessage::ForProcess(
+            number,
+            ProcessFontRequest::GetFontTemplates(..),
+        )) => number,
         _ => panic!("not the manager's own request under a number"),
     }
 }
@@ -177,7 +178,7 @@ fn a_managers_font_channel_asks_under_its_own_number_only() {
     let (reply, _answers) = channel().expect("a channel");
     gate.send(SystemFontServiceMessage::ForProcess(
         own + 1,
-        ProcessFontRequest::GetFontData(a_font(), reply),
+        ProcessFontRequest::GetFontTemplates(None, a_family(), reply),
     ))
     .expect("the gate takes it");
     // Nothing of it reaches the service: the next thing there is the manager's own request.
