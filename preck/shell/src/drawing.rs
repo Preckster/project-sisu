@@ -130,6 +130,31 @@ impl Drawer {
     }
 }
 
+/// What `wgpu` draws with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adapter {
+    /// The name that the system gives it.
+    pub name: String,
+    /// The system's stand-in for a graphics card, which runs on the processor.
+    pub stand_in: bool,
+}
+
+#[cfg(feature = "window")]
+impl Adapter {
+    fn of(name: String, kind: iced_wgpu::wgpu::DeviceType) -> Adapter {
+        Adapter {
+            name,
+            stand_in: kind == iced_wgpu::wgpu::DeviceType::Cpu,
+        }
+    }
+}
+
+/// The adapter that `wgpu` took last, if it has taken one.
+#[cfg(feature = "window")]
+pub fn adapter() -> Option<Adapter> {
+    iced_wgpu::adapter_info().map(|info| Adapter::of(info.name, info.device_type))
+}
+
 /// A renderer that can say which it is.
 #[cfg(feature = "window")]
 pub trait Draws {
@@ -218,6 +243,26 @@ mod tests {
             [("WGPU_POWER_PREF", "low")]
         );
         assert_eq!(variables(false, true, Preference::NotSaid, |_| true), []);
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn only_an_adapter_on_the_processor_is_a_stand_in() {
+        use iced_wgpu::wgpu::DeviceType;
+
+        for (kind, stand_in) in [
+            (DeviceType::Cpu, true),
+            (DeviceType::DiscreteGpu, false),
+            (DeviceType::IntegratedGpu, false),
+            (DeviceType::VirtualGpu, false),
+            (DeviceType::Other, false),
+        ] {
+            assert_eq!(
+                Adapter::of("name".to_string(), kind).stand_in,
+                stand_in,
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

@@ -177,6 +177,7 @@ impl App {
             page: run.page,
             refresh: run.refresh,
             window_drawer: crate::drawing::said(),
+            window_adapter: crate::drawing::adapter(),
         };
         print!("{}", smooth::report(&facts, &run.record));
         // The program's own page must move; a person's page may be too short to.
