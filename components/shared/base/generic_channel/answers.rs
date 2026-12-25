@@ -127,6 +127,13 @@ pub(crate) fn note_region(len: usize) {
     });
 }
 
+/// A value in the answer that this thread is measuring is written as its bytes, and the first
+/// process holds a region of shared memory for it until the answer has been written: one more
+/// region, and no bytes, which postcard counts. Does nothing when the thread is not measuring.
+pub fn note_held_region() {
+    note(|noted| noted.regions += 1);
+}
+
 /// A message of a message port is in what this thread is measuring. Does nothing when the thread
 /// is not measuring.
 pub fn note_port_message() {
