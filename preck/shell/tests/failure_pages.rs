@@ -25,8 +25,8 @@
 //! 6. a page with two links: one to a `mailto:` address, which is refused, so that the tab stays
 //!    where it is and the window can say so, and one to a page of the same server, which loads.
 //! 10. the window's page for a failure stays while an answer is held back (issue #1467): after
-//!    another address, with Stop, with a new document that has no body yet, and after Reload.
-//!    Back and Forward from it lead to a page, and it goes.
+//!     another address, with Stop, with a new document that has no body yet, and after Reload.
+//!     Back and Forward from it lead to a page, and it goes.
 //!
 //! Only one engine can be made in a process, so this is one test that goes through the steps in
 //! order.
@@ -541,10 +541,14 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
 
     // A new document that has its address and no body yet has nothing to show.
     engine.load(Url::parse(&head).unwrap());
-    until(&engine, "the address of the page with no body yet", |page| {
-        assert!(covered(page), "{page:?}");
-        page.url.as_deref() == Some(head.as_str())
-    });
+    until(
+        &engine,
+        "the address of the page with no body yet",
+        |page| {
+            assert!(covered(page), "{page:?}");
+            page.url.as_deref() == Some(head.as_str())
+        },
+    );
     stays_covered(&engine, "the new document has no body yet");
     HOLD.store(false, Ordering::SeqCst);
     let page = shows(&engine, "the page whose body came", "head first", &head);

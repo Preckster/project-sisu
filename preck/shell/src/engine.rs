@@ -553,7 +553,11 @@ impl WebViewDelegate for Delegate {
             return;
         }
         *self.0.title.borrow_mut() = title;
-        self.0.settle_failure();
+        // A title comes straight from its document, maybe before the word that this document
+        // has started: a load that is over then is still the old page's.
+        if self.0.status.get() == Some(LoadStatus::HeadParsed) {
+            self.0.settle_failure();
+        }
         self.0.changed();
         read_failure(&self.0, &webview);
     }
