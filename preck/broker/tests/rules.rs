@@ -2058,9 +2058,9 @@ fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
     }
 }
 
-/// Check 12, an answer that is kept for the Cache API: while service workers are off, the mark that
-/// asks for one is taken off a request, which goes on without it (`keep_nothing_for_the_cache_api`
-/// in `src/resource.rs`).
+/// Check 12, an answer that is kept for the Cache API: the mark that asks for one is taken off a
+/// request, which goes on without it (`keep_nothing_for_the_cache_api` in `src/resource.rs`). Here
+/// with service workers off; `arms.rs` has them on.
 #[test]
 fn check_12_no_answer_is_kept_for_the_cache_api_while_it_is_off() {
     // The default, which no test of this program changes.

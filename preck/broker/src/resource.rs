@@ -705,7 +705,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Written over by the first process (`rule`), so that what the content process wrote in
         // it is never used.
         unreadable_report: _,
-        // Cleared while service workers are off (`keep_nothing_for_the_cache_api`).
+        // Always cleared (`keep_nothing_for_the_cache_api`).
         retain_response_for_cache: _,
     } = builder;
     if let Some(client) = client {
@@ -1920,13 +1920,10 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
 
 /// **Check 12, an answer that is kept for the Cache API.** With this mark on a request the network
 /// puts a handle into the answer with which the process asks for the body itself, past the filter
-/// of this gate, and the network does not look at the preference. While service workers are off no
-/// page has a cache to put the answer in, so the mark is taken off. Section 6.0a of
-/// `docs/design/process-broker.md` says what has to be there before they are switched on.
+/// of this gate, and the network does not look at the preference. No content process is given a
+/// cache to put the answer in (`storage::no_handle_to_a_cache`), so the mark is always taken off.
+/// Section 6.0a of `docs/design/process-broker.md` says what has to be there before it may stay.
 fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
-    if servo_config::pref!(dom_serviceworker_enabled) {
-        return;
-    }
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
