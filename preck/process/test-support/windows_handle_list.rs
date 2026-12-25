@@ -199,6 +199,23 @@ pub fn wrongly_shared(
         .collect()
 }
 
+/// What `look` lists; where something in it may not be shared with `other`, what it lists when
+/// it is asked once more. A channel end that was on its way to the process while the two were
+/// listed is gone from `other` by then, and a handle that stays shared is still reported.
+#[allow(dead_code)]
+pub fn looked_at_again_if_wrongly_shared<E>(
+    other: &str,
+    more_shared: &[(&str, &str)],
+    mut look: impl FnMut() -> Result<Vec<Held>, E>,
+) -> Result<Vec<Held>, E> {
+    let held = look()?;
+    if wrongly_shared("", &held, other, more_shared).is_empty() {
+        Ok(held)
+    } else {
+        look()
+    }
+}
+
 /// What of `held`, the handles of one content process, is not as the written list has it, in
 /// words that begin with `under`; nothing, if everything is listed. `more` is what this process
 /// may hold besides what is on the list, and `more_shared` what it may share with the first

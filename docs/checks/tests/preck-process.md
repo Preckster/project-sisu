@@ -67,7 +67,7 @@ The `cargo test` steps of this crate in the two build workflows, one row for eac
   each line it writes is passed on with the mark of its process;
   a child that stops halfway or floods holds up nobody;
   and it is collected only when its output has been passed on.
-- `tests/windows_handle_rules.rs`: On Windows (issue #1566), the rules of the written list of a content process's handles, each on handles that are made up in the test: a shared channel is a sending end, shared memory that is shared is memory only, and no handle has a right that its entry does not give. On a real pipe and two real sections, that the two ends and a file behind a section are told apart.
+- `tests/windows_handle_rules.rs`: On Windows (issue #1566), the rules of the written list of a content process's handles, each on handles that are made up in the test: a shared channel is a sending end, shared memory that is shared is memory only, and no handle has a right that its entry does not give; what looks wrongly shared is listed once more, and counts if it stays. On a real pipe and two real sections, that the two ends and a file behind a section are told apart.
 - `tests/windows_inherit.rs`: On Windows (issue #1066), a socket of the first process that may be inherited is in no content process, started with no lockdown, with a lockdown that leaves the start as it is, with the test token or with the lockdown of `--sandbox`;
   and a program that `start_program` starts while the ends of a content process's channels may be inherited holds none of them, where one that Rust starts at that moment holds all three.
   These tests run in the workflow `Windows lockdown` too.

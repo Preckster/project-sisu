@@ -23,7 +23,9 @@ use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READONLY, PAGE
 use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-use crate::windows_handle_list::{not_on_the_list, wrongly_shared};
+use crate::windows_handle_list::{
+    looked_at_again_if_wrongly_shared, not_on_the_list, wrongly_shared,
+};
 use crate::windows_handles::{Held, PipeEnd, held_by};
 
 const CHANNEL: &str = r"\Device\NamedPipe\rust-ipc-1234";
@@ -70,6 +72,29 @@ fn a_channel_is_shared_by_its_sending_end_only() {
     // The same through the comparison with the list.
     let held = [end_of_a_channel(Some(PipeEnd::Server))];
     assert_eq!(not_on_the_list("test", &held, &[], SHARED).len(), 1);
+}
+
+#[test]
+fn what_looks_wrongly_shared_is_listed_once_more() {
+    // How often a list is asked for, and what counts, when the listings give these in turn.
+    let looked = |mut listings: Vec<Vec<Held>>| {
+        let mut asked = 0;
+        let held = looked_at_again_if_wrongly_shared("another", SHARED, || {
+            asked += 1;
+            Ok::<_, ()>(listings.remove(0))
+        })
+        .expect("a listing");
+        (
+            asked,
+            wrongly_shared("test", &held, "another", SHARED).len(),
+        )
+    };
+    let receiving = || vec![end_of_a_channel(Some(PipeEnd::Server))];
+    let sending = || vec![end_of_a_channel(Some(PipeEnd::Client))];
+    assert_eq!(looked(vec![sending()]), (1, 0));
+    // An end that was on its way, and one that stays.
+    assert_eq!(looked(vec![receiving(), sending()]), (2, 0));
+    assert_eq!(looked(vec![receiving(), receiving()]), (2, 1));
 }
 
 #[test]

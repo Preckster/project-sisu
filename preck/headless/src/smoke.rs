@@ -46,7 +46,9 @@ use crate::shell::{
 };
 use crate::webdriver::Client;
 #[cfg(windows)]
-use crate::windows_handle_list::{not_on_the_list, wrongly_shared};
+use crate::windows_handle_list::{
+    looked_at_again_if_wrongly_shared, not_on_the_list, wrongly_shared,
+};
 #[cfg(windows)]
 use crate::windows_handles::{Held, PipeEnd};
 
@@ -2596,10 +2598,19 @@ fn look_at_the_handles(run: &Run) -> Result<Look> {
     let pids = run.content_processes()?;
     let mut content = Vec::new();
     let mut between = Vec::new();
+    // The other process's handles are listed before the content process's. A channel end that is
+    // on its way there at that moment looks shared, so what looks wrongly shared is listed
+    // again.
+    let held_with = |pid, first, other: &str| {
+        looked_at_again_if_wrongly_shared(other, MORE_SHARED_WITH_SERVOSHELL, || {
+            handles_held(pid, first)
+        })
+    };
     for (number, &pid) in pids.iter().enumerate() {
-        content.push((pid, handles_held(pid, engine)?));
+        content.push((pid, held_with(pid, engine, "the first process")?));
         for &other in &pids[..number] {
-            between.push((other, pid, handles_held(pid, other)?));
+            let name = format!("content process {other}");
+            between.push((other, pid, held_with(pid, other, &name)?));
         }
     }
     Ok(Look { content, between })
@@ -2646,13 +2657,24 @@ fn check_windows_handles(server: &Server, page: &str, options: &LoadOptions) -> 
             return result;
         },
     };
-    // A page and a frame of another site are in two processes, or nothing is compared.
-    if looks[1].content.len() < 2 {
-        result.problems.push(format!(
-            "with a frame of another site servoshell has {} content processes to look at, \
-             and not two",
-            looks[1].content.len()
-        ));
+    // The frame of another site is in a process that the first look cannot have seen. There
+    // are several processes already at the first look, so their number says nothing.
+    let [first, second] = &looks;
+    if second
+        .content
+        .iter()
+        .all(|(pid, _)| first.content.iter().any(|(seen, _)| seen == pid))
+    {
+        result.problems.push(
+            "with a frame of another site servoshell has no content process that it did not \
+             have before"
+                .to_owned(),
+        );
+    }
+    if second.between.is_empty() {
+        result
+            .problems
+            .push("with a frame of another site no two content processes were compared".to_owned());
     }
     for (number, look) in (1..).zip(looks) {
         if look.content.is_empty() {
