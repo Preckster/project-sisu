@@ -898,7 +898,7 @@ pub(crate) fn load_whole_resource(
 ) -> Result<(Metadata, Vec<u8>, bool), NetworkError> {
     let url = request.url.url();
     let request_id = request.id;
-    let action_receiver = send_blocking_fetch(core_resource_thread, request)?;
+    let (action_receiver, _turn) = send_blocking_fetch(core_resource_thread, request)?;
 
     let mut buf = vec![];
     let mut metadata = None;
@@ -915,7 +915,7 @@ pub(crate) fn load_whole_resource(
             Err(TryReceiveError::ReceiveError(_)) => return Err(NetworkError::ConnectionFailure),
         };
         match response {
-            FetchResponseMsg::ProcessRequestBody(..) => {},
+            FetchResponseMsg::Accepted(..) | FetchResponseMsg::ProcessRequestBody(..) => {},
             FetchResponseMsg::ProcessResponse(_, Ok(m)) => {
                 muted_errors = m.cors_status() == CorsStatus::Unsafe;
                 metadata = Some(m.into());

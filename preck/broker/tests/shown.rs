@@ -106,10 +106,17 @@ enum Fate {
     Refused,
 }
 
+/// Whether the embedder's gate passes `message` on. The news that a page's read of the clipboard
+/// was refused (issue #1061) is not the read.
+fn embedder_passes(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> bool {
+    embedder::rule(record, message)
+        .is_some_and(|passed| !matches!(passed, EmbedderMsg::ClipboardReadRefused(..)))
+}
+
 fn fate(record: &Arc<ProcessRecord>, said: Said) -> Fate {
     let before = record.refused();
     let passed = match said {
-        Said::Embedder(message) => embedder::rule(record, message).is_some(),
+        Said::Embedder(message) => embedder_passes(record, message),
         Said::Network(message) => resource::rule(record, message).is_some(),
         Said::Paint(message) => paint::rule(record, message).is_some(),
         Said::Constellation(message) => constellation::rule(record, message).is_some(),
@@ -824,7 +831,7 @@ fn check_44_a_page_that_is_left_while_it_asks_leaves_no_question_open() {
                 // As when the window answers.
                 record.close_question();
             }
-            if embedder::rule(&record, read()).is_some() {
+            if embedder_passes(&record, read()) {
                 reads_passed += 1;
             }
             let title = EmbedderMsg::ChangePageTitle(tab, None);

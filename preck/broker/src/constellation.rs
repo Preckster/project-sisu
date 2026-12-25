@@ -476,6 +476,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -727,6 +728,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -996,6 +998,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -1119,10 +1122,24 @@ fn rule_as(
                 record.note_history_address(*pipeline, url);
             }
             match &message.2 {
-                M::ScriptNewIFrame(load) => record.note_frame_page(
-                    load.info.new_pipeline_id,
-                    Some(load.info.browsing_context_id),
-                ),
+                M::ScriptNewIFrame(load) => {
+                    record.note_frame_page(
+                        load.info.new_pipeline_id,
+                        Some(load.info.browsing_context_id),
+                    );
+                    // Noted here, in the order of the process's messages: the frame's script may
+                    // change its history before the constellation has heard of the frame. An
+                    // answer to the constellation's question has no load of its own.
+                    if load.info.frame_request.is_none() {
+                        record.note_blank_page(
+                            load.info.new_pipeline_id,
+                            load.info.parent_pipeline_id,
+                            &load.load_data,
+                            load.load_data.creation_sandboxing_flag_set |
+                                load.info.target_snapshot_params.sandboxing_flags,
+                        );
+                    }
+                },
                 M::ScriptLoadedURLInIFrame(load) => {
                     record.note_frame_page(load.info.new_pipeline_id, None)
                 },
