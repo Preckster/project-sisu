@@ -213,7 +213,7 @@ use crate::frame_request::{FrameLoad, load_for_parent, route_frame_load};
 use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
-use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page};
 #[cfg(feature = "multiprocess")]
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
