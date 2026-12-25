@@ -270,6 +270,42 @@ fn check_34_with_too_much_waiting_in_all_the_largest_gives_up() {
     assert!(fixture.thread.waiting.is_waiting(small));
 }
 
+/// It is the tab with the most that gives a shader up, not the tab with the largest context: many
+/// small contexts of one page do not break the program of another. Of equal contexts it is the
+/// newest.
+#[test]
+fn check_34_with_too_much_waiting_in_all_the_largest_tab_gives_up() {
+    let mut fixture = Fixture::new(messages(usize::MAX, 4));
+    let one = fixture.context(tab(1));
+    let page = tab(1);
+    let many = [(); 3].map(|_| fixture.context(page));
+    // Two messages wait here: the second shader and the link.
+    let linked = program(&mut fixture, one);
+    for context in many {
+        fixture.wait(context);
+    }
+    let first = fixture.ask(many[0]);
+    let second = fixture.ask(many[1]);
+    assert!(
+        many.iter()
+            .all(|context| fixture.thread.waiting.is_waiting(*context)),
+        "the limit itself may wait"
+    );
+
+    let third = fixture.ask(many[2]);
+    assert!(is_answered(&third), "the newest of three equal ones");
+    assert!(!fixture.thread.waiting.is_waiting(many[2]));
+    assert!(!is_answered(&first) && !is_answered(&second));
+
+    // One of the page comes between the two shaders of the other tab.
+    for _ in 0..3 {
+        assert!(linked.try_recv().is_err());
+        fixture.translated();
+    }
+    assert!(linked.try_recv().is_ok_and(|info| info.linked));
+    assert!(is_answered(&first) && !is_answered(&second));
+}
+
 /// Nobody waits for a context that is gone, and its translation keeps nobody else.
 #[test]
 fn check_34_a_context_can_go_while_it_waits() {

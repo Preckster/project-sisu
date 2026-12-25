@@ -107,6 +107,7 @@ impl Queue {
 /// A context that waits for the translation of one shader.
 #[derive(Debug)]
 struct WaitingContext {
+    webview: WebViewId,
     translation: u64,
     shader: WebGLShaderId,
     /// The length of the source, which waits too.
@@ -239,6 +240,7 @@ impl Waiting {
         self.contexts.insert(
             context,
             WaitingContext {
+                webview,
                 translation,
                 shader,
                 source: load,
@@ -307,7 +309,9 @@ impl Waiting {
     }
 
     /// The context that has to give its shader up, because more waits than may: the `last` one
-    /// that a message was kept for, or, if it is all of them together, the one with the most.
+    /// that a message was kept for. If it is all of them together, it is the one with the most in
+    /// the tab with the most, so that many small contexts of one tab do not make another give up.
+    /// Of equal ones it is the newest.
     pub(crate) fn above_a_limit(&self, last: WebGLContextId) -> Option<WebGLContextId> {
         let parts: [fn(&Load) -> usize; 3] = [
             |load| load.messages,
@@ -331,9 +335,18 @@ impl Waiting {
         let part = parts
             .iter()
             .find(|part| part(&self.load) > part(&self.limits.all))?;
+        // How much waits for each tab, and its newest translation.
+        let mut tabs: FxHashMap<WebViewId, (usize, u64)> = FxHashMap::default();
+        for waiting in self.contexts.values() {
+            let (load, newest) = tabs.entry(waiting.webview).or_default();
+            *load = load.saturating_add(part(&load_of(waiting)));
+            *newest = waiting.translation.max(*newest);
+        }
+        let (tab, _) = tabs.into_iter().max_by_key(|(_, most)| *most)?;
         self.contexts
             .iter()
-            .max_by_key(|(_, waiting)| part(&load_of(waiting)))
+            .filter(|(_, waiting)| waiting.webview == tab)
+            .max_by_key(|(_, waiting)| (part(&load_of(waiting)), waiting.translation))
             .map(|(context, _)| *context)
     }
 
