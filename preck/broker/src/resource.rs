@@ -30,8 +30,8 @@ use net_traits::{
 };
 use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use servo_base::generic_channel::{
-    AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
-    proxy_ipc_stream,
+    ANSWER_OVERHEAD, AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf,
+    forward_ipc_stream, proxy_ipc_stream,
 };
 use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -2064,9 +2064,12 @@ fn follow_body_stream(
 /// The answer that a request is owed when a sender in it turned it away (the process has as many
 /// senders that the first process answers into as it may): the refusal of [`answer_refusal`], a
 /// network error for a fetch, written by the thread that serves the process's answers.
-pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
+pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<(AnswerJob, usize)> {
     let reason = format!("the first process answers for as many requests as it may: {why}");
-    Some(Box::new(move || answer_refusal(message, &reason)))
+    Some((
+        Box::new(move || answer_refusal(message, &reason)),
+        ANSWER_OVERHEAD,
+    ))
 }
 
 /// The gate to the network of the process that `record` stands for: `rule` (the engine's is

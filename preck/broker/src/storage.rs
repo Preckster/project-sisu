@@ -12,6 +12,8 @@
 use std::sync::Arc;
 use std::thread;
 
+use profile_traits::generic_callback::GenericCallback;
+use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
@@ -20,8 +22,8 @@ use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
 };
 use storage_traits::indexeddb::{
-    AsyncSchemaOperation, BackendError, ConnectionMsg, IndexedDBThreadMsg, SyncOperation,
-    TxnCompleteMsg,
+    AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, AsyncSchemaOperation,
+    BackendError, ConnectionMsg, IndexedDBThreadMsg, SyncOperation, TxnCompleteMsg,
 };
 use storage_traits::webstorage_thread::WebStorageThreadMsg;
 
@@ -295,56 +297,66 @@ pub fn indexed_db_rule(
 /// What the process is owed for an IndexedDB message that was turned away (#1628): an error for
 /// whatever waits, as nothing else tells a page that no answer is coming. The senders are the
 /// ones that the process wrote, so the job is for the thread that writes its answers.
-pub fn answer_indexed_db_turned_away(message: IndexedDBThreadMsg, _: &str) -> Option<AnswerJob> {
+///
+/// The job keeps the one sender that it writes into and what it writes there, and nothing else
+/// of the message: a value to store, names and the storage handle are dropped here.
+pub fn answer_indexed_db_turned_away(
+    message: IndexedDBThreadMsg,
+    _: &str,
+) -> Option<(AnswerJob, usize)> {
     let error = BackendError::QuotaExceeded;
-    let operation = match message {
-        IndexedDBThreadMsg::Sync(operation) => operation,
-        IndexedDBThreadMsg::Async(.., operation) => {
-            return Some(Box::new(move || operation.notify_error(error)));
+    match message {
+        IndexedDBThreadMsg::Sync(operation) => answer_sync_turned_away(operation, error),
+        IndexedDBThreadMsg::Async(.., operation) => match operation {
+            AsyncOperation::ReadOnly(operation) => Some(match operation {
+                AsyncReadOnlyOperation::GetKey { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetItem { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetAllKeys { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::GetAllItems { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::Count { callback, .. } => owed(callback, Err(error)),
+                AsyncReadOnlyOperation::Iterate { callback, .. } => owed(callback, Err(error)),
+            }),
+            AsyncOperation::ReadWrite(operation) => Some(match operation {
+                AsyncReadWriteOperation::PutItem { callback, .. } => owed(callback, Err(error)),
+                AsyncReadWriteOperation::RemoveItem { callback, .. } => owed(callback, Err(error)),
+                AsyncReadWriteOperation::Clear(callback) => owed(callback, Err(error)),
+            }),
+            AsyncOperation::Schema(operation) => Some(owed_for_schema(operation, error)),
         },
         IndexedDBThreadMsg::AsyncSchemaOperation { operation, .. } => {
-            return Some(Box::new(move || match &operation {
-                // These have no answer but an error, which `notify_error` leaves out.
-                AsyncSchemaOperation::CreateIndex { callback, .. } |
-                AsyncSchemaOperation::RenameIndex { callback, .. } |
-                AsyncSchemaOperation::DeleteIndex { callback, .. } => {
-                    let _ = callback.send(error);
-                },
-                _ => operation.notify_error(error),
-            }));
+            Some(owed_for_schema(operation, error))
         },
         IndexedDBThreadMsg::EndPrivateSession |
         IndexedDBThreadMsg::EngineTxnBatchComplete { .. } |
-        IndexedDBThreadMsg::CollectMemoryReport(_) => return None,
-    };
-    Some(Box::new(move || match operation {
-        SyncOperation::GetDatabases(sender, _) => {
-            let _ = sender.send(Err(error));
-        },
+        IndexedDBThreadMsg::CollectMemoryReport(_) => None,
+    }
+}
+
+fn answer_sync_turned_away(
+    operation: SyncOperation,
+    error: BackendError,
+) -> Option<(AnswerJob, usize)> {
+    Some(match operation {
+        SyncOperation::GetDatabases(sender, _) => owed(sender, Err(error)),
         SyncOperation::UpgradeVersion(sender, ..) | SyncOperation::Version(sender, ..) => {
-            let _ = sender.send(Err(error));
+            owed(sender, Err(error))
         },
-        SyncOperation::GetObjectStore(sender, ..) => {
-            let _ = sender.send(Err(error));
-        },
+        SyncOperation::GetObjectStore(sender, ..) => owed(sender, Err(error)),
         SyncOperation::Commit(sender, origin, db_name, txn) |
-        SyncOperation::Abort(sender, origin, db_name, txn) => {
-            let _ = sender.send(TxnCompleteMsg {
+        SyncOperation::Abort(sender, origin, db_name, txn) => owed(
+            sender,
+            TxnCompleteMsg {
                 origin,
                 db_name,
                 txn,
                 result: Err(error),
-            });
-        },
-        SyncOperation::CreateTransaction { sender, .. } => {
-            let _ = sender.send(Err(error));
-        },
+            },
+        ),
+        SyncOperation::CreateTransaction { sender, .. } => owed(sender, Err(error)),
         SyncOperation::OpenDatabase(sender, _, name, _, id, _) => {
-            let _ = sender.send(ConnectionMsg::DatabaseError { name, id, error });
+            owed(sender, ConnectionMsg::DatabaseError { name, id, error })
         },
-        SyncOperation::DeleteDatabase(sender, ..) => {
-            let _ = sender.send(Err(error));
-        },
+        SyncOperation::DeleteDatabase(sender, ..) => owed(sender, Err(error)),
         // Nothing waits for these.
         SyncOperation::UpgradeTransactionFinished { .. } |
         SyncOperation::RequestHandled { .. } |
@@ -353,8 +365,50 @@ pub fn answer_indexed_db_turned_away(message: IndexedDBThreadMsg, _: &str) -> Op
         SyncOperation::CloseDatabase(..) |
         SyncOperation::AbortPendingUpgrades { .. } |
         SyncOperation::NotifyEndOfVersionChange { .. } |
-        SyncOperation::Exit(_) => {},
-    }))
+        SyncOperation::Exit(_) => return None,
+    })
+}
+
+fn owed_for_schema(operation: AsyncSchemaOperation, error: BackendError) -> (AnswerJob, usize) {
+    match operation {
+        // `notify_error` leaves the index operations out, so all are sent here.
+        AsyncSchemaOperation::CreateIndex { callback, .. } |
+        AsyncSchemaOperation::RenameIndex { callback, .. } |
+        AsyncSchemaOperation::DeleteIndex { callback, .. } |
+        AsyncSchemaOperation::CreateObjectStore { callback, .. } |
+        AsyncSchemaOperation::RenameObjectStore { callback, .. } |
+        AsyncSchemaOperation::DeleteObjectStore { callback } => owed(callback, error),
+    }
+}
+
+/// The job that writes `answer` into `sender`, and what it holds.
+fn owed<S, T>(sender: S, answer: T) -> (AnswerJob, usize)
+where
+    S: SendAnswer<T> + Send + 'static,
+    T: Serialize + Send + 'static,
+{
+    let bytes = generic_channel::answer_size(&answer);
+    (Box::new(move || sender.send_answer(answer)), bytes)
+}
+
+/// The two kinds of sender that an IndexedDB message carries.
+trait SendAnswer<T> {
+    fn send_answer(&self, answer: T);
+}
+
+impl<T: Serialize + Send + 'static> SendAnswer<T> for GenericSender<T> {
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
+    }
+}
+
+impl<T> SendAnswer<T> for GenericCallback<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    fn send_answer(&self, answer: T) {
+        let _ = self.send(answer);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
