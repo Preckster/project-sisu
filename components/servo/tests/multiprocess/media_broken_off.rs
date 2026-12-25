@@ -106,6 +106,12 @@ fn a_video_that_breaks_off_ends_where_its_data_ends(media_process: bool) {
     assert!(wait_for_title(&servo_test, &webview, "media"));
     let _ = evaluate_javascript(&servo_test, webview.clone(), "window.told = ''; play()");
 
+    // The first player of a process can take seconds to set up, and the data is over 5 s long.
+    assert!(
+        comes_true(&servo_test, &webview, "video.currentTime > 0"),
+        "{:?}",
+        evaluate_javascript(&servo_test, webview.clone(), "seen()")
+    );
     let told = comes_true(&servo_test, &webview, "window.told !== ''");
     let seen = evaluate_javascript(&servo_test, webview.clone(), "seen()");
     assert!(told, "neither `error` nor `ended`: {seen:?}");

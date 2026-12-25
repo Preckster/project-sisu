@@ -4445,7 +4445,7 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
         // Nothing here asks again for the rest, and a server may give up on a paused video:
         // what arrived is played, and the error is fired where it ends (`playback_end`).
         let status = match status {
-            Err(NetworkError::BrokenOff) => {
+            Err(NetworkError::BrokenOff) if self.fetched_content_length != 0 => {
                 if let Some(context) = element.current_fetch_context.borrow_mut().as_mut() {
                     context.broken_off = true;
                 }
