@@ -2803,6 +2803,16 @@ fn blank_frame(
     made
 }
 
+/// A page that the constellation makes itself, in a frame of `maker` or as its window, and notes
+/// (`ProcessRecord::note_blank_page`).
+fn noted_by_the_constellation(world: &World, maker: PipelineId, page: PipelineId, at: &str) {
+    let mut load = load_of(url(at), Some(maker));
+    load.load_origin = LoadOrigin::Script(MutableOrigin::new(own().origin()).snapshot());
+    world
+        .record
+        .note_blank_page(page, maker, &load, SandboxingFlagSet::empty());
+}
+
 /// What the page `page` says when it changes its history entry to `address`.
 fn replaces(world: &World, page: PipelineId, address: &ServoUrl) -> Result<(), String> {
     let message = M::ReplaceHistoryState(HistoryStateId::new(), address.clone());
@@ -2821,7 +2831,9 @@ fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it()
     let world = world();
     let none = SandboxingFlagSet::empty();
     let frame = blank_frame(&world, world.page, &own(), "about:blank", none);
-    let inner = blank_frame(&world, frame, &own(), "about:srcdoc", none);
+    // A frame in that frame, navigated to `about:srcdoc`: the constellation says that one.
+    let inner = PipelineId::new();
+    noted_by_the_constellation(&world, frame, inner, "about:srcdoc");
     let opened = url("http://www.own.example/page.html");
     let elsewhere = url("http://www.own.example/elsewhere");
 
@@ -2860,9 +2872,7 @@ fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it()
 
     // A window that the page opened, which the constellation says.
     let popup = pipeline(1, 40);
-    let mut load = load_of(url("about:blank"), Some(world.page));
-    load.load_origin = LoadOrigin::Script(MutableOrigin::new(own().origin()).snapshot());
-    world.record.note_blank_page(popup, world.page, &load, none);
+    noted_by_the_constellation(&world, world.page, popup, "about:blank");
     world
         .record
         .hold_pipeline(popup, world.webview, &url("about:blank"));
@@ -2906,7 +2916,8 @@ fn check_15_a_blank_page_is_given_no_address_but_one_of_its_origin_from_its_make
         SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG,
     );
     refused(sandboxed, &own(), "a frame with a sandboxed origin");
-    let not_blank = blank_frame(&world, world.page, &own(), "data:text/html,a", none);
+    let not_blank = PipelineId::new();
+    noted_by_the_constellation(&world, world.page, not_blank, "data:text/html,a");
     refused(not_blank, &own(), "a frame that does not begin blank");
     let no_one = PipelineId::new();
     refused(no_one, &own(), "a number that no frame was made with");

@@ -2288,8 +2288,7 @@ impl ProcessRecord {
         let mut held = self.held();
         held.blank_pages.remove(&page);
         let blank = load.url.scheme() == "about" && matches!(load.url.path(), "blank" | "srcdoc");
-        if !blank ||
-            sandboxing.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
+        if !blank || sandboxing.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
         {
             return;
         }
@@ -2315,7 +2314,11 @@ impl ProcessRecord {
         }
         held.blank_pages
             .get(&pipeline)
-            .map(|blank| std::iter::once(&blank.address).chain(&blank.pushed_urls).collect())
+            .map(|blank| {
+                std::iter::once(&blank.address)
+                    .chain(&blank.pushed_urls)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

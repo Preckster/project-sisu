@@ -32,7 +32,8 @@ tests![
 /// a frame that was there when the page loaded, a frame that the script has just made (the
 /// constellation may not have heard of it yet), and a window that it opens.
 const OPENER: &str = r#"<!DOCTYPE html><title>loading</title><iframe id=there></iframe><script>
-const done = [];
+// A property of the window, not only a variable: the written scripts read `parent.done`.
+const done = window.done = [];
 function write(target, how) {
     const inner = target.document;
     inner.open();
