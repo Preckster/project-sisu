@@ -7,8 +7,8 @@
 //! A damaged IndexedDB database gives the request an error and the storage thread goes on, and a
 //! value that was read is let go with its request (issue #1603).
 //!
-//! An engine starts once in a program, so each run of it here is a program of its own. The first
-//! program of the damaged databases keeps the server, and with it the origin.
+//! An engine starts once in a program, so each run of it here is a program of its own, and the
+//! program that starts them keeps the server, and with it the origin.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,8 +72,24 @@ async function expect(wanted, how, reading) {
     }
 }
 
+// A number in `depth` arrays.
+function nested(depth) {
+    let key = 1;
+    for (let i = 0; i < depth; i++) {
+        key = [key];
+    }
+    return key;
+}
+
 async function store() {
-    let db = await open('damaged-key');
+    // The deepest key is stored and read back, a deeper one is no key.
+    let db = await open('deep');
+    await done(values(db, 'readwrite').put('deep', nested(128)));
+    await expect('a value', 'the deepest key', () => done(values(db).getAllKeys()));
+    await expect('DataError', 'a deeper key',
+        () => done(values(db, 'readwrite').put('no', nested(129))));
+    db.close();
+    db = await open('damaged-key');
     await done(values(db, 'readwrite').put('text', 1));
     db.close();
     db = await open('damaged-key-path', 1, {keyPath: 'id'});
@@ -232,13 +248,25 @@ fn page_url() -> (net::test_util::Server, Url) {
 }
 
 fn test_indexeddb_read_values_are_let_go() {
-    let storage = tempfile::tempdir().expect("A directory for the storage");
-    let (_server, url) = page_url();
-    run_step(url, storage.path().to_owned(), false, "readAndLetGo");
+    in_programs_of_their_own(
+        "test_indexeddb_read_values_are_let_go",
+        &["readAndLetGo"],
+        |_| {},
+    );
 }
 
 fn test_indexeddb_damaged_databases() {
-    const TEST: &str = "test_indexeddb_damaged_databases";
+    in_programs_of_their_own(
+        "test_indexeddb_damaged_databases",
+        &["store", "readDamaged"],
+        damage,
+    );
+}
+
+/// Run each of `steps` in a program of its own, all on one storage and origin. `between` is
+/// called with the storage after the first. The server and an engine cannot be in one program:
+/// both start the async runtime.
+fn in_programs_of_their_own(test: &str, steps: &[&str], between: fn(&Path)) {
     if let Ok(step) = std::env::var(STEP_VARIABLE) {
         let url = Url::parse(&std::env::var(URL_VARIABLE).expect("the URL")).expect("a URL");
         let storage = PathBuf::from(std::env::var_os(STORAGE_VARIABLE).expect("the storage"));
@@ -248,17 +276,17 @@ fn test_indexeddb_damaged_databases() {
     let storage = tempfile::tempdir().expect("A directory for the storage");
     let (_server, url) = page_url();
     let program = std::env::current_exe().expect("The test program should know its path");
-    for step in ["store", "readDamaged"] {
+    for (index, step) in steps.iter().enumerate() {
         let status = Command::new(&program)
-            .arg(TEST)
+            .arg(test)
             .env(STEP_VARIABLE, step)
             .env(URL_VARIABLE, url.as_str())
             .env(STORAGE_VARIABLE, storage.path())
             .status()
             .expect("The test program should be able to start itself");
         assert!(status.success(), "{step} failed: {status}");
-        if step == "store" {
-            damage(storage.path());
+        if index == 0 {
+            between(storage.path());
         }
     }
 }

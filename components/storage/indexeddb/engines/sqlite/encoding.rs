@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use storage_traits::indexeddb::IndexedDBKeyType;
+use storage_traits::indexeddb::{IndexedDBKeyType, MAX_KEY_DEPTH};
 
 // Implementation is a port of:
 // https://searchfox.org/firefox-main/rev/55ec080e4a37b7ae1f89267063eccd361cdd232d/dom/indexedDB/Key.cpp#109-187
@@ -178,17 +178,13 @@ fn decode_stringy(buffer: &[u8], pos: &mut usize) -> Option<Vec<u16>> {
     Some(decoded)
 }
 
-/// How deep the arrays of a stored key may be nested. Reading takes a frame of the stack for
-/// each level, and a damaged key could name millions of them.
-const MAX_DEPTH: usize = 2000;
-
 fn internal_deserialize(
     buffer: &[u8],
     pos: &mut usize,
     mut type_offset: u8,
     depth: usize,
 ) -> Option<IndexedDBKeyType> {
-    if *pos >= buffer.len() || depth > MAX_DEPTH {
+    if *pos >= buffer.len() || depth > MAX_KEY_DEPTH {
         return None;
     }
     let key_type = buffer[*pos];
@@ -240,7 +236,7 @@ pub fn deserialize(data: &[u8]) -> Option<IndexedDBKeyType> {
 
 #[cfg(test)]
 mod tests {
-    use storage_traits::indexeddb::IndexedDBKeyType;
+    use storage_traits::indexeddb::{IndexedDBKeyType, MAX_KEY_DEPTH};
 
     use super::{deserialize, deserialize_number, serialize, serialize_number};
 
@@ -297,10 +293,12 @@ mod tests {
         assert_eq!(deserialize(&vec![0xf0; 1_000_000]), None);
 
         let mut key = IndexedDBKeyType::Number(1.0);
-        for _ in 0..1000 {
+        for _ in 0..MAX_KEY_DEPTH {
             key = IndexedDBKeyType::Array(vec![key]);
         }
-        assert_eq!(deserialize(&serialize(&key)), Some(key));
+        assert_eq!(deserialize(&serialize(&key)), Some(key.clone()));
+        let deeper = IndexedDBKeyType::Array(vec![key]);
+        assert_eq!(deserialize(&serialize(&deeper)), None);
     }
 
     #[test]

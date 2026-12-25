@@ -74,6 +74,11 @@ pub enum IndexedDBTxnMode {
     Versionchange,
 }
 
+/// How deep the arrays of a key may be nested. A deeper one is not a key, so that none is stored
+/// that could not be read back: reading takes a frame of the stack for each level, and a damaged
+/// database could name millions of them.
+pub const MAX_KEY_DEPTH: usize = 128;
+
 /// <https://www.w3.org/TR/IndexedDB-3/#key-type>
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub enum IndexedDBKeyType {
