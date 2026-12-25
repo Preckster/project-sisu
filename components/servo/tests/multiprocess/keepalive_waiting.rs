@@ -103,9 +103,11 @@ fn test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed() {
         .url(url)
         .build();
     let under_way = || received.lock().unwrap().never.len();
-    spin_for_at_most(&servo_test, Duration::from_secs(10), || under_way() < 100);
-    // All turns are taken: what the page asks for now has to wait.
-    assert!(under_way() >= 100, "{}", under_way());
+    // The network has at most 64 connections to one site, so no more reach the server. The page
+    // asks for all the images in one task, so by the time it is left the 100 turns are taken
+    // and the beacon has to wait.
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || under_way() < 64);
+    assert!(under_way() >= 64, "{}", under_way());
 
     drop(tab);
     spin_for_at_most(&servo_test, Duration::from_secs(10), || {
