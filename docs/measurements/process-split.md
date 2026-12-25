@@ -185,12 +185,15 @@ on both systems. The script's own web server has no part in it: target sites are
 
 **The cause was found later (#1268).** A frame's navigation was answered without a page (204), and the page around
 the frame was never told, so its load waited for good, and so did every page around that one. In run 51837402442
-(Windows, one process, before the mend) 4 of 20 visits hung; in the three of them that were read, the innermost
-frames that still waited had such a navigation. #1401 mends it (#1388), and
-`components/servo/tests/multiprocess/load_without_page.rs` and `frame_src_without_page.rs` test it. With the mend
-(`dev` at 2dcc578aa9, 20 visits in each mode on each system, a load limit of 60 s) no load hung: none of 60 visits
-on Linux, and none of 60 on Windows (run 51847992471). In 2 of the 20 Windows visits with one process the browser
-itself stopped answering after the load had ended. That is not this hang, and its cause is not known.
+(Windows, one process, before the mend) 4 of 20 visits hung; in all four of them, the innermost frames that still
+waited had such a navigation. #1401 mends it (#1388), and
+`components/servo/tests/multiprocess/load_without_page.rs` and `frame_src_without_page.rs` test it.
+
+With the mend (`dev` at 2dcc578aa9, 20 visits in each mode on each system, a load limit of 60 s), none of 60 visits
+on Linux hung. On Windows (run 51847992471) no visit reached the limit, and 54 of 60 ended with the page there (18
+of 20 in one process, 16 with the split, all 20 with the lockdown). In the other 2 with one process the browser was
+gone. In the other 4 with the split a page of 7 elements stood there, probably the crash page. The cause of these
+6 is not known, and where the crash page came, it may be what ended the wait.
 
 **Four sites opened with another page in some visits, three of them with much less content:**
 
