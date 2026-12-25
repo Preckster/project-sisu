@@ -89,7 +89,7 @@ impl<'a> Tab<'a> {
             self.window
         );
         assert!(
-            crate::wait_until_true(self.servo_test, &self.webview, &script),
+            crate::comes_true(self.servo_test, &self.webview, &script),
             "not at {place}"
         );
     }
@@ -146,7 +146,7 @@ fn remove_entries(tab: &Tab, wait: &dyn Fn(usize)) {
     tab.push("/replaced#again");
     wait(1);
     tab.run("w.document.body.dataset.old = 'yes'; w.location.reload()");
-    assert!(crate::wait_until_true(
+    assert!(crate::comes_true(
         tab.servo_test,
         &tab.webview,
         &format!(
