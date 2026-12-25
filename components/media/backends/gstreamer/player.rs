@@ -1220,40 +1220,47 @@ impl Drop for GStreamerPlayer {
             if let Some(seek_lock) = seek_lock {
                 let _ = seek_lock.lock_channel.send((false, ack_sender));
             }
-            let (disposed_sender, disposed_receiver) = mpsc::channel();
-            thread::Builder::new()
-                .name("PlayerDispose".to_owned())
-                .spawn(move || {
-                    // This code below can be reverted once we ensure we are using the
-                    // code at
-                    // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
-                    // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
-                    unsafe {
-                        player.run_dispose();
-                    }
-                    // Let's ensure the safety we claim above.
-                    let unique = Arc::try_unwrap(inner).is_ok();
-                    let play_refs = player.ref_count();
-                    if !unique || play_refs > 1 {
-                        gstreamer::error!(
-                            gstreamer::DebugCategory::get("servoplayer").unwrap(),
-                            "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
-                        );
-                        debug_assert!(
-                            false,
-                            "GStreamerPlayer drop: inner is not unique or player has other references"
-                        );
-                    }
-                    let _ = disposed_sender.send(());
-                })
-                .expect("Couldn't spawn the thread that disposes a player");
-            if disposed_receiver.recv_timeout(DISPOSE_PATIENCE) ==
-                Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            let disposed = dispose_with_patience(move || {
+                // This code below can be reverted once we ensure we are using the
+                // code at
+                // https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/13022
+                // SAFETY: nobody uses the player after this moment. Handlers keep weak refs.
+                unsafe {
+                    player.run_dispose();
+                }
+                // Let's ensure the safety we claim above.
+                let unique = Arc::try_unwrap(inner).is_ok();
+                let play_refs = player.ref_count();
+                if !unique || play_refs > 1 {
+                    gstreamer::error!(
+                        gstreamer::DebugCategory::get("servoplayer").unwrap(),
+                        "GStreamerPlayer drop: inner is not unique or player has other references, there be dragons!"
+                    );
+                    debug_assert!(
+                        false,
+                        "GStreamerPlayer drop: inner is not unique or player has other references"
+                    );
+                }
+            });
+            if !disposed {
                 log::warn!("A media player did not stop in time and is left behind");
             }
         }
     }
+}
+
+/// Runs `dispose` on a thread of its own and waits [`DISPOSE_PATIENCE`] for it. `false` when it
+/// is not done by then: the thread goes on alone.
+fn dispose_with_patience(dispose: impl FnOnce() + Send + 'static) -> bool {
+    let (disposed_sender, disposed_receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("PlayerDispose".to_owned())
+        .spawn(move || {
+            dispose();
+            let _ = disposed_sender.send(());
+        })
+        .expect("Couldn't spawn the thread that disposes a player");
+    disposed_receiver.recv_timeout(DISPOSE_PATIENCE) != Err(mpsc::RecvTimeoutError::Timeout)
 }
 
 #[cfg(test)]
@@ -1295,5 +1302,34 @@ mod tests {
             .send((true, ack_sender))
             .unwrap();
         assert!(matches!(channel._await(), Some((true, _))));
+    }
+
+    #[test]
+    fn a_disposal_that_hangs_is_left_behind() {
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let (done_sender, done_receiver) = mpsc::channel();
+        // On a thread of its own, so that a wait without a limit fails the test.
+        thread::spawn(move || {
+            let disposed = dispose_with_patience(move || {
+                let _ = release_receiver.recv();
+            });
+            let _ = done_sender.send(disposed);
+        });
+        assert_eq!(
+            done_receiver.recv_timeout(DISPOSE_PATIENCE + time::Duration::from_secs(30)),
+            Ok(false)
+        );
+        drop(release_sender);
+    }
+
+    #[test]
+    fn a_disposal_that_ends_is_waited_for() {
+        let disposed = Arc::new(AtomicBool::new(false));
+        let seen = disposed.clone();
+        assert!(dispose_with_patience(move || {
+            thread::sleep(DISPOSE_PATIENCE / 4);
+            seen.store(true, Ordering::SeqCst);
+        }));
+        assert!(disposed.load(Ordering::SeqCst));
     }
 }
