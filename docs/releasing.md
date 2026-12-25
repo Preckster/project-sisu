@@ -330,9 +330,9 @@ If the statement itself has been revised since the last release, the note follow
 
 ### 17. Windows: a packet capture shows that with a proxy set nothing goes past it
 
-**Rule.** The leak test of the proxy does not run on Windows ([the design of proxy settings](design/proxy.md), section 7). Before a release whose Windows window has proxy settings, the build is run on Windows with a proxy set while the computer's network traffic is captured, and the capture holds no connection and no name lookup of the browser but those to the proxy. The pages tried are those of the rows of `etc/ci/check_proxy_leaks.py`.
+**Rule.** The leak test of the proxy does not run on Windows ([the design of proxy settings](design/proxy.md), section 7). Before a release whose Windows window has proxy settings, the build is run on Windows with a proxy set while the computer's network traffic is captured, and the capture holds no connection and no name lookup of the browser but those to the proxy. The pages tried are those of the rows of `etc/ci/check_proxy_leaks.py`, a download, a real HTTPS page for the certificate checks, and a start with no page.
 
-**Shown by.** By hand: write down with the tick the capture program, the kind of proxy, and that the capture was read.
+**Shown by.** The script `etc/ci/check-proxy-windows.ps1` on the commit of the release, as a [job started by hand](checks.md#jobs-by-hand) with `system=windows`: it builds the window and runs `etc/ci/check_proxy_windows.py`, which records the firewall's log, the log of the DNS client and a packet capture (`pktmon`), without a proxy as the control, with an HTTP proxy and with SOCKS5. The job is green and its `report.txt` ends with `every run is ok`; write the run down with the tick. A job's log and results are public: for a change that may open a way past the proxy, run the script on a Windows of your own, as an administrator. The job builds the debug build, so it shows what the code does, not what the package holds.
 
 ## What cannot be ticked today
 
