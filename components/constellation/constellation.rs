@@ -6840,6 +6840,21 @@ where
             load_data.turn_into_resubmission_notice();
         }
 
+        // A reload of a `srcdoc` frame's page is made of the load that made it: the page that
+        // asks has neither the text nor what says that the `srcdoc` attribute made it (issue
+        // #1347). Nothing of what the asking process says about the load is used.
+        let mut loads_srcdoc_again = false;
+        if load_data.reload_navigation &&
+            load_data.crash.is_none() &&
+            let Some(shown) = self.refresh_load_data(source_id) &&
+            shown.crash.is_none() &&
+            shown.url.as_str() == "about:srcdoc"
+        {
+            load_data = shown;
+            load_data.reload_navigation = true;
+            loads_srcdoc_again = true;
+        }
+
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
 
         #[cfg(feature = "devtools")]
@@ -6869,9 +6884,11 @@ where
                 // As for a tab below: a page that the frame has left cannot take the frame back.
                 // Its process may still be there, and send this late or after it was taken over.
                 // Only the `srcdoc` attribute in the parent's page makes an `about:srcdoc` page.
+                // So does a reload of such a page, whose load is the constellation's own.
                 let never_asked_for = load_data.url.scheme() == "javascript" ||
                     (load_data.url.as_str() == "about:srcdoc" &&
-                        load_data.js_eval_result.is_none());
+                        load_data.js_eval_result.is_none() &&
+                        !loads_srcdoc_again);
                 let what = route_frame_load(
                     source.event_loop.id() == parent_loop.id(),
                     self.get_activity(source_id),
@@ -9991,11 +10008,15 @@ where
     }
 
     /// Returns the [LoadData] associated with the given pipeline if it exists,
-    /// containing the most recent URL associated with the given pipeline.
+    /// containing the most recent URL associated with the given pipeline. A `srcdoc` frame's
+    /// page keeps the address it was made at when only a fragment was added to it: at any
+    /// other address than `about:srcdoc` itself, its text is not parsed.
     fn refresh_load_data(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.pipelines.get(&pipeline_id).map(|pipeline| {
             let mut load_data = pipeline.load_data.clone();
-            load_data.url = pipeline.url().clone();
+            if load_data.url.as_str() != "about:srcdoc" || !pipeline.url().matches_about_srcdoc() {
+                load_data.url = pipeline.url().clone();
+            }
             load_data
         })
     }

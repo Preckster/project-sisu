@@ -86,6 +86,7 @@ mod multiprocess {
     pub(crate) mod sandboxing_flags;
     pub(crate) mod scroll_after_back;
     pub(crate) mod shown_in_tab;
+    pub(crate) mod srcdoc_reload;
     pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
