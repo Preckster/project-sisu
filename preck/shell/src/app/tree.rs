@@ -188,6 +188,7 @@ impl App {
             scroll: 0.0,
             tab_scroll: 0.0,
             side_scroll: 0.0,
+            question_scroll: 0.0,
             narrow: self.is_narrow(),
             side_items: self
                 .settings_items
@@ -482,6 +483,41 @@ impl App {
                         eprintln!("preck-shell: an assistive tool pressed the downloads button");
                         self.handle(Message::DownloadsButton)
                     },
+                }
+            },
+            // The three dots of a row of downloads keep a state: a request that the menu be as
+            // it is already does nothing.
+            AccessAction::Expand | AccessAction::Collapse
+                if access::download_panel_stop_of(request.target_node).is_some() ||
+                    (self.tabs.active().content == Content::Downloads &&
+                        access::ours_button_of(request.target_node).is_some()) =>
+            {
+                let (screen, index, message) =
+                    match access::download_panel_stop_of(request.target_node) {
+                        Some(index) => (
+                            self.downloads_bar().and_then(|bar| bar.panel),
+                            index,
+                            Message::DownloadsPanelPressed(index),
+                        ),
+                        None => {
+                            let index =
+                                access::ours_button_of(request.target_node).unwrap_or_default();
+                            (
+                                self.downloads_screen(),
+                                index,
+                                Message::DownloadsPagePressed(index),
+                            )
+                        },
+                    };
+                match screen.and_then(|screen| screen.press_of(index)) {
+                    Some(crate::download_page::Press::More(id))
+                        if (request.action == AccessAction::Expand) !=
+                            (self.downloads_menu == Some(id)) =>
+                    {
+                        eprintln!("preck-shell: an assistive tool pressed the menu of a download");
+                        self.handle(message)
+                    },
+                    _ => Task::none(),
                 }
             },
             AccessAction::Click

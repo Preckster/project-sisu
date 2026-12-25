@@ -134,6 +134,8 @@ impl Launcher {
         confinement: Confinement,
         payload: P,
     ) -> Result<ChildProcess, StartError> {
+        // Before the child exists: how it ends is for this process to read (issue #1269).
+        crate::child_signal::take_back();
         // The media process has a lockdown on Linux only, and is not started anywhere else
         // (`docs/design/process-broker/454-media-process.md`, section 8.3).
         let has_media = cfg!(all(
