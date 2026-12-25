@@ -108,7 +108,7 @@ inventory! {
     Checked("13, 17") => [FocusAncestorBrowsingContextsForFocusingSteps, GetTopForBrowsingContext, GetBrowsingContextInfo, GetChildBrowsingContextCount, GetChildBrowsingContextId, GetDocumentOrigin, IsCurrentlyFullyActive, GetDocumentOriginDetails, RemoveIFrame, SetFrameTargetSnapshotParams, IFrameSizes, DiscardTopLevelBrowsingContext],
     Checked("13, 17, 41") => [IFrameVisibleParts],
     Checked("13, 17, 44") => [FocusRemoteBrowsingContext, ForwardKeyboardScroll],
-    Partly("13, 14, 44", "F17") => [LoadUrl],
+    Checked("13, 14, 44") => [LoadUrl],
     Checked("13, 14, 17") => [ScriptLoadedURLInIFrame],
     Checked("13, 14") => [ScriptNewIFrame],
     Checked("13, 14, 44") => [CreateAuxiliaryWebView, TraverseHistory],
@@ -138,7 +138,7 @@ inventory! {
 
 inventory! {
     network: net_traits::CoreResourceMsg;
-    Partly("4, 7, 8, 12, 23, 40, 42, 43, 45 to 47, 52", "F17 F49") => [Fetch, FetchRedirect],
+    Partly("4, 7, 8, 12, 23, 40, 42, 43, 45 to 47, 52", "F49") => [Fetch, FetchRedirect],
     Checked("1") => [SetCookieForUrl, SetCookiesForUrl, GetCookieStringForUrl, GetCookiesForUrl],
     Checked("1, 20") => [SetCookieForUrlAsync, GetCookieDataForUrlAsync, GetAllCookieDataForUrlAsync],
     Partly("1, 20", "F27") => [NewCookieListener],
@@ -427,7 +427,7 @@ fn every_row_that_the_inventory_names_is_open_in_the_design() {
 #[test]
 fn the_open_rows_about_other_sites_stand_at_a_message() {
     let named = rows_named();
-    for row in ["F17", "F20", "F25", "F27", "F28", "F30", "F49"] {
+    for row in ["F20", "F25", "F27", "F28", "F30", "F49"] {
         assert!(
             named.iter().any(|(_, other)| *other == row),
             "no message of the inventory names {row}"
