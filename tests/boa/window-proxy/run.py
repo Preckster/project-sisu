@@ -4,9 +4,10 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012 and
-#1040). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that both engines
-share.
+"""Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
+#1040 and #1392). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that
+both engines share. blobs.html runs on SpiderMonkey too, in
+components/servo/tests/multiprocess/blob_slices_collected.rs.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
@@ -19,6 +20,7 @@ import http.server
 import subprocess
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
 
 # The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
@@ -28,7 +30,21 @@ PAGES = [
     ("prototypes.html", "W1011", 18, []),
     ("caches.html", "W1040", 7, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
+    # 40 without the worker's 20: Boa cannot start one yet.
+    (
+        "blobs.html",
+        "W1392",
+        40,
+        [
+            "--pref=dom_testutils_enabled",
+            "--pref=dom_servo_helpers_enabled",
+            "--pref=dom_testing_html_input_element_select_files_enabled",
+        ],
+    ),
 ]
+# The query of a page that wants one in place of the other origin: for blobs.html the path of a file that begins with
+# the ten digits, which it reads as a chosen file.
+QUERIES = {"blobs.html": urllib.parse.quote(str(Path(__file__).resolve().parent / "digits.txt"))}
 TIMEOUT = 240
 
 
@@ -82,7 +98,8 @@ def main() -> int:
     here, other = serve(), serve()
     pages = [entry for entry in PAGES if not sys.argv[2:] or entry[0] in sys.argv[2:]]
     results = [
-        load(sys.argv[1], f"{here}{page}?{other}", tag, passes, options) for page, tag, passes, options in pages
+        load(sys.argv[1], f"{here}{page}?{QUERIES.get(page, other)}", tag, passes, options)
+        for page, tag, passes, options in pages
     ]
     return 0 if results and all(results) else 1
 

@@ -33,6 +33,7 @@ use http::header;
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
+    ServiceWorkerAlgorithm,
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -422,7 +423,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
                 "it spoke for {:?} of {:?}, which does not show the page now (it was left, and is in the session history)",
                 message.1, message.0
             ),
-        ));
+        )
+        // A service worker speaks in the name of the page that registered it (check 50).
+        .asked_by_a_page_if(record.service_worker_outlived(message.1)));
     }
     Ok(())
 }
@@ -1152,6 +1155,14 @@ fn rule_as(
             if makes_a_page_for_a_closing_one(record, &message) {
                 answer_refusal(message.2);
                 return None;
+            }
+            // The worker goes on to speak for the page after it has closed (check 50). With
+            // service workers off, no honest engine registers one.
+            if servo_config::pref!(dom_serviceworker_enabled) &&
+                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
+                    &message.2
+            {
+                record.note_service_worker_registration(message.1, message.0);
             }
             the_act_is_the_persons(record, &mut message);
             // The page is at the address of its history entry from now on.

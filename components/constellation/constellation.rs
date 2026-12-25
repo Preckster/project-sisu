@@ -213,6 +213,7 @@ use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::{Pipeline, TabPage};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
+use crate::serviceworker_updates::{PendingStateUpdates, ServiceWorkerManagerKey};
 use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut,
 };
@@ -350,18 +351,6 @@ struct WorkerAnimationFrameProvider {
     tick_pending: bool,
 }
 
-/// The origin of a service worker manager, and whether it is that of private pages.
-type ServiceWorkerManagerKey = (ImmutableOrigin, bool);
-
-/// Information about service workers that are pending a state update script task,
-/// on which we have to wait at step 21 of <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
-struct ServiceWorkerPendingUpdate {
-    /// Whether the worker is that of private pages.
-    is_private: bool,
-    pipelines: HashMap<PipelineId, usize>,
-    origin: ImmutableOrigin,
-}
-
 /// What the first process gave a shared worker manager's process, and what it knows of it
 /// (docs/design/process-broker.md, section 5.9 and check 37).
 #[cfg(feature = "multiprocess")]
@@ -469,7 +458,7 @@ pub struct Constellation<STF, SWF> {
 
     /// Service workers waiting for their state update tasks to complete at step 21 of
     /// <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
-    service_workers_pending_update: HashMap<ServiceWorkerId, ServiceWorkerPendingUpdate>,
+    service_workers_pending_update: PendingStateUpdates,
 
     /// A factory for creating layouts. This allows customizing the kind
     /// of layout created for a [`Constellation`] and prevents a circular crate
@@ -1635,14 +1624,24 @@ where
             Request::RemoveProcess(index) => {
                 // A content process has ended (the thread of its lifeline collected it). If
                 // pages were still running in it, it did not end because they were done.
-                if let crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) =
-                    self.process_manager.remove(index)
-                {
-                    self.media_processes.end(event_loop_id);
-                    self.handle_event_loop_lost(
-                        event_loop_id,
-                        "The content process of this page ended unexpectedly".to_string(),
-                    );
+                match self.process_manager.remove(index) {
+                    crate::process_manager::ProcessOwner::ScriptEventLoop(event_loop_id) => {
+                        self.media_processes.end(event_loop_id);
+                        self.handle_event_loop_lost(
+                            event_loop_id,
+                            "The content process of this page ended unexpectedly".to_string(),
+                        );
+                    },
+                    crate::process_manager::ProcessOwner::ServiceWorkerManager {
+                        key,
+                        private_session,
+                    } => {
+                        // A manager of an ended private session was forgotten with it, and
+                        // its key may by now be that of a new manager.
+                        if !key.1 || private_session == self.private_session {
+                            self.service_workers_pending_update.manager_gone(&key);
+                        }
+                    },
                 }
             },
             #[cfg(not(feature = "multiprocess"))]
@@ -1720,14 +1719,7 @@ where
 
                 // Note: we need to track queued tasks per worker because of the "Wait for all the tasks queued"
                 // happening at Step 21 of <https://w3c.github.io/ServiceWorker/#installation-algorithm>.
-                let pending_update = self
-                    .service_workers_pending_update
-                    .entry(worker_id)
-                    .or_insert_with(|| ServiceWorkerPendingUpdate {
-                        is_private,
-                        origin: origin.clone(),
-                        pipelines: Default::default(),
-                    });
+                let mut told = Vec::new();
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
@@ -1752,21 +1744,15 @@ where
                                 pipeline.id
                             );
                         } else {
-                            let entry = pending_update.pipelines.entry(pipeline.id).or_insert(0);
-                            *entry = entry.checked_add(1).unwrap_or(*entry);
+                            told.push(pipeline.id);
                         }
                     });
-                if pending_update.pipelines.is_empty() {
-                    if let Some(manager) = self.sw_managers.get(&(origin, is_private)) {
-                        if manager
-                            .send(ServiceWorkerMsg::FinishInstall(worker_id))
-                            .is_err()
-                        {
-                            error!("Failed to send FinishInstall for worker {}", worker_id);
-                        }
-                    } else {
-                        warn!("Unable to send FinishInstall for worker {}", worker_id);
-                    }
+                let manager = (origin, is_private);
+                if self
+                    .service_workers_pending_update
+                    .begin(&manager, worker_id, told)
+                {
+                    self.finish_service_worker_install(&manager, worker_id);
                 }
             },
             // Step 7 of <https://w3c.github.io/ServiceWorker/#install>
@@ -3726,34 +3712,32 @@ where
         worker_id: ServiceWorkerId,
         pipeline_id: PipelineId,
     ) {
-        let (is_empty, key) = {
-            let Some(pending) = self.service_workers_pending_update.get_mut(&worker_id) else {
-                return;
-            };
-            if let Some(count) = pending.pipelines.get_mut(&pipeline_id) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    pending.pipelines.remove(&pipeline_id);
-                }
-            }
-            (
-                pending.pipelines.is_empty(),
-                (pending.origin.clone(), pending.is_private),
-            )
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return;
         };
+        let current = (pipeline.url().origin(), pipeline.event_loop.is_private());
+        if let Some(manager) =
+            self.service_workers_pending_update
+                .done(&current, worker_id, pipeline_id)
+        {
+            self.finish_service_worker_install(&manager, worker_id);
+        }
+    }
 
-        if is_empty {
-            self.service_workers_pending_update.remove(&worker_id);
-            let Some(manager) = self.sw_managers.get(&key) else {
-                error!("No service worker manager found for origin {:?}", key.0);
-                return;
-            };
-            if manager
-                .send(ServiceWorkerMsg::FinishInstall(worker_id))
-                .is_err()
-            {
-                warn!("Failed to send FinishInstall message to service worker manager");
-            }
+    fn finish_service_worker_install(
+        &self,
+        key: &ServiceWorkerManagerKey,
+        worker_id: ServiceWorkerId,
+    ) {
+        let Some(manager) = self.sw_managers.get(key) else {
+            warn!("No service worker manager found for origin {:?}", key.0);
+            return;
+        };
+        if manager
+            .send(ServiceWorkerMsg::FinishInstall(worker_id))
+            .is_err()
+        {
+            warn!("Failed to send FinishInstall for worker {}", worker_id);
         }
     }
 
@@ -3797,12 +3781,24 @@ where
                     &origin,
                 );
 
+                let constellation_sender = if is_private {
+                    self.private_sw_manager_sender.clone()
+                } else {
+                    self.sw_manager_sender.clone()
+                };
+                // A manager that is a process of its own speaks for its own origin only.
+                #[cfg(feature = "multiprocess")]
+                let constellation_sender = match &manager_record {
+                    Some(record) => preck_broker::admit_service_worker_manager(
+                        record,
+                        &origin,
+                        constellation_sender,
+                    ),
+                    None => constellation_sender,
+                };
+
                 let sw_senders = SWManagerSenders {
-                    constellation_sender: if is_private {
-                        self.private_sw_manager_sender.clone()
-                    } else {
-                        self.sw_manager_sender.clone()
-                    },
+                    constellation_sender,
                     resource_threads,
                     own_sender: own_sender.clone(),
                     receiver,
@@ -3815,6 +3811,7 @@ where
                 if opts::get().multiprocess {
                     let (sender, receiver) = generic_channel::channel()
                         .expect("Failed to create lifeline channel for sw");
+                    let manager_origin = origin.clone();
                     let content =
                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
 
@@ -3822,7 +3819,10 @@ where
                         self.process_manager.add(
                             receiver,
                             process,
-                            crate::process_manager::ProcessOwner::ServiceWorkerManager,
+                            crate::process_manager::ProcessOwner::ServiceWorkerManager {
+                                key: (manager_origin, is_private),
+                                private_session: self.private_session,
+                            },
                             manager_record.expect("a manager's process has a record"),
                         );
                     } else {
@@ -4242,29 +4242,10 @@ where
 
     /// Stops waiting for all pending service worker state updates for the given pipeline.
     fn stop_waiting_for_pending_service_worker_state_update(&mut self, pipeline_id: &PipelineId) {
-        // loop over all service_workers_pending_update and remove the pipeline,
-        // message the sw manager if no pipelines are left.
-        self.service_workers_pending_update
-            .retain(|worker_id, pending| {
-                pending.pipelines.remove(pipeline_id);
-                if pending.pipelines.is_empty() {
-                    // message sw manager
-                    let key = (pending.origin.clone(), pending.is_private);
-                    if let Some(manager) = self.sw_managers.get(&key) {
-                        if manager
-                            .send(ServiceWorkerMsg::FinishInstall(*worker_id))
-                            .is_err()
-                        {
-                            error!("Failed to send FinishInstall for worker {}", worker_id);
-                        } else {
-                            warn!("Unable to send FinishInstall for worker {}", worker_id);
-                        }
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
+        // Remove the pipeline, and message the sw manager where no pipelines are left.
+        for (manager, worker_id) in self.service_workers_pending_update.page_gone(*pipeline_id) {
+            self.finish_service_worker_install(&manager, worker_id);
+        }
     }
 
     fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
@@ -4967,8 +4948,7 @@ where
             }
             !*is_private
         });
-        self.service_workers_pending_update
-            .retain(|_, pending| !pending.is_private);
+        self.service_workers_pending_update.private_session_ended();
         let (sw_manager_sender, sw_manager_receiver) =
             generic_channel::channel().expect("Failed to create IPC channel!");
         self.private_sw_manager_sender = sw_manager_sender;
@@ -6583,7 +6563,7 @@ where
             })
             .unwrap_or_default();
         for pipeline_id in left_pages {
-            let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+            let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
                 continue;
             };
             if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6674,10 +6654,10 @@ where
         };
     }
 
-    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
-    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
-    /// once), so it is told how far the load of the page that stays is (issue #1388). For
-    /// WebDriver the navigation it waited for is over.
+    /// A navigation of the tab is over and no other page has taken the place of the tab's page:
+    /// an answer of 204 or 205 or a download (issue #1388), or a traversal that only moved
+    /// frames (issue #1404). The embedder may take the tab to be loading, so it is told how far
+    /// the load of the page that stays is. For WebDriver the navigation it waited for is over.
     fn end_load_of_tab(&mut self, webview_id: WebViewId) {
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         // With no page shown, the tab has stopped.
@@ -7265,7 +7245,7 @@ where
             // 1. A traversal started above (implies a pipeline is created which has load)
             // 2. A document that is still loading will clear the outstanding status itself.
             // Otherwise do it manually.
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
 
         let waited: Vec<_> = self
@@ -7364,7 +7344,7 @@ where
             self.notify_embedder_of_completed_session_history_traversal_request(&traversal_request);
         }
         if completed_any {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
     }
 
@@ -7666,7 +7646,7 @@ where
     /// An entry that a page added has ended a traversal: what waits behind it is applied now.
     fn continue_after_an_ended_traversal(&mut self, webview_id: WebViewId) {
         self.apply_queued_session_history_traversal_requests(webview_id);
-        self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        self.finish_webview_traversal_if_idle(webview_id);
     }
 
     /// The document of `pipeline_id` added an entry to the history while history loads only
@@ -7793,8 +7773,8 @@ where
         }
     }
 
-    /// What loads the page of `pipeline_id` again after a crash.
-    /// See [`LoadData::for_loading_again`].
+    /// What loads the page of `pipeline_id` again once it is gone, on every way back to it:
+    /// after a crash, and when the history did not keep it. See [`LoadData::for_loading_again`].
     fn load_data_to_load_again(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.refresh_load_data(pipeline_id)
             .map(LoadData::for_loading_again)
@@ -8895,7 +8875,7 @@ where
             if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
-            let Some(load_data) = self.refresh_load_data(evicted_id) else {
+            let Some(load_data) = self.load_data_to_load_again(evicted_id) else {
                 continue;
             };
 
@@ -9046,6 +9026,14 @@ where
             self.set_webview_load_status(webview_id, LoadStatus::Stopped);
         } else {
             self.set_webview_load_status(webview_id, LoadStatus::Complete);
+        }
+    }
+
+    /// A traversal is over. One that only moved frames has left the tab's page in place, which
+    /// may have finished loading meanwhile (issue #1404).
+    fn finish_webview_traversal_if_idle(&mut self, webview_id: WebViewId) {
+        if !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
     }
 
@@ -9383,7 +9371,7 @@ where
     // Discard the pipeline for a given document, udpdate the joint session history.
     #[servo_tracing::instrument(skip_all)]
     fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
-        let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+        let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("{}: Discarding closed pipeline", pipeline_id);
         };
         match self.webviews.get_mut(&webview_id) {

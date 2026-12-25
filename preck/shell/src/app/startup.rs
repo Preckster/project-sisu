@@ -106,9 +106,14 @@ impl App {
             Content::Downloads => app.set_focus(Focus::Page),
             _ => Task::none(),
         };
+        // The address that waited for the first-run screen opens in front of the welcome page.
+        let given = match app.options.then_open.take() {
+            Some(address) if app.engine.is_some() => app.open_in_front(address),
+            _ => Task::none(),
+        };
         (
             app,
-            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+            Task::batch([focus, given, system::theme().map(Message::SystemMode)]),
         )
     }
 
@@ -119,11 +124,17 @@ impl App {
         let (hook, site, blocker_failed) = start_blocker(&options);
         let mut context = settings_window::context();
         context.system.named = crate::engine::system_proxy();
-        let loaded = settings_window::load(
+        let mut loaded = settings_window::load(
             options.profile.as_deref(),
             settings_window::fixed_file_beside_the_program().as_deref(),
             site.off_sites(),
         );
+        // A run that keeps nothing has the mode of the first-run screen for itself alone.
+        if options.profile.is_none() &&
+            let Some(mode) = options.mode
+        {
+            loaded.profile = loaded.profile.in_mode(mode);
+        }
         let text_scale = settings_window::text_scale(&loaded.profile, &context);
         let downloads_folder = options
             .downloads_folder
