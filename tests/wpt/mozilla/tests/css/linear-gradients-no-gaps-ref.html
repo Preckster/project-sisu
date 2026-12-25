@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Reference: the same boxes without a gradient</title>
+<style>
+section { position: absolute; left: 0; transform-origin: 0 0; }
+div { position: absolute; background: lime; }
+</style>
+<body>
+<script>
+[1, 1.25, 1.5].forEach((scale, row) => {
+  const section = document.createElement("section");
+  section.style.top = `${row * 160}px`;
+  section.style.transform = `scale(${scale})`;
+  document.body.append(section);
+  for (let index = 0; index < 9; index++) {
+    const across = 8 + index * 10;
+    const right = document.createElement("div");
+    right.style.cssText = `left: 8px; top: ${across}px; width: 100px; height: 10px`;
+    const bottom = document.createElement("div");
+    bottom.style.cssText = `left: ${120 + across}px; top: 8px; width: 10px; height: 100px`;
+    section.append(right, bottom);
+  }
+});
+</script>
+</body>

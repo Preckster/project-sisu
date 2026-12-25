@@ -98,7 +98,9 @@ fft-convolver = "0.4"
 flate2 = "1.1"
 font-types = "0.12"
 fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "6" }
-fontsan = { version = "0.8", default-features = false, features = ["libz-sys", "wuff"] }
+# No zlib feature of `fontsan`: its `libz-rs` asks for `libz-rs-sys` 0.5 and `mozjs` for 0.6, and the two
+# would export the same symbols twice. `servo-fonts-traits` links the 0.6 one for it (issue #1251).
+fontsan = { version = "0.8", default-features = false, features = ["wuff"] }
 fst = "0.4"
 futures = { version = "0.3", default-features = false }
 futures-core = { version = "0.3", default-features = false }
@@ -155,6 +157,8 @@ keccak = "0.2"
 keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
 kurbo = { version = "0.13.1", features = ["euclid"] }
 libc = "0.2"
+# zlib in Rust, under zlib's C names, for the C and C++ code that calls zlib (issue #1251).
+libz-rs-sys = { version = "0.6.10", features = ["export-symbols"] }
 log = "0.4.32"
 mach2 = "0.8"
 malloc_size_of_derive = "0.1"
@@ -215,9 +219,9 @@ preck-blocker = { version = "=0.1.0", path = "preck/blocker" }
 # The JavaScript engine seam (its library is named `js`, so the files say `use js::...`), without its default
 # feature: every crate that uses it chooses the engine by features of its own (`spidermonkey` and `boa`) and
 # hands the choice on. There is no entry that turns SpiderMonkey on by itself, because a crate that took one
-# could not turn it off (docs/design/boa-swap/milestone-4.md, D1). The `intl` and `libz-sys` features are
+# could not turn it off (docs/design/boa-swap/milestone-4.md, D1). The `intl` and `libz-rs` features are
 # `mozjs`'s, and do nothing on Boa. Used by `preck/js-check` (issue #39) and the scripting crates.
-preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-sys"] }
+preck-js = { version = "=0.1.0", path = "preck/js", default-features = false, features = ["intl", "libz-rs"] }
 # What the first process checks of what a content process asks for (issue #95).
 preck-broker = { version = "=0.1.0", path = "preck/broker" }
 preck-media = { version = "=0.1.0", path = "preck/media" }
@@ -530,10 +534,10 @@ cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b3
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See
 # docs/design/fonts-skrifa.md, step 4. The four crates must be from one revision.
-webrender = { git = "https://github.com/Preckster/webrender", rev = "f620c88579fc5ffed90906f63b30c98ea94f0f8b" }
-webrender_api = { git = "https://github.com/Preckster/webrender", rev = "f620c88579fc5ffed90906f63b30c98ea94f0f8b" }
-wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "f620c88579fc5ffed90906f63b30c98ea94f0f8b" }
-wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "f620c88579fc5ffed90906f63b30c98ea94f0f8b" }
+webrender = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
+webrender_api = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
+wr_glyph_rasterizer = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
+wr_malloc_size_of = { git = "https://github.com/Preckster/webrender", rev = "d3e2f4d97693120e6e649a9f1881c877e6e4a680" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

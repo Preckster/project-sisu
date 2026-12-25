@@ -198,8 +198,6 @@ FAIL /dom/events/scrolling/scrollend-event-for-user-scroll.html "Tests that the 
 FAIL /dom/events/scrolling/scrollend-event-for-user-scroll.html "Tests that the target_div gets scrollend event when sending DOWN key to the target."
 FAIL /dom/events/scrolling/scrollend-event-for-user-scroll.html "Tests that the target_div gets scrollend event when touch dragging."
 TIMEOUT /dom/events/scrolling/scrollend-event-handler-content-attributes.html
-FAIL /dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html "No scrollend is received after removing parent div"
-FAIL /dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html "No scrollend is received after removing scrolling element"
 ERROR /dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html
 FAIL /dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html "snap to fractional offset fires scrollend exactly once."
 ERROR /dom/events/scrolling/visibility-hidden-scrolls.html

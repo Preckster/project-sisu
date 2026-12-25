@@ -37,8 +37,8 @@ use servo_base::generic_channel::{SendError, TryReceiveError};
 use servo_base::id::{PainterId, WebViewId};
 use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, DisplayItem, DisplayItemRef, DisplayListBuilder,
-    DisplayListPayload, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor, ImageKey,
-    PipelineId as WebRenderPipelineId,
+    DisplayListPayload, ExternalScrollId, FontInstanceKey, FontKey, IdNamespace, ImageDescriptor,
+    ImageKey, PipelineId as WebRenderPipelineId,
 };
 
 use crate::gpu::interpose;
@@ -149,6 +149,22 @@ fn pipeline(
     .asked_by_a_page_if(record.has_gone(pipeline)))
 }
 
+/// That the scroll node which a message names is one of the page that it names. Painting moves
+/// what is drawn by the node's id, whichever page's tree it looked the node up in.
+fn node_of(
+    message: &'static str,
+    page: WebRenderPipelineId,
+    node: ExternalScrollId,
+) -> Result<(), Refused> {
+    if node.1 == page {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!("it named {node:?}, a node of another page than {page:?}"),
+    ))
+}
+
 /// The same for a pipeline that painting names as WebRender does: a namespace and an index. A
 /// process may name any number, so this compares and does not convert (the conversion to a
 /// pipeline of the engine panics for an index of 0).
@@ -233,7 +249,7 @@ fn image_update(update: &ImageUpdate) -> Result<(), Refused> {
 /// keys, pictures and fonts that a page keeps while it is in the session history, the empty first
 /// list of a page, and the word that a page is gone.
 ///
-/// The viewport (how the page is zoomed) is the top page's to say. Of the windows that a
+/// The viewport (how the page is zoomed, and the keys that scroll it) is the top page's to say. Of the windows that a
 /// `GenerateFrame` names this is the one that is shown the least: [`rule`] takes out those that show
 /// no page of the process now, and passes the message on for the others.
 ///
@@ -243,6 +259,9 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         PaintMessage::ScrollNodeByDelta(view, named, ..) => {
             Some(record.shown_numbered_page(named.0, named.1, *view))
         },
+        PaintMessage::ScrollNodeByKey(view, named, ..) |
+        PaintMessage::SmoothScrollNode(view, named, ..) |
+        PaintMessage::StopScrollGlide(view, named, ..) => Some(record.shown_page(*named, *view)),
         PaintMessage::UpdateEpoch {
             webview_id,
             pipeline_id,
@@ -253,8 +272,9 @@ fn shown(record: &ProcessRecord, message: &PaintMessage) -> Option<Shown> {
         },
         // The page that the list is for comes with its data: `with_its_data` asks about it.
         PaintMessage::SendDisplayList { webview_id, .. } => Some(record.shown_in(*webview_id)),
-        PaintMessage::ScrollViewportByDelta(view, _) => Some(record.shown_in(*view)),
-        PaintMessage::Viewport(view, _) => Some(record.shown_at_the_top_of(*view)),
+        PaintMessage::ScrollViewportByKey(view, ..) | PaintMessage::Viewport(view, _) => {
+            Some(record.shown_at_the_top_of(*view))
+        },
         PaintMessage::GenerateFrame(painters) => painters
             .iter()
             .map(|named| record.shown_in_painter(*named))
@@ -325,8 +345,21 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         PaintMessage::SendInitialTransaction(view, named) => {
             numbered_pipeline(record, "SendInitialTransaction", *view, named.0, named.1)
         },
-        PaintMessage::ScrollNodeByDelta(view, named, ..) => {
-            numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)
+        PaintMessage::ScrollNodeByDelta(view, named, _, node) => {
+            numbered_pipeline(record, "ScrollNodeByDelta", *view, named.0, named.1)?;
+            node_of("ScrollNodeByDelta", *named, *node)
+        },
+        PaintMessage::ScrollNodeByKey(view, named, node, ..) => {
+            pipeline(record, "ScrollNodeByKey", *view, *named)?;
+            node_of("ScrollNodeByKey", (*named).into(), *node)
+        },
+        PaintMessage::SmoothScrollNode(view, named, node, _) => {
+            pipeline(record, "SmoothScrollNode", *view, *named)?;
+            node_of("SmoothScrollNode", (*named).into(), *node)
+        },
+        PaintMessage::StopScrollGlide(view, named, node, _) => {
+            pipeline(record, "StopScrollGlide", *view, *named)?;
+            node_of("StopScrollGlide", (*named).into(), *node)
         },
         PaintMessage::UpdateEpoch {
             webview_id,
@@ -346,8 +379,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
         // A web view. `SendDisplayList` names the pipeline that it draws in the information that
         // it sends after the message, on a channel that the message carries: `with_its_data`
         // checks it once it is read.
-        PaintMessage::ScrollViewportByDelta(view, _) => {
-            webview(record, "ScrollViewportByDelta", *view)
+        PaintMessage::ScrollViewportByKey(view, ..) => {
+            webview(record, "ScrollViewportByKey", *view)
         },
         PaintMessage::SendDisplayList { webview_id, .. } => {
             webview(record, "SendDisplayList", *webview_id)

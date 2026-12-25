@@ -297,25 +297,23 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         run: python3 etc/ci/check_media_network.py target/debug/servoshell
 
-      # Issue #587, docs/design/proxy.md, XT1 to XT4: the program runs under `strace` with a fake
-      # proxy, and nothing may connect anywhere else or ask a resolver. A control run without a proxy
-      # shows that each thing the page does would be seen. It takes about 4 minutes and writes nothing
-      # to the build cache.
-      - name: Nothing leaves past a proxy (check_proxy_leaks.py, strace)
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends strace
-          python3 etc/ci/check_proxy_leaks.py --self-test
-          python3 etc/ci/check_proxy_leaks.py target/debug/servoshell
-
       - name: Build the headless test program (./mach build -p preck-headless)
         id: build-headless
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
         run: ./mach build --use-crown --locked -p preck-headless
+
+      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
+      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
+      # fails on that second build, so it is built without crown. It is built before the smoke
+      # test, because the typing check runs beside it.
+      - name: Build the browser window (./mach build -p preck-shell)
+        id: build-shell
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
+        env:
+          RUSTFLAGS: -D warnings
+        run: ./mach build --locked -p preck-shell
 
       # The headless smoke test of issue #5 (docs/headless.md): it loads
       # pages in servoshell with no window and checks what they show. Page
@@ -325,25 +323,27 @@ jobs:
       # `--sandbox` is the same test with the test lockdown of issue #92 on: a content process
       # that opens a file or makes a socket gets an error (docs/design/process-lockdown-linux.md).
       # Fonts reach it through the first process (issue #93), so every page must render as without.
-      # `--single-process` is the same test with every page in the servoshell process. The three
-      # runs are side by side (issue #592); each one's output is printed as one block.
-      - name: Headless smoke test, three runs side by side (preck-headless smoke)
-        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
+      # `--single-process` is the same test with every page in the servoshell process.
+      #
+      # Beside the three runs (issue #592), each with its output printed as one block:
+      # - `proxy` (issue #587, docs/design/proxy.md, XT1 to XT4): servoshell runs under `strace`
+      #   with a fake proxy, and nothing may connect anywhere else or ask a resolver. A control run
+      #   without a proxy shows that each thing the page does would be seen. About 3 minutes.
+      # - `typing` (issue #551, etc/ci/check_typing.sh): typing in the address field of the
+      #   window sends nothing. About a minute.
+      # Neither writes to the build cache.
+      - name: Headless smoke test, the proxy check and the typing check side by side
+        if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 25
-        run: python3 etc/ci/smoke_runs.py target/debug/preck-headless default sandbox single-process
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends strace
+          python3 etc/ci/smoke_runs.py target/debug/preck-headless default sandbox single-process \
+            --beside proxy 'python3 etc/ci/check_proxy_leaks.py --self-test && python3 etc/ci/check_proxy_leaks.py target/debug/servoshell' \
+            --beside typing 'bash etc/ci/check_typing.sh target/debug/preck-shell'
 
-      # The browser window of issue #55 (docs/shell.md). Its engine features differ from
-      # servoshell's, so Cargo builds the engine again, and crown (which the first build ran)
-      # fails on that second build, so it is built without crown. The self-check opens the
-      # window in a virtual display, types an address, goes back, goes forward and reloads,
-      # and saves a screenshot.
-      - name: Build the browser window (./mach build -p preck-shell)
-        id: build-shell
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
-        env:
-          RUSTFLAGS: -D warnings
-        run: ./mach build --locked -p preck-shell
-
+      # The self-check opens the window in a virtual display, types an address, goes back, goes
+      # forward and reloads, and saves a screenshot.
       - name: Self-check of the browser window (preck-shell --check)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
@@ -525,42 +525,6 @@ jobs:
             fi
           done
 
-      # Typing in the address field sends nothing (issue #551, test T1 of
-      # docs/design/ux/address-field.md). The window opens two pages of its own in tabs, keeps a
-      # bookmark, and types eight texts one character at a time, among them names that would be
-      # looked up and a number that would be connected to in advance. The kernel is asked, and no
-      # internet socket and no socket of a service that looks names up may appear. Two controls,
-      # which show that the trace would have seen them: the same run that then presses Enter on an
-      # address of a server on the loopback address, and one that presses Enter on a name that
-      # does not exist, which must show the name lookup. About 2 minutes.
-      - name: Typing in the address field sends nothing (preck-shell --check-typing, strace)
-        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends strace
-          typing() {
-            local run="$1"
-            shift
-            trace="$RUNNER_TEMP/preck-shell-typing-$run.strace"
-            xvfb-run -a -s "-screen 0 1280x1024x24" strace -f -qq -e trace=network -o "$trace" target/debug/preck-shell --check-typing --profile "$RUNNER_TEMP/preck-typing-$run" "$@"
-            echo "$run: $(wc -l < "$trace") network calls, $(grep -c 'AF_INET' "$trace" || true) of them to an internet address"
-          }
-          lookup='htons\(53\)|systemd/resolve|avahi-daemon'
-          typing quiet
-          if grep -E "AF_INET|$lookup" "$RUNNER_TEMP/preck-shell-typing-quiet.strace"; then
-            echo "::error::typing in the address field used the network"
-            exit 1
-          fi
-          python3 -m http.server 8732 --bind 127.0.0.1 --directory preck/shell/tests/pages > "$RUNNER_TEMP/typing-server.log" 2>&1 &
-          server=$!
-          trap 'kill "$server"' EXIT
-          sleep 2
-          typing enter --check-typing-enter 127.0.0.1:8732/one.html
-          grep -q 'htons(8732)' "$RUNNER_TEMP/preck-shell-typing-enter.strace" || { echo "::error::the trace is blind: Enter on an address made no connection that it saw"; exit 1; }
-          typing lookup --check-typing-enter tripwire.invalid/
-          grep -qE "$lookup" "$RUNNER_TEMP/preck-shell-typing-lookup.strace" || { echo "::error::the trace is blind: Enter on a name made no name lookup that it saw"; exit 1; }
-
       # The same question for a notification (issue #333): a page of a small server on the loopback
       # address, allowed to show notifications by the profile's file, shows one; the program waits
       # until its window shows the card and takes a picture (`--after-notification`). The kernel
@@ -601,8 +565,9 @@ jobs:
       # program fails unless each page is told what the place says and nothing else, and unless
       # the engine's own source (its test position is switched on to show it) is never reached.
       # `strace` then shows what the program did on the network: it reached the loopback server,
-      # no internet address other than the loopback address was used, and no unix socket of D-Bus,
-      # where the engine's own source asks GeoClue, was connected to.
+      # no internet address other than the loopback address was used, and the unix socket of the D-Bus
+      # system bus, where the engine's own source asks GeoClue, was not connected to. (The window
+      # itself asks the session bus for the screen saver, issue #1152.)
       - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
@@ -617,7 +582,7 @@ jobs:
             echo "::error::answering a position made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
             exit 1
           fi
@@ -625,7 +590,8 @@ jobs:
       # Test LT2 of docs/design/location.md for the system's service (issue #376): the same
       # under `strace` for `--check-system-location`, which chooses the system's service with a
       # stand-in for it. Nothing may leave the computer but the pages of the loopback server, and
-      # no unix socket of D-Bus may be connected to: GeoClue is reached only through the engine's
+      # the unix socket of the D-Bus
+      # system bus may not be connected to: GeoClue is reached only through the engine's
       # delegate, and the run arms the engine's own source with its test position so that it
       # answers without asking GeoClue.
       - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
@@ -640,7 +606,7 @@ jobs:
             echo "::error::choosing the system's service made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::choosing the system's service connected to D-Bus: GeoClue was reached"
             exit 1
           fi
@@ -651,7 +617,7 @@ jobs:
       # asks is then told its point. Here the same run is put under `strace`, from the start to the
       # end, so that the first key typed in the field and every key after it are in the trace. The
       # trace must hold the loopback server (the page itself) and no other internet address, and no
-      # connection to D-Bus.
+      # connection to the D-Bus system bus.
       - name: Choosing a town sends nothing (preck-shell --check-place, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
@@ -667,7 +633,7 @@ jobs:
             echo "::error::choosing a town made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::choosing a town connected to D-Bus"
             exit 1
           fi
@@ -955,6 +921,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
 
+      # What the window asks of the desktop while a page holds a screen wake lock (issue #1152,
+      # docs/checks.md), against a screen saver that stands in, on a message bus of the test's own
+      # (`dbus-daemon`). It needs no display.
+      - name: The screen saver is held off while a lock is held (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test keep_awake
+
       # What websites keep from one run of the window to the next (issue #1126, docs/checks.md):
       # a cookie with an expiry date and `localStorage` are there, a session cookie is not, and
       # clearing reaches what an earlier run left. It needs no display.
@@ -1107,6 +1083,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
+
+      # Issue #1251: the program exports none of zlib's names (etc/zlib-names-local.ver), so that the
+      # system's libraries keep to the system's zlib.
+      - name: The window exports no name of zlib (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test zlib_names
 
       # Issue #934: every page test of the window once more, with the pages in content processes
       # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
