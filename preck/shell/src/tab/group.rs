@@ -228,7 +228,9 @@ impl Tabs {
     }
 
     /// Puts a dragged tab back into the place it was picked up from, and into the group it was
-    /// in, which is made again if the drag had taken its last tab away (rule GR5).
+    /// in, which is made again if the drag had taken its last tab away (rule GR5). A tab that was
+    /// closed during the drag has moved the old place: the tab still does not end up inside a
+    /// group that is not its own, nor away from the rest of its group.
     pub fn put_home(&mut self, from: usize, to: usize, group: Option<Group>) -> Option<Move> {
         let id = group.as_ref().map(|group| group.id);
         if let Some(group) = group &&
@@ -236,7 +238,9 @@ impl Tabs {
         {
             self.groups.push(group);
         }
-        self.put(from, to.min(self.list.len().saturating_sub(1)), id)
+        let moved = self.put_back(from, to, id);
+        self.drop_empty_groups();
+        moved
     }
 
     /// The tabs stay, the group goes (rule GR4).
@@ -360,17 +364,15 @@ impl Tabs {
         }
         let moved = self.shift(index, to).then_some((index, to));
         self.list[to].group = group;
-        if group.is_none() {
-            // Between two tabs of a group: just after the group.
-            let around = to.checked_sub(1).and_then(|at| self.group_at(at));
-            if around.is_some() &&
-                around == self.group_at(to + 1) &&
-                let Some((_, last)) = around.and_then(|id| self.span(id))
-            {
-                self.shift(to, last);
-                self.open_shown_group();
-                return (index != last).then_some((index, last));
-            }
+        // Between two tabs of another group: just after that group.
+        let around = to.checked_sub(1).and_then(|at| self.group_at(at));
+        if around != group &&
+            around == self.group_at(to + 1) &&
+            let Some((_, last)) = around.and_then(|id| self.span(id))
+        {
+            self.shift(to, last);
+            self.open_shown_group();
+            return (index != last).then_some((index, last));
         }
         self.open_shown_group();
         moved
