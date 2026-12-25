@@ -70,7 +70,7 @@ $text = ([Uri]$page).AbsoluteUri
 $scenes = @(
     @{ Name = 'page'; Address = $text },
     @{ Name = 'tabs'; Address = $text; Press = @('^t', '^t', '^1') },
-    @{ Name = 'menu'; Address = $text; Uia = @('invoke', 'Menu') },
+    @{ Name = 'menu'; Address = $text; Uia = @('expand', 'Menu') },
     @{ Name = 'tab-menu'; Address = $text; Uia = @('focus', 'Text'); Press = @('+{F10}') },
     @{ Name = 'site-panel'; Address = $text; Uia = @('expand', 'Site information') },
     @{ Name = 'new-tab'; Address = $text; Press = @('^t') },
@@ -149,7 +149,8 @@ function Run($scene, [int]$percent, [string]$drawer) {
     }
     $said = Get-Content $errors -Raw -ErrorAction SilentlyContinue
     $wanted = if ($drawer -eq 'processor') { 'drawn by the processor' } else { 'drawn with wgpu' }
-    if ("$said" -notmatch $wanted) { $script:failed += "${label}: standard error does not say '$wanted'" }
+    # The line is written where a web page is drawn, so the browser's own pages do not have it.
+    if ($scene.Address -notlike 'about:*' -and "$said" -notmatch $wanted) { $script:failed += "${label}: standard error does not say '$wanted'" }
 }
 
 foreach ($percent in 100, 150, 200) {
