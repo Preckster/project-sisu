@@ -94,6 +94,49 @@ impl JointSessionHistory {
         }
     }
 
+    /// Another document takes the place of `replaced`, a page of `context_id`, on the current
+    /// entry alone. The entries before and after it that `replaced` made stay its own: they
+    /// load it again from `load_data`. The two sides get a page of their own each, `ids`,
+    /// which lie one behind and one ahead of the new document.
+    pub(crate) fn leave_other_entries(
+        &mut self,
+        context_id: BrowsingContextId,
+        replaced: &NeedsToReload,
+        load_data: &LoadData,
+        ids: (PipelineId, PipelineId),
+    ) {
+        // Both lists end next to the current entry, so the last difference of the document in
+        // each is the one between that entry and its neighbour.
+        for (diffs, id, is_past) in [
+            (&mut self.past, ids.0, true),
+            (&mut self.future, ids.1, false),
+        ] {
+            let Some((index, url)) = diffs.iter().enumerate().rev().find_map(|(index, diff)| {
+                let (old_url, new_url) = diff.urls_of(replaced)?;
+                Some((index, if is_past { old_url } else { new_url }.clone()))
+            }) else {
+                continue;
+            };
+            let mut load_data = load_data.clone();
+            load_data.url = url;
+            let left = NeedsToReload::Yes(id, load_data);
+            for diff in &mut diffs[..=index] {
+                diff.replace_reloader(replaced, &left);
+            }
+            // Between the neighbour and the current entry, the document changes now.
+            let (old_reloader, new_reloader) = if is_past {
+                (left, replaced.clone())
+            } else {
+                (replaced.clone(), left)
+            };
+            diffs[index] = SessionHistoryDiff::BrowsingContext {
+                browsing_context_id: context_id,
+                old_reloader,
+                new_reloader,
+            };
+        }
+    }
+
     /// Change what the discarded pages of `browsing_context_id` are loaded again from.
     pub(crate) fn change_discarded_load_data(
         &mut self,
@@ -401,6 +444,25 @@ impl SessionHistoryDiff {
                 NeedsToReload::No(pipeline_id) => Some(pipeline_id),
                 NeedsToReload::Yes(..) => None,
             },
+            _ => None,
+        }
+    }
+
+    /// The old and the new address, if this is a change within the document `reloader`.
+    fn urls_of(&self, reloader: &NeedsToReload) -> Option<(&ServoUrl, &ServoUrl)> {
+        match self {
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_url,
+                new_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_url,
+                new_url,
+                ..
+            } if pipeline_reloader == reloader => Some((old_url, new_url)),
             _ => None,
         }
     }

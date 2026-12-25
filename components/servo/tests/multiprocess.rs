@@ -47,6 +47,7 @@ mod multiprocess {
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
     pub(crate) mod history_fragment_state;
+    pub(crate) mod history_of_replaced_page;
     pub(crate) mod history_replace_state;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;

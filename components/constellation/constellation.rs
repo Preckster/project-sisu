@@ -7022,8 +7022,7 @@ where
             if moved_on != Some(pipeline_id) {
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             } else if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
-                pipeline.history_state_id = history_state_id;
-                pipeline.set_url(url);
+                pipeline.move_to_entry(history_state_id, url);
             }
         }
         if shows_the_tab_again {
@@ -7447,9 +7446,10 @@ where
         history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) {
-        if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
-            pipeline.history_state_id = history_state_id;
-            pipeline.set_url(url.clone());
+        if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) &&
+            !pipeline.move_to_entry(history_state_id, url.clone())
+        {
+            return;
         }
         let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
@@ -8497,6 +8497,10 @@ where
             self.unload_document(old_pipeline_id);
         }
 
+        let left_behind = change.replace.as_ref().and_then(|replaced| {
+            self.load_data_for_entries_left_behind(replaced, change.new_pipeline_id)
+        });
+
         let Some(webview) = self.webviews.get_mut(&change.webview_id) else {
             return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
         };
@@ -8528,6 +8532,14 @@ where
                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                     change.replace
                 {
+                    if let Some(load_data) = left_behind {
+                        webview.session_history.leave_other_entries(
+                            change.browsing_context_id,
+                            &replace_reloader,
+                            &load_data,
+                            (PipelineId::new(), PipelineId::new()),
+                        );
+                    }
                     webview.session_history.replace_reloader(
                         replace_reloader.clone(),
                         NeedsToReload::No(change.new_pipeline_id),
@@ -9170,6 +9182,32 @@ where
         }
 
         debug!("{}: Closed browsing context children", browsing_context_id);
+    }
+
+    /// A new document takes the place of `replaced` on the entry that is shown. If it is
+    /// another document, and not the same one loaded again, the other entries of the old one
+    /// stay with it: returns what loads it again for them.
+    fn load_data_for_entries_left_behind(
+        &self,
+        replaced: &NeedsToReload,
+        new_pipeline_id: PipelineId,
+    ) -> Option<LoadData> {
+        let new_pipeline = self.pipelines.get(&new_pipeline_id)?;
+        // History, and the page shown for a crash, load a page that is gone. Reload does so
+        // with one that is there.
+        let (load_data, loaded_again) = match *replaced {
+            NeedsToReload::No(pipeline_id) => (
+                self.refresh_load_data(pipeline_id)?,
+                new_pipeline.load_data.reload_navigation,
+            ),
+            NeedsToReload::Yes(_, ref load_data) => (load_data.clone(), true),
+        };
+        // Also a page that is loaded again is another one, if a redirect led elsewhere.
+        if loaded_again && load_data.url.can_be_rewritten_to(new_pipeline.url()) {
+            return None;
+        }
+        // Nothing is sent a second time without the person.
+        Some(load_data.for_loading_again())
     }
 
     /// Returns the [LoadData] associated with the given pipeline if it exists,
