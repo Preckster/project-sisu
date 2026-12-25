@@ -444,6 +444,13 @@ pub(crate) fn navigate(
     // setting up the LoadData, so reuse the flags from that instead.
     // <https://github.com/whatwg/html/issues/13334>
     source_snapshot_params.sandboxing_flags = load_data.creation_sandboxing_flag_set;
+    // The new page of a window that a page opened has the window's flags, not those of the page
+    // that sends it there: with `allow-popups-to-escape-sandbox` the window has none of them,
+    // and without it the window has them all already.
+    // <https://html.spec.whatwg.org/multipage/#determining-the-creation-sandboxing-flags>
+    if window.window_proxy().is_created_by_web_content() {
+        load_data.creation_sandboxing_flag_set = document.creation_sandboxing_flag_set();
+    }
     load_data.has_transient_activation = source_snapshot_params.has_transient_activation;
 
     // Step 3. Let initiatorOriginSnapshot be sourceDocument's origin.
