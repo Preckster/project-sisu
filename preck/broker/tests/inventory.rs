@@ -99,7 +99,7 @@ inventory! {
     Partly("13, 15", "F20") => [NewBroadcastChannelRouter, RemoveBroadcastChannelRouter, NewBroadcastChannelNameInRouter, RemoveBroadcastChannelNameInRouter],
     Checked("13, 15") => [ScheduleBroadcast, BroadcastStorageEvent, NavigatedToFragment, PushHistoryState, ReplaceHistoryState, SetDocumentOriginDetails],
     Checked("13, 16") => [SetFinalUrl],
-    Checked("13, and the constellation's own: only the page that was asked answers") => [FinishJavaScriptEvaluation],
+    Checked("13, 61") => [FinishJavaScriptEvaluation],
     Refused("2, 3") => [NewClientStorageConnection],
     Checked("13") => [RegisterInterest, UnregisterInterest, ChangeRunningAnimationsState, LoadFinished, AbortLoadUrl, Stopped, JointSessionHistoryLength, ActivateDocument, TopLevelHeadParsed, PostRedirectedToGet, ResendForm, DiscardDocument, DiscardLeftPage, FireBeforeUnloadInFrames, PipelineExited, ReportMemory, RespondToScreenshotReadinessRequest, TriggerGarbageCollection, AcquireWakeLock, ReleaseWakeLock, AddTupleToUpgradeInsecureNavigationsSet],
     Checked("13, 33") => [CreateCanvasPaintThread],
@@ -153,7 +153,7 @@ inventory! {
 
 inventory! {
     file_manager: net_traits::filemanager_thread::FileManagerThreadMsg;
-    Partly("25", "F24") => [SelectFiles],
+    Checked("25") => [SelectFiles],
     Partly("23", "F25") => [ReadFile, PromoteMemory, AddSlicedURLEntry, DecRef, ActivateBlobURL, RevokeBlobURL],
     Partly("24", "F25") => [GetTokenForFile],
     Refused("24") => [RevokeTokenForFile],
