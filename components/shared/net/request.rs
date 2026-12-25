@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use content_security_policy::{self as csp};
 use data_url::mime::Mime;
@@ -468,6 +468,41 @@ pub struct RequestBody {
     /// which in a navigation need not be the one that makes the request. The first process writes
     /// it (`preck-broker`), so that what a content process wrote in it is never used.
     unreadable_report: UnreadableReport,
+    /// The bytes of a `keepalive` request's body, shared by the copies of this value in one
+    /// process: the process of the page may be gone when the request is sent, or when a redirect
+    /// asks for the body again. A content process writes its own body here or in the chunks, so
+    /// this gives it nothing to say that it could not say there.
+    #[serde(with = "kept_body")]
+    #[ignore_malloc_size_of = "At most 64 KiB, held while the fetch lasts"]
+    kept: Arc<OnceLock<Vec<u8>>>,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch>, step 8.10.5: the most
+/// that a `keepalive` request's body may hold.
+const KEPT_BODY_LIMIT: usize = 64 * 1024;
+
+/// [`RequestBody::kept`] in a message.
+mod kept_body {
+    use std::sync::{Arc, OnceLock};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        kept: &Arc<OnceLock<Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        kept.get().serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<OnceLock<Vec<u8>>>, D::Error> {
+        // The sender may be a content process that does not keep to the limit: what is longer
+        // was not kept.
+        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?
+            .filter(|bytes| bytes.len() <= super::KEPT_BODY_LIMIT);
+        Ok(Arc::new(bytes.map(OnceLock::from).unwrap_or_default()))
+    }
 }
 
 impl RequestBody {
@@ -481,7 +516,22 @@ impl RequestBody {
             source,
             total_bytes,
             unreadable_report: UnreadableReport::default(),
+            kept: Arc::default(),
         }
+    }
+
+    /// Keep what was read of this body, to send it again without its writer. A body over the
+    /// limit is not kept: the length that its writer declared is not trusted.
+    pub fn keep(&self, bytes: &[u8]) {
+        if bytes.len() <= KEPT_BODY_LIMIT {
+            // A body that was kept is read only from the copy, so there is nothing to replace.
+            let _ = self.kept.set(bytes.to_vec());
+        }
+    }
+
+    /// The bytes that [`Self::keep`] kept.
+    pub fn kept(&self) -> Option<&[u8]> {
+        self.kept.get().map(Vec::as_slice)
     }
 
     pub fn unreadable_report(&self) -> UnreadableReport {
@@ -494,6 +544,9 @@ impl RequestBody {
 
     /// Step 12 of <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>
     pub fn extract_source(&mut self) {
+        if self.kept().is_some() {
+            return;
+        }
         match self.source {
             // The redirect fetch ends with a network error before it comes here.
             BodySource::Null => error!("A request body without a source cannot be sent again."),
@@ -1518,4 +1571,42 @@ pub fn create_request_body_with_content(content: String) -> RequestBody {
     );
 
     RequestBody::new(chunk_request_sender, BodySource::Object, Some(content_len))
+}
+
+#[cfg(test)]
+mod kept_body_tests {
+    use ipc_channel::ipc;
+
+    use super::{BodySource, KEPT_BODY_LIMIT, RequestBody};
+
+    #[test]
+    fn keep_takes_a_body_of_64_kib_and_not_one_byte_more() {
+        // Written out, so that a change of the constant is seen too.
+        for (length, is_kept) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            body.keep(&vec![0; length]);
+            assert_eq!(
+                body.kept().map(<[u8]>::len),
+                is_kept.then_some(length),
+                "{length} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_body_over_the_limit_is_not_kept_when_read_from_a_message() {
+        for (length, is_kept) in [(KEPT_BODY_LIMIT, true), (KEPT_BODY_LIMIT + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            // Not through `keep`, which a process that was taken over need not call.
+            body.kept.set(vec![0; length]).unwrap();
+            let (sender, receiver) = ipc::channel::<RequestBody>().unwrap();
+            // Sent from another thread: a long message can be more than the channel buffers.
+            let sending = std::thread::spawn(move || sender.send(body).unwrap());
+            let read = receiver.recv().unwrap();
+            sending.join().unwrap();
+            assert_eq!(read.kept().is_some(), is_kept, "{length} bytes");
+        }
+    }
 }

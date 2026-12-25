@@ -697,6 +697,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // `LoadFinished`.
         EmbedderMsg::NotifyLoadStatusChanged(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
+        EmbedderMsg::ClipboardReadRefused(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |
         EmbedderMsg::GetSelectedBluetoothDevice(..) => first_process_only(name)?,
     }
@@ -808,8 +809,30 @@ fn watch_the_answer(
     })
 }
 
+/// What the window is told of a `message` that was refused: nothing, except for a page's read
+/// of the clipboard that was refused only for want of an act of the user (check 5). The window
+/// shows that the page asked (issue #1061). The read itself is not passed on, so the window has
+/// no way to give the text. A read in another document's name is not told (check 11), nor one of
+/// a page that the window does not show (check 44), and a page is told of at most once in
+/// [`TOLD_AGAIN_AFTER`](crate::record::TOLD_AGAIN_AFTER).
+fn told_of_a_refusal(record: &ProcessRecord, message: &EmbedderMsg) -> Option<EmbedderMsg> {
+    let EmbedderMsg::GetClipboardText(webview, ClipboardReader::Page(source), _) = message else {
+        return None;
+    };
+    window_held(record, "GetClipboardText", *webview).ok()?;
+    document_that_asks(record, "GetClipboardText", *webview, source).ok()?;
+    // Check 44: a page that the window does not show has nothing to say in the tab.
+    if record.shown_page(source.pipeline_id, *webview) != Shown::Now {
+        return None;
+    }
+    record
+        .tell_of_a_refused_read(source.pipeline_id)
+        .then(|| EmbedderMsg::ClipboardReadRefused(*webview, source.clone()))
+}
+
 /// Check `message` and pass it on, drop it if it comes too late, or refuse it, record the refusal
-/// and answer it.
+/// and answer it. A refused read of the clipboard by a page is passed on as the news that it was
+/// refused ([`told_of_a_refusal`]).
 pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<EmbedderMsg> {
     match check(record, &message) {
         Ok(Timing::TooLate) => {
@@ -834,8 +857,9 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
         }),
         Err(refused) => {
             record.turn_away(CHANNEL, &refused);
+            let told = told_of_a_refusal(record, &message);
             answer_refusal(message, &refused.reason);
-            None
+            told
         },
     }
 }

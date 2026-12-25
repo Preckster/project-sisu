@@ -60,18 +60,26 @@ The files in this section are the ones in the Windows download of a published bu
 | function2 | the copy in SpiderMonkey | `mozjs_sys` | Boost Software Licence 1.0 | Headers only; the licence asks for no notice with a binary, so none is on the page |
 | AWS-LC | 5.16.0 (as its header says) | `aws-lc-sys` 0.48.0, for `aws-lc-rs` and rustls | Apache 2.0 or ISC; ISC (BoringSSL); MIT (fiat-crypto); Apache 2.0 or ISC or MIT-0 (s2n-bignum); BSD 3-clause (jitterentropy, used under the BSD licence) | `aws-lc/LICENSE`, put in the page as it is. AWS-LC's own code is Apache 2.0 or ISC, so the OpenSSL and SSLeay advertising clauses do not apply to it. |
 | ANGLE (the shader translator) | as the DLLs above | `mozangle` 0.7.1 | BSD 3-clause | The DLLs of section 1.1 are built from the same sources |
-| zlib | the sources in `libz-sys` 1.1.33 (their header says 1.4) | `libz-sys` | zlib licence | On Windows the sources of the crate are compiled in; on Linux the system's library is used (section 2) |
+| zlib | the sources in `libz-sys` 1.1.33 (their header says 1.4) | `libz-sys`, for `mozangle` | zlib licence | In ANGLE's `libGLESv2.dll` only; the programs' own zlib is zlib-rs ([below](#zlib)) |
 | Zstandard | 1.6.0 | `zstd-sys` 2.2.0 | BSD 3-clause (taken from the BSD or GPL 2.0 dual licence) | `zstd/LICENSE` |
 | SQLite | 3.55.0 | `libsqlite3-sys` 0.41.0 (feature `bundled`) | Public domain | The source files say so; the page repeats the sentence |
-| OpenType Sanitiser (OTS) | 9.2.0 | `fontsan` 0.8.0 | BSD 3-clause (OTS authors; Servo Project Developers) | Takes WOFF2 decoding from the Rust crate `wuff` |
-| GLSL Optimizer | the copy in `glslopt` 0.1.14 | `glslopt` | MIT (Brian Paul, Unity Technologies) | `glsl-optimizer/license.txt` |
+| OpenType Sanitiser (OTS) | 9.2.0 | `fontsan` 0.8.0 | BSD 3-clause (OTS authors; Servo Project Developers) | Takes WOFF2 decoding from the Rust crate `wuff`, and unpacks WOFF with zlib-rs |
 
 What is **not** in the table, and why:
 
+- **GLSL Optimizer** (`glslopt` 0.1.14, C and C++, MIT licence) runs on the build machine only: it is a build dependency of WebRender, which optimises its own shaders with it (`webrender/build.rs`), and `cargo tree --edges normal` does not have it. This table listed it until issue #1244. Its notice is still on the licence page, where it does no harm.
 - **Windows' own libraries** (`kernel32.dll` and the rest that `windows-sys` and the programs import) belong to Windows and are not copied.
 - **The OpenXR loader** (`openxr-sys`) is not in the download, and `servoshell.exe` starts without it (the release build starts it once from the unzipped copy), so it is loaded only if a program asks for WebXR.
-- **jemalloc and fontconfig**: not on Windows. Servo's fonts on Windows come from the Rust shaper and rasteriser. FreeType and libpng, which a Linux build compiled in until issue #108, are in no build now (section 2.2).
+- **jemalloc and fontconfig**: not on Windows. On Windows text is shaped in Rust, and Windows' own DirectWrite reads and draws the fonts. FreeType and libpng, which a Linux build compiled in until issue #108, are in no build now (section 2.2).
 - **Zydis, NSPR and the other notice files in SpiderMonkey's source tree** (the Zydis disassembler, NSPR, the fuzzing and test tools, Python): their code has no object file in the build of a Linux debug build, or is a build tool or a test.
+
+<a id="zlib"></a>
+
+**zlib (issue #1251).** SpiderMonkey and the font check call zlib's C functions, and get them from [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), a zlib in Rust (the crates `libz-rs-sys` and `zlib-rs`, licence Zlib, listed with the crates on the licence page). `mozjs` has a feature for it (`libz-rs`). `fontsan` is built without a zlib feature: its own `libz-rs` asks for an older version than `mozjs` does, and two versions would define every zlib symbol twice; `servo-fonts-traits` links the one that is there. Compression and `Content-Encoding` go through `flate2` with `miniz_oxide`, Rust as before. On Linux, `servoshell` and `preck-shell` export none of zlib's names (`etc/zlib-names-local.ver`): the system's libraries, which use the system's C zlib, would otherwise reach zlib-rs with some of their calls and not with others.
+
+The C zlib (`libz-sys`) is still in `Cargo.lock`, for one user: `mozangle`, when it builds ANGLE's two DLLs for Windows. Its build script compiles `libGLESv2.dll` with the C compiler and links zlib's C library into it, and a DLL built that way cannot take a Rust crate. Changing that means changing `mozangle`. No Linux build holds `libz-sys`. The DLL exports ANGLE's functions and not zlib's, so no program sees a second zlib. `deny.toml` refuses any other user of `libz-sys`.
+
+**Which zlib a Windows program takes depends on how it is linked.** The feature `egl` of `mozangle`, which both programs use, also puts the C library of `libz-sys` on the link line of the program itself, so zlib's names are offered twice there. Linker maps of December 2026 show which were taken. In a release build with LTO, as a published build is made, `preck-shell.exe` and `servoshell.exe` take `deflate`, `inflate` and `uncompress` from the program's own optimised object (zlib-rs); they hold no object of `libz-sys` and none of the C zlib's copyright texts, and `crc32` and `adler32` have no symbol of their own. In the ordinary debug build, which has no LTO, both programs take zlib's names from the C zlib, and `libz-rs-sys` is not in them: such a build runs the C zlib. Neither kind of build takes some names from one and some from the other. Debug builds are not published. If the published build is ever made without LTO, this has to be read from the maps again.
 
 ## 2. Linux (x86-64, glibc)
 
@@ -85,7 +93,6 @@ From `readelf -d` of a debug build of `servoshell` (`./mach build --media-stack 
 | --- | --- | --- | --- |
 | `libudev.so.1` | LGPL 2.1 or later | The system | `servoshell` only |
 | `libfontconfig.so.1` | The fontconfig licence (MIT-style) | The system | Both |
-| `libz.so.1` | zlib licence | The system (`libz-sys` finds it with pkg-config) | Both |
 | `libstdc++.so.6`, `libgcc_s.so.1` | GPL 3 with the GCC runtime library exception | The system | Both |
 | `libc.so.6`, `libm.so.6` | LGPL 2.1 or later | The system | Both |
 | GStreamer: `libgstreamer-1.0.so.0`, `libgstbase-1.0.so.0`, `libgstapp-1.0.so.0`, `libgstaudio-1.0.so.0`, `libgstvideo-1.0.so.0`, `libgstgl-1.0.so.0`, `libgstplay-1.0.so.0` | LGPL 2.1 or later | The system (1.26 in the build container) | A build with GStreamer only (`./mach build`; `./mach build -p preck-shell --features media-gstreamer`) |
@@ -99,7 +106,7 @@ The same as [section 1.2](#12-code-compiled-into-the-programs), with these diffe
 
 | Library | Version | Brought by | Licence | Difference from Windows |
 | --- | --- | --- | --- | --- |
-| zlib | the system's | `libz-sys` | zlib licence | Not compiled in: the system's (2.1) |
+| zlib (C) | none | | | Only ANGLE's DLLs hold it, and Linux has none. zlib-rs is compiled in, as on Windows; the system's Fontconfig still loads the system's `libz.so.1` for itself |
 | jemalloc | 5.4.0 | `tikv-jemalloc-sys` 0.8.0 | BSD 2-clause | `servoshell` only; `preck-shell` uses the system allocator. The notice is on the page. |
 | ANGLE (shader translator only) | as on Windows | `mozangle` | BSD 3-clause | No DLLs on Linux |
 
@@ -183,7 +190,7 @@ And what it weighs: the GStreamer DLLs are 86 of the 91 DLLs, and in the 118 MB 
 - **Which parts of SpiderMonkey are compiled** was read from the object files of a Linux debug build and the `moz.build` lists; the Windows build uses the same lists with platform files added. The Windows executable itself has not been taken apart.
 - **ANGLE's own `third_party`** (`vulkan-deps`, `zlib`): not checked for what goes into the two DLLs. The text that ships is ANGLE's own `LICENSE`.
 - **Builds with the `boa` feature**, and every feature that is off by default (WebXR through the OpenXR loader, the Android and OpenHarmony parts), have not been looked at.
-- **The licence page's static section** puts in the texts of this page's 1.2 as they stand in the crate sources. When a crate is updated, the section is read again: `releasing.md` step 4 asks for it, and a check that compares `Cargo.lock` with this page is not written.
+- **The licence page's static section** puts in the texts of this page's 1.2 as they stand in the crate sources. When a crate is updated, the section is read again: `releasing.md` step 4 asks for it. The `Dependencies` check fails when a crate that compiles C, C++ or assembly into a program is not named on this page ([checks.md](checks.md#dependencies), "No new C or C++ unseen"); it does not compare versions.
 
 ## How to check this page again
 
@@ -195,7 +202,7 @@ unzip -Z1 "$zip" | grep -i -E '(^|/)(gst|avcodec|avformat|swresample)' # must pr
 unzip -Z1 "$zip" | grep '^licences/' | sort   # every text must be in docs/third-party-licences/windows-build
 ```
 
-And for the code that is linked in, in a checkout (needs a Rust toolchain):
+And for the code that is linked in, in a checkout (needs a Rust toolchain), `python3 etc/ci/check_native_code.py`, which the `Dependencies` check runs. By hand, with the crates of the build machine among them:
 
 ```sh
 cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc \

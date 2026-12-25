@@ -58,7 +58,7 @@ impl App {
             }
         }
         if request.has(Data::Downloads) {
-            self.downloads.clear_since(request.since);
+            self.change_downloads(|app| app.downloads.clear_since(request.since));
         }
         if request.has(Data::Answers) {
             self.forget_the_answers();

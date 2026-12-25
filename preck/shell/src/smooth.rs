@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::drawing::Drawer;
+use crate::drawing::{Adapter, Drawer};
 
 /// How long the page is scrolled.
 const SCROLL: Duration = Duration::from_secs(10);
@@ -357,6 +357,8 @@ pub struct Facts {
     pub by_the_screen: bool,
     /// What draws the window, once it has drawn the page.
     pub window_drawer: Option<Drawer>,
+    /// What `wgpu` draws with, where it draws the window.
+    pub window_adapter: Option<Adapter>,
 }
 
 /// Whether OpenGL's name of what draws is one of the processor's.
@@ -392,9 +394,19 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
     };
     let _ = writeln!(out, "the page is drawn by: {engine_draws}");
     let window_drawn = match facts.window_drawer {
-        Some(Drawer::Card) => "wgpu (the graphics card, or the system's stand-in for one)",
-        Some(Drawer::Processor) => "the processor",
-        None => "not known",
+        Some(Drawer::Card) => match &facts.window_adapter {
+            Some(Adapter { name, stand_in }) if !name.is_empty() => {
+                let what = if *stand_in {
+                    "the system's stand-in"
+                } else {
+                    "the graphics card"
+                };
+                format!("{what} ({name})")
+            },
+            _ => "wgpu (the graphics card, or the system's stand-in for one)".to_string(),
+        },
+        Some(Drawer::Processor) => "the processor".to_string(),
+        None => "not known".to_string(),
     };
     let _ = writeln!(out, "the window is drawn by: {window_drawn}");
     let _ = writeln!(out, "processor cores: {}", facts.cores);
@@ -823,5 +835,49 @@ mod tests {
             text.contains("the window is drawn by: the processor"),
             "{text}"
         );
+    }
+
+    /// The line about the window, where `wgpu` draws it with `adapter`.
+    fn window_line(name: &str, stand_in: bool) -> String {
+        let facts = Facts {
+            window_drawer: Some(Drawer::Card),
+            window_adapter: Some(Adapter {
+                name: name.to_string(),
+                stand_in,
+            }),
+            ..Facts::default()
+        };
+        let text = report(&facts, &Recorder::default());
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("the window is drawn by: "));
+        line.unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn the_report_names_the_graphics_card() {
+        assert_eq!(
+            window_line("NVIDIA GeForce RTX 3060", false),
+            "the window is drawn by: the graphics card (NVIDIA GeForce RTX 3060)"
+        );
+    }
+
+    #[test]
+    fn the_report_names_the_stand_in() {
+        assert_eq!(
+            window_line("Microsoft Basic Render Driver", true),
+            "the window is drawn by: the system's stand-in (Microsoft Basic Render Driver)"
+        );
+    }
+
+    #[test]
+    fn an_adapter_with_no_name_is_not_named() {
+        for stand_in in [false, true] {
+            assert_eq!(
+                window_line("", stand_in),
+                "the window is drawn by: wgpu (the graphics card, or the system's stand-in \
+                 for one)"
+            );
+        }
     }
 }

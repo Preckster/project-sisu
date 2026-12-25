@@ -19,6 +19,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
 use crate::dom::node::Node;
 use crate::dom::types::AccessibilityUpdateResult;
+use crate::navigation::state_no_sandboxing_flags;
 
 pub(crate) struct ServoTestUtils;
 
@@ -72,6 +73,10 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         println!("Current Rust stack:\n{:?}", rust_stack);
     }
 
+    fn StateNoSandboxingFlags(_: &GlobalScope) {
+        state_no_sandboxing_flags();
+    }
+
     fn Panic(_: &GlobalScope) {
         panic!("explicit panic from script")
     }
@@ -86,7 +91,7 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_id);
+            .handle_embedder_scroll_event(scroll_id, false);
     }
 
     fn FireBeforeUnloadInFrames(global: &GlobalScope) {

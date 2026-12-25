@@ -521,9 +521,18 @@ impl DisplayListBuilder<'_> {
         };
 
         let style = fragment.style();
-        let transform_style = style
-            .used_transform_style(fragment.base.flags)
-            .to_webrender();
+        // The root element is never a blend container, so that its children also blend with the
+        // root background, which is painted below it. WebRender does not blend the stacking
+        // contexts directly in a 3D rendering context, so the root element must not start one then.
+        let transform_style = if fragment.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT) &&
+            stacking_context.has_child_with_mix_blend_mode()
+        {
+            TransformStyle::Flat
+        } else {
+            style
+                .used_transform_style(fragment.base.flags)
+                .to_webrender()
+        };
 
         if !style.has_effective_transform_or_perspective(FragmentFlags::empty()) &&
             (transform_style == TransformStyle::Flat &&
@@ -595,11 +604,7 @@ impl DisplayListBuilder<'_> {
             return 0;
         }
 
-        let mut is_blend_container = stacking_context.children.iter().any(|child| {
-            child.fragment().is_some_and(|fragment| {
-                fragment.style().get_mix_blend_mode() != &ComputedMixBlendMode::Normal
-            })
-        });
+        let mut is_blend_container = stacking_context.has_child_with_mix_blend_mode();
 
         let mix_blend_mode;
         let mut filters: Vec<_>;

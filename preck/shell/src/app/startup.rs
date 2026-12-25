@@ -69,6 +69,7 @@ impl App {
         ) {
             Ok(engine) => {
                 limit::step("opening the window");
+                engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();
@@ -206,6 +207,7 @@ impl App {
             tabs_said: None,
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
+            drag: Default::default(),
             tab_scroll: 0.0,
             restore: None,
             after_restart: None,
