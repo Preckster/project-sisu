@@ -804,6 +804,18 @@ const WARNINGS_BUFFER_SIZE: usize = 32;
 /// synchronous requests; what it cannot end is left behind after this time.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
+/// The address of the entry that a document leaves for `new_url`, where `told` is the one that
+/// is known here. `document.open()` gives a blank document another address and says nothing of
+/// it: an address that cannot be rewritten to the new one is not the document's any more.
+fn address_before(told: ServoUrl, new_url: &ServoUrl) -> ServoUrl {
+    if told.can_be_rewritten_to(new_url) {
+        return told;
+    }
+    let mut url = new_url.clone();
+    url.set_fragment(None);
+    url
+}
+
 impl<STF, SWF> Constellation<STF, SWF>
 where
     STF: ScriptThreadFactory,
@@ -6687,7 +6699,7 @@ where
             self.end_traversal_of_frames(pipeline_id);
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                let old_url = pipeline.set_url(new_url.clone());
+                let old_url = address_before(pipeline.set_url(new_url.clone()), &new_url);
                 // The new entry has no state, as the document knows.
                 let old_state_id = pipeline.history_state_id.take();
                 (pipeline.webview_id, old_state_id, old_url)
@@ -7520,7 +7532,7 @@ where
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_history_state_id = pipeline.history_state_id;
-                let old_url = pipeline.set_url(url.clone());
+                let old_url = address_before(pipeline.set_url(url.clone()), &url);
                 pipeline.history_state_id = Some(history_state_id);
                 (pipeline.webview_id, old_history_state_id, old_url)
             },
@@ -9231,10 +9243,14 @@ where
         // History, and the page shown for a crash, load a page that is gone. Reload does so
         // with one that is there.
         let (load_data, loaded_again) = match *replaced {
-            NeedsToReload::No(pipeline_id) => (
-                self.refresh_load_data(pipeline_id)?,
-                new_pipeline.load_data.reload_navigation,
-            ),
+            NeedsToReload::No(pipeline_id) => {
+                let load_data = self.refresh_load_data(pipeline_id)?;
+                // The answer to a form, sent with the button of the notice, is that answer again.
+                let sent_again = load_data.shows_resubmission_notice() &&
+                    new_pipeline.load_data.form_post.is_some();
+                let reloaded = new_pipeline.load_data.reload_navigation;
+                (load_data, reloaded || sent_again)
+            },
             NeedsToReload::Yes(_, ref load_data) => (load_data.clone(), true),
         };
         // Also a page that is loaded again is another one, if a redirect led elsewhere.

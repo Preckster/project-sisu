@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use servo::{LoadStatus, MouseButton, WebView, WebViewBuilder};
+use servo::{JSValue, LoadStatus, MouseButton, WebView, WebViewBuilder};
 use servo_config::opts;
 use servo_config::prefs::Preferences;
 use url::Url;
@@ -170,6 +170,29 @@ fn test_a_form_is_sent_again_only_with_the_button() {
     assert_eq!(
         requests_for(&requests, "/answer"),
         [posted.clone(), posted.clone()]
+    );
+
+    // The answer's other entries are still that answer's after a reload and the button.
+    let run = |script: &str| evaluate_javascript(&servo_test, webview.clone(), script);
+    let _ = run("location.hash = 'part'");
+    spin_for(&servo_test, "the fragment", || {
+        webview
+            .url()
+            .is_some_and(|url| url.fragment() == Some("part"))
+    });
+    webview.reload();
+    wait_for_page(&servo_test, &webview, NOTICE);
+    click_at_point(&webview, DevicePoint::new(100., 56.), MouseButton::Primary);
+    wait_for_page(&servo_test, &webview, "answer");
+    let _ = run("window.mark = 'sent'");
+    webview.go_back(1);
+    spin_for(&servo_test, "the entry before", || webview.can_go_forward());
+    spin_a_while(&servo_test);
+    assert_eq!(webview.page_title().as_deref(), Some("answer"));
+    assert_eq!(run("window.mark"), Ok(JSValue::String("sent".into())));
+    assert_eq!(
+        requests_for(&requests, "/answer"),
+        [posted.clone(), posted.clone(), posted.clone()]
     );
 
     webview.load(url.join("/form?redirect").unwrap());

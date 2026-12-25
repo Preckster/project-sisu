@@ -86,9 +86,10 @@ fn open<'a>(servo_test: &'a ServoTest, url: &url::Url, in_frame: bool) -> Page<'
     }
 }
 
-/// Entries `/one`, `/a` and `/b` of one document, and `location.replace` on the middle one.
+/// Entries `/one`, `/m`, `/a` and `/b` of one document, and `location.replace` on `/a`.
 fn replace_the_middle_entry(page: &Page) {
     page.wait_for("/one", "/one", "undefined");
+    page.run("history.pushState(null, '', '/m')");
     page.run("history.pushState(null, '', '/a')");
     page.run("history.pushState(null, '', '/b')");
     page.run("history.back()");
@@ -99,18 +100,23 @@ fn replace_the_middle_entry(page: &Page) {
 
     // The entry before: the page is loaded again, and is one document for its entries there.
     page.run("history.back()");
-    page.wait_for("/one", "/one", "undefined");
+    page.wait_for("/m", "/m", "undefined");
+    page.run("mark = 'loaded'");
+    page.run("history.back()");
+    page.wait_for("/m", "/one", "loaded");
 
     // Forward to the new page, and on to the entry after it.
+    page.run("history.forward()");
+    page.wait_for("/m", "/m", "loaded");
     page.run("history.forward()");
     page.wait_for("/two", "/two", "undefined");
     page.run("history.forward()");
     page.wait_for("/b", "/b", "undefined");
 
     // Across the new page at once, and back.
-    page.run("history.go(-2)");
-    page.wait_for("/one", "/one", "undefined");
-    page.run("history.go(2)");
+    page.run("history.go(-3)");
+    page.wait_for("/m", "/one", "loaded");
+    page.run("history.go(3)");
     page.wait_for("/b", "/b", "undefined");
 }
 
