@@ -513,9 +513,7 @@ fn serve(
                     BACK_RELEASES.store(BACK_HOLDS.load(Ordering::SeqCst), Ordering::SeqCst);
                     "released"
                 },
-                _ if wait_until(BACK_PATIENCE, || BACK_ASKED.load(Ordering::SeqCst) > 0) => {
-                    "asked"
-                },
+                _ if wait_until(BACK_PATIENCE, || BACK_ASKED.load(Ordering::SeqCst) > 0) => "asked",
                 _ => "not asked",
             };
             respond(
@@ -1072,7 +1070,9 @@ fn wait_at_the_back_gate() {
     let hold = BACK_HOLDS.load(Ordering::SeqCst);
     if BACK_RELEASES.load(Ordering::SeqCst) < hold {
         BACK_ASKED.fetch_add(1, Ordering::SeqCst);
-        wait_until(BACK_PATIENCE, || BACK_RELEASES.load(Ordering::SeqCst) >= hold);
+        wait_until(BACK_PATIENCE, || {
+            BACK_RELEASES.load(Ordering::SeqCst) >= hold
+        });
     }
 }
 
