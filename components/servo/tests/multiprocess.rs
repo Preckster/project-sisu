@@ -40,6 +40,7 @@ mod multiprocess {
     pub(crate) mod back_while_loading;
     pub(crate) mod bitmaprenderer;
     pub(crate) mod blob_slices;
+    pub(crate) mod blob_slices_collected;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;

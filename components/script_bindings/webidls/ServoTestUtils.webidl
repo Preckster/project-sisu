@@ -28,6 +28,9 @@ namespace ServoTestUtils {
 
   undefined ensureAccessibilityActive();
 
+  // How many blobs and files this global keeps the data of.
+  unsigned long keptBlobCount();
+
   [Exposed=Window]
   AccessibilityUpdateResult forceAccessibilityUpdate();
 

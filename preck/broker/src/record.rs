@@ -4120,6 +4120,22 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_was_left_is_active_again_when_it_is_shown_again() {
+        let record = ProcessRecord::quiet("test");
+        let webview = TEST_WEBVIEW_ID;
+        let page = pipeline(1);
+        let tree = accesskit::TreeId::from(page);
+        record.hold_pipeline(page, webview, &url("http://a.example/"));
+        record.activate_top_level(page, Epoch(1));
+        record.leave_top_level(page);
+        assert!(!record.speaks_for_the_top_of(webview));
+        // Back to it: the constellation makes it the web view's page again.
+        record.activate_top_level(page, Epoch(2));
+        assert!(record.speaks_for_the_top_of(webview));
+        assert!(record.may_update_accessibility_tree(webview, tree, Epoch(2)));
+    }
+
+    #[test]
     fn a_closed_page_is_named_for_ten_seconds_and_not_longer() {
         assert_eq!(RELEASED_GRACE, Duration::from_secs(10));
         let webview = TEST_WEBVIEW_ID;

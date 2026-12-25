@@ -18,8 +18,8 @@ use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
     BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
-    RequestMode, RequestPurpose, ResponseTainting, is_cors_safelisted_method,
-    is_cors_safelisted_request_header,
+    RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
+    is_cors_safelisted_method,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -906,19 +906,26 @@ fn nothing_that_needs_a_preflight_goes_without_one(
     if mode_is_navigation {
         return Ok(());
     }
-    let written = builder.headers.iter().find(|(name, value)| {
-        let of_an_event_source =
-            mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
-        let of_a_report = !mode_is_cors &&
-            builder.method == Method::POST &&
-            builder.destination == Destination::Report &&
-            *name == header::CONTENT_TYPE &&
-            value.as_bytes() == b"application/csp-report";
-        !is_cors_safelisted_request_header(name, value) && !of_an_event_source && !of_a_report
-    });
+    // The list of the standard, which also counts the bytes of all safelisted headers together.
+    let written = get_cors_unsafe_header_names(&builder.headers)
+        .into_iter()
+        .find(|name| {
+            let of_an_event_source =
+                mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
+            let of_a_report = !mode_is_cors &&
+                builder.method == Method::POST &&
+                builder.destination == Destination::Report &&
+                *name == header::CONTENT_TYPE &&
+                builder
+                    .headers
+                    .get_all(name)
+                    .iter()
+                    .all(|value| value.as_bytes() == b"application/csp-report");
+            !of_an_event_source && !of_a_report
+        });
     match written {
         None => Ok(()),
-        Some((name, _)) => Err(Refused::new(
+        Some(name) => Err(Refused::new(
             message,
             format!(
                 "it asked for {} with the header {name} and no preflight",
