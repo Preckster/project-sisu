@@ -52,6 +52,7 @@ mod multiprocess {
     pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_of_replaced_page;
+    pub(crate) mod history_replace_fragment;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
     pub(crate) mod indexeddb_stored_values;
@@ -63,6 +64,7 @@ mod multiprocess {
     pub(crate) mod link_in_new_tab;
     pub(crate) mod load_without_page;
     pub(crate) mod loaded_again;
+    pub(crate) mod lost_pages;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
@@ -76,6 +78,7 @@ mod multiprocess {
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
+    pub(crate) mod redirect_to_another_site;
     pub(crate) mod reload_after_crash;
     pub(crate) mod sandboxing_flags;
     pub(crate) mod scroll_after_back;
