@@ -466,9 +466,7 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     try_again_held_back(&engine);
     HOLD.store(false, Ordering::SeqCst);
     until(&engine, "the answer that was held back", |engine| {
-        engine.page().crashed.is_none() &&
-            loaded(engine, 0, "held") &&
-            text(engine) == "page held"
+        engine.page().crashed.is_none() && loaded(engine, 0, "held") && text(engine) == "page held"
     });
 }
 
