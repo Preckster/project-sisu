@@ -31,4 +31,6 @@ One function answers whether a number is the process's own (`made_number`). The 
 | The list is not looked at | the first two |
 | A refusal for a closed page counts, at the constellation's gate | `check_50_a_page_that_has_closed_does_not_end_its_process` (`tests/pages.rs`) |
 | The same at painting's gate, for a page named by its pipeline or by WebRender's numbers | `check_50_a_page_that_has_closed_and_still_paints_does_not_end_its_process` (`tests/pages.rs`) |
-| A refusal for a page that was given away does not count | the same two `check_50_…`, each for its gate |
+| The same at the window's gate (#1366): a control, a watch, a document that asks, a link clicked with the middle button, and the window of each of these when the closed page was its last | `check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_process` (`tests/embedder.rs`) |
+| The same for a file picker (#1366) | `check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_process` (`tests/identifiers.rs`) |
+| A refusal for a page that was given away does not count | the same four `check_50_…`, each for its gate |
