@@ -239,8 +239,9 @@ fn test_media_process_of_a_page_that_closes_itself() {
     server.close();
 }
 
-/// A clip of a page that is left for the history is paused, and goes on when the page is back.
-/// The clip is five seconds long.
+/// A clip in a frame of a page that is left for the history stands still, and goes on when the
+/// page is back. The clip is five seconds long. A frame, because it is not unloaded: a media
+/// element of the page itself is paused by the unload, and stays so.
 fn left_page_stands_still(media_process: bool) {
     let MediaPage {
         servo_test,
@@ -249,12 +250,28 @@ fn left_page_stands_still(media_process: bool) {
         server,
         ..
     } = media_page_with(media_process, "");
-    let seconds = || match evaluate_javascript(&servo_test, webview.clone(), "video.currentTime") {
-        Ok(JSValue::Number(seconds)) => seconds,
-        other => panic!("No position: {other:?}"),
-    };
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
-    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0"));
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.frame = document.body.appendChild(document.createElement('iframe')); \
+         frame.src = 'frame'",
+    );
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "typeof frame.contentWindow.play === 'function'"
+    ));
+    let seconds =
+        || match evaluate_javascript(&servo_test, webview.clone(), "frames[0].video.currentTime") {
+            Ok(JSValue::Number(seconds)) => seconds,
+            other => panic!("No position: {other:?}"),
+        };
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "frames[0].play()");
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "frames[0].video.currentTime > 0"
+    ));
     let left = seconds();
     let _ = evaluate_javascript(&servo_test, webview.clone(), "location.href = 'left'");
     assert!(comes_true(
@@ -267,7 +284,7 @@ fn left_page_stands_still(media_process: bool) {
     assert!(comes_true(
         &servo_test,
         &webview,
-        "location.pathname === '/' && !!window.video"
+        "location.pathname === '/' && !!(window.frames[0] && frames[0].video)"
     ));
     // What the player said meanwhile is taken in.
     spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
@@ -280,7 +297,7 @@ fn left_page_stands_still(media_process: bool) {
         comes_true(
             &servo_test,
             &webview,
-            &format!("video.currentTime > {back}")
+            &format!("frames[0].video.currentTime > {back}")
         ),
         "The clip should go on"
     );
