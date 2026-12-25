@@ -84,7 +84,7 @@ So the C library's takes **1.12 times** the processor time (1.09 to 1.12 in the 
 | Free lists for each thread, 60 lines of Rust in front of the system's heap | 2,884 (2,742 to 2,955) | **1.28** |
 | mimalloc (C, only to compare) | 2,692 (2,589 to 2,755) | 1.38 |
 
-Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system, and the memory they take was not measured. The times are in `allocator-windows.tsv`. The number and the sizes of the blocks come from one more run of the same program, whose output is not in the repository. The program itself is not there either, so this table cannot be repeated from the repository alone.
+Without the loop both free lists and mimalloc are 1.26 times faster (sum of the medians of the packages). 9.6 million blocks are allocated, 99.8% of them under 1 KiB. The lists are a probe and not a design: they give nothing back to the system. The times are in `allocator-windows.tsv`. The number and the sizes of the blocks come from one more run of the same program, whose output is not in the repository. The program itself is not there either, so this table cannot be repeated from the repository alone.
 
 **Who asks for the blocks.** Counted on 24 December 2026 in the profiles of a first visit to all 99 sites (the fork with `plain-define`): 210 million blocks, a `realloc` counted as one. The profiles and the list made from them are not in the repository.
 
@@ -95,16 +95,28 @@ Without the loop both free lists and mimalloc are 1.26 times faster (sum of the 
 | Texts | 4.1% | 4.3% |
 | All else: lists of properties and elements, the syntax tree, the compiler, scopes | 64.6% | 72.9% |
 
-- **Free lists only for the collector and the texts would reach 16% of the blocks**, so they cannot be expected to keep most of the gain on real pages.
+- **Free lists only for the collector and the texts reach 16% of the blocks**, and they keep little of the gain (next table).
 - **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is written and not yet tested or counted.
+
+**Lists only for the collector and the texts are not enough.** Measured in a second run on 24 December 2026 on another of GitHub's machines with Windows, with the same program and a newer state of the fork (`05b291ee`), nine runs in turns, milliseconds on the clock, median (smallest to largest):
+
+| Free lists for | Eleven packages | The loop | All | How many times faster than without lists | Peak of memory after the packages | Peak after the loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| nothing (the system's heap) | 1,744 (1,708 to 1,995) | 1,979 (1,952 to 2,203) | 3,715 (3,661 to 4,198) | 1 | 341 MiB | 341 MiB |
+| the collector and the texts | 1,711 (1,694 to 1,762) | 1,717 (1,711 to 1,806) | 3,436 (3,404 to 3,559) | 1.08 | 340 MiB | 340 MiB |
+| the whole program | 1,438 (1,408 to 1,498) | 1,615 (1,596 to 1,672) | 3,048 (3,004 to 3,170) | **1.22** | 331 MiB | 389 MiB |
+
+- On the packages, which are closer to a page than the loop is, the collector's own lists bring 1.02 times and lists for the whole program 1.21 times.
+- Lists for the whole program take 3% less memory after the packages and 14% more after the loop. The probe gives nothing back, so a long visit can take more than this shows.
+- The first run gave 1.28 times for the whole program and this one 1.22. It was another machine and another state of the fork, so the difference says nothing about the lists.
+
+The times and peaks are in `allocator-windows-lists.tsv`.
 
 **The proposal for Windows, in this order.**
 
 1. **Ask for fewer blocks**, beginning with `few-arguments`. No unsafe code, nothing changes for the collector or the heap, and it should help on every system.
 2. **Then measure again**, on Windows, what the system's heap still costs.
 3. **Only if free lists would still save 5% or more of the time of the same program: free lists for the whole program**, with a second review for memory safety first. They weaken a protection: the system's heap makes it hard to foresee which freed block is given out next, and simple lists give the last one back at once. That makes a fault of the kind "used after it was freed" easier to exploit, in all code of the process and not only in Boa. At the least the links of the lists must not lie in the freed blocks, and the lists need an upper limit of memory.
-
-Not known yet: the peak of memory with the lists, and what lists only for the collector and the texts bring on Windows. A run that measures both is waiting for a machine.
 
 **From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 

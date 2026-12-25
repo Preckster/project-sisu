@@ -1716,7 +1716,7 @@ where
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
-                        pipeline.url.origin() == origin &&
+                        pipeline.url().origin() == origin &&
                             pipeline.event_loop.is_private() == is_private &&
                             !pipeline
                                 .event_loop
@@ -1771,7 +1771,7 @@ where
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
-                        pipeline.url.origin() == origin &&
+                        pipeline.url().origin() == origin &&
                             pipeline.event_loop.is_private() == is_private &&
                             !pipeline
                                 .event_loop
@@ -1851,7 +1851,7 @@ where
                         LoadOrigin::Script(origin) => Some(origin.immutable()),
                         LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
                     };
-                    goes_to_another_site(&pipeline.url, shown_origin, &load_data.url)
+                    goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
                 });
                 // What the page that is left asked of the history does not follow the person.
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -2339,6 +2339,12 @@ where
                     .get(&browsing_context_id)
                     .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
                 {
+                    self.count_left_out_sandboxing_flags(
+                        source_pipeline_id,
+                        "SetFrameTargetSnapshotParams",
+                        target_snapshot_params.sandboxing_flags,
+                        self.sandboxing_flags_of(source_pipeline_id),
+                    );
                     self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
                 }
             },
@@ -2410,7 +2416,10 @@ where
             },
             // Handle a forward or back request
             ScriptToConstellationMessage::TraverseHistory(request) => {
-                self.handle_traverse_session_history_msg(request);
+                // Asked for before the page was stopped, and on the way since.
+                if !self.stopping.contains(&source_pipeline_id) {
+                    self.handle_traverse_session_history_msg(request);
+                }
             },
             // Handle a push history state request.
             ScriptToConstellationMessage::PushHistoryState(history_state_id, url) => {
@@ -3191,7 +3200,7 @@ where
             warn!("{source_pipeline_id}: ScriptMsg from closed pipeline");
             return None;
         };
-        let Some(host) = registered_domain_name(&source_pipeline.url) else {
+        let Some(host) = registered_domain_name(source_pipeline.url()) else {
             warn!("Invalid host url");
             return None;
         };
@@ -3743,7 +3752,7 @@ where
             return;
         };
 
-        if source_pipeline.url.origin() != origin {
+        if source_pipeline.url().origin() != origin {
             return warn!(
                 "Attempt to broadcast storage event from an origin not matching the source pipeline origin."
             );
@@ -3760,7 +3769,7 @@ where
         .filter_map(|interested_id| self.pipelines.get(interested_id));
 
         for pipeline in interested {
-            if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
+            if pipeline.id == pipeline_id || pipeline.url().origin() != origin {
                 continue;
             }
 
@@ -5053,6 +5062,12 @@ where
             frame_request,
             ..
         } = load_info.info;
+        self.count_left_out_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptLoadedURLInIFrame",
+            target_snapshot_params.sandboxing_flags,
+            self.sandboxing_flags_of(parent_pipeline_id),
+        );
 
         // The gate dropped what it could. A message that passed it just before the page was
         // asked to close is dropped here (check 50).
@@ -5224,6 +5239,12 @@ where
             target_snapshot_params,
             ..
         } = load_info.info;
+        self.count_left_out_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptNewIFrame",
+            target_snapshot_params.sandboxing_flags,
+            self.sandboxing_flags_of(parent_pipeline_id),
+        );
 
         if self.was_asked_to_close(parent_pipeline_id) {
             return;
@@ -5369,6 +5390,35 @@ where
             .map(|pipeline| pipeline.sandboxing_flags)
     }
 
+    /// Counts against the process of `page` a statement in `message` that leaves out flags of
+    /// `floor`, which `page` passes on: an honest process never has fewer to state. What is
+    /// left out is added where the statement is used (`sandbox_limits.rs`).
+    fn count_left_out_sandboxing_flags(
+        &self,
+        page: PipelineId,
+        message: &'static str,
+        stated: SandboxingFlagSet,
+        floor: Option<SandboxingFlagSet>,
+    ) {
+        let Some(floor) = floor.filter(|floor| !stated.contains(*floor)) else {
+            return;
+        };
+        let reason = format!(
+            "it left out sandboxing flags of its page {page} ({:?}), which were kept",
+            floor.difference(stated)
+        );
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = self
+            .pipelines
+            .get(&page)
+            .and_then(|pipeline| pipeline.event_loop.process_record())
+        {
+            record.refuse(preck_broker::constellation::CHANNEL, message, reason);
+            return;
+        }
+        warn!("{message}: {reason}");
+    }
+
     fn set_target_snapshot_params(
         &mut self,
         browsing_context_id: BrowsingContextId,
@@ -5466,6 +5516,15 @@ where
             opener_webview_id,
             new_webview_id,
             new_pipeline_id,
+        );
+        self.count_left_out_sandboxing_flags(
+            opener_pipeline_id,
+            "CreateAuxiliaryWebView",
+            load_data.creation_sandboxing_flag_set,
+            // What the opener passes on: nothing, if its windows leave the sandbox.
+            self.sandboxing_flags_of(opener_pipeline_id).map(|flags| {
+                sandbox_limits::of_auxiliary_window(Some(flags), SandboxingFlagSet::empty())
+            }),
         );
         // The window's popup sandboxing flag set, which it keeps whatever it loads. The
         // opener's process states it, and cannot state less than the opener passes on.
@@ -5851,7 +5910,7 @@ where
             self.pipelines
                 .values()
                 .filter(|pipeline| pipeline.event_loop.id() == event_loop)
-                .map(|pipeline| &pipeline.url),
+                .map(|pipeline| pipeline.url()),
         );
         if !may {
             warn!("{shown}: Dropped a script's result that is not at the document's address");
@@ -6414,10 +6473,17 @@ where
             return;
         };
 
+        // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
+        // Told before the pipeline is closed, which is how the frame is found (issue #1388).
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.browsing_context_id != top_level {
+            self.handle_subframe_load_finished(new_pipeline_id, true, false);
+        }
+
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        if change.browsing_context_id == top_level && !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6426,6 +6492,21 @@ where
                 &self.pipelines,
             );
         };
+    }
+
+    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
+    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
+    /// once), so it is told how far the load of the page that stays is (issue #1388). For
+    /// WebDriver the navigation it waited for is over.
+    fn end_load_of_tab(&mut self, webview_id: WebViewId) {
+        self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
+        // With no page shown, the tab has stopped.
+        let load_status = self
+            .browsing_contexts
+            .get(&BrowsingContextId::from(webview_id))
+            .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            .map_or(LoadStatus::Stopped, |pipeline| pipeline.load_status);
+        self.set_embedder_load_status(webview_id, load_status);
     }
 
     fn is_top_level_pipeline_in_webview(
@@ -6441,6 +6522,10 @@ where
     /// The body of a tab's page has come. One that is put in after the load has ended does not
     /// start a load, and a page that is kept in the history says nothing of the tab.
     fn handle_top_level_head_parsed(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        // Stopping a page ends its parser, which puts a body in. That is not the page's own.
+        if self.stopping.contains(&pipeline_id) {
+            return;
+        }
         match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) if pipeline.load_status == LoadStatus::Started => {
                 pipeline.load_status = LoadStatus::HeadParsed;
@@ -6492,10 +6577,12 @@ where
     ) {
         let ended = history_handling != NavigationHistoryBehavior::Replace &&
             self.end_traversal_of_frames(pipeline_id);
-        let (webview_id, history_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+        let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_url = pipeline.set_url(new_url.clone());
-                (pipeline.webview_id, pipeline.history_state_id, old_url)
+                // The new entry has no state, as the document knows.
+                let old_state_id = pipeline.history_state_id.take();
+                (pipeline.webview_id, old_state_id, old_url)
             },
             None => {
                 return warn!("{}: Navigated to fragment after closure", pipeline_id);
@@ -6507,17 +6594,24 @@ where
         };
 
         match history_handling {
-            NavigationHistoryBehavior::Replace => {},
+            NavigationHistoryBehavior::Replace => {
+                webview
+                    .session_history
+                    .replace_history_state(pipeline_id, None, new_url);
+                self.notify_history_changed(webview_id);
+            },
             _ => {
                 let diff = SessionHistoryDiff::Hash {
                     pipeline_reloader: NeedsToReload::No(pipeline_id),
-                    new_url,
+                    old_history_state_id: old_state_id,
                     old_url: old_url.clone(),
+                    new_history_state_id: None,
+                    new_url,
                 };
 
                 let (_, ahead) = webview.add_history_entry(diff);
                 if ahead {
-                    self.put_back_when_shown_again(pipeline_id, history_state_id, old_url);
+                    self.put_back_when_shown_again(pipeline_id, old_state_id, old_url);
                 }
                 self.notify_history_changed(webview_id);
                 if ended {
@@ -6697,27 +6791,18 @@ where
                                 new_history_state_id,
                                 ref new_url,
                                 ..
-                            } => match *pipeline_reloader {
-                                NeedsToReload::No(pipeline_id) => {
-                                    pipeline_changes.insert(
-                                        pipeline_id,
-                                        (Some(new_history_state_id), new_url.clone()),
-                                    );
-                                },
-                                NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, new_url.clone());
-                                },
-                            },
+                            } |
                             SessionHistoryDiff::Hash {
                                 ref pipeline_reloader,
+                                new_history_state_id,
                                 ref new_url,
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
-                                    let state = pipeline_changes
-                                        .get(&pipeline_id)
-                                        .and_then(|change| change.0);
-                                    pipeline_changes.insert(pipeline_id, (state, new_url.clone()));
+                                    pipeline_changes.insert(
+                                        pipeline_id,
+                                        (new_history_state_id, new_url.clone()),
+                                    );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(pipeline_id, new_url.clone());
@@ -6749,27 +6834,18 @@ where
                                 old_history_state_id,
                                 ref old_url,
                                 ..
+                            } |
+                            SessionHistoryDiff::Hash {
+                                ref pipeline_reloader,
+                                old_history_state_id,
+                                ref old_url,
+                                ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
                                     pipeline_changes.insert(
                                         pipeline_id,
                                         (old_history_state_id, old_url.clone()),
                                     );
-                                },
-                                NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, old_url.clone());
-                                },
-                            },
-                            SessionHistoryDiff::Hash {
-                                ref pipeline_reloader,
-                                ref old_url,
-                                ..
-                            } => match *pipeline_reloader {
-                                NeedsToReload::No(pipeline_id) => {
-                                    let state = pipeline_changes
-                                        .get(&pipeline_id)
-                                        .and_then(|change| change.0);
-                                    pipeline_changes.insert(pipeline_id, (state, old_url.clone()));
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(pipeline_id, old_url.clone());
@@ -6840,7 +6916,7 @@ where
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             } else if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
                 pipeline.history_state_id = history_state_id;
-                pipeline.url = url;
+                pipeline.set_url(url);
             }
         }
         if shows_the_tab_again {
@@ -7206,13 +7282,13 @@ where
         if let Some(new_pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
             #[cfg(feature = "devtools")]
             if let Some(ref chan) = self.devtools_sender {
-                let state = NavigationState::Start(new_pipeline.url.clone());
+                let state = NavigationState::Start(new_pipeline.url().clone());
                 let _ = chan.send(DevtoolsControlMsg::FromScript(
                     ScriptToDevtoolsControlMsg::Navigate(browsing_context_id, state),
                 ));
                 let page_info = DevtoolsPageInfo {
                     title: new_pipeline.title.clone(),
-                    url: new_pipeline.url.clone(),
+                    url: new_pipeline.url().clone(),
                     is_top_level_global: webview_id == browsing_context_id,
                     is_service_worker: false,
                 };
@@ -7310,7 +7386,7 @@ where
 
         let diff = SessionHistoryDiff::Pipeline {
             pipeline_reloader: NeedsToReload::No(pipeline_id),
-            new_history_state_id: history_state_id,
+            new_history_state_id: Some(history_state_id),
             new_url: url,
             old_history_state_id: old_state_id,
             old_url: old_url.clone(),
@@ -7339,7 +7415,7 @@ where
             return;
         };
         pipeline.history_state_id = history_state_id;
-        pipeline.url = url;
+        pipeline.set_url(url);
         if let Some(webview) = self.webviews.get_mut(&pipeline.webview_id) {
             webview.not_put_back.insert(pipeline_id);
         }
@@ -7357,7 +7433,7 @@ where
                 .get_mut(&webview_id)
                 .is_some_and(|webview| webview.not_put_back.remove(&pipeline_id));
             if waits && let Some(pipeline) = self.pipelines.get(&pipeline_id) {
-                let (history_state_id, url) = (pipeline.history_state_id, pipeline.url.clone());
+                let (history_state_id, url) = (pipeline.history_state_id, pipeline.url().clone());
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             }
         }
@@ -7447,7 +7523,7 @@ where
 
         webview
             .session_history
-            .replace_history_state(pipeline_id, history_state_id, url);
+            .replace_history_state(pipeline_id, Some(history_state_id), url);
         self.notify_history_changed(webview_id);
     }
 
@@ -7600,6 +7676,21 @@ where
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
 
+        // A traversal that waits for the one that is ended here would go on after it.
+        let waiting: Vec<_> = self
+            .webviews
+            .get_mut(&webview_id)
+            .map(|webview| {
+                webview
+                    .session_history_traversal_request_queue
+                    .drain(..)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for request in &waiting {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
         if !pipelines_to_close.is_empty() {
@@ -7643,7 +7734,7 @@ where
                 .rev()
                 .find(|change| change.browsing_context_id == top_level)
                 .and_then(|change| self.pipelines.get(&change.new_pipeline_id))
-                .map(|pipeline| pipeline.url.clone());
+                .map(|pipeline| pipeline.url().clone());
             if url != webview.reported_pending_load {
                 webview.reported_pending_load.clone_from(&url);
                 self.constellation_to_embedder_proxy.send(
@@ -8013,7 +8104,7 @@ where
         };
         webdriver_cookies::run(
             resource_threads,
-            pipeline.map(|pipeline| pipeline.url.clone()),
+            pipeline.map(|pipeline| pipeline.url().clone()),
             cmd,
         );
     }
@@ -8144,7 +8235,7 @@ where
         };
 
         let current_url = match self.pipelines.get(&browsing_context.pipeline_id) {
-            Some(pipeline) => pipeline.url.clone(),
+            Some(pipeline) => pipeline.url().clone(),
             None => {
                 return warn!("{}: Refresh after closure", browsing_context.pipeline_id);
             },
@@ -8163,7 +8254,7 @@ where
                         let url = match *new_reloader {
                             NeedsToReload::No(pipeline_id) => {
                                 match self.pipelines.get(&pipeline_id) {
-                                    Some(pipeline) => pipeline.url.clone(),
+                                    Some(pipeline) => pipeline.url().clone(),
                                     None => previous_url.clone(),
                                 }
                             },
@@ -8192,7 +8283,7 @@ where
                 if browsing_context_id == webview_id {
                     let url = match *old_reloader {
                         NeedsToReload::No(pipeline_id) => match self.pipelines.get(&pipeline_id) {
-                            Some(pipeline) => pipeline.url.clone(),
+                            Some(pipeline) => pipeline.url().clone(),
                             None => previous_url.clone(),
                         },
                         NeedsToReload::Yes(_, ref load_data) => load_data.url.clone(),
@@ -8383,14 +8474,20 @@ where
                                 pipeline_reloader,
                                 new_history_state_id,
                                 ..
+                            } |
+                            SessionHistoryDiff::Hash {
+                                pipeline_reloader,
+                                new_history_state_id,
+                                ..
                             } => {
-                                if let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id() {
+                                if let Some(new_history_state_id) = new_history_state_id &&
+                                    let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id()
+                                {
                                     let states =
                                         states_to_close.entry(pipeline_id).or_insert(Vec::new());
                                     states.push(new_history_state_id);
                                 }
                             },
-                            _ => {},
                         }
                     }
 
@@ -8957,7 +9054,7 @@ where
     fn refresh_load_data(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.pipelines.get(&pipeline_id).map(|pipeline| {
             let mut load_data = pipeline.load_data.clone();
-            load_data.url = pipeline.url.clone();
+            load_data.url = pipeline.url().clone();
             load_data
         })
     }
