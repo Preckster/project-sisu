@@ -402,12 +402,12 @@ pub(crate) fn hold_paths(
             .map_err(|error| context(error, "the mount namespace could not be made"))?;
         return Ok(Held::MountNamespace);
     };
-    restrict_with_landlock(list, own_threads.as_deref()).map_err(|error| {
-        context(
-            error,
-            &format!("there is no mount namespace ({refused}), and Landlock does not work"),
-        )
-    })?;
+    let without = format!("there is no mount namespace ({refused}), and Landlock does not work");
+    // Asked first and by itself: only a kernel that has no Landlock at all is "neither".
+    let version = landlock_version()
+        .map_err(|error| context(error, &format!("{NO_PATH_RULE}: {without}")))?;
+    restrict_with_landlock(version, list, own_threads.as_deref())
+        .map_err(|error| context(error, &without))?;
     std::env::set_current_dir("/")?;
     Ok(Held::Landlock)
 }
@@ -817,7 +817,7 @@ struct LandlockPathBeneath {
     parent: c_int,
 }
 
-fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::Result<()> {
+fn landlock_version() -> io::Result<c_long> {
     // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
     let version = unsafe {
         libc::syscall(
@@ -828,6 +828,14 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
         )
     };
     check(version as c_int)?;
+    Ok(version)
+}
+
+fn restrict_with_landlock(
+    version: c_long,
+    list: &[PathBuf],
+    own_threads: Option<&Path>,
+) -> io::Result<()> {
     let handled = landlock_rights(version);
     let ruleset = LandlockRuleset {
         handled_access_fs: handled,

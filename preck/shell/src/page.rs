@@ -8,6 +8,10 @@
 //! without an engine.
 
 /// What the engine reports about the page, at one moment.
+/// [`PageState::crashed`] of a page that got no content process because this system cannot lock
+/// one down.
+pub const NO_LOCKDOWN: &str = "this system offers neither a user namespace nor Landlock";
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PageState {
     pub url: Option<String>,

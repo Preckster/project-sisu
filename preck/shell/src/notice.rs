@@ -30,7 +30,7 @@ use crate::broken::report::REPORT_PAGE_EXISTS;
 use crate::broken::warning::{
     self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
 };
-use crate::page::{LoadFailure, LoadFailureKind, PageState};
+use crate::page::{LoadFailure, LoadFailureKind, NO_LOCKDOWN, PageState};
 use crate::strings::broken as words;
 
 /// The kind of window this one is. There are no private windows yet.
@@ -86,7 +86,7 @@ impl Action {
     }
 }
 
-/// Which of the three pages of ours it is.
+/// Which of the four pages of ours it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Which {
     /// A page for a load that failed (section 5).
@@ -95,6 +95,8 @@ pub enum Which {
     Certificate,
     /// The page that asks before a page is opened without encryption (section 7).
     Ask,
+    /// The page for a system that cannot lock a content process down (`--sandbox`).
+    NoLockdown,
 }
 
 /// A page of ours, as the window shows it and describes it.
@@ -256,6 +258,22 @@ fn crash_screen(address: &str) -> Screen {
                 failure::Button::Details => None,
             })
             .collect(),
+        under: Vec::new(),
+        open: false,
+    }
+}
+
+/// The page of ours for a system that cannot lock a content process down. It has no button:
+/// nothing that can be pressed here changes what the system offers.
+fn no_lockdown_screen() -> Screen {
+    Screen {
+        which: Which::NoLockdown,
+        heading: words::NO_LOCKDOWN_H.to_owned(),
+        sentences: vec![
+            words::NO_LOCKDOWN_B.to_owned(),
+            words::NO_LOCKDOWN_T.to_owned(),
+        ],
+        buttons: Vec::new(),
         under: Vec::new(),
         open: false,
     }
@@ -464,6 +482,9 @@ impl State {
     /// engine's page is one for a failed load of the address that is on screen, the one for that.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
         // The engine's reason is what the crash left behind, which is for no page (NR12).
+        if page.crashed.as_deref() == Some(NO_LOCKDOWN) {
+            return Some(no_lockdown_screen());
+        }
         if page.crashed.is_some() {
             return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
         }
@@ -624,6 +645,27 @@ mod tests {
         let failed = state.screen(&page).expect("a page of ours");
         assert!(!failed.is_crash());
         assert_eq!(failed.title(), Some(failed.heading.as_str()));
+    }
+
+    #[test]
+    fn a_system_that_cannot_lock_a_page_down_has_a_page_that_says_why_and_what_to_do() {
+        let state = State::default();
+        let mut page = page_at("https://example.org/", None);
+        page.crashed = Some(NO_LOCKDOWN.to_owned());
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.which, Which::NoLockdown);
+        assert_eq!(
+            screen.title(),
+            Some("Pages cannot be locked down on this system")
+        );
+        assert!(
+            screen
+                .description()
+                .contains("neither a user namespace nor Landlock")
+        );
+        assert!(screen.description().contains("start it without --sandbox"));
+        assert!(screen.buttons.is_empty());
+        assert_eq!(screen.first_stop(), None);
     }
 
     #[test]

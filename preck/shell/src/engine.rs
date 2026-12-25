@@ -729,6 +729,12 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
+        // A system that cannot lock a content process down has a page of its own.
+        let reason = if reason.contains(preck_process::NO_PATH_RULE) {
+            NO_LOCKDOWN.to_owned()
+        } else {
+            reason
+        };
         *self.0.crashed.borrow_mut() = Some(reason);
         self.0.asked_after_crash.set(false);
         self.0.changed();
@@ -1067,9 +1073,8 @@ pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
 /// Set if content processes are to run under the system's lockdown.
 static LOCKDOWN: OnceLock<()> = OnceLock::new();
 
-/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
-/// The window has no such option yet; its page tests ask for it. Call it before the engine is
-/// started.
+/// Has the content processes run under the system's lockdown (`--sandbox`), as servoshell's
+/// option of the same name does. Call it before the engine is started.
 pub fn lock_down_content_processes() {
     let _ = LOCKDOWN.set(());
 }

@@ -29,8 +29,7 @@ fn take_folder(options: &mut Options) -> Option<Option<Held>> {
     };
     let opened = match folder {
         Ok(folder) => {
-            // A run that ends by itself, and a page that belongs to this start, stay here.
-            let own = options.has_time_limit() || options.licences || options.welcome;
+            let own = options.stays_here();
             // A path is read from this program's working directory, so the first window is
             // given the whole address. What is no address is given as typed, to be refused.
             let typed = options.address.clone().unwrap_or_default();
@@ -112,6 +111,9 @@ fn run() -> ExitCode {
     // Before the engine starts, whichever of the runs below starts it.
     if options.multiprocess {
         preck_shell::engine::run_pages_in_content_processes(None);
+    }
+    if options.sandbox {
+        preck_shell::engine::lock_down_content_processes();
     }
 
     // `--check-location` starts the engine with no window and prints what each step showed.

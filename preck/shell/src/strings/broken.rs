@@ -82,6 +82,15 @@ pub const LOAD_DONE: &str = "Page loaded";
 /// Said when the person stops it.
 pub const LOAD_STOPPED: &str = "Loading stopped";
 
+/// Heading of the page for a system that cannot lock a content process down.
+pub const NO_LOCKDOWN_H: &str = "Pages cannot be locked down on this system";
+
+/// What happened.
+pub const NO_LOCKDOWN_B: &str = "This browser was started with --sandbox, and this system offers neither a user namespace nor Landlock. The part that shows pages was therefore not started, and no page was loaded.";
+
+/// What to do.
+pub const NO_LOCKDOWN_T: &str = "Turn on Landlock (Linux 5.13 or newer) or allow user namespaces, then start the browser again. You can also start it without --sandbox; pages then run with no lockdown.";
+
 /// Heading.
 pub const FAIL_NAME_H: &str = "{host} could not be found";
 

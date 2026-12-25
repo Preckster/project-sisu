@@ -117,7 +117,11 @@ Options:
   --lose-card          With --check: take the graphics device away under the window, which must
                        go on with a new one.
   --multiprocess       Run pages in content processes of their own, apart from the window. Off
-                       without it. The processes are not locked down.
+                       without it. The processes are locked down only with --sandbox.
+  --sandbox            Lock the content processes down, as far as the lockdown is built for this
+                       system; it implies --multiprocess. Off without it. The lockdown is for
+                       testing and is not a security boundary: docs/shell.md says what it holds
+                       and what it does not. It opens a window of its own where one is open.
   --system-title-bar   Keep the system's title bar, with the row of tabs under it. Without it
                        the tabs are in the title bar, on Windows and Linux.
   --size WxH           The size of the window in logical pixels. Default 1100x800.
@@ -217,6 +221,8 @@ pub struct Options {
     pub check_stop: bool,
     /// Run pages in content processes (`content_process.rs`).
     pub multiprocess: bool,
+    /// Lock the content processes down; `multiprocess` is then set too.
+    pub sandbox: bool,
     /// `--software`: the processor draws the window (`drawing.rs`).
     pub software: bool,
     /// `--lose-card`: with `--check`, the graphics device is destroyed under the window, which
@@ -258,6 +264,7 @@ impl Default for Options {
             check_smooth: false,
             check_stop: false,
             multiprocess: false,
+            sandbox: false,
             software: false,
             lose_card: false,
         }
@@ -265,6 +272,13 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Whether this start keeps to itself and hands no address to a window that is open: a run
+    /// that ends by itself, a page that belongs to this start, and `--sandbox`, as the window
+    /// that is open may have no lockdown.
+    pub fn stays_here(&self) -> bool {
+        self.has_time_limit() || self.licences || self.welcome || self.sandbox
+    }
+
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
     /// ends by itself once it has saved a picture.
     pub fn has_time_limit(&self) -> bool {
@@ -325,6 +339,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 options.downloads_folder = Some(PathBuf::from(path));
             },
             "--multiprocess" => options.multiprocess = true,
+            "--sandbox" => options.sandbox = true,
             "--software" => options.software = true,
             "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
@@ -380,6 +395,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             },
         }
     }
+    // There is nothing to lock down without content processes.
+    options.multiprocess |= options.sandbox;
     if options.lose_card && (!options.check || options.software) {
         return Err(
             "--lose-card tries the graphics card during --check: give --check, without --software"
@@ -551,12 +568,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         let alone = Options {
             check_location: true,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-location starts the engine with no window and runs alone: leave every \
-                 option but --multiprocess and the address out"
+                 option but --multiprocess, --sandbox and the address out"
                     .to_string(),
             );
         }
@@ -565,12 +583,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         let alone = Options {
             check_system_location: true,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-system-location starts the engine with no window and runs alone: leave \
-                 every option but --multiprocess and the address out"
+                 every option but --multiprocess, --sandbox and the address out"
                     .to_string(),
             );
         }
@@ -585,13 +604,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             colours: options.colours,
             palette: options.palette,
             multiprocess: options.multiprocess,
+            sandbox: options.sandbox,
             software: options.software,
             ..Options::default()
         };
         if options != alone {
             return Err(
                 "--check-smooth runs alone and keeps nothing: give it at most an address, --size, \
-                 --lists, --colours, --palette, --system-title-bar, --software and --multiprocess"
+                 --lists, --colours, --palette, --system-title-bar, --software, --multiprocess and --sandbox"
                     .to_string(),
             );
         }
@@ -663,6 +683,34 @@ mod tests {
         assert!(asked(&["--multiprocess"]));
         assert!(asked(&["--check-location", "--multiprocess"]));
         assert!(asked(&["--multiprocess", "--check-system-location"]));
+    }
+
+    #[test]
+    fn the_sandbox_is_off_unless_asked_for_and_implies_content_processes() {
+        let asked = |args: &[&str]| match parse_all(args) {
+            Ok(Command::Run(options)) => (options.sandbox, options.multiprocess),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(asked(&[]), (false, false));
+        assert_eq!(asked(&["--multiprocess"]), (false, true));
+        assert_eq!(asked(&["--sandbox"]), (true, true));
+        assert_eq!(asked(&["--check-location", "--sandbox"]), (true, true));
+        assert_eq!(
+            asked(&["--sandbox", "--check-system-location"]),
+            (true, true)
+        );
+        assert_eq!(asked(&["--sandbox", "--check-smooth"]), (true, true));
+    }
+
+    #[test]
+    fn a_start_with_the_sandbox_hands_no_address_to_a_window_that_is_open() {
+        let stays = |args: &[&str]| match parse_all(args) {
+            Ok(Command::Run(options)) => options.stays_here(),
+            other => panic!("{other:?}"),
+        };
+        assert!(!stays(&["https://example.org/"]));
+        assert!(!stays(&["--multiprocess", "https://example.org/"]));
+        assert!(stays(&["--sandbox", "https://example.org/"]));
     }
 
     #[test]

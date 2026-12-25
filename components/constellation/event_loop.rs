@@ -371,7 +371,9 @@ impl EventLoop {
                         types: setup.types.clone(),
                     }),
             }),
-        )?;
+        )
+        // With the reason: the embedder is told why its page has no process.
+        .map_err(|error| SendError::NotStarted(error.to_string()))?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
