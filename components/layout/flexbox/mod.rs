@@ -35,6 +35,9 @@ mod layout;
 /// and preferred width calculation.
 #[derive(Clone, Debug, MallocSizeOf)]
 pub(crate) struct FlexContainerConfig {
+    /// A `display: -webkit-box`, whose items flex by `-webkit-box-flex` alone and have no
+    /// automatic minimum size.
+    is_webkit_box: bool,
     container_is_single_line: bool,
     writing_mode: WritingMode,
     flex_axis: FlexAxis,
@@ -91,6 +94,7 @@ impl FlexContainerConfig {
             MainStartCrossStart::from(flex_direction, flex_wrap_reverse);
 
         FlexContainerConfig {
+            is_webkit_box,
             container_is_single_line,
             writing_mode: container_style.writing_mode,
             flex_axis,

@@ -50,7 +50,6 @@ FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking c
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=reset></INPUT></FORM> of parent <FORM><BUTTON type=reset></BUTTON></FORM>, only child should be activated."
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><BUTTON type=submit></BUTTON></FORM>, only child should be activated."
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><INPUT type=image></INPUT></FORM>, only child should be activated."
-FAIL /dom/events/Event-dispatch-throwing-multiple-globals.html "exception thrown in event listener interface object should result in error event on listener's global"
 ERROR /dom/events/Event-isTrusted.any.worker.html
 FAIL /dom/events/Event-stopPropagation-cancel-bubbling.html "stopPropagation in a capture message handler on Window cancels bubble message handlers for postMessage()"
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (argument with default values)"
@@ -60,10 +59,7 @@ FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructo
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (null argument)"
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (undefined argument)"
 FAIL /dom/events/Event-subclasses-constructors.html "KeyboardEvent constructor (argument with non-default values)"
-FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm callable revoked Proxy"
-FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm non-callable revoked Proxy"
 FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm plain object with non-callable 'handleEvent' property"
-FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm plain object with revoked Proxy as 'handleEvent' property"
 FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm plain object without 'handleEvent' property"
 FAIL /dom/events/EventListener-handleEvent-not-callable-after-caught-exception.html "reports a TypeError when a previous listener caught an exception"
 FAIL /dom/events/EventListener-handleEvent-not-callable-after-caught-exception.html "reports a TypeError when the handleEvent getter caught an exception before returning a non-callable value"
@@ -80,11 +76,9 @@ FAIL /dom/events/EventTarget-dispatchEvent.html "If the event's initialized flag
 FAIL /dom/events/EventTarget-dispatchEvent.html "If the event's initialized flag is not set, an InvalidStateError must be thrown (DragEvent)."
 ERROR /dom/events/EventTarget-removeEventListener.any.worker.html
 ERROR /dom/events/click-on-absolute-pseudo.html
-FAIL /dom/events/event-global-is-still-set-when-reporting-exception-onerror.html "window.onerror handler restores window.event after it reports an exception"
 ERROR /dom/events/event-global.worker.html
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Adopting the target into a removed iframe's document during dispatch"
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Node created in this realm and adopted into an iframe's document, iframe removed"
-ERROR /dom/events/event-listener-not-fully-active-callback.html
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a document that its iframe has navigated away from"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a nested iframe whose parent document is no longer fully active"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a nested iframe whose parent iframe was removed"
@@ -324,7 +318,6 @@ ERROR /dom/nodes/Element-previousElementSibling-svg.svg
 ERROR /dom/nodes/Element-siblingElement-null-svg.svg
 FAIL /dom/nodes/MutationObserver-callback-order.window.html "Mutation observers are notified in the order they were created, also when one observes a removed subtree"
 FAIL /dom/nodes/MutationObserver-callback-order.window.html "The mutation observer microtask is only queued once a record is queued for an observer"
-TIMEOUT /dom/nodes/MutationObserver-cross-realm-callback-report-exception.html
 FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "A removed subtree is no longer observed after mutation observers are notified"
 FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "A subtree removed from a removed subtree is no longer observed after mutation observers are notified"
 FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "Attribute mutations in a removed subtree are observed until mutation observers are notified"
@@ -336,9 +329,6 @@ FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "dis
 FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "observe() stops observing a removed subtree through the target, but not through other targets"
 FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "observe() stops observing subtrees removed from a removed subtree"
 FAIL /dom/nodes/MutationObserver-transient-registered-observers.window.html "takeRecords() does not stop observing a removed subtree"
-FAIL /dom/nodes/Node-appendChild.html "Adopting a non-orphan"
-FAIL /dom/nodes/Node-appendChild.html "Adopting an orphan"
-FAIL /dom/nodes/Node-appendChild.html "Appending a document"
 FAIL /dom/nodes/Node-cloneNode-XMLDocument.html "Created with createDocument"
 FAIL /dom/nodes/Node-lookupPrefix.xhtml "Node.lookupPrefix"
 FAIL /dom/nodes/Node-lookupPrefix.xhtml "Node.lookupPrefix 10"
@@ -349,15 +339,6 @@ FAIL /dom/nodes/Node-lookupPrefix.xhtml "Node.lookupPrefix 8"
 FAIL /dom/nodes/Node-lookupPrefix.xhtml "Node.lookupPrefix 9"
 FAIL /dom/nodes/Node-normalize.html "normalize() appends each nonempty text sibling's data immediately before removing it"
 FAIL /dom/nodes/Node-normalize.html "normalize() removes a trailing empty text node without changing the preceding text node"
-FAIL /dom/nodes/Node-removeChild.html "Calling removeChild on a comment from a frame document with no children should throw NOT_FOUND_ERR."
-FAIL /dom/nodes/Node-removeChild.html "Calling removeChild on a element from a frame document with no children should throw NOT_FOUND_ERR."
-FAIL /dom/nodes/Node-removeChild.html "Calling removeChild on a text from a frame document with no children should throw NOT_FOUND_ERR."
-FAIL /dom/nodes/Node-removeChild.html "Passing a detached comment from a frame document to removeChild should not affect it."
-FAIL /dom/nodes/Node-removeChild.html "Passing a detached element from a frame document to removeChild should not affect it."
-FAIL /dom/nodes/Node-removeChild.html "Passing a detached text from a frame document to removeChild should not affect it."
-FAIL /dom/nodes/Node-removeChild.html "Passing a non-detached comment from a frame document to removeChild should not affect it."
-FAIL /dom/nodes/Node-removeChild.html "Passing a non-detached element from a frame document to removeChild should not affect it."
-FAIL /dom/nodes/Node-removeChild.html "Passing a non-detached text from a frame document to removeChild should not affect it."
 CRASH /dom/nodes/NodeList-static-length-getter-tampered-1.html
 CRASH /dom/nodes/NodeList-static-length-getter-tampered-2.html
 CRASH /dom/nodes/NodeList-static-length-getter-tampered-3.html
@@ -428,7 +409,6 @@ FAIL /dom/nodes/insertion-removing-steps/frame-post-connection-steps.html "A scr
 FAIL /dom/nodes/insertion-removing-steps/frame-post-connection-steps.html "A script before frame and iframe elements observes post-connection order"
 FAIL /dom/nodes/insertion-removing-steps/frame-post-connection-steps.html "Both frames and iframes create a child window when connected inside a shadow tree"
 FAIL /dom/nodes/insertion-removing-steps/frame-post-connection-steps.html "Neither frames nor iframes create a child window in a document without a browsing context"
-FAIL /dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.html "Insertion steps: load event fires synchronously *after* iframe DOM insertion, as part of the iframe element's insertion steps"
 FAIL /dom/nodes/insertion-removing-steps/script-does-not-run-on-child-removal.window.html "Script execution is never triggered on child removals"
 FAIL /dom/nodes/moveBefore/Node-moveBefore.html "moveBefore() returns undefined"
 ERROR /dom/nodes/moveBefore/active-style-update.html
@@ -1447,9 +1427,7 @@ ERROR /html/webappapis/timers/evil-spec-example.any.worker.html
 ERROR /html/webappapis/timers/missing-timeout-setinterval.any.worker.html
 ERROR /html/webappapis/timers/negative-setinterval.any.worker.html
 ERROR /html/webappapis/timers/negative-settimeout.any.worker.html
-TIMEOUT /html/webappapis/timers/setinterval-cross-realm-callback-report-exception.html
 ERROR /html/webappapis/timers/setinterval-settimeout-clamping.any.worker.html
-TIMEOUT /html/webappapis/timers/settimeout-cross-realm-callback-report-exception.html
 FAIL /html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html "Test that a timer scheduled during a microtask checkpoint does not inherit the timer nesting level of the task that just ran."
 ERROR /html/webappapis/timers/type-long-setinterval.any.worker.html
 ERROR /html/webappapis/timers/type-long-settimeout.any.worker.html

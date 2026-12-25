@@ -55,6 +55,7 @@ pub const OPEN_DOWNLOADS: &str = "Downloads";
 // the button at the end of the row of tabs.
 pub const NEW_TAB_COMMAND: &str = "Open a new tab";
 pub const CLOSE_TAB_COMMAND: &str = "Close the tab";
+pub const CLOSE_WINDOW_COMMAND: &str = "Close the window";
 pub const NEXT_TAB_COMMAND: &str = "Go to the next tab";
 pub const PREVIOUS_TAB_COMMAND: &str = "Go to the previous tab";
 pub const REOPEN_TAB_COMMAND: &str = "Reopen the last closed tab";

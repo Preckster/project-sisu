@@ -110,6 +110,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      PRECK_IPC_ROUTER_PANIC: abort
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
