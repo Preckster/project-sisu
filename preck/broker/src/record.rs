@@ -23,11 +23,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use http::HeaderMap;
+use http::{HeaderMap, Method};
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
 use net_traits::request::{
-    PreloadId, PreloadedResources, RequestId, UnreadableListener, UnreadableReport,
+    PreloadId, PreloadedResources, RequestBody, RequestId, UnreadableListener, UnreadableReport,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
@@ -99,6 +99,10 @@ const MOST_REFUSALS_KEPT: usize = 200;
 /// that have not been fetched yet. A page is named when the constellation puts it into the
 /// process, and fetched at once, and the name is then used up; the oldest is forgotten first.
 const MOST_NAMED_PAGES: usize = 1024;
+
+/// How many bodies a record keeps that it was sent for iframes and has not sent back. Each holds a
+/// stream, and so a descriptor of the first process. An honest page sends a body back at once.
+const MOST_CARRIED_BODIES: usize = 64;
 
 /// How many answers of the network a record keeps that have not been followed yet. A redirect is
 /// followed at once, and the answer is then used up; the oldest is forgotten first. A process
@@ -628,21 +632,25 @@ struct Load {
     by_the_person: bool,
 }
 
-/// Who wrote the body of a page's navigation (a form's `POST`), as the constellation named it when
-/// it put the page into the process.
-#[derive(Clone, Copy, Debug)]
-struct BodyWriter {
+/// The body of a page's navigation (a form's `POST`), as the constellation had it when it put the
+/// page into the process: its stream and who wrote it.
+#[derive(Debug)]
+struct NavigationBody {
     pipeline: PipelineId,
-    report: UnreadableReport,
+    /// `None` for a form that is sent again: the load has its bytes and no stream, and the
+    /// page's process makes the body itself.
+    body: Option<RequestBody>,
 }
 
 /// A body that the constellation sent to this process inside a load for one of its iframes, which
-/// the process sends back (`ScriptLoadedURLInIFrame`): who wrote it.
+/// the process sends back (`ScriptLoadedURLInIFrame`), as it was sent.
 #[derive(Debug)]
 struct CarriedBody {
+    /// The page that embeds the iframe: the body is let go when that page is.
+    parent: PipelineId,
     context: BrowsingContextId,
     address: String,
-    report: UnreadableReport,
+    body: RequestBody,
 }
 
 /// A redirect that the network answered a navigation of the process with, which the process may
@@ -817,8 +825,8 @@ struct Held {
     /// the frame asked for a load from elsewhere, and the numbers of the questions that have not
     /// been answered. One entry for each iframe, however often its frame asks.
     frame_loads: VecDeque<FrameLoad>,
-    /// Who wrote the bodies of those navigations (issue #835).
-    body_writers: VecDeque<BodyWriter>,
+    /// The bodies of those navigations (issues #835 and #1450).
+    navigation_bodies: VecDeque<NavigationBody>,
     /// The bodies that the process was sent for its iframes and has not sent back yet.
     carried_bodies: VecDeque<CarriedBody>,
     /// The redirects that the network has answered a navigation of this process with, which the
@@ -1239,8 +1247,9 @@ impl ProcessRecord {
 
     /// The constellation puts the page of `pipeline` into this process with `load`: it names the
     /// address ([`name_page`](ProcessRecord::name_page)), the initiator if a page made the load
-    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, who wrote
-    /// it.
+    /// ([`name_initiator`](ProcessRecord::name_initiator)) and, if the load has a body, it keeps
+    /// that body. Of a load that sends a form again, which has no body yet, it notes that the
+    /// process makes it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
         {
@@ -1255,46 +1264,60 @@ impl ProcessRecord {
             self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
         let mut held = self.held();
-        held.body_writers
-            .retain(|writer| writer.pipeline != pipeline);
-        if let Some(body) = &load.data {
+        held.navigation_bodies
+            .retain(|named| named.pipeline != pipeline);
+        let made_there = load.form_post.is_some() && load.method == Method::POST;
+        if load.data.is_some() || made_there {
             keep_newest(
-                &mut held.body_writers,
+                &mut held.navigation_bodies,
                 MOST_NAMED_PAGES,
-                BodyWriter {
+                NavigationBody {
                     pipeline,
-                    report: body.unreadable_report(),
+                    body: load.data.as_ref().map(RequestBody::detached_copy),
                 },
             );
         }
     }
 
-    /// Who wrote the body of the navigation of `pipeline`'s page, if the constellation put the
-    /// page into this process with a body.
-    pub fn body_writer(&self, pipeline: PipelineId) -> Option<UnreadableReport> {
+    /// The body of the navigation of `pipeline`'s page, if the constellation put the page into
+    /// this process with one: `Some(None)` if the process makes it itself (a form that is sent
+    /// again). A copy is the caller's to close.
+    pub fn navigation_body(&self, pipeline: PipelineId) -> Option<Option<RequestBody>> {
         self.held()
-            .body_writers
+            .navigation_bodies
             .iter()
-            .find(|writer| writer.pipeline == pipeline)
-            .map(|writer| writer.report)
+            .find(|named| named.pipeline == pipeline)
+            .map(|named| named.body.as_ref().map(RequestBody::detached_copy))
     }
 
-    /// The constellation sends `load` to this process, for the iframe `context` of one of its
-    /// pages: a body in it was written elsewhere, and keeps its writer when the process sends it
-    /// back ([`stamp_body`](ProcessRecord::stamp_body)).
-    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+    /// The constellation is about to send `load` to this process, for the iframe `context` of the
+    /// page of `parent`: a body in it was written elsewhere, and is kept, for the load that the
+    /// process sends back ([`stamp_body`](ProcessRecord::stamp_body)). It is kept until then, or
+    /// until `parent` is released or the record is closed.
+    ///
+    /// Returns `false` if the record keeps as many bodies as it may. The load must then not be
+    /// sent: it would come back as the process's own.
+    #[must_use]
+    pub fn carry_body(
+        &self,
+        parent: PipelineId,
+        context: BrowsingContextId,
+        load: &LoadData,
+    ) -> bool {
         let Some(body) = &load.data else {
-            return;
+            return true;
         };
-        keep_newest(
-            &mut self.held().carried_bodies,
-            MOST_NAMED_PAGES,
-            CarriedBody {
-                context,
-                address: navigation_key(&load.url),
-                report: body.unreadable_report(),
-            },
-        );
+        let mut held = self.held();
+        if held.carried_bodies.len() >= MOST_CARRIED_BODIES {
+            return false;
+        }
+        held.carried_bodies.push_back(CarriedBody {
+            parent,
+            context,
+            address: navigation_key(&load.url),
+            body: body.detached_copy(),
+        });
+        true
     }
 
     /// The headers of the load of `pipeline`'s page, as the constellation said them.
@@ -1398,11 +1421,10 @@ impl ProcessRecord {
                 .position(|carried| carried.context == context && carried.address == address)?;
             held.carried_bodies.remove(position)
         });
-        let report = match carried {
-            Some(carried) => carried.report,
-            None => self.unreadable_report(),
-        };
-        body.set_unreadable_report(report);
+        match carried {
+            Some(carried) => *body = carried.body,
+            None => body.set_unreadable_report(self.unreadable_report()),
+        }
     }
 
     /// Whether the constellation named `origin` as the initiator of the navigation of `pipeline`'s
@@ -1549,6 +1571,11 @@ impl ProcessRecord {
         held.inputs.remove(&pipeline);
         held.frames.forget_those_of(pipeline.into());
         self.frames_changed.notify_all();
+        // The bodies kept for the page, and for its iframes, hold streams of their writers.
+        held.navigation_bodies
+            .retain(|named| named.pipeline != pipeline);
+        held.carried_bodies
+            .retain(|carried| carried.parent != pipeline);
         held.blank_pages
             .retain(|page, blank| *page != pipeline && blank.maker != pipeline);
         // A page that has left the process takes with it the copy of session storage that was
@@ -3355,6 +3382,8 @@ impl ProcessRecord {
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
+            held.navigation_bodies.clear();
+            held.carried_bodies.clear();
             held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();

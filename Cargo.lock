@@ -8282,6 +8282,7 @@ dependencies = [
  "servo-pixels",
  "servo-profile",
  "servo-profile-traits",
+ "servo-storage",
  "servo-storage-traits",
  "servo-url",
  "servo-webxr-api",
