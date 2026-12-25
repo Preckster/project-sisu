@@ -37,11 +37,11 @@ requestAnimationFrame(function next() {
 });
 </script></head><body></body></html>"#;
 
-/// The most pictures that an animation is given in a second without the clock. The engine has a
-/// timer of its own for a page that no picture has come for: a message to the script thread, such
-/// as the test's question, sets it, and it gives one picture 30 ms later. A slow machine may still
-/// deliver a few messages in that second. An animation that does not wait for the clock is given
-/// dozens.
+/// The most pictures that an animation is given in a second while the clock is held. The engine
+/// has a timer of its own for a page that no picture has come for: a message to the script thread,
+/// such as the test's question, sets it, and it gives one picture 20 or 30 ms later. A slow machine
+/// may still deliver a few messages in that second. An animation that does not wait for the clock is
+/// given dozens.
 const BY_MESSAGES: u64 = 5;
 
 /// The screen that the test says the window is on. While it is held, its next picture does not
@@ -253,11 +253,10 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
     spin_for(&engine, Duration::from_millis(200));
     let stood = pictures(&engine);
     spin_for(&engine, Duration::from_secs(1));
+    // A hidden page's animation runs no callbacks, whatever messages come. One picture is let
+    // through.
     let drawn = pictures(&engine) - stood;
-    assert!(
-        drawn <= BY_MESSAGES,
-        "pictures while hidden: {drawn} pictures"
-    );
+    assert!(drawn <= 1, "pictures while hidden: {drawn} pictures");
     assert!(
         engine.take_frame().is_none(),
         "a picture of a hidden window"
