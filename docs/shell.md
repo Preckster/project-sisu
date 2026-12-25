@@ -314,7 +314,7 @@ The automated checks run it, in the Linux job in a virtual display.
 
 On your own computer, from the folder of a download or build, run `.\preck-shell.exe --check-smooth` (on Linux `preck-shell --check-smooth`; an address after it scrolls that page instead) and leave the window in front for half a minute.
 It scrolls a page for ten seconds with the wheel's steps, opens and closes a tab and the menu twenty times each, prints a report and ends.
-Send the lines from `=== smoothness report` to `=== to here ===`: they hold the version, what draws, the number of processor cores, the sizes, the screen's rate and the figures, and no address and nothing about you.
+Send the lines from `=== smoothness report` to `=== to here ===`: they hold the version, what draws (with the name of the graphics card, or of the system's stand-in for one), the number of processor cores, the sizes, the screen's rate and the figures, and no address and nothing about you.
 
 What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The screen's rate is the one the [picture clock](#what-times-the-pictures) knows; where it knows none, the wheel turns 60 times a second. While scrolling the report also counts the pictures of the screen that had no new one, and says how long after the clock started a picture the engine began to draw it: a long time there means that the window's thread was busy with something else. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
 
@@ -370,9 +370,9 @@ The same runner with the window drawn by `wgpu`, built from a2546ed84dc (before 
 | opening and closing a tab | 24.4 / 83.0 | 16.3 / 156.4 | 5.8 / 419.1 |
 | opening and closing the menu | 26.4 / 64.3 | 13.3 / 112.0 | 4.0 / 358.6 |
 
-The window's drawing cost most at every size, and the copy came second. Scrolling showed fewer pictures than in the figures before `wgpu`. The two runs were built from different commits, so the whole difference cannot be put down to the renderer.
+The window's drawing cost most at every size, and the copy came second. Scrolling showed fewer pictures than in the figures before `wgpu`. A later run had both renderers in one build (this branch before #1462) on one runner. Scrolling showed 3.2 / 1.3 / 0.4 pictures a second with `wgpu` on the stand-in and 32.1 / 19.5 / 5.8 with `--software` ([run](https://github.com/preck-dev/project-sisu/actions/runs/51696895688)). So without a graphics card the window now takes the processor's renderer by itself (#1221). Why `wgpu` was slower there than in the table above is not known.
 
-With `wgpu`, "the window's drawing" is the time until the picture is handed over: it can include waiting for the screen (Iced asks for `AutoVsync`), and is not the card's own work. A step of the wheel that no picture of the page has answered when the wheel turns is not timed, and the report says if the page stood still at its end. `--software` can be given, to compare the two renderers.
+With `wgpu`, "the window's drawing" is the time until the picture is handed over: it can include waiting for the screen (Iced asks for `AutoVsync`), and is not the card's own work. A step of the wheel that no picture of the page has answered when the wheel turns is not timed, and the report says if the page stood still at its end. `--software` can be given, to compare the two renderers; without a graphics card, set `ICED_BACKEND=wgpu` for the other one.
 
 ### The content blocker (issue #248)
 
