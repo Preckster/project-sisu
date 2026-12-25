@@ -143,7 +143,7 @@ use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
 use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
-use crate::{frame, title_bar_view};
+use crate::{frame, screen, title_bar_view};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -1448,7 +1448,12 @@ impl App {
                 let fit = self.fit_window();
                 limit::step("attaching the accessibility adapter");
                 let own_title_bar = self.chrome.is_some();
+                let clock = self.engine.as_ref().map(Engine::clock);
                 window::run(id, move |window| {
+                    // The pictures are timed by the screen that this window is on.
+                    if let (Some(clock), Some(screen)) = (&clock, screen::of(window)) {
+                        clock.set_screen(screen);
+                    }
                     // AccessKit's adapter first: it must be attached before the window is shown.
                     let attached = bridge::install(window);
                     if own_title_bar && let Err(error) = frame::install(window) {
