@@ -34,7 +34,7 @@ use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
-    GenericCallback, GenericSender, GenericSharedMemory, SendResult,
+    GenericCallback, GenericSender, GenericSharedMemory, SendError, SendResult,
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
