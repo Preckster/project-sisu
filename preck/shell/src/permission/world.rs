@@ -777,6 +777,27 @@ impl World {
         outcome
     }
 
+    /// A read of the clipboard by the page of the tab that the engine has refused already, for
+    /// want of an act of the user (rule PG10, held to it by the first process when the pages run
+    /// in content processes). The rules take it as a read with no click or key press, whatever
+    /// the window saw: it gets no question and nothing is allowed. The window's own click is not
+    /// used up.
+    pub fn refused_read(&mut self, id: TabId) -> Outcome {
+        let Some(used) = self.tabs.get(&id).map(|tab| tab.read_used) else {
+            return Outcome::NotASite;
+        };
+        self.set_read_used(id, true);
+        let outcome = self.decide(id, &[Kind::Clipboard]);
+        self.set_read_used(id, used);
+        outcome
+    }
+
+    fn set_read_used(&mut self, id: TabId, used: bool) {
+        if let Some(tab) = self.tabs.get_mut(&id) {
+            tab.read_used = used;
+        }
+    }
+
     fn decide(&mut self, id: TabId, kinds: &[Kind]) -> Outcome {
         if kinds.is_empty() || kinds.iter().any(|kind| !self.offers(*kind)) {
             return Outcome::NotOffered;

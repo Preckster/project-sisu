@@ -1279,6 +1279,69 @@ pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> boo
     honest
 }
 
+/// Whether `message`, which [`check`] allows, may be passed on now that `record` may be closed.
+/// Every request is decided here (issue #1061): after the close only a `keepalive` request that
+/// is answered into a callback (a prefetch has one of the few places of
+/// [`MOST_PREFETCHES`](crate::MOST_PREFETCHES), and a closed record passes none on), is no
+/// navigation and whose body, if it has one, came with it, and only as many as
+/// [`ProcessRecord::admit_after_close`] counts.
+fn may_be_passed_on(record: &ProcessRecord, message: &CoreResourceMsg) -> bool {
+    let builder = match message {
+        CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => builder,
+        _ => return true,
+    };
+    let answered_into_a_callback = matches!(
+        message,
+        CoreResourceMsg::Fetch(_, FetchChannels::ResponseMsg(_))
+    );
+    !record.is_closed() ||
+        (answered_into_a_callback &&
+            builder.keep_alive &&
+            builder.mode != RequestMode::Navigate &&
+            builder
+                .body
+                .as_ref()
+                .is_none_or(|body| body.kept().is_some()) &&
+            record.admit_after_close())
+}
+
+/// [`late`] for the gate of `record`'s process, which passes into `network`. A `keepalive`
+/// request outlives its page, and the process may have been collected by the time the gate reads
+/// it (issue #1061): an honest one is not dropped but passed on by the [`rule`], with nobody to
+/// answer. It is paid for from the budget as long as the network holds it, and cancelled after
+/// [`KEEPALIVE_AFTER_CLOSE`](crate::record::KEEPALIVE_AFTER_CLOSE) (#532).
+pub(crate) fn late_keeping_alive(
+    record: Arc<ProcessRecord>,
+    network: GenericSender<CoreResourceMsg>,
+) -> impl Fn(&ProcessRecord, &mut CoreResourceMsg) -> bool + Send {
+    move |_, message| {
+        if !late(&record, message) {
+            return false;
+        }
+        let CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(_)) = message else {
+            return true;
+        };
+        let Ok(descriptors) = record.answers().hold_descriptors(DESCRIPTORS_OF_A_SENDER) else {
+            return true;
+        };
+        // A callback of the first process: the network never waits for the process.
+        let Ok(nobody) = GenericCallback::new(move |_| {
+            let _held = &descriptors;
+        }) else {
+            return true;
+        };
+        let id = builder.id;
+        let fetch = CoreResourceMsg::Fetch(builder.clone(), FetchChannels::ResponseMsg(nobody));
+        if let Some(fetch) = rule(&record, fetch) &&
+            network.send(fetch).is_ok()
+        {
+            record.cancel_late(&network, id);
+            record.note_passed(CHANNEL);
+        }
+        true
+    }
+}
+
 /// Answer a message that was not passed on, so that what waits for the answer does not wait for
 /// ever: a request gets a network error, a cookie question gets an empty answer. What has no one
 /// waiting is dropped, and a reply channel in it closes.
@@ -1671,7 +1734,14 @@ fn replace_body_stream(
         return Ok(());
     };
     let scope = record.answers().scope_of(CHANNEL);
-    *stream = Some(proxy_ipc_stream(&scope, sender, BODY_STREAM)?);
+    match proxy_ipc_stream(&scope, sender, BODY_STREAM) {
+        Ok(proxied) => *stream = Some(proxied),
+        // A `keepalive` body that came with the request is sent from there, so a process that
+        // has ended since it sent the request loses nothing (issue #1061). The stream stays
+        // closed.
+        Err(_) if builder.keep_alive && body.kept().is_some() => {},
+        Err(reason) => return Err(reason),
+    }
     Ok(())
 }
 
@@ -1722,7 +1792,8 @@ pub fn turned_away(message: CoreResourceMsg, why: &str) -> Option<AnswerJob> {
 ///
 /// The record can be closed between `rule` and the send, and the `Cancel` of the close then
 /// arrives before the request that it names. So a request that has been sent on is cancelled
-/// once more if the record is closed by then (not a `keepalive` one, which has its moment).
+/// once more if the record is closed by then; a `keepalive` one has its moment first
+/// ([`ProcessRecord::cancel_late`]).
 pub fn gate<R>(
     record: &Arc<ProcessRecord>,
     target: GenericSender<CoreResourceMsg>,
@@ -1732,6 +1803,7 @@ where
     R: Fn(&Arc<ProcessRecord>, CoreResourceMsg) -> Option<CoreResourceMsg> + Send + 'static,
 {
     let (record_after, network) = (Arc::clone(record), target.clone());
+    let late = late_keeping_alive(Arc::clone(record), target.clone());
     // The request that the gate's thread is sending on.
     let sending = Arc::new(Mutex::new(None));
     let sent = Arc::clone(&sending);
@@ -1745,7 +1817,7 @@ where
                 Some(
                     CoreResourceMsg::Fetch(builder, _) |
                     CoreResourceMsg::FetchRedirect(builder, ..),
-                ) if !builder.keep_alive => Some(builder.id),
+                ) => Some((builder.id, builder.keep_alive)),
                 _ => None,
             };
             message
@@ -1754,11 +1826,15 @@ where
         late,
         move || {
             let id = sent.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(id) = id &&
+            if let Some((id, keep_alive)) = id &&
                 record_after.is_closed()
             {
-                // A network that is gone has no request left.
-                let _ = network.send(CoreResourceMsg::Cancel(vec![id]));
+                if keep_alive {
+                    record_after.cancel_late(&network, id);
+                } else {
+                    // A network that is gone has no request left.
+                    let _ = network.send(CoreResourceMsg::Cancel(vec![id]));
+                }
             }
         },
     )
@@ -1802,29 +1878,20 @@ fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
 pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option<CoreResourceMsg> {
     keep_nothing_for_the_cache_api(&mut message);
     match check_using(record, &message, Use::UseUp) {
-        // The requests of a process whose record is closed have been cancelled, and no later
-        // one would be: it is not passed on. (One with a sender is turned away already; a
-        // prefetch has none.) Nothing is counted: the last messages of an honest process arrive
-        // here too. Its number is noted, so that a `Cancel` that follows is not counted either.
-        Ok(())
-            if record.is_closed() &&
-                matches!(
-                    message,
-                    CoreResourceMsg::Fetch(..) | CoreResourceMsg::FetchRedirect(..)
-                ) =>
-        {
-            if let CoreResourceMsg::Fetch(builder, _) |
-            CoreResourceMsg::FetchRedirect(builder, ..) = &message
-            {
-                record.note_request(builder.id);
-            }
-            None
-        },
         Ok(())
             if matches!(&message, CoreResourceMsg::ToFileManager(message)
                 if files::too_late(record, message)) =>
         {
             answer_refusal(message, "the page has been left");
+            None
+        },
+        // A process whose record is closed has had its requests cancelled, so only what
+        // `may_be_passed_on` allows goes on (a prefetch has no sender, so nothing else turns it
+        // away). Dropped and not counted, as a late message is: nobody is left to answer. The
+        // number of the request is noted, so that the `Cancel` that follows it is not counted
+        // either.
+        Ok(()) if !may_be_passed_on(record, &message) => {
+            note_passed(record, &message);
             None
         },
         Ok(()) => {
