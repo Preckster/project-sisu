@@ -146,6 +146,11 @@ onmessage = e => {
 };
 </script></body>";
 
+/// A frame that opens a tab when it is sent an `open` event.
+const OPENS: &[u8] = b"<!DOCTYPE html><script>
+addEventListener('open', e => open('', e.detail));
+</script><body>page</body>";
+
 /// Keeps the tabs that pages open, which may open tabs of their own.
 struct Tabs {
     opened: Rc<RefCell<Vec<WebView>>>,
@@ -217,6 +222,8 @@ impl Browser {
                 }
                 let body: &[u8] = if path == "/asks" {
                     ASKS
+                } else if path == "/opens" {
+                    OPENS
                 } else {
                     b"<!DOCTYPE html><body>page</body>"
                 };
@@ -445,8 +452,14 @@ fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
             openers_and_empty_pages(&browser, multiprocess, content_processes)
         },
         Part::LateTies => late_ties(&browser, multiprocess, content_processes),
-        Part::LeftPage => left_page_opens_no_tab(&browser, "open('', 'afterwards')"),
-        Part::LeftFrame => left_page_opens_no_tab(&browser, "frames[0].open('', 'afterwards')"),
+        Part::LeftPage => left_page_opens_no_tab(&browser, "open('', 'afterwards')", false),
+        // The frame's own script opens the tab: `frames[0].open()` would open it for the page
+        // around the frame, and be refused as the page's own.
+        Part::LeftFrame => left_page_opens_no_tab(
+            &browser,
+            "frames[0].dispatchEvent(new CustomEvent('open', { detail: 'afterwards' }))",
+            true,
+        ),
         Part::SavedOpenersAndHistory => saved_openers_and_history(&browser),
         Part::FramesAcrossSites => frames_across_sites(&browser),
         Part::DiscardedBeforeTheCut => {
@@ -711,21 +724,28 @@ fn late_ties(browser: &Browser, multiprocess: bool, content_processes: impl Fn()
     }
 }
 
-/// A page that has been left opens no tab with `script`.
-fn left_page_opens_no_tab(browser: &Browser, script: &str) {
+/// A page that has been left opens no tab with `script`. With `frame_opens_one_before`, the
+/// frame that the script asks is seen to open a tab while the page is still shown.
+fn left_page_opens_no_tab(browser: &Browser, script: &str, frame_opens_one_before: bool) {
     let slow = browser.other("/slow");
     let left = browser.tab(browser.one("/left"));
     // The frame has its own page before the tab leaves: it is then the frame's current page, and
     // only the page around it says that it has been left.
     browser.run(
         &left,
-        "const f = document.createElement('iframe'); f.src = '/frame'; document.body.append(f)",
+        "const f = document.createElement('iframe'); f.src = '/opens'; document.body.append(f)",
     );
     browser.until(
         &left,
         "frames[0].document && frames[0].document.body && frames[0].document.body.textContent",
         "page",
     );
+    if frame_opens_one_before {
+        browser.opens(
+            &left,
+            "frames[0].dispatchEvent(new CustomEvent('open', { detail: 'before' }))",
+        );
+    }
     let count = browser.opened.borrow().len();
     left.load(slow.clone());
     left.evaluate_javascript(
