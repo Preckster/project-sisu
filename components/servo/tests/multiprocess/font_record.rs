@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -19,7 +20,7 @@ use net::test_util::{make_body, make_server};
 use servo::{WebView, WebViewBuilder};
 use servo_config::opts;
 
-use crate::common::{ServoTest, wait_for_webview_scene_to_be_up_to_date};
+use crate::common::{ServoTest, WebViewDelegateImpl, wait_for_webview_scene_to_be_up_to_date};
 use crate::{
     CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, page, reported_bytes, spin_for_at_most,
     wait_for_title,
@@ -79,8 +80,10 @@ fn wait_for_numbers(servo_test: &ServoTest, what: &str, wanted: impl Fn(usize) -
 }
 
 fn open(servo_test: &ServoTest, url: url::Url, title: &str) -> WebView {
+    // The delegate paints each new frame: without that no screenshot is ever taken.
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(url)
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
         .build();
     assert!(wait_for_title(servo_test, &webview, title));
     webview
@@ -161,9 +164,12 @@ fn test_the_record_of_font_keys_lets_go_of_a_lost_process() {
 
     let tab = open(&servo_test, base.join("lost").expect("an address"), "/lost");
     wait_for_webview_scene_to_be_up_to_date(&servo_test, &tab);
-    wait_for_numbers(&servo_test, "a page of web fonts", |numbers| {
-        numbers >= before + 2 * FONTS_OF_A_PAGE
-    });
+    // Its keys come partly from the free ones that the record counts already.
+    let with_page = numbers_held(&servo_test);
+    assert!(
+        with_page >= before + FONTS_OF_A_PAGE,
+        "a page of web fonts: the record holds {with_page} numbers, {before} before it"
+    );
 
     for process in content_processes(&list) {
         if !started.contains(&process) {
@@ -171,6 +177,6 @@ fn test_the_record_of_font_keys_lets_go_of_a_lost_process() {
         }
     }
     wait_for_numbers(&servo_test, "its process was killed", |numbers| {
-        numbers <= before + SLACK
+        numbers <= with_page + SLACK - 2 * FONTS_OF_A_PAGE
     });
 }
