@@ -1731,10 +1731,10 @@ where
                     });
                 // For sharedworkers, that is to send a message to the manager for that particular origin,
                 // which then sends the message to each worker.
-                if let Some((_, manager)) = self
+                if let Some(manager) = self
                     .shared_worker_managers
                     .get(&(origin.clone(), is_private)) &&
-                    let Err(error) = manager.send(
+                    let Err(error) = manager.sender.send(
                         SharedWorkerManagerMessage::ServiceWorkerUpdateFound(registration_id),
                     )
                 {
