@@ -11,6 +11,8 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
+use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use http::{HeaderName, HeaderValue, Method, header};
@@ -31,7 +33,7 @@ use servo_base::generic_channel::{
     AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,
 };
-use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
+use servo_base::id::{CookieStoreId, HistoryStateId, Index, PipelineId, PipelineNamespaceId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_SENDER, MOST_WEBSOCKETS};
@@ -1036,6 +1038,12 @@ fn a_navigation_says_what_its_page_is(
 /// ([`ProcessRecord::webview_for_a_navigation`]). A process could otherwise hold a redirect back
 /// until the tab shows another site, and have its server's question for a password asked there. It
 /// is not refused, because a frame that a page makes while it is unloaded honestly loads.
+///
+/// **The page of a request that is no navigation** (#1306). The window counts what it stops for
+/// the page that the request names, also one that is announced later. So a page that the process
+/// does not hold in the named tab, and whose number it did not make, is taken off, and the
+/// request counts for what the tab shows. The network needs a page for a `keepalive` request:
+/// that one gets [`PAGE_OF_NO_ONE`].
 fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
     let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
         message
@@ -1050,9 +1058,21 @@ fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMs
             .pipeline_id
             .and_then(|page| record.webview_for_a_navigation(page, named))
     } else {
+        if builder
+            .pipeline_id
+            .is_some_and(|page| !record.holds_pipeline_of(page, named))
+        {
+            builder.pipeline_id = builder.keep_alive.then_some(PAGE_OF_NO_ONE);
+        }
         record.webview_for_a_request(named)
     };
 }
+
+/// A page number that the constellation, which counts its namespaces up from 0, gives to no page.
+pub const PAGE_OF_NO_ONE: PipelineId = PipelineId {
+    namespace_id: PipelineNamespaceId(u32::MAX),
+    index: Index(NonZeroU32::MIN, PhantomData),
+};
 
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
 /// not filtered, and its address is believed: the process holds its site from then on (check 8).

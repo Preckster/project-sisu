@@ -28,8 +28,8 @@ impl<D, T> Default for Waiting<D, T> {
 }
 
 impl<D: Copy + Eq + Hash, T> Waiting<D, T> {
-    /// A request of the page itself names its document. A frame's names none: a frame is made
-    /// after the page it is in was announced.
+    /// A request of the page itself names its document. A frame's names none: a frame that the
+    /// constellation makes is made after the page it is in was announced.
     pub fn push(&mut self, document: Option<D>, request: T) {
         self.requests.push((document, request));
     }

@@ -196,6 +196,43 @@ fn check_42_a_request_for_a_tab_that_the_process_never_held_is_refused() {
     );
 }
 
+/// The page that a request is passed on with.
+fn passed_page(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<PipelineId> {
+    match resource::rule(record, message) {
+        Some(CoreResourceMsg::Fetch(builder, _)) => builder.pipeline_id,
+        other => panic!("not passed on: {other:?}"),
+    }
+}
+
+/// The window counts what it stops for the page that a request names (#1306), also a page that it
+/// has not been told of yet: a process names no other process's.
+#[test]
+fn a_request_that_is_no_navigation_names_no_page_of_another_process() {
+    let [tab] = tabs();
+    let record = process_with_a_page_in(tab);
+    record.set_own_namespace(PipelineNamespaceId(5));
+    // The next page of the tab, in another process.
+    let other = ProcessRecord::quiet("other");
+    other.hold_url(&url(OWN));
+    other.hold_pipeline(page(2), tab, &url(OWN));
+    let made = PipelineId {
+        namespace_id: PipelineNamespaceId(5),
+        ..page(1)
+    };
+    let no_cors = |named| request(Some(tab), Some(named), RequestMode::NoCors);
+
+    assert_eq!(passed_page(&record, fetch(no_cors(page(2)))), None);
+    assert_eq!(passed_page(&record, fetch(no_cors(page(1)))), Some(page(1)));
+    assert_eq!(passed_page(&record, fetch(no_cors(made))), Some(made));
+    let mut keep_alive = no_cors(page(2));
+    keep_alive.keep_alive = true;
+    assert_eq!(
+        passed_page(&record, fetch(keep_alive)),
+        Some(resource::PAGE_OF_NO_ONE)
+    );
+    assert_eq!(record.refused(), 0);
+}
+
 /// What a request without a tab may do: it goes on as it is, for no tab. The engine asks for the
 /// script of a service worker so.
 #[test]
