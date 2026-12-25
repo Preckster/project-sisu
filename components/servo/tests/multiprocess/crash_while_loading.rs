@@ -108,12 +108,12 @@ fn test_a_crash_of_the_tab_takes_back_a_load_of_a_frame_from_history() {
     let of_tab = content_processes(&tab.list);
     tab.webview.load(tab.url("localhost", "/third"));
     tab.shows("/third");
-    let of_frame = tab.processes_started_by(|| tab.add_frame(once.as_str()));
+    tab.add_frame(once.as_str());
     tab.comes_true("said.join() === 'frame'");
-    // The frame goes on to a page of the tab's process, and its first one is only in the history.
+    // The frame goes on to a page of the tab's process. Its first one is only in the history:
+    // it is closed, and its process, which holds no other page, ends by itself.
     tab.run("document.querySelector('iframe').src = '/other'; null");
     tab.comes_true("said.join() === 'frame,frame'");
-    tab.lose(&of_frame);
     tab.settle();
     let first_back = tab.webview.go_back(1);
     tab.until("the second request", || asked.load(Ordering::SeqCst) == 2);
