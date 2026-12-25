@@ -1,0 +1,11 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The click is made by the smoke test (`check_click_on_a_video`). The built programs on Windows
+# have no GStreamer, so nothing is loaded there.
+skip-on: windows
+contains: A click on a video
+not-contains: FAIL

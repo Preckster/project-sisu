@@ -40,6 +40,7 @@ mod multiprocess {
     pub(crate) mod bitmaprenderer;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
+    pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
     pub(crate) mod history_replace_state;
     pub(crate) mod left_frame_of_another_site;
@@ -50,6 +51,7 @@ mod multiprocess {
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
     pub(crate) mod opened_documents;
+    pub(crate) mod page_zoom;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod shown_in_tab;
