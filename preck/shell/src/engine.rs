@@ -35,10 +35,10 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PixelFormat, PrefValue, RefreshDriver, RenderingContext, Servo,
-    ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
-    WheelMode,
+    PermissionRequest, PermissionSource, PixelFormat, PrefValue, RefreshDriver, RenderingContext,
+    Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
+    WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -287,6 +287,10 @@ pub struct PermissionAsk {
 enum Reply {
     Permission(PermissionRequest),
     Clipboard(WebView, StringRequest),
+    /// A page's read of the clipboard that the engine has refused already
+    /// ([`ClipboardDelegate::read_refused`]): there is nothing to answer, whatever the window
+    /// decides.
+    Refused,
 }
 
 impl PermissionAsk {
@@ -319,6 +323,7 @@ impl PermissionAsk {
             Reply::Clipboard(webview, request) => {
                 DefaultClipboardDelegate.get_text(webview, request);
             },
+            Reply::Refused => {},
         }
     }
 
@@ -330,6 +335,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.deny(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 
@@ -339,6 +345,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.not_now(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 }
@@ -371,6 +378,16 @@ impl ClipboardDelegate for ClipboardGate {
                 self.0.changed();
             },
         }
+    }
+
+    fn read_refused(&self, _webview: WebView, source: PermissionSource) {
+        self.0.permissions.borrow_mut().push(PermissionAsk {
+            feature: None,
+            origin: source.origin,
+            is_frame: source.is_frame,
+            reply: Reply::Refused,
+        });
+        self.0.changed();
     }
 
     fn set_text(&self, webview: WebView, new_contents: String) {
@@ -1946,6 +1963,11 @@ impl Held {
         let route = ask.route();
         let outcome = match (ask.feature(), route) {
             (Some(feature), _) => permissions.request(feature),
+            // The engine refused it for want of an act of the user: the rules are told so,
+            // whatever click the window saw.
+            (None, Route::Ask(Kind::Clipboard)) if matches!(ask.reply, Reply::Refused) => {
+                permissions.refused_read()
+            },
             (None, Route::Ask(kind)) => permissions.request_kind(kind),
             (None, _) => Outcome::NotOffered,
         };
