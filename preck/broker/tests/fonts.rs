@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use app_units::Au;
 use fonts_traits::{
-    FontDataAndIndex, FontIdentifier, LocalFontIdentifier, SystemFontServiceMessage,
-    SystemFontServiceProxySender,
+    FontDataAndIndex, FontIdentifier, LocalFontIdentifier, ProcessFontRequest,
+    SystemFontServiceMessage, SystemFontServiceProxySender,
 };
 use paint_api::PaintMessage;
 use preck_broker::fonts::{check, rule};
@@ -137,6 +137,17 @@ fn name_of(message: &SystemFontServiceMessage) -> &'static str {
         SystemFontServiceMessage::CollectMemoryReport(_) => "CollectMemoryReport",
         SystemFontServiceMessage::Exit(_) => "Exit",
         SystemFontServiceMessage::Ping => "Ping",
+        SystemFontServiceMessage::ForProcess(_, request) => name_of_request(request),
+        SystemFontServiceMessage::ProcessEnded(_) => "ProcessEnded",
+    }
+}
+
+/// The name of what a gate sends on for its process.
+fn name_of_request(request: &ProcessFontRequest) -> &'static str {
+    match request {
+        ProcessFontRequest::GetFontTemplates(..) => "GetFontTemplates",
+        ProcessFontRequest::GetFontInstance(..) => "GetFontInstance",
+        ProcessFontRequest::GetFontData(..) => "GetFontData",
     }
 }
 
@@ -304,6 +315,17 @@ fn stand_in_service() -> (
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(name_of(&message));
             match message {
+                SystemFontServiceMessage::ForProcess(_, request) => match request {
+                    ProcessFontRequest::GetFontInstance(.., reply) => {
+                        let _ = reply.send(FontInstanceKey::new(IdNamespace(77), 2));
+                    },
+                    ProcessFontRequest::GetFontData(_, reply) => {
+                        let _ = reply.send(None);
+                    },
+                    ProcessFontRequest::GetFontTemplates(.., reply) => {
+                        let _ = reply.send(Vec::new());
+                    },
+                },
                 SystemFontServiceMessage::GetFontKey(_, reply) => {
                     let _ = reply.send(FontKey::new(IdNamespace(77), 1));
                 },
@@ -322,7 +344,8 @@ fn stand_in_service() -> (
                 },
                 SystemFontServiceMessage::PrefetchFontKeys(_) |
                 SystemFontServiceMessage::CollectMemoryReport(_) |
-                SystemFontServiceMessage::Ping => {},
+                SystemFontServiceMessage::Ping |
+                SystemFontServiceMessage::ProcessEnded(_) => {},
             }
         }
     });
@@ -550,6 +573,12 @@ fn check_32_a_key_that_the_service_gives_through_the_gate_is_the_processs_to_add
         while let Ok(message) = port.recv() {
             number += 1;
             match message {
+                SystemFontServiceMessage::ForProcess(
+                    _,
+                    ProcessFontRequest::GetFontInstance(painter, .., reply),
+                ) => {
+                    let _ = reply.send(FontInstanceKey::new(painter.into(), number));
+                },
                 SystemFontServiceMessage::GetFontKey(painter, reply) => {
                     let _ = reply.send(FontKey::new(painter.into(), number));
                 },
@@ -624,5 +653,84 @@ fn check_32_a_key_that_the_service_gives_through_the_gate_is_the_processs_to_add
             "the record stays"
         );
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Each font gate has a number of its own, which the service answers by (#1357): a process
+/// cannot write it, and the service is told when the process's channel has closed.
+#[test]
+fn check_32_what_the_service_answers_by_the_process_is_sent_on_with_the_number_of_its_gate() {
+    let world = world();
+    let painter = world.own_painter;
+    let (service, port) = channel::<SystemFontServiceMessage>().expect("a channel");
+    let target = SystemFontServiceProxySender(service);
+    let first = admit_font_service(&world.record, &target).0;
+    let second = admit_font_service(&world_with_the_same_window(&world), &target).0;
+
+    // The number that the gate put around the next message.
+    let next = || match port.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(SystemFontServiceMessage::ForProcess(process, request)) => {
+            // The stand-in answers an instance, which the gate waits for.
+            let name = name_of_request(&request);
+            if let ProcessFontRequest::GetFontInstance(.., reply) = request {
+                let _ = reply.send(FontInstanceKey::new(painter.into(), 1));
+            }
+            (process, name)
+        },
+        _ => panic!("not a message of a process"),
+    };
+    let ask = |gate: &GenericSender<SystemFontServiceMessage>| {
+        let (templates, _) = channel().expect("a channel");
+        let (data, _) = channel::<Option<FontDataAndIndex>>().expect("a channel");
+        let (message, _) = instance(
+            painter,
+            local("/usr/share/fonts/a.ttf"),
+            Au(960),
+            Vec::new(),
+        );
+        let messages = [
+            SystemFontServiceMessage::GetFontTemplates(
+                None,
+                SingleFontFamily::Generic(GenericFontFamily::Serif),
+                templates,
+            ),
+            SystemFontServiceMessage::GetFontData(local_identifier("/usr/share/fonts/a.ttf"), data),
+            message,
+        ];
+        let mut numbers = Vec::new();
+        for message in messages {
+            let name = name_of(&message);
+            gate.send(message).expect("the gate takes it");
+            let (process, passed) = next();
+            assert_eq!(passed, name);
+            numbers.push(process);
+        }
+        assert!(numbers[0] != 0 && numbers.iter().all(|&number| number == numbers[0]));
+        numbers[0]
+    };
+    let (one, two) = (ask(&first), ask(&second));
+    assert_ne!(one, two);
+
+    // A process may not say which process it is.
+    let (templates, answers) = channel().expect("a channel");
+    first
+        .send(SystemFontServiceMessage::ForProcess(
+            two,
+            ProcessFontRequest::GetFontTemplates(
+                None,
+                SingleFontFamily::Generic(GenericFontFamily::Serif),
+                templates,
+            ),
+        ))
+        .expect("the gate takes it");
+    first
+        .send(SystemFontServiceMessage::ProcessEnded(two))
+        .expect("the gate takes it");
+    assert!(answers.try_recv_timeout(Duration::from_secs(10)).is_err());
+
+    drop(first);
+    match port.try_recv_timeout(Duration::from_secs(10)) {
+        Ok(SystemFontServiceMessage::ProcessEnded(ended)) => assert_eq!(ended, one),
+        _ => panic!("not the end of the first process"),
     }
 }

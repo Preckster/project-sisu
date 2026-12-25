@@ -4,10 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Every handle that another process holds, for the test that compares those of a content
-//! process with a written list (issue #944).
+//! Every handle that another process holds, for the tests that compare those of a content
+//! process with a written list (issues #944 and #945).
 //!
-//! The three questions of `ntdll.dll` that are asked here are not in Windows' documented
+//! The four questions of `ntdll.dll` that are asked here are not in Windows' documented
 //! interface, so they are looked up by name. They are for this test only.
 
 use std::ffi::{CStr, c_void};
@@ -25,11 +25,25 @@ const THE_HANDLES_OF_A_PROCESS: u32 = 51;
 const THE_NAME_OF_AN_OBJECT: u32 = 1;
 const EVERY_TYPE_OF_OBJECT: u32 = 3;
 
+/// `FilePipeLocalInformation`, whose answer of ten words holds the state of the pipe and which
+/// end of it was asked: `FILE_PIPE_CLOSING_STATE` is that of an end whose other end is closed,
+/// and `FILE_PIPE_CLIENT_END` that of the end that was opened.
+const WHAT_A_PIPE_IS: u32 = 24;
+const CLOSING: u32 = 4;
+const CLIENT_END: u32 = 0;
+
+/// The name that a [`Held`] has here if Windows gives none because it is the opened end of a
+/// pipe whose other end is closed. Nothing new can come through it, and it cannot be
+/// connected again.
+const A_DEAD_PIPE: &str = "(a pipe whose other end is closed)";
+
 /// The answer "the buffer is too short" (`STATUS_INFO_LENGTH_MISMATCH`).
 const TOO_SHORT: i32 = 0xC000_0004_u32 as i32;
 
 type QueryProcess = unsafe extern "system" fn(RawHandle, u32, *mut c_void, u32, *mut u32) -> i32;
 type QueryObject = unsafe extern "system" fn(RawHandle, u32, *mut c_void, u32, *mut u32) -> i32;
+type QueryFile =
+    unsafe extern "system" fn(RawHandle, *mut [usize; 2], *mut c_void, u32, u32) -> i32;
 
 /// One handle of the other process.
 pub struct Held {
@@ -39,7 +53,8 @@ pub struct Held {
     /// asked. For a thread, whether it is one of the process's own.
     pub name: String,
     pub access: u32,
-    /// The handles of the process that asks which are of the same object, by their numbers.
+    /// The handles of the first process which are of the same object, by numbers that they or
+    /// their copies have in the process that asks.
     /// Empty also for a handle that cannot be copied, of which this cannot be asked.
     pub shared_with: Vec<usize>,
 }
@@ -159,7 +174,7 @@ fn types(query: QueryObject) -> io::Result<Vec<(u32, String)>> {
 /// The name of the object of `handle`, a handle of this process. A question about a file can
 /// wait for ever for a read of the file that somebody else is waiting on, so it is asked on a
 /// thread of its own, which is left behind if it does not answer.
-fn name_of(handle: OwnedHandle, query: QueryObject) -> String {
+fn name_of(handle: OwnedHandle, query: QueryObject, query_file: QueryFile) -> String {
     let (sender, answer) = mpsc::channel();
     thread::spawn(move || {
         let answered = ask(|buffer, size, needed| {
@@ -179,6 +194,7 @@ fn name_of(handle: OwnedHandle, query: QueryObject) -> String {
             // SAFETY: the answer begins with a `UNICODE_STRING`.
             #[allow(unsafe_code)]
             Ok(buffer) => unsafe { (*buffer.as_ptr().cast::<Text>()).read() },
+            Err(_) if is_a_dead_pipe(handle.as_raw_handle(), query_file) => A_DEAD_PIPE.to_owned(),
             Err(_) => "(cannot be asked)".to_owned(),
         };
         let _ = sender.send(name);
@@ -188,12 +204,73 @@ fn name_of(handle: OwnedHandle, query: QueryObject) -> String {
         .unwrap_or_else(|_| "(no answer)".to_owned())
 }
 
-/// Every handle that `process`, whose number is `pid`, holds. The handle `process` needs the
-/// rights to ask about it and to duplicate its handles.
-pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
-    // SAFETY: the two functions have these signatures.
+/// Whether `handle` is the opened end of a pipe whose other end is closed. The question fails
+/// for a handle of anything that is no pipe.
+fn is_a_dead_pipe(handle: RawHandle, query_file: QueryFile) -> bool {
+    let mut status_block = [0usize; 2];
+    let mut pipe = [0u32; 10];
+    // SAFETY: the two buffers are writable and of the sizes that this question asks for.
     #[allow(unsafe_code)]
-    let (query_process, query_object) = unsafe {
+    let status = unsafe {
+        query_file(
+            handle,
+            &mut status_block,
+            pipe.as_mut_ptr().cast(),
+            mem::size_of_val(&pipe) as u32,
+            WHAT_A_PIPE_IS,
+        )
+    };
+    status >= 0 && pipe[8] == CLOSING && pipe[9] == CLIENT_END
+}
+
+/// A handle of this process to the object of the handle `value` of `process`, if it can be
+/// copied.
+fn copy_of(process: RawHandle, value: usize) -> Option<OwnedHandle> {
+    let mut copy = ptr::null_mut();
+    // SAFETY: a plain call; `copy` is where the new handle is written.
+    #[allow(unsafe_code)]
+    let copied = unsafe {
+        DuplicateHandle(
+            process,
+            value as RawHandle,
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    (copied != 0).then(|| {
+        // SAFETY: the call succeeded, so it made this handle for this process.
+        #[allow(unsafe_code)]
+        let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+        copy
+    })
+}
+
+/// Every handle that `process`, whose number is `pid`, holds, where the process that asks is the
+/// one that started it. The handle `process` needs the rights to ask about it and to duplicate
+/// its handles.
+#[allow(dead_code)]
+pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
+    held(process, pid, None)
+}
+
+/// As [`held_by`], where another process, `first`, started `process`: [`Held::shared_with`] is
+/// then about the handles of `first`. `first` needs the same rights as `process`.
+#[allow(dead_code)]
+pub fn held_by_compared_with(
+    process: RawHandle,
+    pid: u32,
+    first: RawHandle,
+) -> io::Result<Vec<Held>> {
+    held(process, pid, Some(first))
+}
+
+fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Vec<Held>> {
+    // SAFETY: the three functions have these signatures.
+    #[allow(unsafe_code)]
+    let (query_process, query_object, query_file) = unsafe {
         (
             mem::transmute::<unsafe extern "system" fn() -> isize, QueryProcess>(of_a_library(
                 "ntdll.dll\0",
@@ -202,6 +279,10 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
             mem::transmute::<unsafe extern "system" fn() -> isize, QueryObject>(of_a_library(
                 "ntdll.dll\0",
                 c"NtQueryObject",
+            )),
+            mem::transmute::<unsafe extern "system" fn() -> isize, QueryFile>(of_a_library(
+                "ntdll.dll\0",
+                c"NtQueryInformationFile",
             )),
         )
     };
@@ -214,12 +295,29 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
             c"CompareObjectHandles",
         ))
     };
-    // What this process holds itself, listed before any handle of the other one is copied
-    // here.
-    // SAFETY: a plain call.
-    #[allow(unsafe_code)]
-    let this_process = unsafe { GetCurrentProcess() };
-    let own = entries(this_process, query_process)?;
+    // What the first process holds, as handles of this process, listed or copied before any
+    // handle of the other one is copied here. The copies live until this function ends.
+    let mut copies = Vec::new();
+    let own: Vec<usize> = match first {
+        None => {
+            // SAFETY: a plain call.
+            #[allow(unsafe_code)]
+            let this_process = unsafe { GetCurrentProcess() };
+            entries(this_process, query_process)?
+                .iter()
+                .map(|entry| entry.value)
+                .collect()
+        },
+        Some(first) => {
+            for entry in entries(first, query_process)? {
+                copies.extend(copy_of(first, entry.value));
+            }
+            copies
+                .iter()
+                .map(|copy: &OwnedHandle| copy.as_raw_handle() as usize)
+                .collect()
+        },
+    };
 
     let mut held = Vec::new();
     for entry in entries(process, query_process)? {
@@ -230,36 +328,17 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
                 || format!("(type {})", entry.type_index),
                 |(_, name)| name.clone(),
             );
-        let mut copy = ptr::null_mut();
-        // SAFETY: a plain call; `copy` is where the new handle is written.
-        #[allow(unsafe_code)]
-        let copied = unsafe {
-            DuplicateHandle(
-                process,
-                entry.value as RawHandle,
-                GetCurrentProcess(),
-                &mut copy,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
-        };
         let mut shared_with = Vec::new();
-        let name = if copied == 0 {
-            "(cannot be copied)".to_owned()
-        } else {
-            // SAFETY: the call above made this handle for this process.
-            #[allow(unsafe_code)]
-            let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+        let name = if let Some(copy) = copy_of(process, entry.value) {
             // A number of the list that the copy has now was closed since the list was made.
-            for mine in &own {
+            for &mine in &own {
                 // SAFETY: the call compares two handles; a number that is no handle any more
                 // gives "not the same".
                 #[allow(unsafe_code)]
-                let same = mine.value != copy.as_raw_handle() as usize &&
-                    unsafe { same_object(mine.value as RawHandle, copy.as_raw_handle()) } != 0;
+                let same = mine != copy.as_raw_handle() as usize &&
+                    unsafe { same_object(mine as RawHandle, copy.as_raw_handle()) } != 0;
                 if same {
-                    shared_with.push(mine.value);
+                    shared_with.push(mine);
                 }
             }
             if kind == "Thread" {
@@ -272,8 +351,10 @@ pub fn held_by(process: RawHandle, pid: u32) -> io::Result<Vec<Held>> {
                     "of another process".to_owned()
                 }
             } else {
-                name_of(copy, query_object)
+                name_of(copy, query_object, query_file)
             }
+        } else {
+            "(cannot be copied)".to_owned()
         };
         held.push(Held {
             kind,
