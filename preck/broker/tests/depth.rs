@@ -108,7 +108,8 @@ fn check_60_a_value_of_the_console() {
                 array_length: None,
                 items: None,
             })),
-            prototype: None,
+            // Without one, nothing is written for it, and `postcard` cannot read that.
+            prototype: Some(Box::new(DebuggerValue::VoidValue)),
         },
     );
     // The script previews at most 16 (`MOST_OBJECTS_IN_A_PREVIEW`).

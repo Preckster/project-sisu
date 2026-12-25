@@ -176,14 +176,13 @@ fn run(
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&id);
         },
-        CanvasCommand::DrawImageInOther(other, ..) => {
+        CanvasCommand::DrawImageInOther(other, ..)
             if !live
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .contains(&other.0)
-            {
-                bogus.fetch_add(1, Ordering::SeqCst);
-            }
+                .contains(&other.0) =>
+        {
+            bogus.fetch_add(1, Ordering::SeqCst);
         },
         _ => {},
     }
