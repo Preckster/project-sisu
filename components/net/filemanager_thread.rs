@@ -23,6 +23,7 @@ use net_traits::filemanager_thread::{
     FileManagerResult, FileManagerThreadError, FileManagerThreadMsg, FileTokenCheck,
     GetTokenForFileReply, ReadFileProgress, RelativePos,
 };
+use net_traits::policy_container::BlobUrlPolicy;
 use net_traits::response::{Response, ResponseBody};
 use parking_lot::{Mutex, RwLock};
 use profile_traits::generic_callback::GenericCallback;
@@ -61,6 +62,8 @@ struct FileStoreEntry {
     /// UUIDs of fetch instances that acquired an interest in this file,
     /// when the url was still valid.
     outstanding_tokens: FxHashSet<Uuid>,
+    /// What the page that is loaded from the URL takes over from the one that made it.
+    policy: Option<Box<BlobUrlPolicy>>,
 }
 
 #[derive(Clone)]
@@ -201,6 +204,9 @@ impl FileManager {
             FileManagerThreadMsg::RevokeBlobURL(id, origin, sender) => {
                 let _ = sender.send(self.store.set_blob_url_validity(false, &id, &origin));
             },
+            FileManagerThreadMsg::SetBlobURLPolicy(id, policy, origin) => {
+                self.store.set_blob_url_policy(&id, policy, &origin);
+            },
             FileManagerThreadMsg::ActivateBlobURL(id, sender, origin) => {
                 let _ = sender.send(self.store.set_blob_url_validity(true, &id, &origin));
             },
@@ -275,6 +281,7 @@ impl FileManager {
         response: &mut Response,
     ) -> Result<(), BlobURLStoreError> {
         let blob = self.store.resolve(id, file_token, origin_in)?;
+        response.blob_url_policy = self.store.blob_url_policy(id);
         // A range is counted within the blob, which may be a slice of what is stored.
         let size = blob.range.end - blob.range.start;
         let part = requested_part(requested, size)?;
@@ -519,6 +526,7 @@ impl FileManagerStore {
                         // from a BlobImpl::Sliced
                         is_valid_url: AtomicBool::new(true),
                         outstanding_tokens: Default::default(),
+                        policy: None,
                     },
                 );
 
@@ -647,6 +655,7 @@ impl FileManagerStore {
                 // Invalid here since create_entry is called by file selection
                 is_valid_url: AtomicBool::new(false),
                 outstanding_tokens: Default::default(),
+                policy: None,
             },
         );
 
@@ -791,8 +800,27 @@ impl FileManagerStore {
                 refs: AtomicUsize::new(1),
                 is_valid_url: AtomicBool::new(set_valid),
                 outstanding_tokens: Default::default(),
+                policy: None,
             },
         );
+    }
+
+    /// Only the origin that the entry belongs to says what its pages take over.
+    fn set_blob_url_policy(
+        &self,
+        id: &Uuid,
+        policy: Box<BlobUrlPolicy>,
+        origin_in: &ImmutableOrigin,
+    ) {
+        if let Some(entry) = self.entries.write().get_mut(id) &&
+            entry.origin == *origin_in
+        {
+            entry.policy = Some(policy);
+        }
+    }
+
+    fn blob_url_policy(&self, id: &Uuid) -> Option<Box<BlobUrlPolicy>> {
+        self.entries.read().get(id)?.policy.clone()
     }
 
     fn set_blob_url_validity(
