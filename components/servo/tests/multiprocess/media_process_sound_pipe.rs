@@ -28,6 +28,8 @@ tests![
     test_media_process_sound_ends_while_the_pipe_is_held,
     test_media_process_sound_of_one_page_is_muted_alone,
     test_media_process_of_a_page_that_closes_itself,
+    test_media_process_of_a_page_that_plays_as_it_is_closed,
+    test_media_process_sound_of_a_video_moved_to_a_muted_page,
     test_media_process_of_a_page_that_is_left_stands_still,
     test_media_of_a_page_that_is_left_stands_still,
 ];
@@ -231,6 +233,9 @@ fn test_media_process_of_a_page_that_closes_itself() {
         goes_away(&servo_test, media),
         "The media process of the closed page still runs"
     );
+    // The page that opened it can still have one.
+    let _ = evaluate_javascript(&servo_test, opener.clone(), "play()");
+    assert!(comes_true(&servo_test, &opener, "video.currentTime > 0"));
     server.close();
 }
 
@@ -289,4 +294,120 @@ fn test_media_process_of_a_page_that_is_left_stands_still() {
 /// The same without a media process, where the content process plays the clip itself.
 fn test_media_of_a_page_that_is_left_stands_still() {
     left_page_stands_still(false);
+}
+
+/// A clip that a page starts as it is closed leaves no media process behind.
+fn test_media_process_of_a_page_that_plays_as_it_is_closed() {
+    let MediaPage {
+        servo_test,
+        webview: _first,
+        delegate: _delegate,
+        server,
+        url,
+        list,
+    } = media_page();
+    let delegate = Rc::new(Opener {
+        servo_test_context: servo_test.rendering_context.clone(),
+        opened: Default::default(),
+    });
+    let opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &opener, "media"));
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "window.popup = window.open('popup')",
+    );
+    assert!(comes_true(
+        &servo_test,
+        &opener,
+        "typeof popup.play === 'function'"
+    ));
+    let before = content_processes(&list);
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "popup.addEventListener('pagehide', () => popup.play())",
+    );
+    // The last handle of the web view goes, which closes it.
+    drop(delegate.opened.borrow_mut().take());
+
+    spin_for_at_most(&servo_test, Duration::from_secs(5), || true);
+    let left = content_processes(&list)
+        .into_iter()
+        .filter(|process| !before.contains(process))
+        .filter(|process| Path::new(&format!("/proc/{process}")).exists())
+        .count();
+    assert_eq!(left, 0, "A media process of the closed page runs");
+    server.close();
+}
+
+/// A video that is moved into a muted page is silent, though another page made and loaded it.
+fn test_media_process_sound_of_a_video_moved_to_a_muted_page() {
+    let directory = tempfile::tempdir().expect("A directory for the sound");
+    let file = directory.path().join("sound");
+    let MediaPage {
+        servo_test,
+        webview: _first,
+        delegate: _delegate,
+        server,
+        url,
+        list,
+    } = media_page_with(
+        true,
+        &format!(
+            "identity sync=true ! filesink append=true buffer-mode=unbuffered location={}",
+            file.display()
+        ),
+    );
+    let delegate = Rc::new(Opener {
+        servo_test_context: servo_test.rendering_context.clone(),
+        opened: Default::default(),
+    });
+    let opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &opener, "media"));
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "window.popup = window.open('popup')",
+    );
+    assert!(comes_true(
+        &servo_test,
+        &opener,
+        "typeof popup.play === 'function'"
+    ));
+    let popup = delegate
+        .opened
+        .borrow()
+        .clone()
+        .expect("The popup should have a web view");
+    popup.set_muted(true);
+
+    let before = content_processes(&list);
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "window.moved = document.body.appendChild(document.createElement('video')); \
+         moved.src = 'clip.webm'",
+    );
+    assert!(comes_true(&servo_test, &opener, "moved.readyState >= 1"));
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "popup.document.body.appendChild(moved); \
+         moved.onended = () => { window.ended = true; }; moved.play()",
+    );
+    assert!(comes_true(&servo_test, &opener, "window.ended === true"));
+    assert_eq!(loud(&file, 0), 0, "The muted page was heard");
+    let media = content_processes(&list)
+        .into_iter()
+        .filter(|process| !before.contains(process))
+        .count();
+    assert_eq!(media, 2, "The muted page should have a media process");
+    server.close();
 }

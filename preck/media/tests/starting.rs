@@ -18,7 +18,7 @@ use std::time::Duration;
 use common::*;
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use preck_media::{Channels, FromMedia, RemoteBackend, Starter, Timeouts, ToMedia};
-use servo_media::ClientContextId;
+use servo_media::{Backend, ClientContextId};
 use servo_media_dummy::DummyBackend;
 use servo_media_player::{PlayerEvent, StreamType};
 
@@ -141,6 +141,33 @@ fn each_page_has_a_media_process_of_its_own() {
     assert_eq!(starter.starts.load(Ordering::SeqCst), 2);
     let pages = starter.pages.lock().unwrap();
     assert_ne!(pages[0], pages[1]);
+}
+
+/// The documents of a page share its media process, and each is suspended alone.
+#[test]
+fn a_document_of_a_page_is_suspended_alone() {
+    let (backend, starter, hand) = backend(patient());
+    let first = Element::of_page(&backend, 1, 2, StreamType::Seekable);
+    let second = Element::of_page(&backend, 1, 3, StreamType::Seekable);
+    let (channels, from_content, _to_content) = silent();
+    hand.send(Some(channels)).unwrap();
+    first.player.lock().unwrap().play().unwrap();
+    second.player.lock().unwrap().play().unwrap();
+
+    backend.suspend(&ClientContextId::build(2, 1));
+    // The last thing said, so that all before it has come when it does.
+    second.player.lock().unwrap().stop().unwrap();
+    let mut paused = 0;
+    loop {
+        match from_content.try_recv_timeout(PATIENCE).unwrap() {
+            ToMedia::Pause { .. } => paused += 1,
+            ToMedia::Stop { .. } => break,
+            _ => {},
+        }
+    }
+    assert_eq!(paused, 1);
+    assert!(first.player.lock().unwrap().paused());
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 1);
 }
 
 /// A page that is closed makes no player that would replace its lost connection. It is dropped

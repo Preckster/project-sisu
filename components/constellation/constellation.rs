@@ -1782,11 +1782,13 @@ where
                 // no entry ends.
                 let record = record.filter(|record| record.media_start_wanted(number));
                 // The page is one that the process holds, so that muting a page mutes it, and
-                // one that is open, so that its close ends what is started for it.
+                // one that is open, so that its close ends what is started for it. A pipeline
+                // that is closing does not count: its exit ends what the process has for it.
                 let held = self
                     .pipelines
                     .values()
                     .filter(|pipeline| Some(pipeline.event_loop.id()) == event_loop)
+                    .filter(|pipeline| !pipeline.event_loop.is_closing_pipeline(pipeline.id))
                     .map(|pipeline| pipeline.webview_id);
                 let webview =
                     web_view_of_page(page, held, |webview| self.webviews.contains_key(webview));
@@ -4596,6 +4598,16 @@ where
 
         self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
+
+        // The media process of a page ends when its content process holds the page no more.
+        #[cfg(feature = "multiprocess")]
+        if !self.pipelines.values().any(|other| {
+            other.webview_id == pipeline.webview_id &&
+                other.event_loop.id() == pipeline.event_loop.id()
+        }) {
+            self.media_processes
+                .end_page(pipeline.event_loop.id(), pipeline.webview_id);
+        }
 
         // The network keeps the answers of the page's preloads; no request will use them now.
         // Every way a page goes ends here, the loss of its process too.
