@@ -171,6 +171,7 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
     report(check_frame_below_a_sandboxed_frame(&server, &options.load));
     report(check_sandbox_after_back(&server, &options.load));
     report(check_ancestors_on_several_levels(&server, &options.load));
+    report(check_frames_of_each_other(&server, &options.load));
     for (first, mid) in [
         ("same", "same"),
         ("same", "other"),
@@ -1691,6 +1692,52 @@ fn check_ancestors_on_several_levels(server: &Server, options: &LoadOptions) -> 
         Err(error) => result
             .problems
             .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// How often the page of two sites that hold frames of each other is loaded. Where one script
+/// thread asked the other, about every second load stopped for good.
+const EACH_OTHER_LOADS: usize = 25;
+
+/// Pages of two sites that hold frames of each other, all opened at once: every load ends, and the
+/// last frame of each chain names the pages above it (issue #1260). One engine loads the page
+/// again and again; the first load that does not end, ends the check.
+fn check_frames_of_each_other(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: format!(
+            "frames: two sites that hold frames of each other answer, {EACH_OTHER_LOADS} times"
+        ),
+        problems: Vec::new(),
+    };
+    let wanted = "each other: all 6 right.";
+    let (outcome, refusals) = refusals_caused_by(|| {
+        let mut run = Run::start(options)?;
+        let outcome = (1..=EACH_OTHER_LOADS).try_for_each(|load| {
+            let url = server.url(&format!("/each-other.html?load={load}"));
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            })
+            .map_err(|error| Error::new(format!("load {load}: {error}")))?;
+            if page.text.contains(wanted) {
+                return Ok(());
+            }
+            Err(Error::new(format!(
+                "load {load}: expected {wanted:?}, got {:?}; the log ends:\n{}",
+                page.text.trim(),
+                run.log_tail()
+            )))
+        });
+        run.finish();
+        outcome
+    });
+    if let Err(error) = outcome {
+        result.problems.push(error.to_string());
     }
     if !refusals.is_empty() {
         result

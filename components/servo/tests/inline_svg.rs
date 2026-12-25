@@ -63,32 +63,61 @@ impl WebViewDelegate for LateImage {
     }
 }
 
-/// Only the style of a symbol changes, and not that of the SVG that uses it.
+/// Only the style of what a `<use>` shows changes, and not that of the SVG with the `<use>`.
 #[test]
 fn test_old_picture_stays_until_the_new_one_is_ready() {
-    check_old_picture_stays(".mark { fill: red } .changed .mark { fill: blue }");
+    check_old_picture_stays(".mark { fill: red }", ADD_BLUE_RULE);
 }
 
-/// The symbol and the SVG that uses it inherit the color that changes, as with a dark theme.
+/// The SVG that uses the symbol inherits the color that changes, as with a dark theme.
 #[test]
 fn test_old_picture_stays_when_an_inherited_color_changes() {
     check_old_picture_stays(
         "html { color: red } .mark { fill: currentColor } .changed { color: blue }",
+        CHANGE_CLASS,
     );
 }
 
-/// The style of a symbol changes, and with it another one of the SVG that uses it.
+/// The style of what a `<use>` shows changes, and with it another one of the SVG that uses it.
 #[test]
 fn test_old_picture_stays_when_the_svg_is_styled_anew_with_its_symbol() {
     check_old_picture_stays(
-        ".mark { fill: red } .changed .mark { fill: blue } .changed svg { stroke-width: 2 }",
+        ".mark { fill: red } .changed svg { stroke-width: 2 }",
+        &format!("{ADD_BLUE_RULE}; {CHANGE_CLASS}"),
     );
 }
 
-/// With these styles, a symbol turns from red to blue when the root element gets the class
-/// `changed`. The SVG that uses it shows its old picture until the new one is ready, which takes
-/// many frames here because of the noise, and never nothing.
-fn check_old_picture_stays(styles: &str) {
+/// The symbol has an animation. The SVG that uses it has none, and layout does not look at it.
+#[test]
+fn test_animation_of_a_symbol_shows_where_it_is_used() {
+    check_old_picture_stays(
+        "@keyframes turn { to { fill: blue } } .mark { fill: red }",
+        "document.styleSheets[0].insertRule(\
+         '.mark { animation: turn 10ms step-end forwards }', document.styleSheets[0].cssRules.length)",
+    );
+}
+
+/// The color of the symbol where it is written changes slowly, and to another one than what the
+/// `<use>` shows gets. So that does not take the same way.
+#[test]
+fn test_transition_of_a_symbol_to_another_color_does_not_show_where_it_is_used() {
+    check_old_picture_stays(
+        "html { --color: red } .mark { fill: var(--color); transition: fill 1000s } \
+         .changed { --color: blue } \
+         svg[width='0'] { --color: black } .changed svg[width='0'] { --color: white }",
+        CHANGE_CLASS,
+    );
+}
+
+/// Turns what has the class `mark` blue, after rules that make it red.
+const ADD_BLUE_RULE: &str = "document.styleSheets[0].insertRule('.mark { fill: blue }', document.styleSheets[0].cssRules.length)";
+
+const CHANGE_CLASS: &str = "document.documentElement.className = 'changed'";
+
+/// With these styles, a symbol is shown in red, and the script turns it blue. The SVG that uses it
+/// shows its old picture until the new one is ready, which takes many frames here because of the
+/// noise, and never nothing.
+fn check_old_picture_stays(styles: &str, script: &str) {
     let servo_test = ServoTest::new();
     // The box that moves makes a new frame each time.
     let url = Url::parse(&format!(
@@ -123,11 +152,7 @@ fn check_old_picture_stays(styles: &str) {
     servo_test.spin(|| colors.0.borrow().last() != Some(&RED));
 
     colors.0.borrow_mut().clear();
-    let result = evaluate_javascript(
-        &servo_test,
-        webview.clone(),
-        "document.documentElement.className = 'changed'",
-    );
+    let result = evaluate_javascript(&servo_test, webview.clone(), script);
     assert!(result.is_ok());
     let frames_before = colors.0.borrow().len();
     servo_test.spin(|| colors.0.borrow().last() != Some(&BLUE));
@@ -153,7 +178,8 @@ fn test_change_during_the_wait_for_an_image_shows_without_another_change() {
     let url = Url::parse(
         "data:text/html,<!DOCTYPE html>\
          <style>\
-           body { margin: 0 } .mark { fill: red } .changed .mark { fill: blue }\
+           body { margin: 0 } html { color: red } .changed { color: blue }\
+           .mark { fill: currentColor }\
            .changed .icon { background-image: url(http://late.test/late.png) }\
          </style>\
          <svg width='0' height='0' style='position: absolute'><symbol id='mark'>\
