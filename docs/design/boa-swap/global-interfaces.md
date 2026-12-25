@@ -70,7 +70,7 @@ Checked by `tests/generator_tests/window_proxy.rs`: the object is the `this` of 
 
 ## Namespaces
 
-A namespace is `create_namespace_interface_objects` with a `NamespaceInit { members, constants, constructor_name, name }`: an ordinary object whose prototype is `Object.prototype`, with the members as writable, enumerable and configurable properties, and `Symbol.toStringTag` the name. It is a non-enumerable property of every global that exposes it. The entry point of a member reads the DOM object of the current realm's global (`D::GlobalScope::from_current_realm`), so a member that is called detached still finds the global of its own realm.
+A namespace is `create_namespace_interface_objects` with a `NamespaceInit { members, constants, constructor_name, name }`: an ordinary object whose prototype is an empty object of its own (and that one's is `Object.prototype`), with the members as writable, enumerable and configurable properties, and `Symbol.toStringTag` the name. It is a non-enumerable property of every global that exposes it. The entry point of a member reads the DOM object of the current realm's global (`D::GlobalScope::from_current_realm`), so a member that is called detached still finds the global of its own realm.
 
 ## Checked by
 

@@ -758,7 +758,12 @@ fn the_members_of_a_namespace_are_its_own_properties_and_find_the_global_of_thei
                 "const log = Object.getOwnPropertyDescriptor(console, 'log');
                  return typeof log.value === 'function' && log.writable && log.enumerable && log.configurable;",
             );
-            page.check("return Object.getPrototypeOf(console) === Object.prototype;");
+            // Its prototype is an empty object of its own, whose prototype is `Object.prototype`.
+            page.check(
+                "const p = Object.getPrototypeOf(console);
+                 return p !== Object.prototype && Object.getPrototypeOf(p) === Object.prototype &&
+                     Reflect.ownKeys(p).length === 0;",
+            );
             page.check("return Object.keys(console).join() === 'log,count';");
             // The name is a property of the global that is not enumerable.
             page.check(
