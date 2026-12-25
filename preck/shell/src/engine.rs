@@ -35,17 +35,16 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PixelFormat, PrefValue, RefreshDriver, RenderingContext, Servo,
-    ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta, WheelEvent,
-    WheelMode,
+    PermissionRequest, PermissionSource, PixelFormat, PrefValue, RefreshDriver, RenderingContext,
+    Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
+    WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::closed_tabs::ClosedTabs;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
-use crate::limit;
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
@@ -55,6 +54,7 @@ use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
 use crate::switch::WindowKind;
+use crate::{keep_awake, limit};
 
 mod clear;
 mod find;
@@ -192,6 +192,8 @@ struct Shared {
     /// What the engine's own page for a load that failed says (`LoadFailure`), from the
     /// delegate's reading of the page until the next page has something to show.
     failure: RefCell<Option<LoadFailure>>,
+    /// Whether the address has changed in the turn of the engine's work that is going on.
+    moved: Cell<bool>,
     /// The address of the page that is waited for (`WebView::pending_load_url`).
     pending: RefCell<Option<String>>,
     /// The press of Escape that the page was given while it loaded and has not answered, and
@@ -284,6 +286,10 @@ pub struct PermissionAsk {
 enum Reply {
     Permission(PermissionRequest),
     Clipboard(WebView, StringRequest),
+    /// A page's read of the clipboard that the engine has refused already
+    /// ([`ClipboardDelegate::read_refused`]): there is nothing to answer, whatever the window
+    /// decides.
+    Refused,
 }
 
 impl PermissionAsk {
@@ -316,6 +322,7 @@ impl PermissionAsk {
             Reply::Clipboard(webview, request) => {
                 DefaultClipboardDelegate.get_text(webview, request);
             },
+            Reply::Refused => {},
         }
     }
 
@@ -327,6 +334,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.deny(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 
@@ -336,6 +344,7 @@ impl PermissionAsk {
         match self.reply {
             Reply::Permission(request) => request.not_now(),
             Reply::Clipboard(_, request) => request.failure(CLIPBOARD_REFUSED.to_owned()),
+            Reply::Refused => {},
         }
     }
 }
@@ -368,6 +377,16 @@ impl ClipboardDelegate for ClipboardGate {
                 self.0.changed();
             },
         }
+    }
+
+    fn read_refused(&self, _webview: WebView, source: PermissionSource) {
+        self.0.permissions.borrow_mut().push(PermissionAsk {
+            feature: None,
+            origin: source.origin,
+            is_frame: source.is_frame,
+            reply: Reply::Refused,
+        });
+        self.0.changed();
     }
 
     fn set_text(&self, webview: WebView, new_contents: String) {
@@ -536,11 +555,8 @@ impl WebViewDelegate for Delegate {
         // is another page, which something other than the window asked for.
         if self.0.url.borrow().as_ref() != Some(&url) {
             *self.0.crashed.borrow_mut() = None;
-            // A page kept in the history comes back with no word of its load. A new document
-            // says `Started` before its address, and has nothing to show yet.
-            if self.0.status.get() != Some(LoadStatus::Started) {
-                *self.0.failure.borrow_mut() = None;
-            }
+            // The failure is settled after the engine's other words have been read.
+            self.0.moved.set(true);
         }
         *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
@@ -809,6 +825,8 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
                 eprintln!("{line}");
             }
             *shared.failure.borrow_mut() = failure;
+            // It is of the page on screen, so a change of address before it says nothing of it.
+            shared.moved.set(false);
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not
         // the engine's page is a page again (rule HI1).
@@ -958,6 +976,18 @@ struct View {
 }
 
 impl View {
+    /// Forgets the failure when another page has come to the tab's address. A page kept in the
+    /// history comes with no word of its load. A new document says `Started`, and has nothing to
+    /// show yet; that word and the address come by two ways, in either order, so this is asked
+    /// only when the engine has handed over all that it had. The `WebView` is asked, which also
+    /// knows of a reload that it did not report.
+    fn settle_move(&self) {
+        if self.shared.moved.take() && self.webview.load_status() != LoadStatus::Started {
+            *self.shared.failure.borrow_mut() = None;
+            self.shared.changed();
+        }
+    }
+
     /// What the engine knows about the page now.
     fn page(&self) -> PageState {
         PageState {
@@ -1065,6 +1095,46 @@ pub fn run_pages_in_content_processes(program: Option<PathBuf>) {
     let _ = CONTENT_PROCESSES.set(program);
 }
 
+/// Set if the pages are to be drawn on the system's graphics adapter; the value says whether
+/// the fast card is wanted.
+static CARD_FOR_PAGES: OnceLock<bool> = OnceLock::new();
+
+/// Has the engine draw the pages on the system's graphics adapter (`--card-for-pages`,
+/// issue #1221): the card that saves power, or with `high_performance` the fast one. Where
+/// that cannot start, the processor draws them. Call it before the engine is started.
+pub fn draw_pages_on_the_card(high_performance: bool) {
+    let _ = CARD_FOR_PAGES.set(high_performance);
+}
+
+/// What the engine draws the pages into: in software, unless the card was asked for. Either way
+/// `driver` times the pictures.
+fn page_context(
+    size: PhysicalSize<u32>,
+    driver: Rc<dyn RefreshDriver>,
+) -> Result<Rc<SoftwareRenderingContext>, EngineError> {
+    let processor = || SoftwareRenderingContext::new_with_refresh_driver(size, driver.clone());
+    let (context, on_card) = match CARD_FOR_PAGES.get() {
+        Some(&fast) => crate::drawing::card_or_processor(
+            || SoftwareRenderingContext::new_on_system_adapter(size, fast, driver.clone()),
+            processor,
+        ),
+        None => processor().map(|context| (context, false)),
+    }
+    .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
+    context
+        .make_current()
+        .map_err(|error| EngineError(format!("the rendering context is not usable: {error:?}")))?;
+    if on_card {
+        eprintln!(
+            "preck-shell: pages are drawn on the system's graphics adapter: {}",
+            context.gleam_gl_api().get_string(GL_RENDERER)
+        );
+    }
+    Ok(Rc::new(context))
+}
+
+const GL_RENDERER: u32 = 0x1F01;
+
 /// Set if content processes are to run under the system's lockdown.
 static LOCKDOWN: OnceLock<()> = OnceLock::new();
 
@@ -1134,6 +1204,44 @@ impl Engine {
         less_motion: bool,
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
+        let keeper = keep_awake::of_this_system();
+        Engine::build(
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            less_motion,
+            storage,
+            keeper,
+        )
+    }
+
+    /// Like [`Engine::with_blocker`], with what keeps the screen on while a page holds a screen
+    /// wake lock given by the caller. Without one, every request for a lock is refused.
+    pub fn with_keeper(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        less_motion: bool,
+        keeper: Option<Box<dyn servo::WakeLockDelegate>>,
+    ) -> Result<Self, EngineError> {
+        Engine::build(wake, size, scale, url, blocker, less_motion, None, keeper)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+        keeper: Option<Box<dyn servo::WakeLockDelegate>>,
+    ) -> Result<Self, EngineError> {
         // Servo does not choose a cryptography provider for the secure connections. An error
         // here only says that one was installed already.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -1141,25 +1249,23 @@ impl Engine {
         limit::step("making the rendering context");
         let clock = Clock::default();
         let driver = Rc::new(Paced(clock.clone()));
-        let context = SoftwareRenderingContext::new_with_refresh_driver(size, driver)
-            .map_err(|error| EngineError(format!("no rendering context: {error:?}")))?;
-        let context = Rc::new(context);
-        context.make_current().map_err(|error| {
-            EngineError(format!("the rendering context is not usable: {error:?}"))
-        })?;
+        let context = page_context(size, driver)?;
 
         limit::step("building the engine");
         let wake: location::Wake = Arc::new(wake);
         let websites = storage.map(websites::Websites::open);
-        let servo = ServoBuilder::default()
+        let mut builder = ServoBuilder::default()
             .opts(Opts {
                 storage_directory: websites
                     .as_ref()
                     .map(|websites| websites.folder().to_owned()),
                 ..options()
             })
-            .event_loop_waker(Box::new(Waker(wake.clone())))
-            .build();
+            .event_loop_waker(Box::new(Waker(wake.clone())));
+        if let Some(keeper) = keeper {
+            builder = builder.wake_lock_delegate(keeper);
+        }
+        let servo = builder.build();
         servo.setup_logging();
         let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
         let drawing_stopped: Rc<Cell<bool>> = Rc::default();
@@ -1181,6 +1287,8 @@ impl Engine {
             // `Element.animate` and `getAnimations`: sites do not show dialogues and menus
             // without them (issue #663). `preck-headless` switches it on too.
             "dom_web_animations_enabled",
+            // A page may keep the screen on while it is shown (issue #1152): `keep_awake`.
+            "dom_wakelock_enabled",
         ] {
             servo.set_preference(name, PrefValue::Bool(true));
         }
@@ -1504,6 +1612,7 @@ impl Engine {
         self.give(due);
         self.ask_for_the_gathered();
         self.servo.spin_event_loop();
+        self.views.iter().for_each(View::settle_move);
         self.run_find_steps();
         self.follow_location();
     }
@@ -1861,7 +1970,6 @@ impl Engine {
 
     /// The name that OpenGL gives of what the pages are drawn with, for `--check-smooth`.
     pub fn renderer_name(&self) -> Option<String> {
-        const GL_RENDERER: u32 = 0x1F01;
         self.context.make_current().ok()?;
         let name = self.context.gleam_gl_api().get_string(GL_RENDERER);
         (!name.is_empty()).then_some(name)
@@ -1954,6 +2062,11 @@ impl Held {
         let route = ask.route();
         let outcome = match (ask.feature(), route) {
             (Some(feature), _) => permissions.request(feature),
+            // The engine refused it for want of an act of the user: the rules are told so,
+            // whatever click the window saw.
+            (None, Route::Ask(Kind::Clipboard)) if matches!(ask.reply, Reply::Refused) => {
+                permissions.refused_read()
+            },
             (None, Route::Ask(kind)) => permissions.request_kind(kind),
             (None, _) => Outcome::NotOffered,
         };

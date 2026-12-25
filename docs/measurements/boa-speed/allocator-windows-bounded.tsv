@@ -1,0 +1,676 @@
+run	allocator	file	milliseconds	ended
+1	few	prelude	1.523	ok
+1	few	react.js	3.920	ok
+1	few	react-dom.js	16.364	ok
+1	few	lodash.js	16.541	ok
+1	few	moment.js	7.995	ok
+1	few	vue.js	13.719	ok
+1	few	d3.js	34.221	ok
+1	few	chart.js	25.615	ok
+1	few	three.js	53.838	ok
+1	few	echarts.js	136.762	ok
+1	few	babel.js	304.972	ok
+1	few	typescript.js	1444.404	ok
+1	few	peak MiB, scripts	341.2	ok
+1	few	objects	2156.123	ok
+1	few	peak MiB, all	341.2	ok
+1	fewer	prelude	1.268	ok
+1	fewer	react.js	3.032	ok
+1	fewer	react-dom.js	12.461	ok
+1	fewer	lodash.js	15.546	ok
+1	fewer	moment.js	7.708	ok
+1	fewer	vue.js	13.528	ok
+1	fewer	d3.js	31.889	ok
+1	fewer	chart.js	23.953	ok
+1	fewer	three.js	48.276	ok
+1	fewer	echarts.js	119.852	ok
+1	fewer	babel.js	312.147	ok
+1	fewer	typescript.js	1397.939	ok
+1	fewer	peak MiB, scripts	340.8	ok
+1	fewer	objects	2133.782	ok
+1	fewer	peak MiB, all	340.8	ok
+1	fewer-lists	prelude	1.190	ok
+1	fewer-lists	react.js	2.526	ok
+1	fewer-lists	react-dom.js	11.022	ok
+1	fewer-lists	lodash.js	13.125	ok
+1	fewer-lists	moment.js	6.492	ok
+1	fewer-lists	vue.js	11.604	ok
+1	fewer-lists	d3.js	27.042	ok
+1	fewer-lists	chart.js	20.422	ok
+1	fewer-lists	three.js	45.465	ok
+1	fewer-lists	echarts.js	102.532	ok
+1	fewer-lists	babel.js	255.327	ok
+1	fewer-lists	typescript.js	1189.217	ok
+1	fewer-lists	peak MiB, scripts	331.3	ok
+1	fewer-lists	objects	1814.212	ok
+1	fewer-lists	peak MiB, all	390.2	ok
+1	fewer-cache	prelude	1.556	ok
+1	fewer-cache	react.js	3.833	ok
+1	fewer-cache	react-dom.js	13.936	ok
+1	fewer-cache	lodash.js	15.174	ok
+1	fewer-cache	moment.js	7.657	ok
+1	fewer-cache	vue.js	12.841	ok
+1	fewer-cache	d3.js	30.667	ok
+1	fewer-cache	chart.js	23.441	ok
+1	fewer-cache	three.js	47.949	ok
+1	fewer-cache	echarts.js	118.615	ok
+1	fewer-cache	babel.js	284.758	ok
+1	fewer-cache	typescript.js	1372.934	ok
+1	fewer-cache	peak MiB, scripts	353.6	ok
+1	fewer-cache	objects	2235.039	ok
+1	fewer-cache	peak MiB, all	353.6	ok
+1	fewer-cache-big	prelude	1.619	ok
+1	fewer-cache-big	react.js	3.806	ok
+1	fewer-cache-big	react-dom.js	12.253	ok
+1	fewer-cache-big	lodash.js	14.676	ok
+1	fewer-cache-big	moment.js	7.274	ok
+1	fewer-cache-big	vue.js	12.923	ok
+1	fewer-cache-big	d3.js	30.874	ok
+1	fewer-cache-big	chart.js	22.691	ok
+1	fewer-cache-big	three.js	48.583	ok
+1	fewer-cache-big	echarts.js	125.857	ok
+1	fewer-cache-big	babel.js	298.689	ok
+1	fewer-cache-big	typescript.js	1374.479	ok
+1	fewer-cache-big	peak MiB, scripts	353.5	ok
+1	fewer-cache-big	objects	2209.660	ok
+1	fewer-cache-big	peak MiB, all	353.5	ok
+2	few	prelude	0.651	ok
+2	few	react.js	3.293	ok
+2	few	react-dom.js	14.179	ok
+2	few	lodash.js	15.391	ok
+2	few	moment.js	7.856	ok
+2	few	vue.js	13.024	ok
+2	few	d3.js	32.302	ok
+2	few	chart.js	24.166	ok
+2	few	three.js	57.257	ok
+2	few	echarts.js	138.826	ok
+2	few	babel.js	341.937	ok
+2	few	typescript.js	1445.301	ok
+2	few	peak MiB, scripts	340.4	ok
+2	few	objects	2174.529	ok
+2	few	peak MiB, all	340.4	ok
+2	fewer	prelude	0.735	ok
+2	fewer	react.js	2.744	ok
+2	fewer	react-dom.js	13.864	ok
+2	fewer	lodash.js	15.222	ok
+2	fewer	moment.js	7.700	ok
+2	fewer	vue.js	13.439	ok
+2	fewer	d3.js	32.005	ok
+2	fewer	chart.js	23.921	ok
+2	fewer	three.js	50.261	ok
+2	fewer	echarts.js	119.653	ok
+2	fewer	babel.js	287.195	ok
+2	fewer	typescript.js	1419.924	ok
+2	fewer	peak MiB, scripts	340.2	ok
+2	fewer	objects	2144.604	ok
+2	fewer	peak MiB, all	340.2	ok
+2	fewer-lists	prelude	0.712	ok
+2	fewer-lists	react.js	2.504	ok
+2	fewer-lists	react-dom.js	12.093	ok
+2	fewer-lists	lodash.js	12.367	ok
+2	fewer-lists	moment.js	6.313	ok
+2	fewer-lists	vue.js	10.818	ok
+2	fewer-lists	d3.js	27.909	ok
+2	fewer-lists	chart.js	20.952	ok
+2	fewer-lists	three.js	43.831	ok
+2	fewer-lists	echarts.js	102.355	ok
+2	fewer-lists	babel.js	257.006	ok
+2	fewer-lists	typescript.js	1181.115	ok
+2	fewer-lists	peak MiB, scripts	330.3	ok
+2	fewer-lists	objects	1778.916	ok
+2	fewer-lists	peak MiB, all	389.3	ok
+2	fewer-cache	prelude	0.489	ok
+2	fewer-cache	react.js	2.094	ok
+2	fewer-cache	react-dom.js	11.988	ok
+2	fewer-cache	lodash.js	14.061	ok
+2	fewer-cache	moment.js	7.204	ok
+2	fewer-cache	vue.js	12.397	ok
+2	fewer-cache	d3.js	29.169	ok
+2	fewer-cache	chart.js	22.308	ok
+2	fewer-cache	three.js	49.990	ok
+2	fewer-cache	echarts.js	118.925	ok
+2	fewer-cache	babel.js	284.930	ok
+2	fewer-cache	typescript.js	1348.854	ok
+2	fewer-cache	peak MiB, scripts	353.2	ok
+2	fewer-cache	objects	2225.758	ok
+2	fewer-cache	peak MiB, all	353.2	ok
+2	fewer-cache-big	prelude	0.548	ok
+2	fewer-cache-big	react.js	1.789	ok
+2	fewer-cache-big	react-dom.js	13.711	ok
+2	fewer-cache-big	lodash.js	13.983	ok
+2	fewer-cache-big	moment.js	7.189	ok
+2	fewer-cache-big	vue.js	12.186	ok
+2	fewer-cache-big	d3.js	30.708	ok
+2	fewer-cache-big	chart.js	22.897	ok
+2	fewer-cache-big	three.js	49.978	ok
+2	fewer-cache-big	echarts.js	122.026	ok
+2	fewer-cache-big	babel.js	295.930	ok
+2	fewer-cache-big	typescript.js	1372.449	ok
+2	fewer-cache-big	peak MiB, scripts	353.4	ok
+2	fewer-cache-big	objects	2216.243	ok
+2	fewer-cache-big	peak MiB, all	353.4	ok
+3	few	prelude	0.803	ok
+3	few	react.js	2.548	ok
+3	few	react-dom.js	17.444	ok
+3	few	lodash.js	19.487	ok
+3	few	moment.js	8.605	ok
+3	few	vue.js	13.402	ok
+3	few	d3.js	38.721	ok
+3	few	chart.js	35.656	ok
+3	few	three.js	60.082	ok
+3	few	echarts.js	150.030	ok
+3	few	babel.js	333.675	ok
+3	few	typescript.js	1423.693	ok
+3	few	peak MiB, scripts	340.3	ok
+3	few	objects	2163.369	ok
+3	few	peak MiB, all	340.3	ok
+3	fewer	prelude	0.469	ok
+3	fewer	react.js	2.569	ok
+3	fewer	react-dom.js	12.993	ok
+3	fewer	lodash.js	15.007	ok
+3	fewer	moment.js	7.752	ok
+3	fewer	vue.js	12.908	ok
+3	fewer	d3.js	31.245	ok
+3	fewer	chart.js	23.276	ok
+3	fewer	three.js	49.381	ok
+3	fewer	echarts.js	120.676	ok
+3	fewer	babel.js	287.390	ok
+3	fewer	typescript.js	1403.426	ok
+3	fewer	peak MiB, scripts	341.3	ok
+3	fewer	objects	2134.275	ok
+3	fewer	peak MiB, all	341.3	ok
+3	fewer-lists	prelude	0.627	ok
+3	fewer-lists	react.js	2.569	ok
+3	fewer-lists	react-dom.js	11.808	ok
+3	fewer-lists	lodash.js	12.712	ok
+3	fewer-lists	moment.js	6.364	ok
+3	fewer-lists	vue.js	10.880	ok
+3	fewer-lists	d3.js	27.007	ok
+3	fewer-lists	chart.js	20.157	ok
+3	fewer-lists	three.js	42.673	ok
+3	fewer-lists	echarts.js	101.469	ok
+3	fewer-lists	babel.js	251.133	ok
+3	fewer-lists	typescript.js	1177.803	ok
+3	fewer-lists	peak MiB, scripts	330.4	ok
+3	fewer-lists	objects	1783.596	ok
+3	fewer-lists	peak MiB, all	388.7	ok
+3	fewer-cache	prelude	0.545	ok
+3	fewer-cache	react.js	1.813	ok
+3	fewer-cache	react-dom.js	16.286	ok
+3	fewer-cache	lodash.js	17.543	ok
+3	fewer-cache	moment.js	7.718	ok
+3	fewer-cache	vue.js	12.765	ok
+3	fewer-cache	d3.js	31.112	ok
+3	fewer-cache	chart.js	23.326	ok
+3	fewer-cache	three.js	48.124	ok
+3	fewer-cache	echarts.js	116.981	ok
+3	fewer-cache	babel.js	284.538	ok
+3	fewer-cache	typescript.js	1352.852	ok
+3	fewer-cache	peak MiB, scripts	353.8	ok
+3	fewer-cache	objects	2231.921	ok
+3	fewer-cache	peak MiB, all	353.8	ok
+3	fewer-cache-big	prelude	0.507	ok
+3	fewer-cache-big	react.js	2.844	ok
+3	fewer-cache-big	react-dom.js	12.202	ok
+3	fewer-cache-big	lodash.js	13.999	ok
+3	fewer-cache-big	moment.js	7.079	ok
+3	fewer-cache-big	vue.js	12.425	ok
+3	fewer-cache-big	d3.js	30.387	ok
+3	fewer-cache-big	chart.js	24.370	ok
+3	fewer-cache-big	three.js	50.350	ok
+3	fewer-cache-big	echarts.js	117.949	ok
+3	fewer-cache-big	babel.js	292.779	ok
+3	fewer-cache-big	typescript.js	1371.887	ok
+3	fewer-cache-big	peak MiB, scripts	353.8	ok
+3	fewer-cache-big	objects	2360.066	ok
+3	fewer-cache-big	peak MiB, all	353.8	ok
+4	few	prelude	0.727	ok
+4	few	react.js	2.667	ok
+4	few	react-dom.js	13.740	ok
+4	few	lodash.js	15.373	ok
+4	few	moment.js	7.999	ok
+4	few	vue.js	12.819	ok
+4	few	d3.js	32.079	ok
+4	few	chart.js	25.431	ok
+4	few	three.js	50.816	ok
+4	few	echarts.js	123.644	ok
+4	few	babel.js	291.475	ok
+4	few	typescript.js	1432.284	ok
+4	few	peak MiB, scripts	339.9	ok
+4	few	objects	2157.772	ok
+4	few	peak MiB, all	339.9	ok
+4	fewer	prelude	0.477	ok
+4	fewer	react.js	2.187	ok
+4	fewer	react-dom.js	13.771	ok
+4	fewer	lodash.js	16.282	ok
+4	fewer	moment.js	7.874	ok
+4	fewer	vue.js	13.044	ok
+4	fewer	d3.js	32.709	ok
+4	fewer	chart.js	24.040	ok
+4	fewer	three.js	52.455	ok
+4	fewer	echarts.js	123.420	ok
+4	fewer	babel.js	292.945	ok
+4	fewer	typescript.js	1413.750	ok
+4	fewer	peak MiB, scripts	341.2	ok
+4	fewer	objects	2146.269	ok
+4	fewer	peak MiB, all	341.2	ok
+4	fewer-lists	prelude	0.457	ok
+4	fewer-lists	react.js	2.168	ok
+4	fewer-lists	react-dom.js	12.129	ok
+4	fewer-lists	lodash.js	12.558	ok
+4	fewer-lists	moment.js	6.415	ok
+4	fewer-lists	vue.js	10.856	ok
+4	fewer-lists	d3.js	26.694	ok
+4	fewer-lists	chart.js	19.930	ok
+4	fewer-lists	three.js	42.123	ok
+4	fewer-lists	echarts.js	99.967	ok
+4	fewer-lists	babel.js	261.599	ok
+4	fewer-lists	typescript.js	1181.226	ok
+4	fewer-lists	peak MiB, scripts	330.5	ok
+4	fewer-lists	objects	1792.861	ok
+4	fewer-lists	peak MiB, all	388.8	ok
+4	fewer-cache	prelude	0.847	ok
+4	fewer-cache	react.js	2.865	ok
+4	fewer-cache	react-dom.js	14.970	ok
+4	fewer-cache	lodash.js	14.607	ok
+4	fewer-cache	moment.js	7.190	ok
+4	fewer-cache	vue.js	12.622	ok
+4	fewer-cache	d3.js	30.055	ok
+4	fewer-cache	chart.js	22.627	ok
+4	fewer-cache	three.js	46.938	ok
+4	fewer-cache	echarts.js	116.896	ok
+4	fewer-cache	babel.js	283.466	ok
+4	fewer-cache	typescript.js	1364.386	ok
+4	fewer-cache	peak MiB, scripts	353.5	ok
+4	fewer-cache	objects	2231.918	ok
+4	fewer-cache	peak MiB, all	353.5	ok
+4	fewer-cache-big	prelude	0.536	ok
+4	fewer-cache-big	react.js	2.356	ok
+4	fewer-cache-big	react-dom.js	11.926	ok
+4	fewer-cache-big	lodash.js	14.070	ok
+4	fewer-cache-big	moment.js	7.185	ok
+4	fewer-cache-big	vue.js	12.707	ok
+4	fewer-cache-big	d3.js	30.156	ok
+4	fewer-cache-big	chart.js	22.201	ok
+4	fewer-cache-big	three.js	46.831	ok
+4	fewer-cache-big	echarts.js	116.600	ok
+4	fewer-cache-big	babel.js	290.223	ok
+4	fewer-cache-big	typescript.js	1365.676	ok
+4	fewer-cache-big	peak MiB, scripts	354.2	ok
+4	fewer-cache-big	objects	2221.634	ok
+4	fewer-cache-big	peak MiB, all	354.2	ok
+5	few	prelude	0.494	ok
+5	few	react.js	2.053	ok
+5	few	react-dom.js	16.592	ok
+5	few	lodash.js	15.686	ok
+5	few	moment.js	7.960	ok
+5	few	vue.js	13.331	ok
+5	few	d3.js	33.111	ok
+5	few	chart.js	24.213	ok
+5	few	three.js	50.350	ok
+5	few	echarts.js	130.669	ok
+5	few	babel.js	292.339	ok
+5	few	typescript.js	1428.545	ok
+5	few	peak MiB, scripts	339.8	ok
+5	few	objects	2166.534	ok
+5	few	peak MiB, all	339.8	ok
+5	fewer	prelude	0.725	ok
+5	fewer	react.js	2.088	ok
+5	fewer	react-dom.js	13.905	ok
+5	fewer	lodash.js	15.438	ok
+5	fewer	moment.js	7.727	ok
+5	fewer	vue.js	13.218	ok
+5	fewer	d3.js	32.800	ok
+5	fewer	chart.js	23.808	ok
+5	fewer	three.js	49.852	ok
+5	fewer	echarts.js	127.134	ok
+5	fewer	babel.js	295.211	ok
+5	fewer	typescript.js	1397.570	ok
+5	fewer	peak MiB, scripts	340.2	ok
+5	fewer	objects	2142.247	ok
+5	fewer	peak MiB, all	340.2	ok
+5	fewer-lists	prelude	0.470	ok
+5	fewer-lists	react.js	1.671	ok
+5	fewer-lists	react-dom.js	11.517	ok
+5	fewer-lists	lodash.js	12.520	ok
+5	fewer-lists	moment.js	6.345	ok
+5	fewer-lists	vue.js	10.929	ok
+5	fewer-lists	d3.js	29.253	ok
+5	fewer-lists	chart.js	20.224	ok
+5	fewer-lists	three.js	42.487	ok
+5	fewer-lists	echarts.js	104.630	ok
+5	fewer-lists	babel.js	250.785	ok
+5	fewer-lists	typescript.js	1169.106	ok
+5	fewer-lists	peak MiB, scripts	330.4	ok
+5	fewer-lists	objects	1777.011	ok
+5	fewer-lists	peak MiB, all	389.2	ok
+5	fewer-cache	prelude	0.668	ok
+5	fewer-cache	react.js	2.822	ok
+5	fewer-cache	react-dom.js	16.182	ok
+5	fewer-cache	lodash.js	14.545	ok
+5	fewer-cache	moment.js	7.153	ok
+5	fewer-cache	vue.js	12.819	ok
+5	fewer-cache	d3.js	31.401	ok
+5	fewer-cache	chart.js	23.164	ok
+5	fewer-cache	three.js	48.251	ok
+5	fewer-cache	echarts.js	119.864	ok
+5	fewer-cache	babel.js	288.224	ok
+5	fewer-cache	typescript.js	1371.471	ok
+5	fewer-cache	peak MiB, scripts	353.7	ok
+5	fewer-cache	objects	2219.994	ok
+5	fewer-cache	peak MiB, all	353.7	ok
+5	fewer-cache-big	prelude	0.686	ok
+5	fewer-cache-big	react.js	2.855	ok
+5	fewer-cache-big	react-dom.js	13.381	ok
+5	fewer-cache-big	lodash.js	14.195	ok
+5	fewer-cache-big	moment.js	7.092	ok
+5	fewer-cache-big	vue.js	12.342	ok
+5	fewer-cache-big	d3.js	29.977	ok
+5	fewer-cache-big	chart.js	22.418	ok
+5	fewer-cache-big	three.js	47.467	ok
+5	fewer-cache-big	echarts.js	118.045	ok
+5	fewer-cache-big	babel.js	289.977	ok
+5	fewer-cache-big	typescript.js	1377.914	ok
+5	fewer-cache-big	peak MiB, scripts	353.9	ok
+5	fewer-cache-big	objects	2191.235	ok
+5	fewer-cache-big	peak MiB, all	353.9	ok
+6	few	prelude	0.773	ok
+6	few	react.js	2.767	ok
+6	few	react-dom.js	14.202	ok
+6	few	lodash.js	15.279	ok
+6	few	moment.js	7.927	ok
+6	few	vue.js	12.955	ok
+6	few	d3.js	31.976	ok
+6	few	chart.js	23.704	ok
+6	few	three.js	50.379	ok
+6	few	echarts.js	123.778	ok
+6	few	babel.js	294.174	ok
+6	few	typescript.js	1435.912	ok
+6	few	peak MiB, scripts	340.4	ok
+6	few	objects	2151.043	ok
+6	few	peak MiB, all	340.4	ok
+6	fewer	prelude	0.748	ok
+6	fewer	react.js	2.809	ok
+6	fewer	react-dom.js	13.914	ok
+6	fewer	lodash.js	15.009	ok
+6	fewer	moment.js	7.641	ok
+6	fewer	vue.js	12.800	ok
+6	fewer	d3.js	31.815	ok
+6	fewer	chart.js	23.575	ok
+6	fewer	three.js	51.574	ok
+6	fewer	echarts.js	120.407	ok
+6	fewer	babel.js	293.252	ok
+6	fewer	typescript.js	1412.959	ok
+6	fewer	peak MiB, scripts	340.4	ok
+6	fewer	objects	2234.523	ok
+6	fewer	peak MiB, all	340.4	ok
+6	fewer-lists	prelude	0.472	ok
+6	fewer-lists	react.js	1.820	ok
+6	fewer-lists	react-dom.js	10.629	ok
+6	fewer-lists	lodash.js	12.560	ok
+6	fewer-lists	moment.js	6.317	ok
+6	fewer-lists	vue.js	10.992	ok
+6	fewer-lists	d3.js	26.985	ok
+6	fewer-lists	chart.js	19.837	ok
+6	fewer-lists	three.js	42.223	ok
+6	fewer-lists	echarts.js	101.596	ok
+6	fewer-lists	babel.js	254.113	ok
+6	fewer-lists	typescript.js	1181.983	ok
+6	fewer-lists	peak MiB, scripts	330.3	ok
+6	fewer-lists	objects	1809.573	ok
+6	fewer-lists	peak MiB, all	389.4	ok
+6	fewer-cache	prelude	0.670	ok
+6	fewer-cache	react.js	2.877	ok
+6	fewer-cache	react-dom.js	13.853	ok
+6	fewer-cache	lodash.js	14.384	ok
+6	fewer-cache	moment.js	7.050	ok
+6	fewer-cache	vue.js	12.331	ok
+6	fewer-cache	d3.js	29.538	ok
+6	fewer-cache	chart.js	22.145	ok
+6	fewer-cache	three.js	47.550	ok
+6	fewer-cache	echarts.js	121.185	ok
+6	fewer-cache	babel.js	293.298	ok
+6	fewer-cache	typescript.js	1373.263	ok
+6	fewer-cache	peak MiB, scripts	353.1	ok
+6	fewer-cache	objects	2230.948	ok
+6	fewer-cache	peak MiB, all	353.1	ok
+6	fewer-cache-big	prelude	0.684	ok
+6	fewer-cache-big	react.js	2.893	ok
+6	fewer-cache-big	react-dom.js	13.264	ok
+6	fewer-cache-big	lodash.js	13.879	ok
+6	fewer-cache-big	moment.js	6.930	ok
+6	fewer-cache-big	vue.js	12.017	ok
+6	fewer-cache-big	d3.js	30.377	ok
+6	fewer-cache-big	chart.js	22.964	ok
+6	fewer-cache-big	three.js	48.723	ok
+6	fewer-cache-big	echarts.js	117.212	ok
+6	fewer-cache-big	babel.js	297.482	ok
+6	fewer-cache-big	typescript.js	1359.619	ok
+6	fewer-cache-big	peak MiB, scripts	354.0	ok
+6	fewer-cache-big	objects	2218.575	ok
+6	fewer-cache-big	peak MiB, all	354.0	ok
+7	few	prelude	0.476	ok
+7	few	react.js	2.037	ok
+7	few	react-dom.js	13.851	ok
+7	few	lodash.js	15.848	ok
+7	few	moment.js	7.872	ok
+7	few	vue.js	13.056	ok
+7	few	d3.js	33.096	ok
+7	few	chart.js	24.481	ok
+7	few	three.js	50.944	ok
+7	few	echarts.js	128.330	ok
+7	few	babel.js	292.462	ok
+7	few	typescript.js	1418.423	ok
+7	few	peak MiB, scripts	340.6	ok
+7	few	objects	2179.660	ok
+7	few	peak MiB, all	340.6	ok
+7	fewer	prelude	0.647	ok
+7	fewer	react.js	2.155	ok
+7	fewer	react-dom.js	13.421	ok
+7	fewer	lodash.js	14.969	ok
+7	fewer	moment.js	7.580	ok
+7	fewer	vue.js	12.674	ok
+7	fewer	d3.js	32.047	ok
+7	fewer	chart.js	23.629	ok
+7	fewer	three.js	48.957	ok
+7	fewer	echarts.js	124.774	ok
+7	fewer	babel.js	287.674	ok
+7	fewer	typescript.js	1403.477	ok
+7	fewer	peak MiB, scripts	340.1	ok
+7	fewer	objects	2162.955	ok
+7	fewer	peak MiB, all	340.1	ok
+7	fewer-lists	prelude	0.706	ok
+7	fewer-lists	react.js	2.477	ok
+7	fewer-lists	react-dom.js	12.157	ok
+7	fewer-lists	lodash.js	12.586	ok
+7	fewer-lists	moment.js	6.445	ok
+7	fewer-lists	vue.js	10.993	ok
+7	fewer-lists	d3.js	27.577	ok
+7	fewer-lists	chart.js	20.775	ok
+7	fewer-lists	three.js	44.279	ok
+7	fewer-lists	echarts.js	106.426	ok
+7	fewer-lists	babel.js	261.923	ok
+7	fewer-lists	typescript.js	1193.586	ok
+7	fewer-lists	peak MiB, scripts	330.5	ok
+7	fewer-lists	objects	1803.884	ok
+7	fewer-lists	peak MiB, all	388.7	ok
+7	fewer-cache	prelude	0.527	ok
+7	fewer-cache	react.js	1.757	ok
+7	fewer-cache	react-dom.js	14.137	ok
+7	fewer-cache	lodash.js	14.881	ok
+7	fewer-cache	moment.js	7.282	ok
+7	fewer-cache	vue.js	12.338	ok
+7	fewer-cache	d3.js	31.904	ok
+7	fewer-cache	chart.js	24.379	ok
+7	fewer-cache	three.js	48.998	ok
+7	fewer-cache	echarts.js	124.798	ok
+7	fewer-cache	babel.js	286.253	ok
+7	fewer-cache	typescript.js	1363.362	ok
+7	fewer-cache	peak MiB, scripts	352.9	ok
+7	fewer-cache	objects	2238.297	ok
+7	fewer-cache	peak MiB, all	352.9	ok
+7	fewer-cache-big	prelude	0.544	ok
+7	fewer-cache-big	react.js	1.773	ok
+7	fewer-cache-big	react-dom.js	12.241	ok
+7	fewer-cache-big	lodash.js	13.847	ok
+7	fewer-cache-big	moment.js	6.984	ok
+7	fewer-cache-big	vue.js	12.191	ok
+7	fewer-cache-big	d3.js	30.317	ok
+7	fewer-cache-big	chart.js	23.046	ok
+7	fewer-cache-big	three.js	47.811	ok
+7	fewer-cache-big	echarts.js	121.300	ok
+7	fewer-cache-big	babel.js	290.494	ok
+7	fewer-cache-big	typescript.js	1373.326	ok
+7	fewer-cache-big	peak MiB, scripts	353.8	ok
+7	fewer-cache-big	objects	2256.442	ok
+7	fewer-cache-big	peak MiB, all	353.8	ok
+8	few	prelude	0.710	ok
+8	few	react.js	2.664	ok
+8	few	react-dom.js	14.519	ok
+8	few	lodash.js	15.507	ok
+8	few	moment.js	7.891	ok
+8	few	vue.js	12.895	ok
+8	few	d3.js	32.628	ok
+8	few	chart.js	23.726	ok
+8	few	three.js	49.445	ok
+8	few	echarts.js	123.814	ok
+8	few	babel.js	295.132	ok
+8	few	typescript.js	1428.485	ok
+8	few	peak MiB, scripts	340.7	ok
+8	few	objects	2170.289	ok
+8	few	peak MiB, all	340.7	ok
+8	fewer	prelude	0.479	ok
+8	fewer	react.js	2.184	ok
+8	fewer	react-dom.js	12.480	ok
+8	fewer	lodash.js	15.251	ok
+8	fewer	moment.js	7.808	ok
+8	fewer	vue.js	13.107	ok
+8	fewer	d3.js	32.405	ok
+8	fewer	chart.js	23.964	ok
+8	fewer	three.js	51.726	ok
+8	fewer	echarts.js	123.402	ok
+8	fewer	babel.js	294.066	ok
+8	fewer	typescript.js	1401.627	ok
+8	fewer	peak MiB, scripts	340.8	ok
+8	fewer	objects	2142.552	ok
+8	fewer	peak MiB, all	340.8	ok
+8	fewer-lists	prelude	0.622	ok
+8	fewer-lists	react.js	2.513	ok
+8	fewer-lists	react-dom.js	11.987	ok
+8	fewer-lists	lodash.js	12.631	ok
+8	fewer-lists	moment.js	6.352	ok
+8	fewer-lists	vue.js	11.202	ok
+8	fewer-lists	d3.js	27.840	ok
+8	fewer-lists	chart.js	20.740	ok
+8	fewer-lists	three.js	43.170	ok
+8	fewer-lists	echarts.js	104.089	ok
+8	fewer-lists	babel.js	253.270	ok
+8	fewer-lists	typescript.js	1176.918	ok
+8	fewer-lists	peak MiB, scripts	330.5	ok
+8	fewer-lists	objects	1789.268	ok
+8	fewer-lists	peak MiB, all	389.6	ok
+8	fewer-cache	prelude	0.775	ok
+8	fewer-cache	react.js	2.643	ok
+8	fewer-cache	react-dom.js	16.181	ok
+8	fewer-cache	lodash.js	15.131	ok
+8	fewer-cache	moment.js	7.187	ok
+8	fewer-cache	vue.js	12.551	ok
+8	fewer-cache	d3.js	30.072	ok
+8	fewer-cache	chart.js	22.471	ok
+8	fewer-cache	three.js	48.176	ok
+8	fewer-cache	echarts.js	120.992	ok
+8	fewer-cache	babel.js	286.844	ok
+8	fewer-cache	typescript.js	1362.209	ok
+8	fewer-cache	peak MiB, scripts	352.8	ok
+8	fewer-cache	objects	2223.782	ok
+8	fewer-cache	peak MiB, all	352.8	ok
+8	fewer-cache-big	prelude	0.681	ok
+8	fewer-cache-big	react.js	2.973	ok
+8	fewer-cache-big	react-dom.js	13.486	ok
+8	fewer-cache-big	lodash.js	14.212	ok
+8	fewer-cache-big	moment.js	7.083	ok
+8	fewer-cache-big	vue.js	13.633	ok
+8	fewer-cache-big	d3.js	30.796	ok
+8	fewer-cache-big	chart.js	22.469	ok
+8	fewer-cache-big	three.js	49.494	ok
+8	fewer-cache-big	echarts.js	116.696	ok
+8	fewer-cache-big	babel.js	292.046	ok
+8	fewer-cache-big	typescript.js	1373.892	ok
+8	fewer-cache-big	peak MiB, scripts	353.7	ok
+8	fewer-cache-big	objects	2251.235	ok
+8	fewer-cache-big	peak MiB, all	353.7	ok
+9	few	prelude	0.757	ok
+9	few	react.js	2.837	ok
+9	few	react-dom.js	15.053	ok
+9	few	lodash.js	15.617	ok
+9	few	moment.js	7.928	ok
+9	few	vue.js	13.359	ok
+9	few	d3.js	33.356	ok
+9	few	chart.js	24.142	ok
+9	few	three.js	52.582	ok
+9	few	echarts.js	138.615	ok
+9	few	babel.js	310.701	ok
+9	few	typescript.js	1449.484	ok
+9	few	peak MiB, scripts	340.5	ok
+9	few	objects	2157.020	ok
+9	few	peak MiB, all	340.5	ok
+9	fewer	prelude	0.476	ok
+9	fewer	react.js	2.047	ok
+9	fewer	react-dom.js	13.638	ok
+9	fewer	lodash.js	15.223	ok
+9	fewer	moment.js	7.606	ok
+9	fewer	vue.js	12.831	ok
+9	fewer	d3.js	31.805	ok
+9	fewer	chart.js	23.767	ok
+9	fewer	three.js	49.696	ok
+9	fewer	echarts.js	126.928	ok
+9	fewer	babel.js	286.349	ok
+9	fewer	typescript.js	1394.836	ok
+9	fewer	peak MiB, scripts	340.2	ok
+9	fewer	objects	2126.412	ok
+9	fewer	peak MiB, all	340.2	ok
+9	fewer-lists	prelude	0.463	ok
+9	fewer-lists	react.js	1.902	ok
+9	fewer-lists	react-dom.js	11.951	ok
+9	fewer-lists	lodash.js	12.482	ok
+9	fewer-lists	moment.js	6.365	ok
+9	fewer-lists	vue.js	10.834	ok
+9	fewer-lists	d3.js	26.735	ok
+9	fewer-lists	chart.js	20.413	ok
+9	fewer-lists	three.js	43.280	ok
+9	fewer-lists	echarts.js	110.789	ok
+9	fewer-lists	babel.js	264.770	ok
+9	fewer-lists	typescript.js	1184.755	ok
+9	fewer-lists	peak MiB, scripts	330.4	ok
+9	fewer-lists	objects	1793.603	ok
+9	fewer-lists	peak MiB, all	388.7	ok
+9	fewer-cache	prelude	0.685	ok
+9	fewer-cache	react.js	2.874	ok
+9	fewer-cache	react-dom.js	15.750	ok
+9	fewer-cache	lodash.js	14.771	ok
+9	fewer-cache	moment.js	7.144	ok
+9	fewer-cache	vue.js	12.420	ok
+9	fewer-cache	d3.js	30.712	ok
+9	fewer-cache	chart.js	24.509	ok
+9	fewer-cache	three.js	48.364	ok
+9	fewer-cache	echarts.js	122.873	ok
+9	fewer-cache	babel.js	294.534	ok
+9	fewer-cache	typescript.js	1367.196	ok
+9	fewer-cache	peak MiB, scripts	353.4	ok
+9	fewer-cache	objects	2277.937	ok
+9	fewer-cache	peak MiB, all	353.4	ok
+9	fewer-cache-big	prelude	0.686	ok
+9	fewer-cache-big	react.js	2.888	ok
+9	fewer-cache-big	react-dom.js	13.836	ok
+9	fewer-cache-big	lodash.js	14.278	ok
+9	fewer-cache-big	moment.js	7.225	ok
+9	fewer-cache-big	vue.js	12.368	ok
+9	fewer-cache-big	d3.js	30.966	ok
+9	fewer-cache-big	chart.js	22.508	ok
+9	fewer-cache-big	three.js	48.824	ok
+9	fewer-cache-big	echarts.js	117.262	ok
+9	fewer-cache-big	babel.js	288.350	ok
+9	fewer-cache-big	typescript.js	1357.344	ok
+9	fewer-cache-big	peak MiB, scripts	353.8	ok
+9	fewer-cache-big	objects	2227.155	ok
+9	fewer-cache-big	peak MiB, all	353.8	ok

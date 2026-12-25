@@ -301,19 +301,41 @@ pub struct SoftwareRenderingContext {
 
 impl SoftwareRenderingContext {
     pub fn new(size: PhysicalSize<u32>) -> Result<Self, Error> {
-        Self::new_with_optional_refresh_driver(size, None)
+        Self::new_with_optional_refresh_driver(size, None, Connection::create_software_adapter)
     }
 
     pub fn new_with_refresh_driver(
         size: PhysicalSize<u32>,
         refresh_driver: Rc<dyn RefreshDriver>,
     ) -> Result<Self, Error> {
-        Self::new_with_optional_refresh_driver(size, Some(refresh_driver))
+        Self::new_with_optional_refresh_driver(
+            size,
+            Some(refresh_driver),
+            Connection::create_software_adapter,
+        )
+    }
+
+    /// Like [`Self::new`], on the system's graphics adapter and not the software one: the card
+    /// that saves power, or with `high_performance` the fast one. There is still no window.
+    ///
+    /// What is drawn with this context reaches the card's driver. A lost card is not handled.
+    pub fn new_on_system_adapter(
+        size: PhysicalSize<u32>,
+        high_performance: bool,
+        refresh_driver: Rc<dyn RefreshDriver>,
+    ) -> Result<Self, Error> {
+        let adapter = if high_performance {
+            Connection::create_hardware_adapter
+        } else {
+            Connection::create_low_power_adapter
+        };
+        Self::new_with_optional_refresh_driver(size, Some(refresh_driver), adapter)
     }
 
     fn new_with_optional_refresh_driver(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
+        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
     ) -> Result<Self, Error> {
         if size.width == 0 || size.height == 0 {
             log::error!(
@@ -323,7 +345,7 @@ impl SoftwareRenderingContext {
         }
 
         let connection = Connection::new()?;
-        let adapter = connection.create_software_adapter()?;
+        let adapter = choose_adapter(&connection)?;
         let surfman_rendering_info =
             SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
 

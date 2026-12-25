@@ -44,6 +44,7 @@ window = [
     "dep:rustls",
     "dep:servo",
     "dep:x11rb",
+    "dep:zbus",
     "preck-blocker/engine",
 ]
 
@@ -167,6 +168,8 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # Keeping the screen on while a page holds a wake lock (`src/keep_awake.rs`, issue #1152).
+    "Win32_System_Power",
     # The graphics card that Windows' settings name for this program (`src/drawing.rs`).
     "Win32_System_Registry",
     "Win32_System_WinRT",
@@ -178,6 +181,12 @@ windows = { workspace = true, features = [
 # library already holds it, with the same feature, so the lock file gains no new package.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", optional = true, features = ["randr"] }
+
+# The desktop's screen saver is asked over D-Bus to stay away while a page holds a screen wake
+# lock (`src/keep_awake.rs`, issue #1152). The engine already holds it, so the lock file gains
+# no new package.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+zbus = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests of the profile's list of sites (`src/switch.rs`) write to a directory of their own.
@@ -253,6 +262,11 @@ required-features = ["window"]
 name = "typing_page"
 required-features = ["window"]
 
+# The test that the program exports none of zlib's names (issue #1251).
+[[test]]
+name = "zlib_names"
+required-features = ["window"]
+
 # The page test of the tabs (issue #344): three tabs on three pages, each a page of its own in the
 # engine, switched, one closed and opened again, and the tabs written for the next start.
 [[test]]
@@ -307,6 +321,12 @@ required-features = ["window"]
 # the page before a button or another tab, and a hidden window is given no picture.
 [[test]]
 name = "pace_page"
+required-features = ["window"]
+
+# The test of what the window asks of a Linux desktop to keep the screen on (issue #1152), against
+# a screen saver that stands in.
+[[test]]
+name = "keep_awake"
 required-features = ["window"]
 
 # The page test of the question for the location (issue #375): a page asks for the position after a

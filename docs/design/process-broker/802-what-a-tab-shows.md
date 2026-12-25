@@ -35,7 +35,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 | `ShowSimpleDialog` | the page is the process's, in that tab (26) | the tab shows **that page** | dropped: "cancel" ("OK" for an alert) |
 | `ShowEmbedderControl` | the same (26) | the tab shows that page | dropped, and **not answered**: nothing comes back for a control that was not shown. By reading this does no harm, because the next one that the page opens has a new number |
 | `RequestPermission` | the document that asks is the process's (11) | the tab shows that page | dropped: "not now"; it takes no place among the open questions |
-| `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up |
+| `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up; the window is told nothing, nor of a refused read (#1061) |
 | `ChangePageTitle`, `SetFavicon` | the page at the top is the process's **now** (26) | as before; see "Back" below | dropped (#695), and later too |
 | `AccessibilityTreeUpdate` | the active page, its tree and its epoch (26) | as before | refused |
 | `SelectFiles` (the file picker) | the page is the process's, in that tab (25) | the tab shows that page | dropped: no file chosen |
@@ -68,6 +68,8 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 - `PushHistoryState`, `ReplaceHistoryState`, `NavigatedToFragment`: they change the page's own entries. **The first and the last add one to the tab's list, also for a page that was left.** The address that the window shows is the shown page's.
 
 **What is drawn and dropped is drawn again.** On Back a page marks all of itself as changed, so it sends a new list. One thing had to change in the page for that: it waits, before it draws again, until painting says that the pictures of its canvases are there, and nobody says so if `DelayNewFrameForCanvas` was dropped. It no longer waits for that after Back (`Document::set_activity`).
+
+**A screenshot does not wait for what is dropped** (#1395). Painting takes one once it has, from each page, the epoch that the page said it was ready at. A frame that navigates after it said so has its `UpdateEpoch` dropped here, and painting waited for it for good. Now painting remembers which pipelines its frame tree has dropped or are closing, and if one of those is behind, it asks the pages of the web view again (`components/paint/screenshot.rs`).
 
 A frame without an address has its document at once, and its process makes it as fully active. If a page makes such a frame while it is left (in `pagehide`), the constellation has already told the page that it is not active, and until #802 nobody told the frame. So Back was no change for it, and it did not draw again what had been dropped. Now the constellation tells it when it hears of the frame (`handle_script_new_iframe`).
 
