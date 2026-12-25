@@ -565,8 +565,9 @@ jobs:
       # program fails unless each page is told what the place says and nothing else, and unless
       # the engine's own source (its test position is switched on to show it) is never reached.
       # `strace` then shows what the program did on the network: it reached the loopback server,
-      # no internet address other than the loopback address was used, and no unix socket of D-Bus,
-      # where the engine's own source asks GeoClue, was connected to.
+      # no internet address other than the loopback address was used, and the unix socket of the D-Bus
+      # system bus, where the engine's own source asks GeoClue, was not connected to. (The window
+      # itself asks the session bus for the screen saver, issue #1152.)
       - name: The location is told and nothing leaves the computer (preck-shell --check-location, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
@@ -581,7 +582,7 @@ jobs:
             echo "::error::answering a position made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::answering a position connected to D-Bus: the engine's own source was reached"
             exit 1
           fi
@@ -589,7 +590,8 @@ jobs:
       # Test LT2 of docs/design/location.md for the system's service (issue #376): the same
       # under `strace` for `--check-system-location`, which chooses the system's service with a
       # stand-in for it. Nothing may leave the computer but the pages of the loopback server, and
-      # no unix socket of D-Bus may be connected to: GeoClue is reached only through the engine's
+      # the unix socket of the D-Bus
+      # system bus may not be connected to: GeoClue is reached only through the engine's
       # delegate, and the run arms the engine's own source with its test position so that it
       # answers without asking GeoClue.
       - name: The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)
@@ -604,7 +606,7 @@ jobs:
             echo "::error::choosing the system's service made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::choosing the system's service connected to D-Bus: GeoClue was reached"
             exit 1
           fi
@@ -615,7 +617,7 @@ jobs:
       # asks is then told its point. Here the same run is put under `strace`, from the start to the
       # end, so that the first key typed in the field and every key after it are in the trace. The
       # trace must hold the loopback server (the page itself) and no other internet address, and no
-      # connection to D-Bus.
+      # connection to the D-Bus system bus.
       - name: Choosing a town sends nothing (preck-shell --check-place, strace)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
@@ -631,7 +633,7 @@ jobs:
             echo "::error::choosing a town made a network call to an address other than the loopback address"
             exit 1
           fi
-          if grep -E 'connect\(.*sun_path="[^"]*dbus' "$trace"; then
+          if grep -E 'connect\(.*sun_path="[^"]*dbus/system_bus_socket' "$trace"; then
             echo "::error::choosing a town connected to D-Bus"
             exit 1
           fi
@@ -918,6 +920,16 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test find_page
+
+      # What the window asks of the desktop while a page holds a screen wake lock (issue #1152,
+      # docs/checks.md), against a screen saver that stands in, on a message bus of the test's own
+      # (`dbus-daemon`). It needs no display.
+      - name: The screen saver is held off while a lock is held (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test keep_awake
 
       # What websites keep from one run of the window to the next (issue #1126, docs/checks.md):
       # a cookie with an expiry date and `localStorage` are there, a session cookie is not, and

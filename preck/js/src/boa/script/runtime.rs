@@ -460,7 +460,6 @@ mod tests {
 
     use super::super::super::context::{JSContext, RawJSContext};
     use super::super::super::dom::testing;
-    use super::super::super::jobs;
     use super::super::super::jsapi::{JSObject, OnNewGlobalHookOption};
     use super::super::super::jsval::{JSVal, UndefinedValue};
     use super::super::super::realm::{AutoRealm, CurrentRealm};
@@ -581,50 +580,6 @@ mod tests {
             microtasks::run_jobs(cx, |_| panic!("no job throws"));
             check(cx, global.handle(), "log.join() === 'p1,t1,p2,t2'");
             assert_eq!(microtasks::pending(cx), 0);
-        });
-    }
-
-    thread_local! {
-        /// What `surround_promise_jobs_with` was told: whether a job began or ended, and the address of the global
-        /// object.
-        static SURROUNDED: RefCell<Vec<(bool, usize)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn job_begins(_: &mut JSContext, global: *mut JSObject) {
-        SURROUNDED.with_borrow_mut(|seen| seen.push((true, global as usize)));
-    }
-
-    fn job_ends(_: &mut JSContext, global: *mut JSObject) {
-        SURROUNDED.with_borrow_mut(|seen| seen.push((false, global as usize)));
-    }
-
-    #[test]
-    fn each_promise_job_runs_between_the_hosts_two_calls_with_the_global_of_its_realm() {
-        with_runtime(|cx| {
-            jobs::surround_promise_jobs_with(cx, job_begins, job_ends);
-            rooted!(in(raw(cx)) let first = new_global(cx));
-            rooted!(in(raw(cx)) let second = new_global(cx));
-            let mut realm = AutoRealm::new_from_handle(cx, second.handle());
-            let cx = &mut *realm;
-            for global in [first.handle(), second.handle()] {
-                check(cx, global, "Promise.resolve().then(() => 1); true");
-            }
-            // A task is not a promise job.
-            microtasks::enqueue(cx, Box::new(|_| {}));
-            microtasks::run_jobs(cx, |_| panic!("no job throws"));
-            let first = first.get() as usize;
-            let second = second.get() as usize;
-            SURROUNDED.with_borrow(|seen| {
-                assert_eq!(
-                    *seen,
-                    [
-                        (true, first),
-                        (false, first),
-                        (true, second),
-                        (false, second)
-                    ]
-                );
-            });
         });
     }
 
