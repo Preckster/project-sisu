@@ -1064,9 +1064,11 @@ impl Paint {
         result_sender: GenericSender<(Vec<FontKey>, Vec<FontInstanceKey>)>,
         painter_id: PainterId,
     ) {
-        let painter = self.maybe_painter(painter_id);
+        let mut painter = self.maybe_painter_mut(painter_id);
         let keys = new_font_keys(
-            painter.as_ref().map(|painter| &painter.webrender_api),
+            painter
+                .as_mut()
+                .map(|painter| painter.fonts_of_the_window()),
             painter_id,
             number_of_font_keys,
             number_of_font_instance_keys,
