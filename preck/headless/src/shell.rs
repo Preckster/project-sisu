@@ -270,6 +270,12 @@ impl Shell {
         }
         if options.sandbox {
             command.arg("--sandbox");
+            // Only the developer builds' mode that writes the calls down sees a file that the
+            // lockdown's rule over paths keeps from a content process (issue #938).
+            #[cfg(target_os = "linux")]
+            if std::env::var_os(LOG_VARIABLE).is_none() {
+                command.env(LOG_VARIABLE, FILES_MODE);
+            }
         }
         command
             .arg("about:blank")
@@ -368,6 +374,22 @@ impl Shell {
     #[cfg(target_os = "linux")]
     pub fn content_processes_locked_down(&self) -> Vec<u32> {
         lockdown_started_in(&fs::read_to_string(&self.log_path).unwrap_or_default())
+    }
+
+    /// The content processes that have no line in the log to say that their refused files are
+    /// written down, or nothing if another mode than that one was asked for in the environment.
+    /// A release build has no such mode, so there each process is named.
+    #[cfg(target_os = "linux")]
+    pub fn without_the_log_of_files(&self, content: &[u32]) -> Vec<u32> {
+        if std::env::var_os(LOG_VARIABLE).is_some_and(|mode| mode != FILES_MODE) {
+            return Vec::new();
+        }
+        let written = files_written_for(&fs::read_to_string(&self.log_path).unwrap_or_default());
+        content
+            .iter()
+            .copied()
+            .filter(|pid| !written.contains(pid))
+            .collect()
     }
 
     /// What servoshell has written to its output so far (the last 4000 characters).
@@ -521,14 +543,42 @@ impl Shell {
                 (stacks && line.contains(" [0x"))
         }) {
             eprintln!("servoshell log: {line}");
-            if of_a_lockdown(line) &&
-                (line.contains("was refused") || line.contains("that is enough")) &&
+            if is_a_refusal(line) &&
                 let Ok(mut refusals) = REFUSALS.lock()
             {
                 refusals.push(line.to_owned());
             }
         }
     }
+}
+
+/// The variable of the mode that writes down the calls of a locked-down child, and its value for
+/// the files alone (`preck/process/src/lockdown_log.rs`).
+#[cfg(target_os = "linux")]
+const LOG_VARIABLE: &str = "PRECK_LOCKDOWN_LOG";
+#[cfg(target_os = "linux")]
+const FILES_MODE: &str = "files";
+
+/// Whether `line` says that a content process was refused something: a lockdown's own line, or
+/// the first process's line about a file that is not on the list of the rule over paths.
+fn is_a_refusal(line: &str) -> bool {
+    (of_a_lockdown(line) && (line.contains("was refused") || line.contains("that is enough"))) ||
+        (line.starts_with("preck-lockdown-log: ") &&
+            line.contains(": opened a file that is not listed: "))
+}
+
+/// The process ids of the content processes whose files the first process writes down, from
+/// the lines of `log`.
+#[cfg(target_os = "linux")]
+fn files_written_for(log: &str) -> Vec<u32> {
+    log.lines()
+        .filter_map(|line| {
+            line.strip_prefix("preck-lockdown-log: content process ")?
+                .strip_suffix(": opens of files that are not listed are written")?
+                .parse()
+                .ok()
+        })
+        .collect()
 }
 
 /// Whether `line` is one that a lockdown wrote in a child. The first process passes a child's
@@ -1230,6 +1280,32 @@ mod tests {
                     1044\t\"C:\\x y\\servoshell.exe\" --content-process 77aa\r\n";
         assert_eq!(parse_process_list(list), [812, 1044]);
         assert!(parse_process_list("").is_empty());
+    }
+
+    #[test]
+    fn a_file_that_is_not_listed_counts_as_a_refusal() {
+        assert!(is_a_refusal(
+            "preck-lockdown-log: content process 7: opened a file that is not listed: \"/etc/passwd\""
+        ));
+        assert!(is_a_refusal(
+            "[content 7] preck-lockdown: content process 7: openat(\"/x\") was refused (EPERM)"
+        ));
+        // A content process cannot write the first process's line: its own have a mark.
+        assert!(!is_a_refusal(
+            "[content 7] preck-lockdown-log: content process 7: opened a file that is not listed: \"/x\""
+        ));
+        assert!(!is_a_refusal(
+            "preck-lockdown-log: content process 7: opens of files that are not listed are written"
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_processes_whose_files_are_written_down_are_read_from_the_log() {
+        let log = "preck-lockdown-log: content process 7: opens of files that are not listed are written\n\
+            preck-lockdown-log: worker process 8: opens of files that are not listed are written\n\
+            [content 9] preck-lockdown-log: content process 9: opens of files that are not listed are written\n";
+        assert_eq!(files_written_for(log), [7]);
     }
 
     #[cfg(target_os = "linux")]
