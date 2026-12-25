@@ -116,7 +116,7 @@ use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 mod players;
 pub use players::{
-    HeldPicture, player_follows_element, position_when_ended, seek_is_done_without_player,
+    HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
 };
 use players::{Place, PlayerState, PlayerUse};
 
@@ -485,11 +485,6 @@ impl HTMLMediaElement {
     }
 
     fn update_media_state(&self) {
-        if !player_follows_element(self.player_use.state.get() == PlayerState::Resuming) {
-            self.update_keep_alive();
-            return;
-        }
-
         let is_playing = self
             .player
             .borrow()
@@ -498,8 +493,9 @@ impl HTMLMediaElement {
 
         let is_potentially_playing = self.is_potentially_playing();
 
-        match (is_playing, is_potentially_playing) {
-            (false, true) => {
+        let catching_up = self.player_use.state.get() == PlayerState::Resuming;
+        match player_order(catching_up, is_playing, is_potentially_playing) {
+            PlayerOrder::Play => {
                 if let Some(ref player) = *self.player.borrow() {
                     let player = player.lock().unwrap();
 
@@ -514,14 +510,14 @@ impl HTMLMediaElement {
                     }
                 }
             },
-            (true, false) => {
+            PlayerOrder::Pause => {
                 if let Some(ref player) = *self.player.borrow() &&
                     let Err(error) = player.lock().unwrap().pause()
                 {
                     error!("Could not pause player: {error:?}");
                 }
             },
-            (true, true) | (false, false) => {},
+            PlayerOrder::Nothing => {},
         }
 
         self.update_keep_alive();

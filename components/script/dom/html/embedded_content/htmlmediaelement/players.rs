@@ -97,10 +97,23 @@ enum Readiness {
     PausedInView,
 }
 
-/// Whether what the element does is passed on to its player. A new player that is still catching up
-/// must not sound from the start of the resource: it is told to play when it has its position.
-pub fn player_follows_element(catching_up: bool) -> bool {
-    !catching_up
+/// What an element that changed tells its player.
+#[derive(Debug, Eq, PartialEq)]
+pub enum PlayerOrder {
+    Nothing,
+    Play,
+    Pause,
+}
+
+/// A new player that is still catching up must not sound from the start of the resource: it is
+/// told to play when it has its position.
+pub fn player_order(catching_up: bool, is_playing: bool, potentially_playing: bool) -> PlayerOrder {
+    match (is_playing, potentially_playing) {
+        _ if catching_up => PlayerOrder::Nothing,
+        (false, true) => PlayerOrder::Play,
+        (true, false) => PlayerOrder::Pause,
+        (true, true) | (false, false) => PlayerOrder::Nothing,
+    }
 }
 
 /// The picture while a new player catches up: the one that is shown stays, and the latest that

@@ -257,7 +257,7 @@ pub mod srcset {
 
 pub mod media_players {
     pub use crate::dom::html::htmlmediaelement::{
-        HeldPicture, player_follows_element, position_when_ended, seek_is_done_without_player,
+        HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
     };
 }
 

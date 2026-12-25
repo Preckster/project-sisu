@@ -7,13 +7,21 @@
 //! Rules of media elements that may give their player back, which a page cannot see.
 
 use script::test::media_players::{
-    HeldPicture, player_follows_element, position_when_ended, seek_is_done_without_player,
+    HeldPicture, PlayerOrder, player_order, position_when_ended, seek_is_done_without_player,
 };
 
 #[test]
 fn a_player_that_catches_up_is_not_told_to_play() {
-    assert!(!player_follows_element(true));
-    assert!(player_follows_element(false));
+    for (is_playing, potentially_playing) in [(false, true), (true, false)] {
+        assert_eq!(
+            player_order(true, is_playing, potentially_playing),
+            PlayerOrder::Nothing
+        );
+    }
+    assert_eq!(player_order(false, false, true), PlayerOrder::Play);
+    assert_eq!(player_order(false, true, false), PlayerOrder::Pause);
+    assert_eq!(player_order(false, true, true), PlayerOrder::Nothing);
+    assert_eq!(player_order(false, false, false), PlayerOrder::Nothing);
 }
 
 #[test]
