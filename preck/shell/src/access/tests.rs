@@ -22,6 +22,7 @@ mod controls;
 mod downloads;
 mod failure_pages;
 mod find;
+mod group_menu;
 mod keyboard;
 mod menu;
 mod notification;
@@ -75,6 +76,7 @@ fn state() -> State {
         downloads_page: None,
         menu: None,
         tab_menu: None,
+        group_menu: None,
         menu_dot: false,
         star: Star::default(),
         find: None,
@@ -301,6 +303,7 @@ fn settings_state() -> State {
         downloads_page: None,
         menu: None,
         tab_menu: None,
+        group_menu: None,
         menu_dot: false,
         star: Star::default(),
         find: None,

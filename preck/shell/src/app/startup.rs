@@ -7,6 +7,24 @@
 //! How the window starts: its fields, the page it opens with, and the tree of the start page.
 
 use super::*;
+use crate::data_folder;
+
+/// The physical pixels of the engine's first page, for a window opened at `window` with the text
+/// size `text_scale`: what the window's first layout will give it. A page that runs before that
+/// layout reads the same size as after it (issue #1310). Iced makes the window `text_scale` times
+/// as large, so the room for the page in logical pixels does not change with the text size. The
+/// layout rounds each edge of the page to a whole physical pixel by itself, so the page's top and
+/// bottom are rounded here before one is taken from the other. The system's own scale is not known
+/// before the window is open: where it is not a whole number, the height can be one pixel off.
+fn first_page_size((width, height): (u32, u32), text_scale: f32) -> PhysicalSize<u32> {
+    let physical = |logical: u32| (logical as f32 * text_scale).round() as u32;
+    PhysicalSize::new(
+        physical(width).max(1),
+        physical(height)
+            .saturating_sub(physical(look::CHROME_HEIGHT))
+            .max(1),
+    )
+}
 
 impl App {
     pub(super) fn boot(options: Options) -> (App, Task<Message>) {
@@ -25,17 +43,30 @@ impl App {
         let (mut app, hook) = App::without_engine(options, system);
 
         let start = app.choose_start_page();
-        let size = PhysicalSize::new(
-            app.options.size.0,
-            app.options
-                .size
-                .1
-                .saturating_sub(look::CHROME_HEIGHT)
-                .max(1),
-        );
+        let size = first_page_size(app.options.size, app.text_scale);
         limit::step("starting the engine");
         let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
-        match Engine::with_blocker(wake, size, 1.0, start, hook, less_motion) {
+        let storage = app
+            .options
+            .profile
+            .as_ref()
+            .map(|folder| folder.join(data_folder::WEBSITES));
+        // "Delete cookies and site data on close": also here, before the first page, for what a
+        // window that was killed has left.
+        if let Some(folder) = &storage &&
+            app.deletes_site_data_on_close()
+        {
+            forget_websites(folder);
+        }
+        match Engine::with_storage(
+            wake,
+            size,
+            app.text_scale,
+            start,
+            hook,
+            less_motion,
+            storage,
+        ) {
             Ok(engine) => {
                 limit::step("opening the window");
                 app.engine = Some(engine);
@@ -43,6 +74,11 @@ impl App {
                 app.apply_source();
                 app.apply_place();
                 app.restore_tabs();
+                if app.options.takes_second_starts &&
+                    let Some(folder) = app.options.profile.clone()
+                {
+                    watch_for_second_starts(folder);
+                }
             },
             Err(error) => {
                 eprintln!("preck-shell: {error}");
@@ -141,6 +177,7 @@ impl App {
                 &system,
             )),
             script: None,
+            smooth: options.check_smooth.then(|| Box::new(smooth::Run::new())),
             screenshot_path: None,
             bench: None,
             started: Instant::now(),
@@ -161,6 +198,7 @@ impl App {
             page_keys: PageKeys::default(),
             // The engine starts with the keyboard on its page.
             page_told: true,
+            middle: Default::default(),
             parked: HashMap::new(),
             tabs_pointer: None,
             label_pressed: None,
@@ -184,6 +222,10 @@ impl App {
             menu: menu::MenuState::default(),
             tab_menu: None,
             downloads_said: None,
+            kept_said: options
+                .keeps_nothing
+                .as_ref()
+                .and_then(data_folder::Nothing::said),
             options,
         };
         app.show_rings();
@@ -279,6 +321,23 @@ impl App {
                         "preck-shell: {}",
                         self.problem.as_deref().unwrap_or_default()
                     );
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                },
+            }
+        }
+
+        // `--check-smooth` with no address scrolls a page of the program's own.
+        if self.options.check_smooth && self.options.address.is_none() {
+            match write_smooth_page() {
+                Ok((directory, page)) => {
+                    self._pages = Some(directory);
+                    let tab = self.tabs.active_mut();
+                    tab.content = Content::Web;
+                    tab.address = page.to_string();
+                    return page;
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: the test page could not be written: {error}");
                     EXIT_CODE.store(1, Ordering::Relaxed);
                 },
             }
@@ -451,5 +510,97 @@ impl App {
                 None => eprintln!("preck-shell: the engine would not build the page's tree"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{Layout, Shell, clipboard, layout};
+    use iced::time::Instant;
+    use iced::{Event, Font, Pixels, Rectangle, mouse, window};
+
+    use super::*;
+    use crate::page_view::PageEvent;
+
+    /// The size the window's first layout gives the page, in logical pixels.
+    fn laid_out(app: &App) -> Size {
+        let size = Size::new(app.options.size.0 as f32, app.options.size.1 as f32);
+        let mut view = app.view();
+        let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
+        let mut tree = Tree::new(&view);
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut said = Vec::new();
+        view.as_widget_mut().update(
+            &mut tree,
+            &Event::Window(window::Event::RedrawRequested(Instant::now())),
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut clipboard::Null,
+            &mut Shell::new(&mut said),
+            &Rectangle::with_size(size),
+        );
+        said.into_iter()
+            .find_map(|message| match message {
+                Message::Page(PageEvent::Resized(size)) => Some(size),
+                _ => None,
+            })
+            .expect("the page says its size")
+    }
+
+    /// Issues #550 and #1310: in every palette and variant, with either title bar and at larger
+    /// text sizes, the page gets the size the engine was started with.
+    #[test]
+    fn the_first_page_has_the_size_the_window_will_give_it() {
+        let system = look::System {
+            dark: false,
+            contrast: None,
+        };
+        for system_title_bar in [false, true] {
+            let options = Options {
+                system_title_bar,
+                ..Options::default()
+            };
+            let (mut app, _) = App::without_engine(options, system);
+            app.tabs.active_mut().content = Content::Web;
+            for text_scale in [1.0, 1.25, 1.5, 2.0] {
+                app.text_scale = text_scale;
+                let guess = first_page_size(app.options.size, text_scale);
+                for scheme in [
+                    look::Scheme::Fjord,
+                    look::Scheme::Birch,
+                    look::Scheme::Aurora,
+                    look::Scheme::Kaamos,
+                ] {
+                    for variant in [
+                        look::Variant::Light,
+                        look::Variant::Dark,
+                        look::Variant::HighContrast,
+                    ] {
+                        app.paint = Paint::new(look::Colours::new(scheme, variant, &system));
+                        let size = laid_out(&app);
+                        // In physical pixels, as `apply_size` gives it to the engine.
+                        let physical = |logical: f32| (logical * app.pixel_scale()).round() as u32;
+                        assert_eq!(
+                            (physical(size.width), physical(size.height)),
+                            (guess.width, guess.height),
+                            "{scheme:?} {variant:?} {system_title_bar} {text_scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_page_grows_with_the_text_size() {
+        let chrome = look::CHROME_HEIGHT;
+        assert_eq!(
+            first_page_size((1000, chrome + 400), 1.5),
+            PhysicalSize::new(1500, 600)
+        );
+        assert_eq!(first_page_size((0, 0), 1.0), PhysicalSize::new(1, 1));
     }
 }

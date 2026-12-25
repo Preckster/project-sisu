@@ -99,6 +99,21 @@ pub fn tab_menu_add_to(group: &str) -> String {
     format!("Add to group \u{201c}{group}\u{201d}")
 }
 
+/// The menu of a group (rule GR4).
+pub const GROUP_MENU: &str = "Group menu";
+pub const GROUP_MENU_NAME: &str = "Group name";
+pub const GROUP_MENU_NEW_TAB: &str = "New tab in group";
+pub const GROUP_MENU_UNGROUP: &str = "Ungroup";
+pub const GROUP_MENU_CLOSE: &str = "Close group";
+
+pub fn group_ungrouped(name: &str) -> String {
+    format!("Tab group {name} ungrouped.")
+}
+
+pub fn group_closed(name: &str) -> String {
+    format!("Tab group {name} closed.")
+}
+
 /// What the status says when a group was made (rule GR13).
 pub fn group_made(name: &str) -> String {
     format!("Tab group {name} made.")
@@ -362,6 +377,10 @@ pub const STEP_ONE_NOT_ON: &str = "1. Blocking is not on.";
 /// button, and the button, which opens the report page (rule NR1 of `broken-site.md`).
 pub const STEP_TWO_BESIDE: &str = "2. Still not working?";
 pub const STEP_TWO_BUTTON: &str = "Tell us about it";
+
+/// The name of the last part of the panel, and its one button (rule SD8).
+pub const SECTION_SETTINGS: &str = "Settings";
+pub const SETTINGS_FOR_ALL: &str = "Settings for all sites";
 
 // The list behind "Show" (section 8).
 pub const LIST_TITLE: &str = "Blocked on this page";
