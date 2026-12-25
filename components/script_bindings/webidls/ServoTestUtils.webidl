@@ -21,6 +21,11 @@ namespace ServoTestUtils {
 
   undefined panic();
 
+  // From now on this page's script thread states no sandboxing flags to the constellation, as a
+  // process that was taken over could.
+  [Exposed=Window]
+  undefined stateNoSandboxingFlags();
+
   undefined ensureAccessibilityActive();
 
   [Exposed=Window]
