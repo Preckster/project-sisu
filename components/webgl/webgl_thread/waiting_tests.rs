@@ -9,6 +9,7 @@
 //! renderer, and decide themselves when a translation ends.
 
 use servo_base::generic_channel::{GenericReceiver, channel};
+use servo_base::id::{PipelineNamespace, PipelineNamespaceId};
 use surfman::Connection;
 use surfman::chains::SwapChainAPI;
 use webrender_api::IdNamespace;
@@ -20,6 +21,11 @@ const LONG: Duration = Duration::from_secs(60);
 const VERTEX: &str = "attribute vec4 p; void main() { gl_Position = p; }";
 const FRAGMENT: &str = "void main() { gl_FragColor = vec4(1.0); }";
 
+/// A new tab, drawn by this painter: each window has one for all its tabs.
+fn tab(painter: u32) -> WebViewId {
+    WebViewId::new(PainterId::from(IdNamespace(painter)))
+}
+
 struct Fixture {
     /// Each message lets one translation end. It is dropped before the thread, which waits for
     /// the translation that is going on.
@@ -30,6 +36,8 @@ struct Fixture {
 
 impl Fixture {
     fn new(limits: Limits) -> Fixture {
+        // For the numbers of the tabs. Each test has one fixture and a thread of its own.
+        PipelineNamespace::install(PipelineNamespaceId(9));
         let painter_surfman_details_map = PainterSurfmanDetailsMap::default();
         for painter in [1, 2] {
             let connection = Connection::new().expect("a connection");
@@ -80,10 +88,10 @@ impl Fixture {
         ));
     }
 
-    fn context(&mut self, painter: u32) -> WebGLContextId {
+    fn context(&mut self, tab: WebViewId) -> WebGLContextId {
         let (sender, receiver) = channel().expect("a channel");
         self.take(WebGLMsg::CreateContext(
-            PainterId::from(IdNamespace(painter)),
+            tab,
             WebGLVersion::WebGL1,
             Size2D::new(16, 16),
             GLContextAttributes {
@@ -194,7 +202,7 @@ fn program(
 #[test]
 fn check_34_a_context_that_waits_for_a_shader_does_not_stop_another() {
     let mut fixture = Fixture::new(LIMITS);
-    let (slow, other) = (fixture.context(1), fixture.context(1));
+    let (slow, other) = (fixture.context(tab(1)), fixture.context(tab(1)));
     let linked = program(&mut fixture, slow);
     let last = fixture.ask(slow);
 
@@ -216,7 +224,7 @@ fn check_34_a_context_that_waits_for_a_shader_does_not_stop_another() {
 fn check_34_a_context_with_too_much_waiting_gives_its_shader_up() {
     // The second shader, the link, and one more.
     let mut fixture = Fixture::new(messages(3, usize::MAX));
-    let context = fixture.context(1);
+    let context = fixture.context(tab(1));
     let linked = program(&mut fixture, context);
     let first = fixture.ask(context);
     assert!(!is_answered(&first), "the limit itself may wait");
@@ -246,7 +254,7 @@ fn check_34_a_context_with_too_much_waiting_gives_its_shader_up() {
 #[test]
 fn check_34_with_too_much_waiting_in_all_the_largest_gives_up() {
     let mut fixture = Fixture::new(messages(usize::MAX, 4));
-    let (large, small) = (fixture.context(1), fixture.context(2));
+    let (large, small) = (fixture.context(tab(1)), fixture.context(tab(2)));
     fixture.wait(large);
     fixture.wait(small);
     let of_large = [(); 3].map(|_| fixture.ask(large));
@@ -266,7 +274,7 @@ fn check_34_with_too_much_waiting_in_all_the_largest_gives_up() {
 #[test]
 fn check_34_a_context_can_go_while_it_waits() {
     let mut fixture = Fixture::new(LIMITS);
-    let (gone, stays) = (fixture.context(1), fixture.context(1));
+    let (gone, stays) = (fixture.context(tab(1)), fixture.context(tab(1)));
     fixture.wait(gone);
     fixture.wait(stays);
     let asked = fixture.ask(stays);
@@ -280,12 +288,14 @@ fn check_34_a_context_can_go_while_it_waits() {
     assert!(is_answered(&asked));
 }
 
-/// The windows take turns: one with many contexts does not keep another waiting for all of them.
+/// The tabs take turns, also those of one window, which share a painter: one with many contexts
+/// does not keep another waiting for all of them.
 #[test]
-fn check_34_painters_take_turns_with_their_shaders() {
+fn check_34_tabs_take_turns_with_their_shaders() {
     let mut fixture = Fixture::new(LIMITS);
-    let many = [(); 3].map(|_| fixture.context(1));
-    let one = fixture.context(2);
+    let page = tab(1);
+    let many = [(); 3].map(|_| fixture.context(page));
+    let one = fixture.context(tab(1));
     for context in many {
         fixture.wait(context);
     }
@@ -307,7 +317,7 @@ fn check_34_painters_take_turns_with_their_shaders() {
 #[test]
 fn check_34_a_swap_of_buffers_waits_with_its_context() {
     let mut fixture = Fixture::new(LIMITS);
-    let (slow, other) = (fixture.context(1), fixture.context(1));
+    let (slow, other) = (fixture.context(tab(1)), fixture.context(tab(1)));
     fixture.wait(slow);
     fixture.take(WebGLMsg::SwapBuffers(vec![slow, other], None, 0));
     assert!(fixture.has_a_picture(other));
@@ -320,7 +330,7 @@ fn check_34_a_swap_of_buffers_waits_with_its_context() {
 #[test]
 fn check_34_a_translation_that_panics_keeps_no_context_waiting() {
     let mut fixture = Fixture::new(LIMITS);
-    let context = fixture.context(1);
+    let context = fixture.context(tab(1));
     fixture.thread.waiting = Waiting::with(LIMITS, STACK_SIZE, |_| panic!("a test"));
     for _ in 0..2 {
         fixture.wait(context);

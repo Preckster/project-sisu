@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use log::{error, warn};
 use rustc_hash::FxHashMap;
-use servo_base::id::PainterId;
+use servo_base::id::{PainterId, WebViewId};
 use servo_canvas_traits::webgl::{WebGLCommand, WebGLContextId, WebGLMsg, WebGLShaderId};
 
 use crate::shaders::ShaderSource;
@@ -129,7 +129,7 @@ struct Job {
 
 struct WaitingJob {
     context: WebGLContextId,
-    painter: PainterId,
+    webview: WebViewId,
     job: Job,
 }
 
@@ -150,8 +150,8 @@ pub(crate) struct Waiting {
     is_translating: bool,
     /// The last translation that was asked for. No number is used twice.
     last_translation: u64,
-    /// When each painter had its last turn.
-    turns: FxHashMap<PainterId, u64>,
+    /// When each tab had its last turn.
+    turns: FxHashMap<WebViewId, u64>,
     last_turn: u64,
     to_thread: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
@@ -224,7 +224,7 @@ impl Waiting {
     pub(crate) fn translate(
         &mut self,
         context: WebGLContextId,
-        painter: PainterId,
+        webview: WebViewId,
         shader: WebGLShaderId,
         source: ShaderSource,
     ) {
@@ -247,7 +247,7 @@ impl Waiting {
         );
         self.jobs.push(WaitingJob {
             context,
-            painter,
+            webview,
             job: Job {
                 translation,
                 source,
@@ -339,18 +339,20 @@ impl Waiting {
 
     /// Nothing of this painter is drawn any more.
     pub(crate) fn forget_painter(&mut self, painter: PainterId) {
-        self.turns.remove(&painter);
+        self.turns
+            .retain(|webview, _| PainterId::from(*webview) != painter);
     }
 
-    /// Painters take turns, and the contexts of one painter too: a context has one translation at
-    /// a time, and its next one is put at the end.
+    /// Tabs take turns, and the contexts of one tab too: a context has one translation at a time,
+    /// and its next one is put at the end. It is not the painter that has a turn: all tabs of a
+    /// window can share one.
     fn begin_the_next(&mut self) {
         if self.is_translating {
             return;
         }
         let next = (0..self.jobs.len()).min_by_key(|index| {
             self.turns
-                .get(&self.jobs[*index].painter)
+                .get(&self.jobs[*index].webview)
                 .copied()
                 .unwrap_or_default()
         });
@@ -359,7 +361,7 @@ impl Waiting {
         };
         let next = self.jobs.remove(next);
         self.last_turn += 1;
-        self.turns.insert(next.painter, self.last_turn);
+        self.turns.insert(next.webview, self.last_turn);
         self.is_translating = true;
         if let Some(to_thread) = &self.to_thread &&
             to_thread.send(next.job).is_err()

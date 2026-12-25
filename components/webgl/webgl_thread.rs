@@ -34,7 +34,7 @@ use servo_base::generic_channel::{
     GenericReceiver, GenericSender, GenericSharedMemory, RoutedReceiver,
     RoutedReceiverReceiveResult,
 };
-use servo_base::id::PainterId;
+use servo_base::id::{PainterId, WebViewId};
 use servo_canvas_traits::webgl;
 #[cfg(feature = "webxr")]
 use servo_canvas_traits::webgl::WebXRCommand;
@@ -93,7 +93,7 @@ pub(crate) struct GLContextData {
     /// The context should be removed, but the [`WebGLThread`] is currently waiting on
     /// WebRender to finish rendering to the context in order to delete it.
     marked_for_deletion: bool,
-    painter_id: PainterId,
+    webview_id: WebViewId,
 }
 
 /// The syncs of one context, by numbers that this thread hands out. GL's own name of a sync is a
@@ -638,7 +638,7 @@ impl WebGLThread {
             return;
         };
         self.waiting
-            .translate(context_id, data.painter_id, shader_id, source);
+            .translate(context_id, data.webview_id, shader_id, source);
     }
 
     /// Compile what the page's source was translated to. The script has found the source valid
@@ -685,8 +685,8 @@ impl WebGLThread {
     fn handle_msg(&mut self, msg: WebGLMsg, webgl_chan: &WebGLChan) -> bool {
         trace!("processing {:?}", msg);
         match msg {
-            WebGLMsg::CreateContext(painter_id, version, size, attributes, result_sender) => {
-                let result = self.create_webgl_context(painter_id, version, size, attributes);
+            WebGLMsg::CreateContext(webview_id, version, size, attributes, result_sender) => {
+                let result = self.create_webgl_context(webview_id, version, size, attributes);
 
                 result_sender.send_or_warn(result.map(|(id, limits, size)| {
                     let data = self
@@ -868,7 +868,7 @@ impl WebGLThread {
     /// Creates a new WebGLContext
     fn create_webgl_context(
         &mut self,
-        painter_id: PainterId,
+        webview_id: WebViewId,
         webgl_version: WebGLVersion,
         requested_size: Size2D<u32>,
         attributes: GLContextAttributes,
@@ -884,6 +884,7 @@ impl WebGLThread {
 
         // This can happen if the Webview was dropped while one of its ScriptThreads
         // is still issuing asynchronous commands to the WebGL thread.
+        let painter_id = PainterId::from(webview_id);
         let Some(painter_surfman_details) = self.painter_surfman_details_map.get(painter_id) else {
             return Err(format!(
                 "PainterSurfmanDetails not found for {painter_id:?}"
@@ -1059,7 +1060,7 @@ impl WebGLThread {
                 attributes,
                 held_drawing: None,
                 marked_for_deletion: false,
-                painter_id,
+                webview_id,
             },
         );
 

@@ -144,7 +144,7 @@ fn say_as_the_worker(
                 preserve_drawing_buffer: false,
             };
             let message = WebGLMsg::CreateContext(
-                painter,
+                webview,
                 WebGLVersion::WebGL2,
                 Size2D::new(1, 1),
                 attributes,
