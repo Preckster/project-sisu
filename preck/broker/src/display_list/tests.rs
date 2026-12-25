@@ -1227,7 +1227,8 @@ fn check_18_a_list_names_only_the_images_of_its_process() {
         };
         builder.define_clip_image_mask(root().spatial_id, mask, &[], FillRule::Nonzero);
     }
-    let kinds: [(&str, fn(&mut DisplayListBuilder, ImageKey)); 4] = [
+    type Push = fn(&mut DisplayListBuilder, ImageKey);
+    let kinds: [(&str, Push); 4] = [
         ("an image", image),
         ("a repeating image", repeating_image),
         ("a border of an image", border),
