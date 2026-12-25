@@ -326,44 +326,19 @@ pub type NamespaceAsked = (
 );
 
 /// The process's own channel for its requests for a pipeline namespace (check 31). What passes
-/// arrives in `asked`, as through [`name_namespace_requests`].
+/// arrives in `asked` with the process's record, on which the answerer notes the namespace
+/// (check 64).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
     asked: Sender<NamespaceAsked>,
 ) -> GenericSender<PipelineNamespaceRequest> {
-    profilers::namespace_gate(record, name_namespace_requests(record, asked))
-}
-
-/// A way into `asked` for the namespace requests of one process: each arrives with the process's
-/// record, on which the answerer notes the namespace (check 64). Only for what the first process
-/// itself writes into, or through [`admit_relay`].
-pub fn name_namespace_requests(
-    record: &Arc<ProcessRecord>,
-    asked: Sender<NamespaceAsked>,
-) -> GenericSender<PipelineNamespaceRequest> {
-    let Some((target, receiver)) = generic_channel::channel() else {
-        return failed(
-            record,
-            "no channel for the namespace requests could be made".to_owned(),
-        );
-    };
-    // Only a content or a manager process has a gate, and in that mode every channel is an IPC one.
-    let Some(receiver) = receiver.into_ipc() else {
-        return failed(
-            record,
-            "the channel for the namespace requests is not between processes".to_owned(),
-        );
-    };
-    let whose = Arc::clone(record);
-    // A thread of the first process alone writes into this one.
-    ROUTER.add_typed_route_in_group(
-        receiver,
-        record.router_group(),
-        Box::new(move |request| {
-            let _ = asked.send((Arc::clone(&whose), request.map_err(Into::into)));
-        }),
-    );
-    target
+    profilers::namespace_gate(
+        record,
+        profilers::NamedAsker {
+            record: Arc::clone(record),
+            asked,
+        },
+    )
 }
 
 /// What a worker's manager process is given. Shared workers and service workers run in a process

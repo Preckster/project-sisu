@@ -20,7 +20,6 @@ A request body that is collected before it is sent is not sent at all when a chu
 | --- | --- | --- |
 | A WebSocket's actions (`websocket_loader.rs`, `CallbackSetter::set_callback`) | **the content process** | the WebSocket fails; counted |
 | A request body's chunks (`http_loader.rs`) | **the content process** | the request fails; counted |
-| A service worker manager's channel for namespaces (`admit_relay`) | **the content process** | logged and dropped, not counted |
 | The handle of a cache (`cache_storage.rs`) | **the content process** | dropped, not counted |
 | The handle for the body of an opaque response (`shared/net/response.rs`) | **the content process** | dropped, not counted |
 | Painting's channel of a content process (`CrossProcessPaintApi::new_checked`, and `paint::rule` in it) | **the content process** | dropped; counted as `(unreadable)` on `paint`, and logged as a refusal is (#1372), but see **Whose doing** below. `paint::rule` has no `unwrap`, `expect`, index or assertion of its own, but one thing that it calls on the same thread panics when the first process has no descriptors left: `gpu::interpose` (for `GenerateImageKey`). It does not depend on what the message holds. #532 settles it (pull request 713) |

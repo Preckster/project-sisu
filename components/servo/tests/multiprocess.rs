@@ -74,7 +74,6 @@ mod multiprocess {
     pub(crate) mod port_messages;
     pub(crate) mod port_messages_kept;
     pub(crate) mod port_numbers;
-    pub(crate) mod port_numbers;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
