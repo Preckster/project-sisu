@@ -99,7 +99,8 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     let kept = Store::new(folder.path()).last_tabs();
     assert!(kept.tabs.is_empty(), "{:?}", kept.tabs);
     ordinary.open_panel("exam");
-    assert!(ordinary.suggestions.is_none(), "a private tab was offered");
+    let offered = ordinary.suggestions.as_ref().expect("a panel");
+    assert!(offered.rows.is_empty(), "{:?}", offered.rows);
 
     // PV6: a bookmark is kept, because the person asked for it.
     let _ = private.bookmark_this_page();
@@ -349,8 +350,10 @@ fn one_run() {
     let folder = tempfile::tempdir().expect("a folder");
     let profile = folder.path().join("profile");
     let downloads = folder.path().join("downloads");
-    let lists = folder.path().join("lists.txt");
-    std::fs::write(&lists, "/tracker.js\n").expect("written");
+    // A made-up lists file (`docs/design/blocker-lists.md`, section 6) with one rule,
+    // `/tracker.js`.
+    let lists = folder.path().join("lists.gz");
+    std::fs::write(&lists, include_bytes!("private_tests_lists.gz")).expect("written");
     // The site has a zoom of its own, and the settings ask pages for less motion.
     ZoomStore::new(&profile)
         .write(&[("127.0.0.1".to_owned(), 1.5)].into())

@@ -135,6 +135,7 @@ impl App {
 
     /// The window as it is before its engine starts, and what the engine is to be given of the
     /// content blocker. The tests of the window's wiring start here.
+    #[cfg(test)]
     pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
         App::without_engine_as(options, system, WindowKind::Ordinary)
     }
@@ -150,11 +151,12 @@ impl App {
     }
 
     /// One more window over what the program holds: its own tabs, focus, panels and pages.
+    #[cfg(test)]
     pub(super) fn window(program: Program, options: Options, system: look::System) -> App {
         App::window_as(program, options, system, WindowKind::Ordinary)
     }
 
-    /// [`App::window`] of this kind.
+    /// One more window of this kind over what the program holds.
     pub(super) fn window_as(
         program: Program,
         mut options: Options,
