@@ -3799,14 +3799,14 @@ impl Document {
         locks.push(Dom::from_ref(lock));
     }
 
-    /// Releases the oldest wake lock, without telling the page.
-    fn take_wake_lock(&self) -> Option<DomRoot<WakeLockSentinel>> {
+    /// Releases the wake lock at `index` of the list, without telling the page.
+    fn take_wake_lock(&self, index: usize) -> Option<DomRoot<WakeLockSentinel>> {
         let mut locks = self.wake_locks.borrow_mut();
-        if locks.is_empty() {
+        if index >= locks.len() {
             return None;
         }
-        let lock = DomRoot::from_ref(&*locks[0]);
-        locks.remove(0);
+        let lock = DomRoot::from_ref(&*locks[index]);
+        locks.remove(index);
         if locks.is_empty() {
             self.window
                 .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
@@ -3819,7 +3819,20 @@ impl Document {
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
     pub(crate) fn release_all_wake_locks(&self, cx: &mut JSContext) {
-        while let Some(lock) = self.take_wake_lock() {
+        while let Some(lock) = self.take_wake_lock(0) {
+            lock.fire_release_event(cx);
+        }
+    }
+
+    /// Releases one lock, for the page's own `release()`.
+    /// <https://w3c.github.io/screen-wake-lock/#dfn-release-a-wake-lock>
+    pub(crate) fn release_wake_lock(&self, cx: &mut JSContext, lock: &WakeLockSentinel) {
+        let index = self
+            .wake_locks
+            .borrow()
+            .iter()
+            .position(|held| &**held == lock);
+        if let Some(lock) = index.and_then(|index| self.take_wake_lock(index)) {
             lock.fire_release_event(cx);
         }
     }
@@ -3832,7 +3845,7 @@ impl Document {
             .window
             .undiscarded_window_proxy()
             .and_then(|proxy| proxy.parent()?.document());
-        while let Some(lock) = self.take_wake_lock() {
+        while let Some(lock) = self.take_wake_lock(0) {
             let Some(parent) = parent.as_ref() else {
                 continue;
             };

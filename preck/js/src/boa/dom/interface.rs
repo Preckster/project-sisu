@@ -196,6 +196,19 @@ fn function_object(realm: &Realm, name: JsString, length: usize, function: Nativ
         .into()
 }
 
+/// The getter or setter of an attribute. Where the attribute is a property of the global object, a name alone
+/// reaches it, and it is then called on that object and not on the realm's `this`, the window proxy (our fork's
+/// `takes_global_object`): a page that was left reads its own window so, and not the one that the proxy has
+/// moved on to. What a member gives to script goes through `outer_object`, so script gets no global object.
+fn accessor_object(realm: &Realm, name: JsString, length: usize, function: NativeFn) -> JsObject {
+    FunctionObjectBuilder::new(realm, NativeFunction::from_fn_ptr(function))
+        .name(name)
+        .length(length)
+        .takes_global_object()
+        .build()
+        .into()
+}
+
 /// Whether `condition` (if there is one) holds for `object`, in `global`'s realm. The two objects are rooted for
 /// the call: a condition runs the embedder's code, which can collect.
 fn condition_holds(
@@ -283,14 +296,14 @@ pub fn define_members(
                     .build()
             },
             Function::Accessor { getter, setter } => {
-                let getter = function_object(
+                let getter = accessor_object(
                     &realm,
                     JsString::from(format!("get {}", member.name)),
                     0,
                     getter,
                 );
                 let setter = setter.map(|setter| {
-                    function_object(
+                    accessor_object(
                         &realm,
                         JsString::from(format!("set {}", member.name)),
                         1,
