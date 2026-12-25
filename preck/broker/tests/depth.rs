@@ -124,9 +124,6 @@ fn response() -> Response {
     )
 }
 
-// The two types with the largest values: the thread of 2 MiB has to take the most that is read
-// of each, and to refuse what is above the limit.
-
 #[test]
 fn check_60_a_response_of_fetch() {
     let most = most_links(response, |inside| {
@@ -134,10 +131,12 @@ fn check_60_a_response_of_fetch() {
         outside.internal_response = Some(Box::new(inside));
         outside
     });
-    // A filtered response holds one inside it.
-    assert!(most >= 100, "{most} responses inside one another");
+    // A filtered response holds one inside it, and the type's own decoder refuses a second.
+    assert_eq!(most, 1);
 }
 
+// The type with the largest values that is left to the reader's limit: the thread of 2 MiB has
+// to take the most that is read of it, and to refuse what is above the limit.
 #[test]
 fn check_60_a_port_with_a_waiting_message() {
     let most = most_links(StructuredSerializedData::default, |inside| {

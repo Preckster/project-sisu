@@ -21,7 +21,7 @@ A message between processes is read whole before a gate looks at it. Some types 
 | `IndexedDBKeyType` | A key has at most 100 arrays inside one another (`MOST_ARRAYS_IN_A_KEY`); more is not a key. |
 | `DebuggerValue`, `ObjectPreview`, `PropertyDescriptor` (the console's preview) | At most 16 objects inside one another, prototypes among them (`MOST_OBJECTS_IN_A_PREVIEW`); further down the preview says `[…]`. |
 | `StructuredSerializedData`, `MessagePortImpl`, `PortMessageTask`, `TransformStreamData` (a transferred port holds its waiting messages) | The reader's limit only. Nesting has a use: a port may be sent in a message that waits in a port that is sent. |
-| `Response` (`internal_response`: a filtered response holds the one it was made from) | The reader's limit only. An honest response holds one. |
+| `Response` (`internal_response`: a filtered response holds the one it was made from) | Its own decoder refuses a second level, before the reader's limit. An honest response holds one. |
 | `SendableFrameTree` | The reader's limit only. The constellation sends it to painting inside the first process, where it is not written as bytes. |
 | `PrefValue` | The reader's limit only. |
 
@@ -33,4 +33,4 @@ The reader printed the depth of every message that it read, in a run of the engi
 
 ## Tests
 
-The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response`, and a port with a waiting message (`StructuredSerializedData`), the two with the largest values.
+The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for five types of the browser, on a thread of 2 MiB: the three that the script caps, `Response` (read to one level), and a port with a waiting message (`StructuredSerializedData`).
