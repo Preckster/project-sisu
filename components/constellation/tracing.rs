@@ -203,6 +203,7 @@ mod from_script {
                 Self::DiscardDocument => target!("DiscardDocument"),
                 Self::DiscardLeftPage => target!("DiscardLeftPage"),
                 Self::DiscardTopLevelBrowsingContext => target!("DiscardTopLevelBrowsingContext"),
+                Self::FireBeforeUnloadInFrames => target!("FireBeforeUnloadInFrames"),
                 Self::PipelineExited => target!("PipelineExited"),
                 Self::ForwardDOMMessage(..) => target!("ForwardDOMMessage"),
                 Self::MediaSessionEvent(..) => target!("MediaSessionEvent"),

@@ -97,6 +97,7 @@ use std::mem::replace;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use std::{process, thread};
 
 use accesskit::{ActionRequest, TreeId};
@@ -611,6 +612,13 @@ pub struct Constellation<STF, SWF> {
     /// Are we shutting down?
     shutting_down: bool,
 
+    /// When the quit goes on without the pages that have not ended. `None` until the browser
+    /// quits.
+    quit_deadline: Option<Instant>,
+
+    /// Set when that time has passed: threads that still run are not waited for.
+    gave_up_on_pages: bool,
+
     /// Have we seen any warnings? Hopefully always empty!
     /// The buffer contains `(thread_name, reason)` entries.
     handled_warnings: VecDeque<(Option<String>, String)>,
@@ -792,6 +800,11 @@ pub struct InitialConstellationState {
 /// The number of warnings to include in each crash report.
 const WARNINGS_BUFFER_SIZE: usize = 32;
 
+/// How long a quit waits for the pages to run their last handlers and end. More than
+/// `EXIT_COMPONENT_WAIT`, after which the hang monitor ends scripts that still run and their
+/// synchronous requests; what it cannot end is left behind after this time.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+
 impl<STF, SWF> Constellation<STF, SWF>
 where
     STF: ScriptThreadFactory,
@@ -946,6 +959,8 @@ where
                     #[cfg(feature = "webgpu")]
                     webrender_wgpu,
                     shutting_down: false,
+                    quit_deadline: None,
+                    gave_up_on_pages: false,
                     handled_warnings: VecDeque::new(),
                     random_pipeline_closure: random_pipeline_closure_probability.map(|probability| {
                         let rng = random_pipeline_closure_seed
@@ -1025,6 +1040,17 @@ where
             !self.pipelines.is_empty() ||
             !self.shared_worker_manager_hosts.is_empty()
         {
+            if self
+                .quit_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                warn!(
+                    "Quitting without {} pipelines, which did not end within {QUIT_WAIT:?}",
+                    self.pipelines.len()
+                );
+                self.gave_up_on_pages = true;
+                break;
+            }
             // Randomly close a pipeline if --random-pipeline-closure-probability is set
             // This is for testing the hardening of the constellation.
             self.maybe_close_random_pipeline();
@@ -1499,7 +1525,13 @@ where
         let request = {
             let oper = {
                 let _span = profile_traits::trace_span!("handle_request::select").entered();
-                sel.select()
+                match self.quit_deadline {
+                    None => sel.select(),
+                    Some(deadline) => match sel.select_deadline(deadline) {
+                        Ok(operation) => operation,
+                        Err(_) => return,
+                    },
+                }
             };
             let index = oper.index();
 
@@ -1845,6 +1877,8 @@ where
             // Close a top level browsing context.
             EmbedderToConstellationMessage::CloseWebView(webview_id) => {
                 self.stop_event_loops_of_closing_webview(webview_id);
+                self.tell_event_loops_of_closed_tab(webview_id);
+                self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
@@ -2090,20 +2124,6 @@ where
         }
     }
 
-    fn send_message_to_all_background_hang_monitors(
-        &self,
-        message: BackgroundHangMonitorControlMsg,
-    ) {
-        if let Some(background_monitor_control_sender) = &self.background_monitor_control_sender &&
-            let Err(error) = background_monitor_control_sender.send(message.clone())
-        {
-            error!("Could not send message ({message:?}) to BHM: {error}");
-        }
-        for event_loop in self.event_loops() {
-            event_loop.send_message_to_background_hang_monitor(&message);
-        }
-    }
-
     #[servo_tracing::instrument(skip_all)]
     fn handle_evaluate_javascript(
         &mut self,
@@ -2302,7 +2322,11 @@ where
                 self.handle_discard_left_page(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::DiscardTopLevelBrowsingContext => {
+                // The page closes itself: it has fired `beforeunload` before it asked.
                 self.handle_close_top_level_browsing_context(webview_id);
+            },
+            ScriptToConstellationMessage::FireBeforeUnloadInFrames => {
+                self.fire_beforeunload_in_frames(source_pipeline_id);
             },
             ScriptToConstellationMessage::ScriptLoadedURLInIFrame(load_info) => {
                 self.handle_script_loaded_url_in_iframe_msg(load_info);
@@ -3788,11 +3812,12 @@ where
     fn handle_exit(&mut self) {
         debug!("Handling exit.");
 
-        // TODO: add a timer, which forces shutdown if threads aren't responsive.
         if self.shutting_down {
             return;
         }
         self.shutting_down = true;
+        // A page cannot hold the browser open: see `run`.
+        self.quit_deadline = Some(Instant::now() + QUIT_WAIT);
 
         for (_, manager) in self.shared_worker_managers.values() {
             if let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
@@ -3800,10 +3825,11 @@ where
             }
         }
 
-        // Tell all BHMs to exit, and to ensure their monitored components exit even when currently
-        // hanging (on JS or sync XHR). This must be done before starting the process of closing all
-        // pipelines.
-        self.send_message_to_all_background_hang_monitors(BackgroundHangMonitorControlMsg::Exit);
+        // The pages run their last handlers as they are closed. A script that still runs after
+        // `EXIT_COMPONENT_WAIT` is ended by the hang monitor.
+        for event_loop in self.event_loops() {
+            self.tell_event_loop_to_end(&event_loop);
+        }
 
         // Close the top-level browsing contexts
         let browsing_context_ids: Vec<_> = self
@@ -3866,6 +3892,9 @@ where
         debug!("Handling shutdown.");
 
         for join_handle in self.event_loop_join_handles.drain(..) {
+            if self.gave_up_on_pages && !join_handle.is_finished() {
+                continue;
+            }
             if join_handle.join().is_err() {
                 error!("Failed to join on a script-thread.");
             }
@@ -3875,7 +3904,9 @@ where
 
         // In single process mode, join on the background hang monitor worker thread.
         drop(self.background_monitor_register.take());
+        // The monitor's thread ends when every script thread has left it.
         if let Some(join_handle) = self.background_monitor_register_join_handle.take() &&
+            !self.gave_up_on_pages &&
             join_handle.join().is_err()
         {
             error!("Failed to join on the bhm background thread.");
@@ -4720,18 +4751,24 @@ where
                     .event_loops
                     .retain(|_, other| other.upgrade().is_none_or(|other| other.id() != id));
             }
-            let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
-                id,
-                MonitoredComponentType::Script,
-            ));
-            // The monitor of this process, or the one of the event loop's own process.
-            if let Some(sender) = &self.background_monitor_control_sender &&
-                let Err(error) = sender.send(message.clone())
-            {
-                error!("Could not send message ({message:?}) to BHM: {error}");
-            }
-            event_loop.send_message_to_background_hang_monitor(&message);
+            self.tell_event_loop_to_end(&event_loop);
         }
+    }
+
+    /// Has the hang monitor signal the script of `event_loop` if it has not ended by itself
+    /// within `EXIT_COMPONENT_WAIT`.
+    fn tell_event_loop_to_end(&self, event_loop: &EventLoop) {
+        let message = BackgroundHangMonitorControlMsg::ExitComponent(MonitoredComponentId(
+            event_loop.id(),
+            MonitoredComponentType::Script,
+        ));
+        // The monitor of this process, or the one of the event loop's own process.
+        if let Some(sender) = &self.background_monitor_control_sender &&
+            let Err(error) = sender.send(message.clone())
+        {
+            error!("Could not send message ({message:?}) to BHM: {error}");
+        }
+        event_loop.send_message_to_background_hang_monitor(&message);
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -9034,6 +9071,70 @@ where
             pipeline_id,
         };
         self.hide_frames_of(pipeline, left);
+    }
+
+    /// Tells the script threads that hold pages of a web view that the embedder closes, before
+    /// any of those pages hears of it: their synchronous requests are bounded from now on.
+    fn tell_event_loops_of_closed_tab(&self, webview_id: WebViewId) {
+        let mut told = FxHashSet::default();
+        for pipeline in self.pipelines.values() {
+            if pipeline.webview_id == webview_id && told.insert(pipeline.event_loop.id()) {
+                let _ = pipeline
+                    .event_loop
+                    .send(ScriptThreadMessage::CloseTab(webview_id));
+            }
+        }
+    }
+
+    /// Fires `beforeunload` in the page of a web view that the embedder closes, and then in its
+    /// frames. Nothing waits for an answer.
+    fn fire_beforeunload_in_closed_page(&self, webview_id: WebViewId) {
+        let Some(page) = self
+            .browsing_contexts
+            .get(&BrowsingContextId::from(webview_id))
+            .and_then(|context| self.pipelines.get(&context.pipeline_id))
+        else {
+            return;
+        };
+        let _ = page
+            .event_loop
+            .send(ScriptThreadMessage::FireBeforeUnload(page.id));
+        self.fire_beforeunload_below(page, None);
+    }
+
+    /// Fires `beforeunload` in the frames of `pipeline_id` that its script thread has not
+    /// already told, which are those of other threads and all the frames below them.
+    fn fire_beforeunload_in_frames(&self, pipeline_id: PipelineId) {
+        // The message comes from a content process. A page in the history is frozen, and
+        // neither it nor another process may make its frames run script.
+        if self.get_activity(pipeline_id) != DocumentActivity::FullyActive {
+            return;
+        }
+        if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
+            self.fire_beforeunload_below(pipeline, Some(pipeline.event_loop.id()));
+        }
+    }
+
+    /// The frames of `pipeline` in tree order. Those reached through frames of the thread
+    /// `told` alone have had the event.
+    fn fire_beforeunload_below(&self, pipeline: &Pipeline, told: Option<ScriptEventLoopId>) {
+        for browsing_context_id in &pipeline.children {
+            let Some(frame) = self
+                .browsing_contexts
+                .get(browsing_context_id)
+                .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            else {
+                continue;
+            };
+            if told == Some(frame.event_loop.id()) {
+                self.fire_beforeunload_below(frame, told);
+            } else {
+                let _ = frame
+                    .event_loop
+                    .send(ScriptThreadMessage::FireBeforeUnload(frame.id));
+                self.fire_beforeunload_below(frame, None);
+            }
+        }
     }
 
     /// [`Self::hide_frames`] for the frames of `pipeline`, which is `left` or one of its frames.

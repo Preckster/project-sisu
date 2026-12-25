@@ -45,6 +45,7 @@ mod multiprocess {
     pub(crate) mod form_resubmission;
     pub(crate) mod history_replace_state;
     pub(crate) mod left_frame_of_another_site;
+    pub(crate) mod left_page_beforeunload;
     pub(crate) mod left_page_frames;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
@@ -54,6 +55,7 @@ mod multiprocess {
     pub(crate) mod page_zoom;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
+    pub(crate) mod quit_handlers;
     pub(crate) mod shown_in_tab;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
