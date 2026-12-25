@@ -27,8 +27,10 @@ use net_traits::CoreResourceMsg::{self, Fetch};
 use net_traits::blob_url_store::{BlobBuf, BlobResolver, UrlWithBlobClaim};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply, RelativePos};
 use net_traits::request::{
-    BackpressureMode, BodySource, Referrer, RequestBody, RequestBuilder, RequestId,
+    BackpressureMode, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestId,
+    RequestMode,
 };
+use net_traits::response::ResponseInit;
 use net_traits::{
     BlobTokenRefreshRequest, CookieSource, CoreResourceThread, FetchChannels, FetchResponseMsg,
     NetworkError, ResourceThreads,
@@ -692,6 +694,66 @@ fn make_server_of_many_requests() -> (ServoUrl, Receiver<()>) {
     (url, arrived)
 }
 
+/// Sends a `keepalive` request of [`TEST_PIPELINE_ID`] with a body of `length` bytes to `path`.
+/// With `redirected`, it is a navigation that follows a redirect to there, as `FetchRedirect`
+/// sends it. The receiver gets the result when the request ends.
+fn send_keepalive(
+    thread: &CoreResourceThread,
+    url: &ServoUrl,
+    path: &str,
+    id: RequestId,
+    length: usize,
+    redirected: bool,
+) -> Receiver<Result<(), NetworkError>> {
+    // A body that came with the request: it needs no writer.
+    let (writer, _) = ipc::channel().unwrap();
+    let body = RequestBody::new(writer, BodySource::Object, Some(length));
+    body.keep(&vec![b'x'; length]);
+    let target = url.join(path).unwrap();
+    let first = if redirected {
+        url.join("/from").unwrap()
+    } else {
+        target.clone()
+    };
+    let mut request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::new(first.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .method(Method::POST)
+    .body(Some(body))
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    request.id = id;
+    request.keep_alive = true;
+    let (sender, ended) = channel();
+    let callback = GenericCallback::new(move |response| {
+        if let Ok(FetchResponseMsg::ProcessResponseEOF(_, result, _)) = response {
+            let _ = sender.send(result);
+        }
+    })
+    .unwrap();
+    let message = if redirected {
+        let request = request
+            .destination(Destination::Document)
+            .mode(RequestMode::Navigate)
+            .redirect_mode(RedirectMode::Manual);
+        let answer = ResponseInit {
+            url: first,
+            headers: Default::default(),
+            status_code: 307,
+            referrer: None,
+            location_url: Some(Ok(target)),
+        };
+        CoreResourceMsg::FetchRedirect(request, answer, callback)
+    } else {
+        Fetch(request, FetchChannels::ResponseMsg(callback))
+    };
+    thread.send(message).unwrap();
+    ended
+}
+
 /// The number of a request is the page's process's to write. Requests that have the same one
 /// are each added up (the standard's 64 KiB, step 8.10 of HTTP-network-or-cache fetch).
 #[test]
@@ -713,33 +775,7 @@ fn keepalive_requests_with_the_same_number_are_each_added_up() {
         Arc::new(ProtocolRegistry::default()),
     );
     let send = |path: &str, id: RequestId, length: usize| {
-        // A body that came with the request: it needs no writer.
-        let (writer, _) = ipc::channel().unwrap();
-        let body = RequestBody::new(writer, BodySource::Object, Some(length));
-        body.keep(&vec![b'x'; length]);
-        let mut request = RequestBuilder::new(
-            None,
-            UrlWithBlobClaim::new(url.join(path).unwrap(), None),
-            Referrer::NoReferrer,
-        )
-        .method(Method::POST)
-        .body(Some(body))
-        .origin(url.origin())
-        .pipeline_id(Some(TEST_PIPELINE_ID))
-        .policy_container(Default::default());
-        request.id = id;
-        request.keep_alive = true;
-        let (sender, ended) = channel();
-        let callback = GenericCallback::new(move |response| {
-            if let Ok(FetchResponseMsg::ProcessResponseEOF(_, result, _)) = response {
-                let _ = sender.send(result);
-            }
-        })
-        .unwrap();
-        thread
-            .send(Fetch(request, FetchChannels::ResponseMsg(callback)))
-            .unwrap();
-        ended
+        send_keepalive(&thread, &url, path, id, length, false)
     };
     let wait = Duration::from_secs(30);
     let too_many = |ended: Receiver<Result<(), NetworkError>>, what: &str| {
@@ -770,6 +806,55 @@ fn keepalive_requests_with_the_same_number_are_each_added_up() {
     too_many(
         send("/waits", RequestId::default(), 1),
         "after another with the same number ended",
+    );
+}
+
+/// A request that follows a redirect that the page's process was told of is added up like any
+/// other while it is under way, also when it is not a subresource request.
+#[test]
+fn a_followed_redirect_of_a_keepalive_request_is_added_up() {
+    const LIMIT: usize = 64 * 1024;
+    let (url, arrived) = make_server_of_many_requests();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let (memory_sender, _memory_receiver) = generic_channel::channel().unwrap();
+    let directory = TempDir::new().unwrap();
+    let (thread, _private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(time_sender)),
+        MemProfilerChan(memory_sender),
+        create_generic_embedder_proxy(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::default()),
+    );
+    let send = |path: &str, length: usize, redirected: bool| {
+        send_keepalive(
+            &thread,
+            &url,
+            path,
+            RequestId::default(),
+            length,
+            redirected,
+        )
+    };
+    let wait = Duration::from_secs(30);
+
+    // One that ends leaves nothing behind.
+    let ended = send("/answer", LIMIT, true);
+    assert!(ended.recv_timeout(wait).unwrap().is_ok());
+    // Its record goes after its answer.
+    thread::sleep(Duration::from_secs(1));
+
+    let _waits = send("/waits", LIMIT, true);
+    arrived.recv_timeout(wait).expect("at the limit");
+    let result = send("/waits", 1, false)
+        .recv_timeout(wait)
+        .expect("one byte over");
+    assert!(
+        matches!(result, Err(NetworkError::TooManyInFlightKeepAliveRequests)),
+        "{result:?}"
     );
 }
 

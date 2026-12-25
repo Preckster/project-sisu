@@ -52,8 +52,12 @@ impl Process {
         Process { record, tab, page }
     }
 
-    /// Whether a request is passed on, which `write` has written what it wanted into.
-    fn passes(&self, keep_alive: bool, write: impl FnOnce(&mut RequestBuilder)) -> bool {
+    /// A request that `write` has written what it wanted into.
+    fn request(
+        &self,
+        keep_alive: bool,
+        write: impl FnOnce(&mut RequestBuilder),
+    ) -> CoreResourceMsg {
         let url = ServoUrl::parse(OWN).expect("an address");
         let mut builder = RequestBuilder::new(
             Some(self.tab),
@@ -66,11 +70,12 @@ impl Process {
         builder.keep_alive = keep_alive;
         write(&mut builder);
         let callback = GenericCallback::<FetchResponseMsg>::new(|_| {}).expect("a callback");
-        resource::rule(
-            &self.record,
-            CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback)),
-        )
-        .is_some()
+        CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(callback))
+    }
+
+    /// Whether such a request is passed on.
+    fn passes(&self, keep_alive: bool, write: impl FnOnce(&mut RequestBuilder)) -> bool {
+        resource::rule(&self.record, self.request(keep_alive, write)).is_some()
     }
 }
 
@@ -177,20 +182,19 @@ fn check_19_the_body_of_a_keep_alive_request_has_a_known_length() {
         (BodySource::Null, Some(5)),
         (BodySource::Object, None),
     ] {
+        let message = process.request(true, |builder| {
+            builder.body = body(source.clone(), length, 0)
+        });
+        let refused = resource::check(&process.record, &message).expect_err("no length");
         assert!(
-            !process.passes(true, |builder| builder.body =
-                body(source.clone(), length, 0)),
-            "{source:?}, {length:?}"
+            refused.reason.contains("length is not known"),
+            "{source:?}, {length:?}: {}",
+            refused.reason
         );
+        assert!(!refused.counts, "{source:?}, {length:?}");
         assert!(process.passes(false, |builder| builder.body =
             body(source.clone(), length, 0)));
     }
-    assert_eq!(
-        process.record.refused(),
-        0,
-        "{:?}",
-        process.record.refusals()
-    );
 }
 
 #[test]

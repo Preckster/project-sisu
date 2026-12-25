@@ -100,6 +100,52 @@ pub struct InFlightKeepAliveRecord {
     pub(crate) keep_alive_body_length: u64,
 }
 
+/// The record of a `keepalive` request that is under way. To drop it is to set the done flag
+/// (<https://fetch.spec.whatwg.org/#done-flag>): the record goes.
+pub(crate) struct TrackedKeepAlive {
+    records: SharedInflightKeepAliveRecords,
+    page: PipelineId,
+    request_id: RequestId,
+    length: u64,
+}
+
+impl Drop for TrackedKeepAlive {
+    fn drop(&mut self) {
+        self.records
+            .lock()
+            .done(self.page, self.request_id, self.length);
+    }
+}
+
+/// Steps 15.1 and 15.2 of <https://fetch.spec.whatwg.org/#concept-fetch>: append a record of a
+/// `keepalive` request to the fetch group of its page. The standard does this for subresource
+/// requests only. Here it is every such request with a page, so that none is left out of the
+/// 64 KiB, or goes on without a time limit after its page: a split browser's first process does
+/// not say what kind a request is that follows a redirect.
+pub(crate) fn track_keep_alive_request(
+    request: &Request,
+    context: &FetchContext,
+) -> Option<TrackedKeepAlive> {
+    if !request.keep_alive {
+        return None;
+    }
+    let tracked = TrackedKeepAlive {
+        records: context.in_flight_keep_alive_records.clone(),
+        page: request.pipeline_id?,
+        request_id: request.id,
+        length: request.keep_alive_body_length(),
+    };
+    tracked.records.lock().add(
+        tracked.page,
+        InFlightKeepAliveRecord {
+            request_id: tracked.request_id,
+            keep_alive_body_length: tracked.length,
+        },
+        context.cancellation_listener.clone(),
+    );
+    Some(tracked)
+}
+
 /// How many pages that have gone are remembered for requests of theirs that arrive late. The
 /// records of `keepalive` requests remember at least as many (see [`GONE_PAGES_KEPT_FOR`]).
 pub(crate) const MOST_GONE_PAGES: usize = 1024;
@@ -463,29 +509,8 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
     // internal priority to an implementation-defined object.
     // TODO: figure out what a Priority object is.
 
-    // Step 15. If request is a subresource request:
-    //
-    // We only check for keep-alive requests here, since that's currently the only usage
-    let should_track_in_flight_record = request.keep_alive && request.is_subresource_request();
-    let pipeline_id = request.pipeline_id;
-    let mut tracked_length = 0;
-
-    if should_track_in_flight_record {
-        // Step 15.1. Let record be a new fetch record whose request is request
-        // and controller is fetchParams’s controller.
-        let record = InFlightKeepAliveRecord {
-            request_id: request.id,
-            keep_alive_body_length: request.keep_alive_body_length(),
-        };
-        tracked_length = record.keep_alive_body_length;
-        // Step 15.2. Append record to request’s client’s fetch group’s fetch records.
-        context.in_flight_keep_alive_records.lock().add(
-            pipeline_id.expect("Must always set a pipeline ID for keep-alive requests"),
-            record,
-            context.cancellation_listener.clone(),
-        );
-    };
-    let request_id = request.id;
+    // Step 15. If request is a subresource request: append its fetch record.
+    let record = track_keep_alive_request(request, context);
 
     // Step 17: Run main fetch given fetchParams.
     let response = main_fetch(&mut fetch_params, false, target, &mut None, context).await;
@@ -494,14 +519,7 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
         request_body_stream_closer.disarm();
     }
 
-    // Mimics <https://fetch.spec.whatwg.org/#done-flag>
-    if should_track_in_flight_record {
-        context.in_flight_keep_alive_records.lock().done(
-            pipeline_id.expect("Must always set a pipeline ID for keep-alive requests"),
-            request_id,
-            tracked_length,
-        );
-    }
+    drop(record);
 
     // Step 18: Return fetchParams’s controller.
     // TODO: We don't implement fetchParams as defined in the spec
