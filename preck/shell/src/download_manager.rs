@@ -41,8 +41,10 @@ pub struct Manager {
     /// Set when a row changed in a way that the window shows.
     changed: bool,
     /// What the window said last for a screen reader (rule DL13's announcements): the rows that
-    /// ended since the last [`Manager::take_said`].
-    said: Vec<String>,
+    /// ended since the last [`Manager::take_said`], each with its number.
+    said: Vec<(u64, String)>,
+    /// The window that each row of this run belongs to, by the row's number.
+    owners: HashMap<u64, u64>,
 }
 
 impl Manager {
@@ -61,6 +63,7 @@ impl Manager {
             wake,
             changed: false,
             said: Vec::new(),
+            owners: HashMap::new(),
         }
     }
 
@@ -135,7 +138,7 @@ impl Manager {
         let id = self.list.add(entry);
         if self.list.get(id).is_some_and(|entry| entry.is_running()) {
             self.said
-                .push(words::fill(words::SAID_STARTED, &[("name", &started)]));
+                .push((id, words::fill(words::SAID_STARTED, &[("name", &started)])));
         }
         self.list.save();
         id
@@ -364,12 +367,12 @@ impl Manager {
                     entry.state = State::Finished;
                     entry.total = Some(received);
                     self.said
-                        .push(words::fill(words::SAID_FINISHED, &[("name", &name)]));
+                        .push((id, words::fill(words::SAID_FINISHED, &[("name", &name)])));
                 },
                 (Outcome::Failed(why), State::Running) => {
                     entry.state = State::Failed(why);
                     self.said
-                        .push(words::fill(words::SAID_FAILED, &[("name", &name)]));
+                        .push((id, words::fill(words::SAID_FAILED, &[("name", &name)])));
                 },
                 // Stopped on purpose: the row already says what the person asked for. A part
                 // file that was cancelled is taken away now that the thread has let go of it.
@@ -385,9 +388,31 @@ impl Manager {
         changed
     }
 
-    /// The announcements for a screen reader that were made since the last call.
-    pub fn take_said(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.said)
+    /// The row `id` belongs to the window with the number `window`, which alone is told what
+    /// becomes of it.
+    pub fn belongs_to(&mut self, id: u64, window: u64) {
+        self.owners.insert(id, window);
+    }
+
+    /// The window is closed: its rows belong to none.
+    pub fn window_gone(&mut self, window: u64) {
+        self.owners.retain(|_, owner| *owner != window);
+    }
+
+    /// The announcements for a screen reader of the window with the number `window`, made since
+    /// its last call: those of its rows, and of the rows that belong to no window.
+    pub fn take_said(&mut self, window: u64) -> Vec<String> {
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.said)
+            .into_iter()
+            .partition(|(id, _)| self.owners.get(id).is_none_or(|owner| *owner == window));
+        self.said = others;
+        mine.into_iter().map(|(_, said)| said).collect()
+    }
+
+    /// Makes an announcement about the row `id`, as the end of its transfer does.
+    #[cfg(test)]
+    pub(crate) fn say(&mut self, id: u64, words: &str) {
+        self.said.push((id, words.to_owned()));
     }
 
     /// Whether a transfer is going (the window must keep turning).

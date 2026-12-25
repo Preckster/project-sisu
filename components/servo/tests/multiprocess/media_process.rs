@@ -131,6 +131,11 @@ pub(crate) fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/movie_5.webm"),
     )
     .expect("The clip should be read");
+    // 0.1 s long: the whole of it arrives in one piece.
+    let short_clip = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/wpt/tests/media/2x2-green.webm"),
+    )
+    .expect("The short clip should be read");
 
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
@@ -148,6 +153,7 @@ pub(crate) fn media_page_with(media_process: bool, sink: &str) -> MediaPage {
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
             let (kind, body) = match request.uri().path() {
                 "/clip.webm" => ("video/webm", clip.clone()),
+                "/short.webm" => ("video/webm", short_clip.clone()),
                 _ => ("text/html", PAGE.as_bytes().to_vec()),
             };
             response

@@ -215,6 +215,26 @@ fn what_can_be_sought_is_known_with_the_metadata() {
     }
 }
 
+/// An element asks what it can seek in as soon as it has the metadata, and a clip that is
+/// played again before the first `Buffered` message has to be sought to its start (issue #1270).
+#[test]
+fn a_seekable_clip_can_be_sought_as_soon_as_its_metadata_is_there() {
+    let media = Media::new();
+    let (element, player) = media.element();
+    media.send(FromMedia::Event {
+        player,
+        event: Event::MetadataUpdated(Metadata {
+            duration: Some(Duration::from_millis(96)),
+            is_seekable: true,
+            ..metadata()
+        }),
+    });
+    element.wait_for("the metadata", |event| {
+        matches!(event, PlayerEvent::MetadataUpdated(_))
+    });
+    assert_eq!(element.player.lock().unwrap().seekable(), [0.0..0.096]);
+}
+
 #[test]
 fn an_event_or_a_range_outside_the_limits() {
     let media = Media::new();

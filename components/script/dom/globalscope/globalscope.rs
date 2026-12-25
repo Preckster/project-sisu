@@ -43,7 +43,7 @@ use net_traits::filemanager_thread::{
     FileManagerResult, FileManagerThreadMsg, ReadFileProgress, RelativePos,
 };
 use net_traits::image_cache::ImageCache;
-use net_traits::policy_container::PolicyContainer;
+use net_traits::policy_container::{BlobUrlPolicy, PolicyContainer};
 use net_traits::request::{
     InsecureRequestsPolicy, Origin as RequestOrigin, Referrer, RequestBuilder, RequestClient,
     UpgradeInsecureNavigations,
@@ -1985,6 +1985,21 @@ impl GlobalScope {
                 Uuid::new_v4()
             },
         }
+    }
+
+    /// Give the blob URL entry `id` the policies that `maker` has now. A `blob:` page takes them
+    /// over, however the policies of its maker change later.
+    pub(crate) fn set_blob_url_policy(&self, id: Uuid, maker: &GlobalScope) {
+        let policy = BlobUrlPolicy {
+            policy_container: (*maker.policy_container()).clone(),
+            insecure_requests_policy: maker.insecure_requests_policy(),
+            upgrade_insecure_navigations_set: maker.upgrade_insecure_navigations_set().clone(),
+        };
+        self.send_to_file_manager(FileManagerThreadMsg::SetBlobURLPolicy(
+            id,
+            Box::new(policy),
+            self.origin().immutable().clone(),
+        ));
     }
 
     /// Send a PromoteMemory message to register a new blob URL entry

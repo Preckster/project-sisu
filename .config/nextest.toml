@@ -28,6 +28,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(test_link_upgrade)'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# 200 plays of a short clip (issue #1270).
+[[profile.default.overrides]]
+filter = 'test(/_ends_every_short_clip$/)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
 [[profile.default.overrides]]

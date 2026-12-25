@@ -247,8 +247,9 @@ impl Connection {
             Event::MetadataUpdated(metadata) => {
                 let mut local = proxy.local();
                 local.duration = metadata.duration;
-                // The ranges come only with the next `Buffered`, and a page may seek as soon
-                // as it has the metadata (issue #1488). The GStreamer player's own rule.
+                // The ranges come only with the next `Buffered`. A page may seek as soon as it
+                // has the metadata (issue #1488), and a short clip ends before that message
+                // (issue #1270). The GStreamer player's own rule.
                 if metadata.is_seekable {
                     let end = metadata
                         .duration
