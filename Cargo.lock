@@ -10025,6 +10025,7 @@ dependencies = [
  "servo-fonts",
  "servo-hyper-serde",
  "servo-layout-api",
+ "servo-malloc-size-of",
  "servo-media-thread",
  "servo-net",
  "servo-net-traits",

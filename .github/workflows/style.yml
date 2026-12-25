@@ -31,6 +31,10 @@ concurrency:
   group: style-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   style:
     name: Style
@@ -240,6 +244,9 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component rustfmt
           cargo --version
           cargo fmt --version
+
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        run: python3 etc/ci/cargo_fetch.py
 
       - name: Tidy and formatting (./mach test-tidy)
         run: ./mach test-tidy --no-progress --all
