@@ -60,8 +60,8 @@ static BACKEND_BASE_TIME: LazyLock<gstreamer::ClockTime> =
 static BACKEND_THREAD: OnceLock<bool> = OnceLock::new();
 
 /// Makes the library's players use the older `playbin` pipeline where the newer `playbin3` of this
-/// GStreamer can end the process with a memory fault (issue 1487). A choice that the user has made
-/// with the same variable stays.
+/// GStreamer can end the process with a memory fault (issue 1487). A value of the variable that the
+/// process already has stays.
 ///
 /// # Safety
 ///
