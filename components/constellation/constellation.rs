@@ -1800,7 +1800,7 @@ where
                     LoadAskedBy::Person,
                 );
                 if dropped {
-                    self.end_navigation_if_nothing_navigates(webview_id);
+                    self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
                 }
             },
             // Create a new top level browsing context. Will use response_chan to return
@@ -6704,13 +6704,6 @@ where
         !dropped.is_empty()
     }
 
-    /// Report the end of a navigation that nothing else is going to report.
-    fn end_navigation_if_nothing_navigates(&mut self, webview_id: WebViewId) {
-        if !self.webview_is_navigating(webview_id) {
-            self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
-        }
-    }
-
     /// Whether this webview will report the end of a navigation itself.
     /// See [`ConstellationWebView::is_navigating`].
     fn webview_is_navigating(&self, webview_id: WebViewId) -> bool {
@@ -7312,7 +7305,7 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
-        let dropped = self.drop_queued_history_traversals(webview_id);
+        self.drop_queued_history_traversals(webview_id);
 
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
@@ -7320,9 +7313,6 @@ where
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
-        }
-        if dropped {
-            self.end_navigation_if_nothing_navigates(webview_id);
         }
 
         if self.send_message_to_pipeline(
