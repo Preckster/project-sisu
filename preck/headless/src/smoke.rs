@@ -2349,12 +2349,23 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
 /// list of `preck-process` (`windows_handle_list.rs`), which is that of the probe's child: what
 /// the engine itself holds when it has drawn a page.
 #[cfg(windows)]
-const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[];
+const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
+    // The engine's own threads. A thread of another process is not covered.
+    ("Thread", "of its own"),
+    ("Mutant", ""),
+    // Memory with no name, which the engine shares to pass large data.
+    ("Section", ""),
+    ("WaitCompletionPacket", "(cannot be copied)"),
+];
 
 /// What such a process may hold that is an object of servoshell too, besides the directories
 /// that the written list names.
 #[cfg(windows)]
-const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[];
+const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
+    // The engine's channels: an end that sends is copied from one process to the other.
+    ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    ("Section", ""),
+];
 
 /// With `--sandbox` on Windows, every handle that a content process of servoshell holds after it
 /// has drawn a page is on the written list (issue #945): a handle that is already open gives a
