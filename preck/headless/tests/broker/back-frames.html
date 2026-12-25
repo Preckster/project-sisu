@@ -19,7 +19,11 @@
      A new address for the frame while history loads a page again (issues #793 and #892) ends
      that traversal: the new page follows the one that was shown when the address was given, so
      Back leads to that one and then to the one before it, going back or forward in history, and
-     the `<iframe>` gets one event, for the new page only. The test reads the text. -->
+     the `<iframe>` gets one event, for the new page only. The test reads the text.
+
+     What has to happen while history still loads a page does not depend on the speed of the
+     machine (issue #1464): the server holds back the answer to a request with `?gated`, from
+     `/back-hold` until `/back-release`, and `/back-asked` answers once such a request waits. -->
 <pre id="state">back frame: waiting</pre>
 <script>
   const state = document.getElementById("state");
@@ -38,6 +42,10 @@
       await sleep(50);
     }
   }
+  const ask = async path => (await fetch(path, { cache: "no-store" })).text();
+  const hold = () => ask("/back-hold");
+  const release = () => ask("/back-release");
+  const asked = () => ask("/back-asked");
   const loaded = n => until(() => heard.some(said => said.kind === "loaded" && said.n === n));
 
   // The `load` events of the `<iframe>` since `loads` was last set to 0, once page `n` has loaded.
@@ -90,8 +98,9 @@
       history.go(-steps);
     };
 
-    // Page 1 is slow, so that there is a time during which history loads it.
-    open("1&delay=1000", "first");
+    // Page 1 is held back when history loads it again.
+    await release();
+    open("1&gated", "first");
     document.body.append(frame);
     const counts = [await events("1")];
     const before = await shown();
@@ -99,9 +108,11 @@
       open(n, "mid");
       counts.push(await events(n));
     }
+    await hold();
     goBack(2);
-    await sleep(200);
+    await asked();
     const during = await shown();
+    await release();
     counts.push(await events("1"));
     const after = await shown();
 
@@ -127,12 +138,15 @@
     const stillLoading = () =>
       heard.some(said => said.kind === "loaded") ? "too late" : "during the load";
 
-    // A new address while history loads a page again, going back. Page 6 is still shown then.
+    // A new address while history loads a page again, going back: page 1, two steps back. Page 6
+    // is still shown then.
     await visit("5", "6");
+    await hold();
     goBack(2);
-    await sleep(200);
+    await asked();
     const backGiven = stillLoading();
     open("7&delay=1000", "mid");
+    await release();
     const backEvents = await events("7");
     const backNew = await shown();
     goBack(1);
@@ -143,14 +157,16 @@
     await showing("7");
 
     // The same, going forward. Page 7 is still shown then.
-    await visit("8&delay=1000", "9&delay=1000");
+    await visit("8", "9&delay=1000&gated");
     goBack(2);
     await events("7");
     heard = [];
+    await hold();
     history.go(2);
-    await sleep(200);
+    await asked();
     const forwardGiven = stillLoading();
     open("10", "mid");
+    await release();
     const forwardEvents = await events("10");
     const forwardNew = await shown();
     goBack(1);
@@ -159,22 +175,27 @@
     const forwardOlder = await showing("6");
 
     // The new address comes when page 11 is shown again and still loads: its load is no longer
-    // waited for, so the only event is that of page 14. Page 11 holds its load back long enough
-    // to be seen shown first, also on a busy machine, and page 14 answers only after that load
-    // would have ended.
-    await visit("11&slow=4000", "12", "13");
+    // waited for, so the only event is that of page 14. An image of page 11 holds its load back
+    // until the new address is given, and page 14 answers only after that load has had time to
+    // end.
+    await visit("11&slow", "12", "13");
+    await hold();
     goBack(2);
     await showing("11");
+    await asked();
     const shownGiven = stillLoading();
-    open("14&delay=5500", "mid");
+    open("14&delay=2000", "mid");
+    await release();
     const shownEvents = await events("14");
 
     // The frame is removed while history loads page 15 again.
-    await visit("15&delay=1000", "16", "17");
+    await visit("15&gated", "16", "17");
+    await hold();
     goBack(2);
-    await sleep(200);
+    await asked();
     const tooLate = heard.some(said => said.kind === "loaded");
     frame.remove();
+    await release();
     await sleep(2000);
 
     state.textContent = "back frame: before " + before + "; during " + during + "; after " +
