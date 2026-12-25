@@ -19,11 +19,13 @@ use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
 use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{
-    ImageBundle, ImageUpdate, PaintMessage, SerializableImageData, unused_font_instance_key,
-    unused_font_key,
+    ImageBundle, ImageUpdate, PaintMessage, PipelineExitSource, SerializableImageData,
+    unused_font_instance_key, unused_font_key,
 };
 use preck_broker::constellation::{self, Named, Pages};
-use preck_broker::{MOST_FONT_VARIATIONS, ProcessRecord, RELEASED_GRACE, paint};
+use preck_broker::{
+    MOST_FONT_VARIATIONS, MOST_REFUSALS_IN_WINDOW, ProcessRecord, RELEASED_GRACE, paint,
+};
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
@@ -165,6 +167,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("TitleChanged", M::TitleChanged(world.page, "a".into())),
             ("SetFinalUrl", M::SetFinalUrl(own())),
             ("ActivateDocument", M::ActivateDocument),
+            ("TopLevelHeadParsed", M::TopLevelHeadParsed),
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
             ("PostRedirectedToGet", M::PostRedirectedToGet),
@@ -526,6 +529,128 @@ fn check_14_a_page_may_make_many_frames_and_no_number_comes_back() {
     assert_eq!(world.record.refused(), 4);
 }
 
+/// Pages that live long beside more frames than the record lists as given away (4,096): they are
+/// never refused, and the pages that were put into other processes stay those processes'.
+#[test]
+fn check_13_a_page_that_lives_long_beside_thousands_of_given_away_ones_is_not_refused() {
+    // `ProcessRecord::give_away_pipeline`, `made_number`.
+    let world = world();
+    let speaks = |page: PipelineId| {
+        let says = |message: M| says_for(&world, world.webview, page, message);
+        let update = PaintMessage::UpdateEpoch {
+            webview_id: world.webview,
+            pipeline_id: page,
+            epoch: Epoch(1),
+        };
+        [
+            says(M::ActivateDocument),
+            says(M::PipelineExited),
+            says(M::TitleChanged(page, "a".into())),
+            painting(&world, update),
+        ]
+    };
+    let allowed = || [Ok(()), Ok(()), Ok(()), Ok(())];
+
+    // A frame of the page's own site, made before all others, and there until the end.
+    let old_frame = PipelineId::new();
+    let [new_frame, _] = page_in_a_frame(&world, old_frame, BrowsingContextId::new());
+    assert!(passes(&world, new_frame));
+    world
+        .record
+        .hold_pipeline_as(old_frame, world.webview, &own(), true, true);
+
+    let mut given_away = Vec::new();
+    for round in 0..5000 {
+        let elsewhere = PipelineId::new();
+        // It speaks before the constellation has put it anywhere.
+        assert_eq!(speaks(elsewhere), allowed(), "new page {round}");
+        let [_, loaded] = page_in_a_frame(&world, elsewhere, BrowsingContextId::new());
+        assert!(passes(&world, loaded), "new page {round}");
+        world.record.give_away_pipeline(elsewhere);
+        given_away.push(elsewhere);
+        assert_eq!(speaks(old_frame), allowed(), "the frame, round {round}");
+        assert_eq!(speaks(world.page), allowed(), "the page, round {round}");
+    }
+    assert_eq!(world.record.refused(), 0);
+
+    // The first ones, the last that the list has no room for, the next, and the last of all.
+    for at in [0, 1, 903, 904, 4999] {
+        let said = speaks(given_away[at]);
+        assert!(said.iter().all(Result::is_err), "page {at}: {said:?}");
+    }
+}
+
+/// Two pages that the process had and the constellation closed longer ago than the grace (the
+/// process made the number of the first, the constellation that of the second), and a page that was
+/// put into another process. That one is not in the record's list any more, and it was made after
+/// the first.
+fn closed_and_given_away(world: &World) -> ([PipelineId; 2], PipelineId) {
+    let closed = [PipelineId::new(), pipeline(1, 2)];
+    let given_away = PipelineId::new();
+    world.record.give_away_pipeline(given_away);
+    for _ in 0..4096 {
+        world.record.give_away_pipeline(PipelineId::new());
+    }
+    for page in closed {
+        world
+            .record
+            .hold_pipeline_as(page, world.webview, &own(), true, true);
+        let long_ago = Instant::now() - RELEASED_GRACE * 2;
+        world.record.release_pipeline_at(page, long_ago);
+    }
+    (closed, given_away)
+}
+
+/// What a process says to the constellation for a page that was closed is refused and does not end
+/// the process. What it says for a page that was put into another process does.
+#[test]
+fn check_50_a_page_that_has_closed_does_not_end_its_process() {
+    // `constellation::check`, the first `if`; `ProcessRecord::has_gone`.
+    let world = world();
+    let record = &world.record;
+    let (closed, given_away) = closed_and_given_away(&world);
+    let refused = |page| {
+        let message = (world.webview, page, M::TitleChanged(page, "a".into()));
+        assert!(constellation::rule(record, message).is_none());
+    };
+
+    for page in closed {
+        never_ends::never_ends(record, || refused(page));
+    }
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        refused(given_away);
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+}
+
+/// The same for painting, which is told of a page by its pipeline or by WebRender's two numbers.
+#[test]
+fn check_50_a_page_that_has_closed_and_still_paints_does_not_end_its_process() {
+    // `paint::pipeline`, `paint::numbered_pipeline`; `ProcessRecord::has_gone_numbered`.
+    let messages: [fn(WebViewId, PipelineId) -> PaintMessage; 2] = [
+        |view, page| PaintMessage::PipelineExited(view, page, PipelineExitSource::Script),
+        |view, page| PaintMessage::SendInitialTransaction(view, page.into()),
+    ];
+    let world = world();
+    let record = &world.record;
+    let (closed, given_away) = closed_and_given_away(&world);
+
+    for message in messages {
+        for page in closed {
+            never_ends::never_ends(record, || {
+                assert!(paint::rule(record, message(world.webview, page)).is_none());
+            });
+        }
+        let refused = paint::check(record, &message(world.webview, given_away))
+            .expect_err("a page of another process");
+        assert!(refused.counts, "{}", refused.message);
+    }
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        assert!(paint::rule(record, messages[0](world.webview, given_away)).is_none());
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
+}
+
 #[test]
 fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_process_holds() {
     // `constellation::address_of_a_held_site`, `origin_of_a_held_site`.
@@ -751,6 +876,32 @@ fn check_15_a_frame_that_asks_often_costs_no_answer_of_its_parent() {
     assert!(!passes(frame, last + 1), "answered already");
     assert!(passes(frame, last + 2));
     assert_eq!(world.record.refused(), 3);
+}
+
+/// The record keeps the questions of 1,024 iframes. A page may have more that all ask.
+#[test]
+fn check_50_a_page_with_very_many_frames_that_ask_does_not_end_its_process() {
+    // `constellation::asked_frame_load`.
+    let world = world();
+    let frames = 4000;
+    for index in 0..frames {
+        let frame = context(1, 1000 + index);
+        world.record.expect_frame_load(frame, u64::from(index) + 1);
+    }
+    let answer = |index: u32| {
+        let frame = context(1, 1000 + index);
+        let new_page = PipelineId::new();
+        let mut loaded = iframe_load(world.page, world.webview, new_page, frame, own());
+        loaded.info.frame_request = Some(u64::from(index) + 1);
+        M::ScriptLoadedURLInIFrame(loaded)
+    };
+    // The parent answers in order, and the oldest questions are forgotten.
+    let mut index = 0;
+    never_ends::never_ends(&world.record, || {
+        assert!(!passes(&world, answer(index)), "answer {index}");
+        index += 1;
+    });
+    assert!(passes(&world, answer(frames - 1)));
 }
 
 #[test]

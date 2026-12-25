@@ -234,7 +234,7 @@ fn rows_16_and_17_escape_and_enter_on_cancel_put_nothing_back_and_leave_nothing_
 fn row_18_a_change_after_putting_back_takes_undo_away() {
     let changed = fresh().with_own(&[("appearance.theme", "dark"), ("search.suggestions", "on")]);
     let mut p = at(page(changed, OpenAt::Menu), Stop::PutAllBack);
-    // The new tab page's switch is the stop before "Put all settings back", which ends General.
+    // The middle button's switch is the stop before "Put all settings back", which ends General.
     keys(
         &mut p,
         &["Enter", "Tab", "Enter", "Shift+Tab", "Space", "Tab", "Tab"],
@@ -242,7 +242,9 @@ fn row_18_a_change_after_putting_back_takes_undo_away() {
     assert_eq!(p.focus, Stop::PutAllBack);
     assert_eq!(theme(&p), "system");
     assert!(p.undo.is_none());
-    assert_eq!(p.value("new_tab.blocked_count"), "off");
+    // The switch starts on for Windows and off elsewhere, and was turned once.
+    let turned = if cfg!(windows) { "off" } else { "on" };
+    assert_eq!(p.value("scrolling.middle_button"), turned);
 }
 
 #[test]
@@ -259,6 +261,7 @@ fn the_tab_order_of_general_is_that_of_section_10_2() {
             Stop::Thing("downloads.folder"),
             Stop::Thing("downloads.ask"),
             Stop::Thing("new_tab.blocked_count"),
+            Stop::Thing("scrolling.middle_button"),
             Stop::PutAllBack,
         ]
     );
@@ -664,6 +667,37 @@ fn a_contrast_theme_is_said_on_the_appearance_page() {
     assert!(!said_on_the_page(&p, words::CONTRAST_THEME));
     p.facts.contrast_theme = true;
     assert!(said_on_the_page(&p, words::CONTRAST_THEME));
+}
+
+/// Rule DF10 of the data folder: the folder is stated with a button that asks the window to
+/// open it, and where nothing is kept there is a sentence and no button.
+#[test]
+fn the_folder_is_stated_with_its_button_only_where_something_is_kept() {
+    let button = |p: &Page| {
+        crate::settings::describe::describe(p)
+            .iter()
+            .any(|item| item.name == crate::strings::settings::DATA_OPEN)
+    };
+    let stated = |p: &Page, words: &str| {
+        crate::settings::describe::describe(p)
+            .iter()
+            .any(|item| item.name.ends_with(words))
+    };
+    for folder in [None, Some("/somewhere/web-browser".to_owned())] {
+        let mut p = page(fresh(), OpenAt::Menu);
+        p.facts.data_folder = folder.clone();
+        p.show_category(Cat::Privacy);
+        assert_eq!(button(&p), folder.is_some());
+        assert!(stated(
+            &p,
+            folder
+                .as_deref()
+                .unwrap_or(crate::strings::settings::DATA_NOWHERE)
+        ));
+        p.click(Stop::Thing("data.folder"));
+        let pressed = p.take_pressed();
+        assert_eq!(pressed.contains(&"data.folder"), folder.is_some());
+    }
 }
 
 const LESS_MOTION: &str = "accessibility.motion_pages";

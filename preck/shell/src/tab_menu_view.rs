@@ -56,7 +56,8 @@ pub fn menu<'a, M: Clone + 'static>(
         }
         for item in section {
             body = body.push(
-                container(
+                container(crate::animate::button(
+                    paint,
                     button(
                         container(
                             text(item.label.clone())
@@ -69,34 +70,45 @@ pub fn menu<'a, M: Clone + 'static>(
                     .width(Fill)
                     .height(look::MENU_ROW)
                     .padding([0.0, look::MENU_ROW_SIDE])
-                    .style(paint.menu_row(keyboard == Some(item.stop)))
                     .on_press(press(item.stop)),
-                )
+                    paint.menu_row(keyboard == Some(item.stop)),
+                    true,
+                ))
                 .id(stop_id(item.stop)),
             );
         }
     }
+    mouse_area(card(paint, body.into(), MENU_ID, SCROLL_ID, width))
+        .on_press(inside.clone())
+        .on_right_press(inside)
+        .into()
+}
+
+/// The card of a menu, `width` wide, round its rows. It scrolls when the window is too low.
+pub fn card<'a, M: Clone + 'static>(
+    paint: Paint,
+    body: Element<'a, M>,
+    id: &'static str,
+    scroll: &'static str,
+    width: f32,
+) -> Element<'a, M> {
     let bar = scrollable::Scrollbar::new()
         .width(look::MENU_PADDING - 2.0 * look::EDGE_WIDTH)
         .scroller_width(look::MENU_PADDING - 2.0 * look::EDGE_WIDTH)
         .margin(look::EDGE_WIDTH);
-    mouse_area(
-        container(
-            scrollable(tap::area(
-                body.padding(iced::Padding::ZERO.right(look::MENU_PADDING)),
-                None,
-            ))
-            .direction(scrollable::Direction::Vertical(bar))
-            .id(Id::new(SCROLL_ID))
-            .height(Length::Shrink),
-        )
-        .id(Id::new(MENU_ID))
-        .padding(iced::Padding::new(look::MENU_PADDING).right(0.0))
-        .width(Length::Fixed(width))
-        .style(paint.menu()),
+    container(
+        scrollable(tap::area(
+            container(body).padding(iced::Padding::ZERO.right(look::MENU_PADDING)),
+            None,
+        ))
+        .direction(scrollable::Direction::Vertical(bar))
+        .id(Id::new(scroll))
+        .height(Length::Shrink),
     )
-    .on_press(inside.clone())
-    .on_right_press(inside)
+    .id(Id::new(id))
+    .padding(iced::Padding::new(look::MENU_PADDING).right(0.0))
+    .width(Length::Fixed(width))
+    .style(paint.menu())
     .into()
 }
 

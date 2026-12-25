@@ -74,6 +74,21 @@ fn answer(mut stream: TcpStream) {
         }
     }
     let (status, body) = match path {
+        // A page of which only the first part comes, long enough for the engine to show it.
+        "/held" => {
+            let part = format!(
+                "<!doctype html><title>held</title><body><p>{}</p>",
+                "part ".repeat(1000)
+            );
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{part}",
+                part.len() + 1
+            );
+            thread::sleep(STEP * 4);
+            return;
+        },
         "/" => (
             "200 OK",
             "<!doctype html><html><head><title>a plain page</title></head>\
@@ -441,6 +456,27 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
         "a frame's link to a mailto: address brought a line"
     );
     assert_eq!(engine.page().url.as_deref(), Some(framed.as_str()));
+
+    // 9. Back while the body of the next page is held back (issue #1245): the sign for loading,
+    // which the window draws while the engine says that the tab is loading, goes at once. It is
+    // there again on that page, which is still loading.
+    engine.load(Url::parse(&plain).unwrap());
+    shows(&engine, "the plain page once more", "a plain page", &plain);
+    let held = format!("http://127.0.0.1:{port}/held");
+    let loading_the_held_page = |what: &str| {
+        until(&engine, what, |page| {
+            engine.is_loading() && page.url.as_deref() == Some(held.as_str())
+        });
+    };
+    engine.load(Url::parse(&held).unwrap());
+    loading_the_held_page("the held page");
+    for _ in 0..2 {
+        engine.go_back();
+        shows(&engine, "back from the held page", "a plain page", &plain);
+        assert!(!engine.is_loading(), "{:?}", engine.page());
+        engine.go_forward();
+        loading_the_held_page("forward to the held page");
+    }
 }
 
 /// A click of the left button at `x`, `y`, as the window passes it on.

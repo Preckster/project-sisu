@@ -23,8 +23,6 @@ use js::jsval::{JSVal, PrivateValue};
 use js::offthread::CompilationResult;
 use js::panic::maybe_resume_unwind;
 use js::realm::CurrentRealm;
-#[cfg(feature = "boa")]
-use js::rust::HandleValue;
 use js::rust::MutableHandleValue;
 use js::rust::wrappers2::JS_ClearPendingException;
 #[cfg(feature = "spidermonkey")]
@@ -43,7 +41,9 @@ use servo_url::ServoUrl;
 
 use crate::DomTypeHolder;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
-use crate::dom::bindings::error::{Error, ErrorInfo, ErrorResult, report_pending_exception};
+#[cfg(feature = "boa")]
+use crate::dom::bindings::error::ErrorInfo;
+use crate::dom::bindings::error::{Error, ErrorResult, report_pending_exception};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
@@ -155,22 +155,24 @@ impl ClassicScript {
     }
 
     /// Reports the pending exception. The place of a parse error is the script's to tell: Boa's `SyntaxError`
-    /// does not carry it.
+    /// does not carry it. Whether the errors of this script are muted is the script's to tell too: the engine
+    /// knows only the file that the error was thrown in, and that one may be unknown.
     #[cfg(feature = "boa")]
     fn report_the_error(&self, cx: &mut CurrentRealm) {
-        let Some(parse_error) = self.compiled.parse_error() else {
-            return report_pending_exception(cx);
-        };
         rooted!(&in(cx) let mut value = UndefinedValue());
-        if js::rust::error_info_from_exception_stack(cx, value.handle_mut()).is_some() {
-            let error_info = ErrorInfo {
-                message: parse_error.message.clone(),
-                filename: parse_error.filename.clone(),
-                lineno: parse_error.line,
-                column: parse_error.col,
-            };
-            GlobalScope::from_current_realm(cx).report_an_error(cx, error_info, value.handle());
-        }
+        let Some(thrown) = js::rust::error_info_from_exception_stack(cx, value.handle_mut()) else {
+            return;
+        };
+        let muted = thrown.muted_errors || self.options.contains(ScriptOptions::MutedErrors);
+        let place = self.compiled.parse_error().cloned().unwrap_or(thrown);
+        let error_info = ErrorInfo {
+            message: place.message,
+            filename: place.filename,
+            lineno: place.line,
+            column: place.col,
+            muted,
+        };
+        GlobalScope::from_current_realm(cx).report_an_error(cx, error_info, value.handle());
     }
 
     #[cfg(feature = "spidermonkey")]
@@ -370,20 +372,8 @@ impl GlobalScope {
                     // Step 8.3. Otherwise, rethrow errors is false. Perform the following steps:
                     // Report an exception given by evaluationStatus.[[Value]] for script's
                     // settings object's global object.
-                    (RethrowErrors::No, false) => {
+                    (RethrowErrors::No, _) => {
                         script.report_the_error(cx);
-                        return Err(Error::JSFailed);
-                    },
-                    (RethrowErrors::No, true) => {
-                        unsafe { JS_ClearPendingException(cx) };
-                        self.report_an_error(
-                            cx,
-                            ErrorInfo {
-                                message: String::from("Script error."),
-                                ..Default::default()
-                            },
-                            HandleValue::null(),
-                        );
                         return Err(Error::JSFailed);
                     },
                 }

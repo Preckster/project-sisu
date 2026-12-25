@@ -20,20 +20,20 @@ Part of [The first process checks what a content process asks for](../process-br
 | `method`: the Fetch Standard's forbidden methods (`CONNECT`, `TRACE` and `TRACK`, in any case) | Nothing: no part of the engine makes such a request. `Request` and `XMLHttpRequest` throw, and forms and navigations use `GET` and `POST` | A request that no script can make. The network does not look at the method | Refused, for a navigation too |
 | `headers`: `X-HTTP-Method`, `X-HTTP-Method-Override` and `X-Method-Override`, if one of the methods in the value is a forbidden one (the third step of "forbidden request-header") | Nothing. A script may write them with any other method; with a forbidden one, `Headers` and `XMLHttpRequest` drop them | The same, at a server that follows these headers | Refused, for a navigation too (`resource::names_a_forbidden_method`) |
 
-**A navigation may have the headers that only the network writes.** The window can give a load any header (`UrlRequest::headers`), the constellation hands them to the page's process, and that process sends them. The gate cannot tell them from headers that the process wrote. Ours gives none. What is left by this is F49 (a). The three headers that name a method are looked at in a navigation as well: a load to which a window gave one of them with a forbidden method would be refused.
+**A navigation may have the headers that only the network writes.** The window can give a load any header (`UrlRequest::headers`), the constellation hands them to the page's process, and that process sends them. Check 43 does not tell them from headers that the process wrote; check 52 does. The three headers that name a method are looked at in a navigation as well: a load to which a window gave one of them with a forbidden method would be refused.
 
 **The other fields.** `resource::every_field_is_known` names every field. Those that other checks look at stand there with the check's number. No rule looks at the rest. Read, not run:
 
 | Field | What a process gains by writing it |
 | --- | --- |
-| `client.top_level_url`, `referrer` | **Something: F49 (b).** The blocker judges a request by the page that these name, and the person's switch for a site goes by it too. The `Referer` header follows from `referrer` |
-| `user_activation` | The header `Sec-Fetch-User`, on a request whose destination is a document. The constellation knows the person's acts and could say it: F49 (c) |
-| `crash` | Nothing in a request: the answer is a network error with the process's own text, and nothing is sent. In a load it is F49 (a) |
+| `client.top_level_url`, `referrer` | The blocker judges a request by the page that these name, and the person's switch for a site goes by it too. The first is written by the first process (check 45); the `Referer` header follows from `referrer`, which is still the process's |
+| `user_activation` | The header `Sec-Fetch-User`, on a request whose destination is a document. Written by the first process (check 46) |
+| `crash` | Nothing in a request: the answer is a network error with the process's own text, and nothing is sent. In a load it is refused (check 52) |
 | `is_internal_request`, `initiator`, `parser_metadata`, `cryptographic_nonce_metadata`, `integrity_metadata`, `policy_container`, `client.policy_container` | Its own page's security policy is not applied. The policy is there to protect the page from its own content, and a process that was taken over has the page already. Layout says `is_internal_request` honestly, for a picture that it makes of an `<svg>` element. With `initiator` as `Prefetch` the network also writes `Sec-Purpose: prefetch`, which a page gets with a `<link rel=prefetch>` as well |
 | `client.insecure_requests_policy`, `client.upgrade_insecure_navigations_set`, `client.has_trustworthy_ancestor_origin` | An unencrypted request from an encrypted page, the same |
 | `client.network_partition_key` | Only the cache of preflights uses it, and its entries are for an origin (check 7) as well |
 | `destination` | The headers `Sec-Fetch-Dest` and `Accept`, and the kind that the blocker judges the request as. It is no tab's own document for it (check 42) |
-| `method` (every other one), `unsafe_request`, `use_cors_preflight` | A request to another site that needs a preflight, without one. The answer is filtered as before (check 12): F49 (d) |
+| `method` (every other one), `unsafe_request`, `use_cors_preflight` | Nothing on another site without a preflight: check 47 |
 | `credentials_mode`, `use_url_credentials`, `cache_mode`, `referrer_policy`, `keep_alive`, `synchronous`, `backpressure_mode`, `service_workers_mode` | What a page's script may choose, or how the process is given its own answer |
 | `reload_navigation`, `history_navigation` | Nothing: the network does not read them |
 

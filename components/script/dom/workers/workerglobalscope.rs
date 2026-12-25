@@ -48,7 +48,7 @@ use script_bindings::root::rooted_heap_handle;
 use script_bindings::trace::CustomTraceable;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{GenericSend, GenericSender, RoutedReceiver};
-use servo_base::id::{PipelineId, PipelineNamespace, WorkerId};
+use servo_base::id::{BrowsingContextId, PipelineId, PipelineNamespace, WebViewId, WorkerId};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLChan;
 use servo_constellation_traits::WorkerGlobalScopeInit;
@@ -333,6 +333,11 @@ pub(crate) struct WorkerGlobalScope {
     worker_type: WorkerType,
 
     #[no_trace]
+    webview_id: WebViewId,
+    #[no_trace]
+    browsing_context_id: BrowsingContextId,
+
+    #[no_trace]
     worker_id: WorkerId,
     /// A handle for communicating messages to the WebGL thread, if available.
     #[no_trace]
@@ -448,6 +453,8 @@ impl WorkerGlobalScope {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_inherited(
         init: WorkerGlobalScopeInit,
+        webview_id: WebViewId,
+        browsing_context_id: BrowsingContextId,
         worker_name: DOMString,
         worker_type: WorkerType,
         worker_url: ServoUrl,
@@ -487,6 +494,8 @@ impl WorkerGlobalScope {
             ),
             caches: Default::default(),
             worker_id: init.worker_id,
+            webview_id,
+            browsing_context_id,
             #[cfg(feature = "webgl")]
             webgl_chan: init.webgl_chan,
             shared_worker_control: Default::default(),
@@ -673,6 +682,14 @@ impl WorkerGlobalScope {
 
     pub(crate) fn worker_id(&self) -> WorkerId {
         self.worker_id
+    }
+
+    pub(crate) fn webview_id(&self) -> WebViewId {
+        self.webview_id
+    }
+
+    pub(crate) fn browsing_context_id(&self) -> BrowsingContextId {
+        self.browsing_context_id
     }
 
     /// The debugger global for this worker, if devtools created one.
@@ -1300,8 +1317,9 @@ impl WorkerGlobalScope {
     }
 
     /// Run what has come for a load that the running script waits for. `close()` lets that script
-    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end, and
-    /// nothing was run.
+    /// go on, so this runs also when the worker is closing. `false`: the worker is told to end. No
+    /// handler was started after that; one that ran when the worker was told to end may have run,
+    /// at least in part.
     pub(crate) fn process_event_of_running_script(
         &self,
         msg: CommonScriptMsg,

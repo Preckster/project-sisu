@@ -192,6 +192,7 @@ mod from_script {
                 Self::ScriptNewIFrame(..) => target!("ScriptNewIFrame"),
                 Self::CreateAuxiliaryWebView(..) => target!("ScriptNewAuxiliary"),
                 Self::ActivateDocument => target!("ActivateDocument"),
+                Self::TopLevelHeadParsed => target!("TopLevelHeadParsed"),
                 Self::SetFinalUrl(..) => target!("SetFinalUrl"),
                 Self::PostRedirectedToGet => target!("PostRedirectedToGet"),
                 Self::ResendForm => target!("ResendForm"),

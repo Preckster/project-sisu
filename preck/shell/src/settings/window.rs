@@ -12,7 +12,8 @@
 //! **Left out, because the browser does not do what they say yet** (section 5.8 of the
 //! specification and rule EE10): the folder for downloads (nothing is downloaded yet, so a folder
 //! would be a sentence about nothing), the three settings of the protection modes (`cookies.third_party`,
-//! `site_data.clear_on_close`, `connections.https_only`), `fingerprinting.protection`, the list of
+//! `site_data.clear_on_close`, `connections.https_only`; of these, deleting on close is carried out
+//! when "Privacy first" turns it on, only its own row is not shown), `fingerprinting.protection`, the list of
 //! sites to keep, "Clear browsing data", every permission and the list of answers, the suggestions of the
 //! search engine, the bookmarks bar, motion in the browser's own windows, the stronger focus outline, contrast,
 //! "Check now", the default browser, "What is new", the two legal texts, and "Report a
@@ -44,11 +45,13 @@ pub const SHOWN: &[&str] = &[
     "blocking.update_lists",
     "history.keep",
     "clear data",
+    "data.folder",
     "search.engine",
     "appearance.palette",
     "appearance.theme",
     "appearance.text_size",
     "keys.changed",
+    "accessibility.motion",
     "accessibility.motion_pages",
     "accessibility.zoom",
     "location.place",
@@ -67,6 +70,9 @@ pub const LICENCES: &str = "licences";
 /// The button of Privacy and protection that clears what has been stored: it opens the history
 /// page with the form that clears browsing data (rule CL1 of `docs/design/ux/history.md`).
 pub const CLEAR_DATA: &str = "clear data";
+
+/// The button beside the folder where what the person does is kept, which opens it.
+pub const DATA_FOLDER: &str = "data.folder";
 
 /// The commands whose keys cannot be changed (rule EK6).
 const FIXED_COMMANDS: [Command; 4] = [
@@ -278,6 +284,12 @@ impl Loaded {
         Facts {
             version: crate::version::version().to_owned(),
             folder: String::new(),
+            data_folder: self.store.as_ref().map(|store| {
+                std::path::absolute(store.directory())
+                    .unwrap_or_else(|_| store.directory().to_owned())
+                    .display()
+                    .to_string()
+            }),
             default_browser: None,
             lists_date: None,
             private: false,
@@ -321,6 +333,12 @@ pub fn text_scale(profile: &Profile, context: &Context) -> f32 {
     (percent / 100.0).clamp(1.0, 2.0)
 }
 
+/// Whether the window's own parts stand still: the system asks for less motion (`system`), or the
+/// person does with the setting `accessibility.motion` (rule EY1).
+pub fn reduces_motion(profile: &Profile, context: &Context, system: bool) -> bool {
+    system || profile.in_force(context, "accessibility.motion") == "reduce"
+}
+
 /// Whether web pages are told that the person wants less motion (the setting
 /// `accessibility.motion_pages`).
 pub fn asks_less_motion(profile: &Profile, context: &Context) -> bool {
@@ -360,6 +378,12 @@ pub fn keeps_history(profile: &Profile, context: &Context) -> bool {
 /// Whether each download waits for the person to choose Save (the switch `downloads.ask`).
 pub fn asks_where_to_save(profile: &Profile, context: &Context) -> bool {
     profile.in_force(context, "downloads.ask") == "on"
+}
+
+/// Whether a click with the middle button on a page scrolls it (the switch
+/// `scrolling.middle_button`).
+pub fn scrolls_with_middle_button(profile: &Profile, context: &Context) -> bool {
+    profile.in_force(context, "scrolling.middle_button") == "on"
 }
 
 /// The folder that downloads go to, if the person (or the file beside the program) chose one
@@ -540,6 +564,24 @@ mod tests {
         assert!(!asks_less_motion(&page.profile, &context));
         page.click(switch);
         assert!(asks_less_motion(&page.profile, &context));
+    }
+
+    #[test]
+    fn the_window_stands_still_when_the_system_or_the_person_asks() {
+        let context = context();
+        let mut profile = Profile::new(&context);
+        assert!(!reduces_motion(&profile, &context, false));
+        assert!(reduces_motion(&profile, &context, true));
+        profile
+            .own
+            .insert("accessibility.motion".to_owned(), "reduce".to_owned());
+        assert!(reduces_motion(&profile, &context, false));
+        // The setting that tells web pages does not change the window.
+        let mut profile = Profile::new(&context);
+        profile
+            .own
+            .insert("accessibility.motion_pages".to_owned(), "on".to_owned());
+        assert!(!reduces_motion(&profile, &context, false));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use servo::{
     ClipboardDelegate, ConsoleLogLevel, DeviceIntRect, EmbedderControl, InputEvent, InputEventId,
     InputEventResult, JSValue, JavaScriptEvaluationError, LoadStatus, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Preferences, Servo, ServoBuilder,
-    SimpleDialog, StringRequest, WebView, WebViewDelegate,
+    SimpleDialog, StringRequest, WebView, WebViewBuilder, WebViewDelegate,
 };
 use webrender_api::units::DevicePoint;
 
@@ -127,6 +127,11 @@ pub(crate) struct WebViewDelegateImpl {
     /// The addresses that a navigation was asked for.
     pub(crate) navigations: RefCell<Vec<url::Url>>,
     pub(crate) deny_navigations: Cell<bool>,
+    pub(crate) middle_presses: Cell<usize>,
+    /// The press that the last of those named.
+    pub(crate) middle_press: Cell<Option<InputEventId>>,
+    /// Each link with the address of the document that holds it.
+    pub(crate) middle_links: RefCell<Vec<(url::Url, url::Url)>>,
 }
 
 #[allow(dead_code)] // Used by some tests and not others
@@ -149,6 +154,9 @@ impl WebViewDelegateImpl {
         self.input_events_handled.set(0);
         self.navigations.borrow_mut().clear();
         self.deny_navigations.set(false);
+        self.middle_presses.set(0);
+        self.middle_press.set(None);
+        self.middle_links.borrow_mut().clear();
     }
 
     pub fn last_embedder_control_rect(&self) -> DeviceIntRect {
@@ -178,6 +186,15 @@ impl WebViewDelegate for WebViewDelegateImpl {
         } else {
             request.allow();
         }
+    }
+
+    fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
+        self.middle_press.set(Some(press));
+        self.middle_presses.set(self.middle_presses.get() + 1);
+    }
+
+    fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url, document_url: url::Url) {
+        self.middle_links.borrow_mut().push((url, document_url));
     }
 
     fn notify_url_changed(&self, _webview: servo::WebView, _url: url::Url) {
@@ -387,4 +404,50 @@ impl ClipboardDelegate for SimpleClipboardDelegate {
     fn set_text(&self, _webview: WebView, new_contents: String) {
         *self.data.borrow_mut() = new_contents;
     }
+}
+
+/// A page with one green square of 50 CSS pixels on white.
+#[allow(dead_code)] // Used by some tests and not others
+const SQUARE_PAGE: &str = "data:text/html,<!DOCTYPE html><title>square</title>\
+    <body style='margin:0;background:white'>\
+    <div style='width:50px;height:50px;background:green'></div>";
+
+/// The test of issue #1314, in one process and in several: the picture of a page follows its
+/// zoom. Each picture is asked for right after the zoom is set and taken once, because a
+/// screenshot waits until the page has drawn itself again.
+///
+/// A picture is of everything that the rendering context shows, so a test that has more than one
+/// [`WebView`] has to hide the others, as a window with tabs does.
+#[allow(dead_code)] // Used by some tests and not others
+pub(crate) fn assert_the_picture_follows_the_page_zoom(servo_test: &ServoTest) {
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(url::Url::parse(SQUARE_PAGE).expect("A valid address"))
+        .build();
+    servo_test.spin_for(
+        || "the page with the square".to_owned(),
+        || webview.page_title().as_deref() != Some("square"),
+    );
+
+    let green_pixels = || {
+        let picture = Rc::new(RefCell::new(None));
+        let taken = picture.clone();
+        webview.take_screenshot(None, move |result| *taken.borrow_mut() = Some(result));
+        servo_test.spin_for(
+            || "a picture of the page".to_owned(),
+            || picture.borrow().is_none(),
+        );
+        picture
+            .take()
+            .expect("Waited for the picture")
+            .expect("Should get a picture")
+            .pixels()
+            .filter(|pixel| pixel.0 == [0, 128, 0, 255])
+            .count()
+    };
+    assert_eq!(green_pixels(), 50 * 50);
+    webview.set_page_zoom(2.0);
+    assert_eq!(green_pixels(), 100 * 100, "zoomed in");
+    webview.set_page_zoom(1.0);
+    assert_eq!(green_pixels(), 50 * 50, "zoomed back");
 }
