@@ -520,6 +520,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card failed' }
           if (-not ($said -match 'a new one draws the window')) { throw 'the graphics device was not replaced' }
           if (-not ($said -match 'told to remove the graphics device')) { throw 'Direct3D 12 did not remove the device' }
+          # With the engine on the card, its device is taken away too.
+          target\debug\preck-shell.exe --check --lose-card --card-for-pages 2>&1 | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --lose-card --card-for-pages failed' }
+          if (-not ($said -match 'a new graphics device draws the pages')) { throw "the pages' device was not replaced" }
           # The engine on the system's adapter: the runner's software adapter stands in.
           target\debug\preck-shell.exe --check --card-for-pages 2>&1 | Tee-Object -Variable said
           if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check --card-for-pages failed' }

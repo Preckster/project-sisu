@@ -65,8 +65,8 @@ use wr_malloc_size_of::MallocSizeOfOps;
 use crate::Paint;
 use crate::drawing::{DrawingWatch, catch_drawing_panic};
 use crate::embedded_pages::EmbeddedPages;
-use crate::font_resources::KnownFonts;
-use crate::paint::{RepaintReason, WebRenderDebugOption};
+use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
+use crate::paint::{RepaintReason, WebRenderDebugOption, note_loss};
 use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
 };
@@ -77,6 +77,22 @@ use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
 use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
+
+/// How often a device of the same kind as the lost one is asked for, and how long apart,
+/// before the processor is asked to draw the pages.
+const RENEWAL_ATTEMPTS: u32 = 3;
+const RENEWAL_PAUSE: Duration = Duration::from_secs(1);
+
+/// A loss of the device that has not been answered with a new WebRender or with the end yet.
+#[derive(Clone, Copy)]
+struct Renewal {
+    /// The attempts that have failed.
+    failed: u32,
+    /// The next one is not made before this.
+    not_before: Instant,
+    /// Whether there have been too many losses, asked once for each loss.
+    too_many_losses: Option<bool>,
+}
 
 /// A WebRender instance on the device of a rendering context.
 struct WebRenderInstance {
@@ -186,7 +202,7 @@ fn create_webrender(
             namespace_alloc_by_client: true,
             render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
             scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing))),
-            shared_font_namespace: Some(painter_id.into()),
+            shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
             ..Default::default()
         },
         None,
@@ -290,8 +306,11 @@ pub(crate) struct Painter {
     /// Drawing has ended because the graphics device is lost.
     device_lost: Cell<bool>,
 
-    /// A loss that has not been answered with a new WebRender or with the end yet.
-    renewal_due: Cell<bool>,
+    /// The loss that is being answered.
+    renewal: Cell<Option<Renewal>>,
+
+    /// When the device that this painter draws with was taken.
+    device_since: Instant,
 
     /// How often this painter's WebRender has been made anew. Its reports carry the number.
     pub(crate) webrender_generation: u32,
@@ -371,7 +390,8 @@ impl Painter {
             fonts: Default::default(),
             drawing,
             device_lost: Cell::default(),
-            renewal_due: Cell::default(),
+            renewal: Cell::default(),
+            device_since: Instant::now(),
             webrender_generation: 0,
             last_image_key: Cell::default(),
             record: Default::default(),
@@ -440,7 +460,11 @@ impl Painter {
             return false;
         }
         if !self.device_lost.replace(true) {
-            self.renewal_due.set(true);
+            self.renewal.set(Some(Renewal {
+                failed: 0,
+                not_before: Instant::now(),
+                too_many_losses: None,
+            }));
         }
         self.drawing.end();
         true
@@ -453,9 +477,56 @@ impl Painter {
         ImageKey::new(self.webrender_api.get_namespace_id(), number)
     }
 
-    /// Whether the device has been lost since this was asked the last time.
-    pub(crate) fn take_renewal_due(&self) -> bool {
-        self.renewal_due.take()
+    /// Whether a lost device is still to be replaced. There is no WebRender to call then.
+    pub(crate) fn is_renewing(&self) -> bool {
+        self.renewal.get().is_some()
+    }
+
+    /// Makes the next attempt to replace a lost device, if one is due: up to
+    /// [`RENEWAL_ATTEMPTS`] with a device of the same kind, then, or at once after too many
+    /// `losses`, one that draws on the processor. If that fails too, drawing stays ended.
+    /// Says whether the processor has just taken over.
+    pub(crate) fn go_on_with_renewal(&mut self, paint: &Paint, losses: &mut Vec<Instant>) -> bool {
+        let Some(mut renewal) = self.renewal.get() else {
+            return false;
+        };
+        let now = Instant::now();
+        if now < renewal.not_before {
+            return false;
+        }
+        // WebGL contexts, and video that is drawn with GL, would be left on the old device.
+        if self
+            .record
+            .has_gl_images(&paint.webrender_external_image_id_manager())
+        {
+            warn!("{}: not renewed, a page draws with GL", self.painter_id);
+            self.renewal.set(None);
+            return false;
+        }
+
+        let too_many = *renewal
+            .too_many_losses
+            .get_or_insert_with(|| note_loss(losses, self.device_since, now));
+        let by_processor = too_many || renewal.failed >= RENEWAL_ATTEMPTS;
+        let Err(why) = self.renew(paint, by_processor) else {
+            self.renewal.set(None);
+            return by_processor;
+        };
+        warn!("{}: {why}", self.painter_id);
+        if by_processor {
+            self.renewal.set(None);
+            return false;
+        }
+        renewal.failed += 1;
+        renewal.not_before = Instant::now() + RENEWAL_PAUSE;
+        self.renewal.set(Some(renewal));
+        // Nothing else may happen in the meantime.
+        let waker = paint.event_loop_waker.clone_box();
+        std::thread::spawn(move || {
+            std::thread::sleep(RENEWAL_PAUSE);
+            waker.wake();
+        });
+        false
     }
 
     /// Stops the threads of WebRender and frees what its renderer holds, without touching the
@@ -495,8 +566,8 @@ impl Painter {
     }
 
     /// The window has gone to another graphics adapter: draws on that one from now on (#1763),
-    /// by the way of a lost device. A page that draws with GL stays where it is, as it could
-    /// not be taken along.
+    /// by the way of a lost device, but one that does not count towards the processor. A page
+    /// that draws with GL stays where it is, as it could not be taken along.
     pub(crate) fn follow_adapter(&mut self, paint: &Paint) {
         if self.drawing.has_ended() ||
             !self.rendering_context.adapter_changed() ||
@@ -505,46 +576,45 @@ impl Painter {
         {
             return;
         }
+        self.device_lost.set(true);
+        self.renewal.set(Some(Renewal {
+            failed: 0,
+            not_before: Instant::now(),
+            too_many_losses: Some(false),
+        }));
         self.drawing.end();
-        self.renew(paint);
     }
 
-    /// After a loss of the device: makes the context and WebRender anew, and gives WebRender
-    /// all that the old one held. If that cannot be done, drawing stays ended.
-    pub(crate) fn renew(&mut self, paint: &Paint) {
-        // WebGL contexts, and video that is drawn with GL, would be left on the old device.
-        if self
-            .record
-            .has_gl_images(&paint.webrender_external_image_id_manager())
-        {
-            warn!("{}: not renewed, a page draws with GL", self.painter_id);
-            return;
-        }
-
+    /// Makes the context and WebRender anew, and gives WebRender all that the old one held.
+    /// A driver that has just lost a device may fail, or panic, at any step of this.
+    fn renew(&mut self, paint: &Paint, by_processor: bool) -> Result<(), String> {
         self.take_down_webrender();
-        if let Err(error) = self.rendering_context.renew() {
-            warn!("{}: no new graphics device: {error:?}", self.painter_id);
-            return;
-        }
+        catch_drawing_panic(|| {
+            if by_processor {
+                self.rendering_context.renew_in_software()
+            } else {
+                self.rendering_context.renew()
+            }
+        })
+        .map_err(|()| "the driver failed to give a new graphics device".to_string())?
+        .map_err(|error| format!("no new graphics device: {error:?}"))?;
         if !paint.replace_surfman_details(self.painter_id, &self.rendering_context) {
             warn!("{}: WebGL will be unavailable", self.painter_id);
         }
 
         let generation = self.webrender_generation + 1;
         let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
-        let instance = match create_webrender(
-            paint,
-            &self.rendering_context,
-            self.painter_id,
-            generation,
-            drawing.clone(),
-        ) {
-            Ok(instance) => instance,
-            Err(error) => {
-                warn!("{}: no new WebRender: {error:?}", self.painter_id);
-                return;
-            },
-        };
+        let instance = catch_drawing_panic(|| {
+            create_webrender(
+                paint,
+                &self.rendering_context,
+                self.painter_id,
+                generation,
+                drawing.clone(),
+            )
+        })
+        .map_err(|()| "making a new WebRender panicked".to_string())?
+        .map_err(|error| format!("no new WebRender: {error:?}"))?;
         self.webrender_gl = self.rendering_context.gleam_gl_api();
         self.webrender_renderer = Some(instance.renderer);
         self.webrender_api = instance.api;
@@ -552,6 +622,7 @@ impl Painter {
         self.webrender_generation = generation;
         self.drawing = drawing;
         self.device_lost.set(false);
+        self.device_since = Instant::now();
         self.drawing_end_noticed = false;
         // The frames of the old WebRender that had not been reported never will be.
         self.pending_frames.set(0);
@@ -560,12 +631,17 @@ impl Painter {
             webview_renderer.set_webrender(self.webrender_document, self.drawing.clone());
         }
         self.clear_background();
+        // Lost again already. The caller writes this attempt over the loss just noted.
+        if self.device_lost.get() {
+            return Err("the new graphics device is lost already".to_string());
+        }
 
         for transaction in self.fonts.replay() {
             self.send_transaction(transaction);
         }
         self.send_transaction(self.record.replay());
         self.send_root_pipeline_display_list();
+        Ok(())
     }
 
     /// Returns whether the device is lost, which is not a GL error to assert on.
@@ -2026,7 +2102,7 @@ impl Painter {
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
         // A request between a loss and the renewal waits for the new WebRender.
-        if self.drawing.has_ended() && !self.renewal_due.get() {
+        if self.drawing.has_ended() && !self.is_renewing() {
             self.screenshot_taker.fail_new_request(callback);
             // Nothing else may happen for a long time, and the callback waits for a turn.
             self.drawing.wake();
