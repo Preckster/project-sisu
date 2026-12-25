@@ -23,7 +23,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from check_build_cache import steps_of  # noqa: E402
+from check_build_cache import steps_of  # noqa: E402  # pyrefly: ignore
 
 DEFAULT_ROOT = os.path.dirname(os.path.dirname(HERE))
 
@@ -40,7 +40,10 @@ WITHOUT: dict[tuple[str, str], str] = {
     ("build-windows.yml", "Watch for a preck-shell that hangs (etc\\ci\\hang_stacks.ps1)"): "starts a watcher and ends",
     ("clippy.yml", "Check of servoshell on Boa (cargo check)"): "a build; the self-test before it takes seconds",
     ("release-build.yml", "Compare the tag with the version of the program"): "reads files, seconds",
-    ("release-build.yml", r"No legal text is still to be written (etc\ci\check_legal_texts.py)"): "reads files, seconds",
+    (
+        "release-build.yml",
+        r"No legal text is still to be written (etc\ci\check_legal_texts.py)",
+    ): "reads files, seconds",
     ("style.yml", "Direct use of the JavaScript engine (etc/ci/check_engine_calls.py)"): "reads files, seconds",
 }
 
