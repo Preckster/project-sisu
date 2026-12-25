@@ -359,6 +359,7 @@ fn parse_error(error: JsError, padded: &str, filename: &str, first_line: u32) ->
             filename: filename.to_owned(),
             line,
             col,
+            muted_errors: false,
         },
     }
 }
