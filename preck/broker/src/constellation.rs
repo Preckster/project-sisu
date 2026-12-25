@@ -999,6 +999,10 @@ pub fn rule_named(
     pages: &impl Pages,
     mut message: Message,
 ) -> Option<Message> {
+    // The message passed the gate before the process was found to break the rules (#1334).
+    if record.broke_the_rules() {
+        return None;
+    }
     let sender = message.1;
     let known = pages.knows_page(sender);
     let judged_as = if known {

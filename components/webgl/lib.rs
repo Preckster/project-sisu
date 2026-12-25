@@ -7,7 +7,6 @@
 pub use webgl_mode::WebGLComm;
 
 mod draws;
-mod gpu_name;
 mod preserved_drawing;
 mod shaders;
 mod waiting;
