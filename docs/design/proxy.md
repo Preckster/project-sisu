@@ -141,7 +141,7 @@ The list is read once in a run, like the system's roots. If Windows writes a lon
 | `file://host/…` | The system (Windows) | Refused (XP16) |
 | Update and list checks, crash and site reports | Not built | Door (XP17) |
 | Developer tools server, WebDriver, the headless program's control port | They listen, or talk to this computer only | Not requests; unchanged |
-| Another program that the person opens a file or link with | That program | Outside the browser; the settings sentence says "this browser" |
+| Another program that the person opens a file or link with | That program | Outside the browser; the settings sentence says "this browser", and a line under the choice says it of downloads that are opened ([#1664](https://github.com/preck-dev/project-sisu/issues/1664)) |
 | The system's own traffic (time, its updates) | The system | Outside the browser |
 
 ## 5. The system's settings

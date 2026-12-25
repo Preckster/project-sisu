@@ -450,7 +450,7 @@ impl Page {
     }
 
     /// The lines under the choice of the proxy (rule EG6): what was read from the system, why
-    /// nothing is loaded, and on Windows what a proxy costs.
+    /// nothing is loaded, what a proxy does not reach, and on Windows what it costs.
     fn proxy_lines(&self, lines: &mut Vec<String>) {
         let system = &self.context.system;
         let choice = self.value(proxy::CHOICE);
@@ -493,8 +493,11 @@ impl Page {
         }
         let proxied =
             choice == proxy::MANUAL || (choice == proxy::SYSTEM && system.named.is_some());
-        if system.windows && proxied {
-            lines.push(words::PROXY_CERTIFICATES.to_owned());
+        if proxied {
+            lines.push(words::PROXY_OPENED_DOWNLOADS.to_owned());
+            if system.windows {
+                lines.push(words::PROXY_CERTIFICATES.to_owned());
+            }
         }
     }
 
