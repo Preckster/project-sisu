@@ -11,14 +11,13 @@ use std::sync::Arc;
 use preck_broker::{ProcessRecord, constellation};
 use servo_base::generic_channel::GenericCallback;
 use servo_base::id::{
-    BroadcastChannelRouterId, Index, MessagePortId, MessagePortRouterId, PainterId, PipelineId,
-    PipelineNamespace, PipelineNamespaceId, WebViewId,
+    BroadcastChannelRouterId, BrowsingContextId, Index, MessagePortId, MessagePortRouterId,
+    PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
 use servo_constellation_traits::{BroadcastChannelMsg, ScriptToConstellationMessage as M};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
-use webrender_api::IdNamespace;
 
 #[path = "support/register.rs"]
 mod register;
@@ -82,7 +81,11 @@ fn messages(
 }
 
 fn page() -> (WebViewId, PipelineId) {
-    let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    // Written out: this thread has no namespace to make ids from, and each call gives the same.
+    let webview = WebViewId::mock_for_testing(BrowsingContextId {
+        namespace_id: PipelineNamespaceId(OWN),
+        index: Index::new(1).expect("an index"),
+    });
     let pipeline = PipelineId {
         namespace_id: PipelineNamespaceId(OWN),
         index: Index::new(1).expect("an index"),
