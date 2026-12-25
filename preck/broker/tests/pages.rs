@@ -1330,10 +1330,10 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
 
 #[test]
 fn check_16_an_address_that_the_network_gave_one_page_is_not_another_pages() {
-    // A page that a redirect leads to another site is that site's, for that page and no other
-    // (F17 says that the constellation does not yet move it to the other site's process).
+    // A page that a redirect leads to another address of its site is at that address, for that
+    // page and no other. (A redirect to another site is another process's page, #941.)
     let world = world();
-    let bank = url("https://shop.other.example/login");
+    let bank = url("https://login.own.example/login");
     let attacker = url("http://www.own.example/redirect.html");
     let second = pipeline(1, 2);
     world.record.hold_pipeline(second, world.webview, &own());
