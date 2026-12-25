@@ -23,7 +23,7 @@ use crate::dom::types::Element;
 use crate::dom::window::Window;
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::event_loop::script_thread::ScriptThread;
-use crate::navigation::navigate;
+use crate::navigation::{may_open, navigate, refuse_the_file};
 
 bitflags::bitflags! {
     /// Describes the different relations that can be specified on elements using the `rel`
@@ -444,6 +444,16 @@ pub(crate) fn follow_hyperlink(
     let Some(source) = document.browsing_context() else {
         return;
     };
+
+    // Before a target is chosen: a refusal opens no tab.
+    if let Some(href) = subject.get_attribute_string_value(&local_name!("href")) &&
+        let Ok(url) = document.encoding_parse_a_url(&href) &&
+        !may_open(&url, &document)
+    {
+        refuse_the_file(cx, document.window(), &url);
+        return;
+    }
+
     let (maybe_chosen, history_handling) = match target_attribute_value {
         Some(name) => {
             let (maybe_chosen, window_open_type) =

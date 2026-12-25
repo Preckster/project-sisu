@@ -128,6 +128,14 @@ impl<T> GenericCallback<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
 {
+    /// A callback that does nothing, for when the one that was wanted could not be made: in
+    /// several processes it cannot be given to another process.
+    pub fn dead() -> Self {
+        GenericCallback(GenericCallbackVariants::InProcess(Arc::new(Mutex::new(
+            |_: Result<T, SendError>| {},
+        ))))
+    }
+
     /// Creates a new GenericCallback.
     ///
     /// The callback should not do any heavy work and not block.
