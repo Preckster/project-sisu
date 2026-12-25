@@ -17,6 +17,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -450,6 +451,9 @@ struct HeldPipeline {
     /// The addresses that the page's own history messages (`PushHistoryState`,
     /// `ReplaceHistoryState`) were passed on for: each is of an origin that the page was at.
     pushed_urls: Vec<String>,
+    /// The paths that the last "send keys" of a WebDriver session to this page named, until the
+    /// page's process asks for them (check 25).
+    named_files: Vec<PathBuf>,
 }
 
 /// A page that began as `about:blank` or `about:srcdoc` in a frame or a window that another page
@@ -1522,6 +1526,7 @@ impl ProcessRecord {
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
                 pushed_urls,
+                named_files: Vec::new(),
             });
         drop(held);
         self.note_step(pipeline, Step::Held);
@@ -3583,9 +3588,39 @@ impl ProcessRecord {
         Ok(gates)
     }
 
-    /// Whether this is a test or WebDriver session, in which the file manager selects the files
-    /// at the paths that a page names (the page's `accept_current_paths_for_testing`). Off unless
-    /// the first process says so.
+    /// A WebDriver session sent keys to an element of `pipeline`, and these are the files that
+    /// the text names (check 25). The page's process may be given them, once. What an earlier
+    /// command named for the page is forgotten.
+    ///
+    /// Only absolute paths are kept: a word typed into a text field is not to name a file or a
+    /// folder in the first process's working directory.
+    pub fn name_files(&self, pipeline: PipelineId, mut paths: Vec<PathBuf>) {
+        paths.retain(|path| path.is_absolute());
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.named_files = paths;
+        }
+    }
+
+    /// Whether `paths` are the ones that [`name_files`](ProcessRecord::name_files) named for
+    /// `pipeline`.
+    pub(crate) fn names_files(&self, pipeline: PipelineId, paths: &[PathBuf]) -> bool {
+        self.held()
+            .pipelines
+            .get(&pipeline)
+            .is_some_and(|info| info.named_files == paths)
+    }
+
+    /// The files that were named for `pipeline` are asked for: they are not named any more.
+    pub(crate) fn use_up_named_files(&self, pipeline: PipelineId) {
+        if let Some(info) = self.held().pipelines.get_mut(&pipeline) {
+            info.named_files.clear();
+        }
+    }
+
+    /// Whether the testing bindings by which a page's script names files are on
+    /// (`HTMLInputElement.selectFiles`). It gives the script nothing (check 25); it says that an
+    /// honest process may ask, so that a refusal does not count towards ending it (check 50).
+    /// Off unless the first process says so.
     pub fn allow_file_selection_for_testing(&self, allowed: bool) {
         self.held().file_selection_for_testing = allowed;
     }

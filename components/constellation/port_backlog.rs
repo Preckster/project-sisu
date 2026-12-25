@@ -194,6 +194,14 @@ mod tests {
         // The queue to the receiving process is told that it is a port's.
         let measured = servo_base::generic_channel::measure_answer(&message(Default::default()));
         assert!(measured.port_regions.is_some());
+        // Pictures travel as bytes, counted once, and the queue holds a region for each.
+        let measured = servo_base::generic_channel::measure_answer(&pictures(2));
+        assert_eq!(measured.port_regions, Some(2));
+        assert!(
+            (2 * pixel_bytes..3 * pixel_bytes).contains(&measured.bytes),
+            "{}",
+            measured.bytes
+        );
 
         // A port that is sent on with its buffer.
         let id = MessagePortId::new();

@@ -227,7 +227,12 @@ impl App {
                 .then(|| tab.page.title.clone())
                 .flatten(),
             new_tab_page: tab.content == Content::Start(StartPage::NewTab),
-            failed: self.ours().is_some(),
+            // The page for the failure of what the field says, not one that is still there
+            // from before while that loads.
+            failed: self.ours().is_some() &&
+                tab.page.failure.as_ref().is_none_or(|failure| {
+                    crate::address::shown_address(&failure.address) == tab.address
+                }),
             focus: state.focus,
             ..check_stop::Facts::default()
         }

@@ -272,7 +272,7 @@ jobs:
       - name: Named access on window and document (tests/boa/window-proxy/run.py)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
-        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html
+        run: python3 tests/boa/window-proxy/run.py target/debug/servoshell named.html open.html
 
       # The build-check page of docs/building.md, rendered to a PNG by this build, for the part "boa" to
       # compare the Boa build's with (issue 15 of milestone 4, docs/design/boa-swap/milestone-4.md, and issue #614).
@@ -1316,7 +1316,7 @@ jobs:
       - name: A tab with an endless script is closed on the Boa build (tests/boa/tab-close)
         if: ${{ !cancelled() && github.job == 'boa' }}
         timeout-minutes: 10
-        run: python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell
+        run: python3 tests/boa/tab-close/run.py target/debug/servoshell
 
       # Issue #627 (milestone 5, D7): console/, the timers, dom/events/ and dom/nodes/ of the web platform tests, run
       # through WebDriver by the program that the build step made. tests/boa/wpt/failures.txt lists what fails; the
