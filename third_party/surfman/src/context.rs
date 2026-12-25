@@ -41,6 +41,10 @@ bitflags! {
         /// The OpenGL compatibility profile will be used. If this is not present, the core profile
         /// is used.
         const COMPATIBILITY_PROFILE = 0x08;
+        /// The context is told of a reset of its device, which `glGetGraphicsResetStatus` then
+        /// names (`EGL_EXT_create_context_robustness`, lose the context on a reset). Only the
+        /// EGL backends ask for it; the others ignore it. A change of ours, see `PRECK.md`.
+        const RESET_NOTIFICATION    = 0x10;
     }
 }
 

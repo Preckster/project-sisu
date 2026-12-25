@@ -13,7 +13,7 @@ members = [
     "tests/unit/*",
 ]
 default-members = ["ports/servoshell"]
-exclude = [".cargo", "support/crown", "third_party/iced_wgpu"]
+exclude = [".cargo", "support/crown", "third_party/iced_wgpu", "third_party/surfman"]
 
 [workspace.package]
 version = "0.9.0"
@@ -539,6 +539,10 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# surfman 0.14.0 with one change of ours: a context can ask to be told of a reset of its
+# graphics device, without which ANGLE shows no sign of a lost one (issue #1416;
+# third_party/surfman/PRECK.md). It goes away with a release of surfman that can ask.
+surfman = { path = "third_party/surfman" }
 # Iced's GPU renderer 0.14.0 with one change of ours: a lost graphics device is replaced and
 # the window goes on (issue #1221; third_party/iced_wgpu/PRECK.md). It goes away with a
 # release of Iced that does this itself.

@@ -23,6 +23,9 @@ use std::thread;
 #[allow(dead_code)]
 const DUMMY_PBUFFER_SIZE: EGLint = 16;
 const RGB_CHANNEL_BIT_DEPTH: EGLint = 8;
+/// `EGL_EXT_create_context_robustness`.
+const EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT: EGLint = 0x3138;
+const EGL_LOSE_CONTEXT_ON_RESET_EXT: EGLint = 0x31BF;
 
 pub(crate) struct EGLBackedContext {
     pub(crate) egl_context: EGLContext,
@@ -51,6 +54,7 @@ pub struct ContextDescriptor {
     pub(crate) egl_config_id: EGLint,
     pub(crate) gl_version: GLVersion,
     pub(crate) compatibility_profile: bool,
+    pub(crate) reset_notification: bool,
 }
 
 #[must_use]
@@ -434,6 +438,7 @@ impl ContextDescriptor {
                 egl_config_id,
                 gl_version,
                 compatibility_profile,
+                reset_notification: flags.contains(ContextAttributeFlags::RESET_NOTIFICATION),
             })
         })
     }
@@ -451,6 +456,8 @@ impl ContextDescriptor {
             egl_config_id,
             gl_version,
             compatibility_profile,
+            // Not read back: a descriptor made from a context only serves to name its config.
+            reset_notification: false,
         }
     }
 
@@ -497,6 +504,10 @@ impl ContextDescriptor {
             ContextAttributeFlags::COMPATIBILITY_PROFILE,
             self.compatibility_profile,
         );
+        attribute_flags.set(
+            ContextAttributeFlags::RESET_NOTIFICATION,
+            self.reset_notification,
+        );
 
         // Create appropriate context attributes.
         ContextAttributes {
@@ -535,6 +546,14 @@ pub(crate) unsafe fn create_context(
         egl_context_attributes.extend(&[
             EGL_CONTEXT_OPENGL_PROFILE_MASK as EGLint,
             EGL_CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT,
+        ]);
+    }
+
+    // A change of ours, see `PRECK.md`.
+    if descriptor.reset_notification {
+        egl_context_attributes.extend(&[
+            EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT,
+            EGL_LOSE_CONTEXT_ON_RESET_EXT,
         ]);
     }
 
