@@ -598,6 +598,12 @@ pub(crate) fn navigate(
     // given navigable, "navigate", sourceSnapshotParams, targetSnapshotParams,
     // userInvolvement, navigationId, navigationParams, cspNavigationType,
     // with allowPOST set to true and completionSteps set to the following step:
+    let mut load_data = load_data;
+    let mut target_snapshot_params = target_snapshot_params;
+    load_data.creation_sandboxing_flag_set =
+        stated_sandboxing_flags(load_data.creation_sandboxing_flag_set);
+    target_snapshot_params.sandboxing_flags =
+        stated_sandboxing_flags(target_snapshot_params.sandboxing_flags);
     window.send_to_constellation(ScriptToConstellationMessage::LoadUrl(
         load_data,
         history_handling,
@@ -658,6 +664,27 @@ pub(crate) fn determine_iframe_element_referrer_policy(
         })
         // Step 2. Return the empty string.
         .unwrap_or(ReferrerPolicy::EmptyString)
+}
+
+#[cfg(feature = "testbinding")]
+thread_local! {
+    static STATES_NO_SANDBOXING_FLAGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For tests: from now on this script thread states no sandboxing flags to the constellation, as
+/// a process that was taken over could. The documents that it makes itself keep theirs.
+#[cfg(feature = "testbinding")]
+pub(crate) fn state_no_sandboxing_flags() {
+    STATES_NO_SANDBOXING_FLAGS.set(true);
+}
+
+/// Every place that states sandboxing flags to the constellation passes them through here.
+pub(crate) fn stated_sandboxing_flags(flags: SandboxingFlagSet) -> SandboxingFlagSet {
+    #[cfg(feature = "testbinding")]
+    if STATES_NO_SANDBOXING_FLAGS.get() {
+        return SandboxingFlagSet::empty();
+    }
+    flags
 }
 
 /// <https://html.spec.whatwg.org/multipage/#snapshotting-target-snapshot-params>

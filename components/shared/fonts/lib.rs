@@ -18,6 +18,9 @@ pub use font_descriptor::*;
 pub use font_identifier::*;
 pub use font_template::*;
 use fontsan::TableAction;
+// `fontsan` is built without a zlib of its own: the `uncompress` that its C++ calls for a WOFF
+// table is the one of this crate, which nothing names unless it is named here.
+use libz_rs_sys as _;
 use malloc_size_of_derive::MallocSizeOf;
 pub use memmap2::Mmap;
 use read_fonts::{FontRef, ReadError};
