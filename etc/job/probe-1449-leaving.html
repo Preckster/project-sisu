@@ -1,0 +1,23 @@
+<!doctype html><meta charset=utf-8><body><canvas></canvas><iframe></iframe><script>
+// Untracked (#1449): what keeps a canvas alive until the thread's last destructors? One thing for each ?name.
+window.context = document.querySelector("canvas").getContext("2d");
+context.fillRect(0, 0, 1, 1);
+const keep = () => context;
+const cases = {
+  plain() {},
+  interval() { setInterval(keep, 1000); },
+  timeout() { setTimeout(keep, 100000); },
+  listener() { addEventListener("resize", keep); },
+  promise() { window.p = new Promise(() => {}); p.then(keep); },
+  fonts() { document.fonts.ready.then(keep); new FontFace("x", "url(none.woff)").load().catch(keep); },
+  observer() { new MutationObserver(keep).observe(document, {subtree: true, childList: true}); new ResizeObserver(keep).observe(document.body); },
+  worker() { window.w = new Worker(URL.createObjectURL(new Blob(["setInterval(() => {}, 1000)"]))); },
+  channel() { window.c = new MessageChannel(); c.port1.onmessage = keep; window.b = new BroadcastChannel("x"); b.onmessage = keep; },
+  media() { window.a = new Audio(); matchMedia("(min-width: 1px)").addEventListener("change", keep); },
+  idb() { indexedDB.open("x").onsuccess = keep; },
+  fetching() { fetch("c.html").then(keep); const x = new XMLHttpRequest(); x.open("GET", "c.html"); x.onload = keep; x.send(); },
+  subtle() { crypto.subtle.digest("SHA-256", new Uint8Array(4)).then(keep); navigator.permissions.query({name: "notifications"}).then(keep); },
+  frame() { const f = document.querySelector("iframe"); window.kept = f.contentWindow; window.keptDocument = f.contentDocument; f.remove(); },
+};
+cases[location.search.slice(1)]();
+</script>
