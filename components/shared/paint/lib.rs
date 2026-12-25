@@ -112,7 +112,8 @@ pub enum PaintMessage {
     /// WebRender has produced a new frame. This message informs `Paint` that
     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-    NewWebRenderFrameReady(PainterId, DocumentId, bool),
+    /// The last is the number of the painter's WebRender instance, one higher at each renewal.
+    NewWebRenderFrameReady(PainterId, DocumentId, bool, u32),
     /// Script or the Constellation is notifying the renderer that a Pipeline has finished
     /// shutting down. The renderer will not discard the Pipeline until both report that
     /// they have fully shut it down, to avoid recreating it due to any subsequent
@@ -187,7 +188,7 @@ pub enum PaintMessage {
     GenerateImageKey(WebViewId, GenericSender<ImageKey>),
     /// The same as the above but it will be forwarded to the pipeline instead
     /// of send via a channel.
-    GenerateImageKeysForPipeline(WebViewId, PipelineId),
+    GenerateImageKeysForPipeline(WebViewId, PipelineId, u32),
     /// Perform a resource update operation.
     UpdateImages(PainterId, SmallVec<[ImageUpdate; 1]>),
     /// Pause all pipeline display list processing for the given pipeline until the
@@ -267,6 +268,21 @@ pub struct SerializableDisplayListPayload {
 
     #[serde(with = "serde_bytes")]
     pub spatial_tree: Vec<u8>,
+}
+
+/// The most image keys that a pipeline gets for one request because images wait for them.
+pub const MOST_IMAGE_KEYS_FOR_WAITING_IMAGES: u64 = 100;
+
+/// How many image keys `Paint` makes for a pipeline where `waiting` images wait for one. Each
+/// batch takes a round trip over the constellation and the page's busy script thread, so ten at a
+/// time kept a page with 1,500 images from finishing its load in a minute (issue #1656). The
+/// bound is `Paint`'s: `waiting` is what a content process says, and each image that is added
+/// holds a descriptor of the first process while it waits for painting. `batch_size` (the
+/// preference `image_key_batch_size`) is the least.
+pub fn image_keys_in_a_batch(waiting: u32, batch_size: u64) -> u64 {
+    u64::from(waiting)
+        .min(MOST_IMAGE_KEYS_FOR_WAITING_IMAGES)
+        .max(batch_size)
 }
 
 /// A mechanism to send messages from ScriptThread to the parent process' WebRender instance.
@@ -528,10 +544,17 @@ impl CrossProcessPaintApi {
     /// Sends a message to `Paint` for creating new image keys.
     /// `Paint` will then send a batch of keys over the constellation to the script_thread
     /// and the appropriate pipeline.
-    pub fn generate_image_key_async(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
+    /// `waiting` is how many images wait for a key, see [`image_keys_in_a_batch`].
+    pub fn generate_image_key_async(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        waiting: usize,
+    ) {
         if let Err(e) = self.0.send(PaintMessage::GenerateImageKeysForPipeline(
             webview_id,
             pipeline_id,
+            u32::try_from(waiting).unwrap_or(u32::MAX),
         )) {
             warn!("Could not send image keys to Paint {}", e);
         }

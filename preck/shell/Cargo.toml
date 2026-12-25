@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.4.2"
+version = "0.5.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -251,6 +251,12 @@ required-features = ["window"]
 # own page for the failure, and a `mailto:` address that a page's link leads to is refused.
 [[test]]
 name = "failure_pages"
+required-features = ["window"]
+
+# The page test of the proxy's password (issue #589): the engine asks for it on a load that the
+# proxy refuses, and gives what was typed to that proxy alone.
+[[test]]
+name = "proxy_password_page"
 required-features = ["window"]
 
 # The page test of notifications (issue #333): a page makes a notification after it was refused
