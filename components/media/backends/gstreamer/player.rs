@@ -386,12 +386,15 @@ impl PlayerInner {
     pub fn seekable(&self) -> Vec<Range<f64>> {
         // if the servosrc is seekable, we should return the duration of the media
         if let Some(metadata) = self.last_metadata.as_ref() &&
-            metadata.is_seekable &&
-            let Some(duration) = metadata.duration
+            metadata.is_seekable
         {
+            // A length that is not known yet is Infinity to the page, which may seek all the
+            // same: with no range here, the element would drop that seek (issue #1488).
             return vec![Range {
                 start: 0.0,
-                end: duration.as_secs_f64(),
+                end: metadata
+                    .duration
+                    .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
             }];
         }
 

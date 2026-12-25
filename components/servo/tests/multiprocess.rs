@@ -72,6 +72,7 @@ mod multiprocess {
     pub(crate) mod lost_pages;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
+    pub(crate) mod media_unknown_length;
     pub(crate) mod no_cors_body;
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;

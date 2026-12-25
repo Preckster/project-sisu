@@ -356,8 +356,7 @@ impl HTMLMediaElement {
             self.in_error_state() ||
             self.ready_state.get() < ReadyState::HaveCurrentData ||
             self.eligible_for_autoplay() ||
-            !self.pending_play_promises.borrow().is_empty() ||
-            !self.duration.get().is_finite()
+            !self.pending_play_promises.borrow().is_empty()
         {
             return false;
         }
