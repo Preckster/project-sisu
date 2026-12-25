@@ -45,6 +45,7 @@ use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 #[cfg(target_pointer_width = "64")]
 use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::context::{CompilationType as BoaCompilationType, CompileStrings, HostHooks};
+use boa_engine::error::ThrownBy;
 use boa_engine::job::{
     FinalizationRegistryCleanupJob, GenericJob, Job, JobCallback, JobExecutor, NativeAsyncJob,
     PromiseJob,
@@ -54,7 +55,9 @@ use boa_engine::object::JsObject;
 use boa_engine::object::builtins::{JsFunction, JsPromise};
 use boa_engine::realm::Realm;
 use boa_engine::vm::ActiveRunnable;
-use boa_engine::{Context, JsData, JsNativeError, JsResult, JsString, JsValue, Script, Source};
+use boa_engine::{
+    Context, JsData, JsError, JsNativeError, JsResult, JsString, JsValue, Script, Source,
+};
 use boa_gc::{Finalize, Trace};
 
 use super::context::{JSContext, in_native_function};
@@ -565,6 +568,35 @@ impl Hooks {
         self.set_fallback(context);
     }
 
+    /// Whether code that belongs to the script of `path` has muted errors, or may have. `None` is code that belongs
+    /// to no script: it counts as muted once a muted script was compiled on this thread.
+    fn is_muted(&self, owner: Option<Option<&Path>>) -> bool {
+        let muted = self.muted.borrow();
+        !muted.is_empty() &&
+            owner.is_none_or(|path| {
+                path.and_then(Path::to_str)
+                    .is_some_and(|path| muted.contains(path))
+            })
+    }
+
+    /// Whether `error` was thrown by code that has muted errors, or may have: the rule of [`Hooks::runs_muted`],
+    /// asked of the code that threw it, or that made the error object.
+    ///
+    /// No code threw it if the host called a function of the engine itself, as in `setTimeout(eval, 0, text)` with a
+    /// text that does not parse: it then belongs to the script that the host names ([`run_for`]). With none named it
+    /// is not muted, because the errors of a script that does not parse come this way too, and the host mutes those.
+    pub(crate) fn threw_muted(&self, error: &JsError) -> bool {
+        match error.thrown_by() {
+            Some(ThrownBy::Nobody) => self.is_muted(None),
+            Some(ThrownBy::Script(path)) => self.is_muted(Some(path.as_deref())),
+            None => self
+                .named
+                .borrow()
+                .as_ref()
+                .is_some_and(|script| self.is_muted(Some(script.path()))),
+        }
+    }
+
     /// Tells the engine whose code a string is that is compiled while no script is running: the script that the host
     /// names, or else the stand-in for a muted one.
     fn set_fallback(&self, context: &mut Context) {
@@ -581,16 +613,10 @@ impl Hooks {
     /// Code that still belongs to none may be a muted script's: it counts as muted once one was compiled on this
     /// thread. The page is then told too little, never too much.
     fn runs_muted(&self, context: &Context) -> bool {
-        let muted = self.muted.borrow();
-        !muted.is_empty() &&
-            context.stack_trace().next().is_some_and(|frame| {
-                frame.script_or_module().is_none_or(|maker| {
-                    maker
-                        .path()
-                        .and_then(|path| path.to_str())
-                        .is_some_and(|path| muted.contains(path))
-                })
-            })
+        context
+            .stack_trace()
+            .next()
+            .is_some_and(|frame| self.is_muted(frame.script_or_module().map(ActiveRunnable::path)))
     }
 }
 

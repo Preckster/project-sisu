@@ -495,7 +495,8 @@ impl RequestBody {
     /// Step 12 of <https://fetch.spec.whatwg.org/#concept-http-redirect-fetch>
     pub fn extract_source(&mut self) {
         match self.source {
-            BodySource::Null => panic!("Null sources should never be re-directed."),
+            // The redirect fetch ends with a network error before it comes here.
+            BodySource::Null => error!("A request body without a source cannot be sent again."),
             BodySource::Object => {
                 let (chan, port) = ipc::channel().unwrap();
                 let mut lock = self.body_chunk_request_channel.lock();
@@ -680,9 +681,11 @@ pub struct RequestBuilder {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    pub retain_response_for_cache: bool,
 }
 
 impl RequestBuilder {
+    /// <https://fetch.spec.whatwg.org/#concept-request>
     pub fn new(
         webview_id: Option<WebViewId>,
         url: UrlWithBlobClaim,
@@ -727,6 +730,7 @@ impl RequestBuilder {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            retain_response_for_cache: false,
         }
     }
 

@@ -63,13 +63,13 @@ Options for every command:
                        --sandbox, issue #92): on Linux they cannot open files, make sockets or
                        start programs, and servoshell's log says what each one asked for. A test
                        tool, not a security boundary. Pages that need what it refuses fail; that
-                       is the point (docs/design/process-lockdown-linux.md). On Windows it is
-                       the pieces of the Windows lockdown that today's engine runs under
-                       (issue #270): the content processes run at low integrity, each in a job
-                       of its own and under some mitigation policies, the pages are expected
-                       to pass, and `smoke` also asks Windows for the level and the policies
-                       of each (docs/design/process-lockdown-windows.md). It cannot be
-                       combined with --single-process.
+                       is the point (docs/design/process-lockdown-linux.md). On Windows the
+                       content processes run under a restricted token at untrusted integrity,
+                       without the window system, each in a job of its own and under
+                       mitigation policies (issue #945). The pages are expected to pass, and
+                       `smoke` also asks Windows for the level, the policies and the loaded
+                       libraries of each (docs/design/process-lockdown-windows.md, section
+                       5.15). It cannot be combined with --single-process.
 
 Options for `load` and `element`:
   --profile-dir DIR    Keep the engine's profile in DIR. This switches the isolation OFF: the next
@@ -86,6 +86,8 @@ page of its own.
 );
 
 fn main() -> ExitCode {
+    // Before any child is started.
+    signal::default_child_signal();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
         print!("{USAGE}");

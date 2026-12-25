@@ -22,7 +22,6 @@ components/net/door.rs | HttpConnector | The door itself: the one connector to a
 # The headless test program, which talks to servers on this computer.
 preck/headless/src/http.rs | TcpStream::connect | The client of the headless program's control port and of servoshell's WebDriver server, both on this computer.
 preck/headless/src/server.rs | TcpStream::connect | Wakes the program's own listening server on localhost so that it can stop.
-preck/headless/src/shell.rs | TcpStream::connect | Waits for the WebDriver port of the servoshell that it started to open.
 
 # Tests.
 components/net/door.rs | TcpStream::connect | The unit tests of the gate open a connection to a listener on this computer.

@@ -63,8 +63,13 @@ preck/*/LICENCES.html | the licence page of a program: etc/ci/licence_pages.py w
 preck/blocker/tests/fixtures/model-*.txt | made-up filter lists that the tests parse; their own `! Title` and `! Licence` lines are part of what is tested, so a header would change the test
 components/net/tests/certificates/* | certificates and a key in PEM form, made for the tests of rule XP14; certutil and the parsers read them as they are
 preck/shell/tests/pages/download-sample.bin | a file for the page test of downloads to take (issue #348); the Windows run counts its 56 bytes and compares them with what the window says of it, so a header would change the test
+preck/headless/tests/pages/media-red-blue.webm | a video for the media test pages (issue #797): red, then blue, 64x48, made with ffmpeg; a header would not be part of a video
+preck/headless/tests/pages/media-red.webm | a video for the media test pages (issue #797): two seconds of red, 64x48, made with ffmpeg; a header would not be part of a video
 
 # Results of a measurement.
 docs/measurements/boa-speed/*.tsv | the frozen list of scripts, the baseline and the runs of the steps of issue #561, written by bench.py beside them; tables of tab separated columns that the script reads back, so a header would be a row of them; the README there says how they are made
 docs/design/boa-swap/reftests-on-boa-differences.tsv | the 134 tests whose result differs between the two builds (issue #445), written by measure/reftest_compare.py and measure/reftest_causes.py from the raw logs; a table of tab separated columns that those scripts read back, so a header would be a row of it; the page reftests-on-boa.md says how it was made
 preck/shell/data/fonts/LICENSE.txt | the licence of the Inter typeface (SIL Open Font License 1.1), as its project publishes it, byte for byte (preck/shell/data/fonts/README.md, docs/licences.md)
+
+# Iced's GPU renderer, taken into the tree with a change of ours (issue #1221).
+third_party/iced_wgpu/* | the crate iced_wgpu 0.14.0 as its project publishes it, under the MIT licence in the folder; PRECK.md there says what is ours

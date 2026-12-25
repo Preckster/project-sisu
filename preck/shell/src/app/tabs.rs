@@ -22,7 +22,7 @@ use crate::group_row::{self, Hit, Sizes, Strip};
 use crate::permission::Kind;
 use crate::tab::Closed;
 use crate::tab::group::GroupId;
-use crate::{group_view, title_bar};
+use crate::{data_folder, group_view, title_bar};
 
 /// What stands on a tab, given what its page is using now.
 fn mark_of(tab: &Tab, in_use: &[Kind]) -> tab_view::Mark {
@@ -43,10 +43,9 @@ pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
     }
 }
 
-/// The room and the sizes of the row of tabs in a window of this width, inside a border of
-/// `edge` on each side.
-fn row_sizes(window_width: f32, own_buttons: bool, edge: f32) -> Sizes {
-    let width = window_width - 2.0 * (look::GAP + edge);
+/// The room and the sizes of the row of tabs in a window of this width.
+fn row_sizes(window_width: f32, own_buttons: bool) -> Sizes {
+    let width = window_width - 2.0 * look::GAP;
     // The window's own buttons take their room at the right of the row.
     let taken = if own_buttons {
         title_bar::BUTTONS_ROOM
@@ -88,7 +87,7 @@ impl App {
                 .find(|label| label.group == id)
                 .map(|label| (label.width, label.folded))
         });
-        let sizes = row_sizes(self.window_width, self.chrome.is_some(), self.window_edge());
+        let sizes = row_sizes(self.window_width, self.chrome.is_some());
         Strip::new(&entries, sizes)
     }
 
@@ -98,7 +97,7 @@ impl App {
     }
 
     /// What the pointer is on in the row.
-    fn pointed_at(&self) -> Option<Hit> {
+    pub(super) fn pointed_at(&self) -> Option<Hit> {
         self.strip_now().hit(self.tabs_pointer?, self.tab_scroll)
     }
 
@@ -317,6 +316,52 @@ impl App {
         } else {
             Task::none()
         }
+    }
+
+    /// Opens what second starts of the program handed over (rule DF5): each in a new tab, and
+    /// the window asks to be in front.
+    pub(super) fn take_second_starts(&mut self) -> Task<Message> {
+        if !self.options.takes_second_starts || self.engine.is_none() {
+            return Task::none();
+        }
+        let Some(folder) = self.options.profile.clone() else {
+            return Task::none();
+        };
+        let addresses = data_folder::take_requests(&folder);
+        if addresses.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for address in addresses {
+            tasks.push(self.open_tab(None, true));
+            if address.is_empty() {
+                tasks.push(self.set_focus(Focus::Address));
+            } else {
+                // What the command line would refuse is refused here too, and not searched for
+                // as words typed in the field are.
+                match parse_address(&address) {
+                    Ok(_) => {
+                        self.tabs.active_mut().address = address;
+                        tasks.push(self.submit_address());
+                    },
+                    Err(error @ AddressError::CannotOpen(_)) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        self.notice.sent_to(address);
+                    },
+                    Err(error) => {
+                        eprintln!("preck-shell: {address:?}: {error}");
+                        let tab = self.tabs.active_mut();
+                        tab.address = address;
+                        tab.refuse_address(&error);
+                    },
+                }
+            }
+        }
+        tasks.push(
+            window::oldest()
+                .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
+        );
+        Task::batch(tasks)
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
@@ -857,21 +902,18 @@ mod tests {
     }
 
     #[test]
-    fn a_full_row_leaves_room_for_the_windows_border() {
+    fn a_full_row_is_as_wide_as_the_window() {
         let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
-        for edge in [0.0, look::EDGE_WIDTH] {
-            let entries = group_row::entries((0..40).map(|_| None), |_| None);
-            let row = Strip::new(&entries, row_sizes(600.0, true, edge));
-            let used =
-                2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
-            assert_eq!(used, 600.0, "{edge}");
-        }
+        let entries = group_row::entries((0..40).map(|_| None), |_| None);
+        let row = Strip::new(&entries, row_sizes(600.0, true));
+        let used = 2.0 * look::GAP + row.seen_width() + button + title_bar::BUTTONS_ROOM;
+        assert_eq!(used, 600.0);
     }
 
     #[test]
     fn the_windows_buttons_take_their_room_from_the_row() {
-        let with = row_sizes(600.0, true, 0.0).room;
-        let without = row_sizes(600.0, false, 0.0).room;
+        let with = row_sizes(600.0, true).room;
+        let without = row_sizes(600.0, false).room;
         assert_eq!(without - with, title_bar::BUTTONS_ROOM);
     }
 
