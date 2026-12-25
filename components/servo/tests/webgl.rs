@@ -841,6 +841,58 @@ fn test_a_webgl2_canvas_that_keeps_its_drawing() {
     assert_the_drawing_is_kept("webgl2");
 }
 
+/// Reads the middle of the canvas, then draws it red and chooses no draw buffer.
+const DRAW_AND_CHOOSE_NO_BUFFER: &str = r#"
+(() => {
+  const gl = window.gl ??= document.querySelector("canvas").getContext("webgl2");
+  const pixel = new Uint8Array(4);
+  gl.readPixels(50, 50, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  gl.drawBuffers([gl.BACK]);
+  gl.clearColor(1, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawBuffers([gl.NONE]);
+  return `${pixel.join()} ${gl.getError()}`;
+})()
+"#;
+
+/// A canvas without `preserveDrawingBuffer` is clear after each frame, also when the page's
+/// `drawBuffers` is `NONE` and a surface that was drawn into before comes back (issue #1549).
+#[test]
+fn test_a_canvas_is_cleared_whatever_its_draw_buffers_are() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_webgl2_enabled = true;
+        builder.preferences(preferences)
+    });
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(
+            Url::parse("data:text/html,<!DOCTYPE html><canvas width=100 height=100></canvas>")
+                .unwrap(),
+        )
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .build();
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
+
+    for frame in 0..6 {
+        assert_eq!(
+            evaluate_javascript(&servo_test, webview.clone(), DRAW_AND_CHOOSE_NO_BUFFER),
+            Ok(JSValue::String("0,0,0,0 0".into())),
+            "frame {frame}",
+        );
+        // The picture is taken after the canvas has swapped its buffers.
+        let taken = Rc::new(Cell::new(false));
+        webview.take_screenshot(None, {
+            let taken = taken.clone();
+            move |result| {
+                result.expect("A picture of the page should be taken");
+                taken.set(true);
+            }
+        });
+        servo_test.spin(move || !taken.get());
+    }
+}
+
 /// Regression test for WebGL 1 `OES_vertex_array_object` on macOS Legacy GL 2.1
 /// contexts, where core 3.x VAO entry points (`glGenVertexArrays`, etc.) fail
 /// with `GL_INVALID_OPERATION` and the `*APPLE` entry points must be used

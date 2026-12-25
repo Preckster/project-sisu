@@ -59,7 +59,7 @@ use webrender_api::{
 };
 
 use crate::draws::{DrawState, SetRestartIndex, Vertices};
-use crate::preserved_drawing::HeldDrawing;
+use crate::preserved_drawing::{HeldDrawing, with_surface_color};
 use crate::shaders::Shaders;
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
@@ -1090,7 +1090,7 @@ impl WebGLThread {
                 .map(glow::NativeRenderbuffer);
 
             // Not surfman's `PreserveBuffer::Yes`: see `preserved_drawing`.
-            let held = data.attributes.preserve_drawing_buffer && {
+            if data.attributes.preserve_drawing_buffer {
                 let surface = data
                     .device
                     .context_surface_info(&data.ctx)
@@ -1101,8 +1101,8 @@ impl WebGLThread {
                     &data.gl,
                     surface.framebuffer_object,
                     surface.size,
-                )
-            };
+                );
+            }
 
             debug!("Swapping {:?}", context_id);
             swap_chain
@@ -1110,26 +1110,29 @@ impl WebGLThread {
                 .unwrap();
             debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
 
-            if let Some(drawing) = data.held_drawing.as_ref().filter(|_| held) {
-                let surface = data
-                    .device
-                    .context_surface_info(&data.ctx)
-                    .unwrap()
-                    .unwrap();
-                drawing.put_back(&data.gl, surface.framebuffer_object);
-            }
+            // Also for a drawing that is put back: the copy may fail. A surface that was used
+            // before may have a `drawBuffers` of `NONE`, with which its colours are not cleared.
+            debug!("Clearing {:?}", context_id);
+            let alpha = data
+                .state
+                .requested_flags
+                .contains(ContextAttributeFlags::ALPHA);
+            let clear_color = [0.0, 0.0, 0.0, !alpha as i32 as f32];
+            let surface = data
+                .device
+                .context_surface_info(&data.ctx)
+                .unwrap()
+                .unwrap()
+                .framebuffer_object;
+            with_surface_color(&data.gl, gl::DRAW_FRAMEBUFFER, surface, None, || {
+                swap_chain.clear_surface(&data.device, &mut data.ctx, &data.gl, clear_color)
+            })
+            .0
+            .unwrap();
+            debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
 
-            if !data.attributes.preserve_drawing_buffer {
-                debug!("Clearing {:?}", context_id);
-                let alpha = data
-                    .state
-                    .requested_flags
-                    .contains(ContextAttributeFlags::ALPHA);
-                let clear_color = [0.0, 0.0, 0.0, !alpha as i32 as f32];
-                swap_chain
-                    .clear_surface(&data.device, &mut data.ctx, &data.gl, clear_color)
-                    .unwrap();
-                debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
+            if let Some(drawing) = &data.held_drawing {
+                drawing.put_back(&data.gl, surface);
             }
 
             // Rebind framebuffers as appropriate.
@@ -8457,6 +8460,86 @@ mod tests {
                 read_pixels_len(gl::RGBA, gl::FLOAT, Size2D::new(8192, 8193)),
                 None
             );
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        /// A framebuffer like that of a surface, cleared to a red, a depth and a stencil.
+        fn surface(
+            gl: &Gl,
+            depth_format: u32,
+            depth_attachment: u32,
+            (red, depth, stencil): (f32, f64, i32),
+        ) -> Option<NativeFramebuffer> {
+            unsafe {
+                let framebuffer = Some(gl.create_framebuffer().expect("a framebuffer"));
+                gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
+                for (format, attachment) in [
+                    (gl::RGBA8, gl::COLOR_ATTACHMENT0),
+                    (depth_format, depth_attachment),
+                ] {
+                    let made = Some(gl.create_renderbuffer().expect("a renderbuffer"));
+                    gl.bind_renderbuffer(gl::RENDERBUFFER, made);
+                    gl.renderbuffer_storage(gl::RENDERBUFFER, format, 4, 4);
+                    gl.framebuffer_renderbuffer(
+                        gl::FRAMEBUFFER,
+                        attachment,
+                        gl::RENDERBUFFER,
+                        made,
+                    );
+                }
+                gl.clear_color(red, 0., 0., 1.);
+                gl.clear_depth(depth);
+                gl.clear_stencil(stencil);
+                gl.clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT | gl::STENCIL_BUFFER_BIT);
+                framebuffer
+            }
+        }
+
+        /// The red, the depth and the stencil of a pixel of `surface`.
+        fn values_of(gl: &Gl, surface: Option<NativeFramebuffer>) -> (u8, f32, u8) {
+            let (mut color, mut depth, mut stencil) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+            unsafe {
+                gl.bind_framebuffer(gl::FRAMEBUFFER, surface);
+                for (format, data_type, bytes) in [
+                    (gl::RGBA, gl::UNSIGNED_BYTE, &mut color),
+                    (gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth),
+                    (gl::STENCIL_INDEX, gl::UNSIGNED_BYTE, &mut stencil),
+                ] {
+                    let bytes = glow::PixelPackData::Slice(Some(bytes));
+                    gl.read_pixels(2, 2, 1, 1, format, data_type, bytes);
+                }
+            }
+            (color[0], f32::from_ne_bytes(depth), stencil[0])
+        }
+
+        /// GL refuses to copy a depth buffer into one of another format. What was not held is not
+        /// put back: the buffers that keep a drawing have an older one there (#1549).
+        #[test]
+        fn a_buffer_that_was_not_held_is_not_put_back() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let gl = &context.gl;
+            let size = Size2D::new(4, 4);
+            let like_ours = |values| {
+                surface(
+                    gl,
+                    gl::DEPTH24_STENCIL8,
+                    gl::DEPTH_STENCIL_ATTACHMENT,
+                    values,
+                )
+            };
+            let cleared = (0., 1., 0);
+            let mut held = None;
+
+            HeldDrawing::hold(&mut held, gl, like_ours((1., 0., 7)), size);
+            let next = like_ours(cleared);
+            held.as_ref().expect("the buffers").put_back(gl, next);
+            assert_eq!(values_of(gl, next), (255, 0., 7), "the control");
+
+            let other = surface(gl, gl::DEPTH_COMPONENT16, gl::DEPTH_ATTACHMENT, (1., 0., 0));
+            HeldDrawing::hold(&mut held, gl, other, size);
+            let next = like_ours(cleared);
+            held.as_ref().expect("the buffers").put_back(gl, next);
+            assert_eq!(values_of(gl, next), (255, 1., 0), "only the colours");
             assert_eq!(context.error(), gl::NO_ERROR);
         }
     }
