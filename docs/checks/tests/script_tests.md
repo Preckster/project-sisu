@@ -6,7 +6,11 @@
 
 # Tests of `script_tests`
 
-What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-crate) say more about.
+The `cargo test` steps of this crate in the two build workflows, one row for each command, in alphabetical order of the command. The rules of these tables: [Tests of each crate](../../checks.md#tests-of-each-crate).
+
+| Command | Runs on | What it is |
+| --- | --- | --- |
+| `cargo test -p script_tests --no-default-features --features boa,gc-stress` | Linux | The generated glue of the real interfaces runs. More [below](#cargo-test--p-script_tests---no-default-features---features-boagc-stress). |
 
 ## `cargo test -p script_tests --no-default-features --features boa,gc-stress`
 

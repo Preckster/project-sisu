@@ -65,7 +65,7 @@ jobs:
         run: python3 etc/ci/check_engine_calls.py
 
       # Reads text files only: the `cargo test` commands of the build workflows against
-      # the table of tests in docs/checks.md.
+      # the tables of tests under docs/checks/tests/.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
         timeout-minutes: 5
         run: |
@@ -131,6 +131,12 @@ jobs:
           python3 etc/ci/check_build_cache.py --self-test
           python3 etc/ci/check_build_cache.py
           python3 etc/ci/build_store.py --self-test
+
+      # Reads the workflows as text: a step that runs tests has a `timeout-minutes` of its own (issue
+      # #1613). The self-test takes each limit out in memory and checks that the check would fail.
+      - name: A limit on every step that runs tests (etc/ci/check_step_limits.py)
+        timeout-minutes: 5
+        run: python3 etc/ci/check_step_limits.py --self-test
 
       # The program that runs the script of a job started by hand (job.yml, issue #758): what it refuses,
       # the exit code, the time limit and the processes left behind. It needs the runner's Python only.

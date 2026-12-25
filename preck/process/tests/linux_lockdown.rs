@@ -20,7 +20,9 @@ mod lockdown_probe;
 
 use std::fs::File;
 use std::io;
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -28,7 +30,9 @@ use std::sync::Arc;
 use ipc_channel::ipc;
 use preck_process::{ChildKind, Confinement, Launcher, Lockdown};
 
-use crate::lockdown_probe::{FORBID_VARIABLE, Look, RULE_VARIABLE, Tries};
+use crate::lockdown_probe::{
+    FORBID_VARIABLE, Look, NO_LANDLOCK, RULE_VARIABLE, Reach, Tries, WITHOUT_FILTER,
+};
 
 const CHILD: &str = env!("CARGO_BIN_EXE_preck-process-lockdown-child");
 
@@ -39,13 +43,13 @@ struct ToFile {
     standard_error: PathBuf,
     forbid_new_machine_code: bool,
     stacks: bool,
-    rule: &'static str,
+    rule: String,
 }
 
 impl Lockdown for ToFile {
     fn prepare(&self, _kind: ChildKind, command: &mut Command) -> io::Result<()> {
         command.stderr(Stdio::from(File::create(&self.standard_error)?));
-        command.env(RULE_VARIABLE, self.rule);
+        command.env(RULE_VARIABLE, &self.rule);
         command.env(
             FORBID_VARIABLE,
             if self.forbid_new_machine_code {
@@ -131,6 +135,7 @@ fn start_with(
         unlisted: false,
         signals_blocked: false,
         allow_list,
+        reach: None,
     };
     let mut process = Launcher::new()
         .program(Some(PathBuf::from(CHILD)))
@@ -138,7 +143,7 @@ fn start_with(
             standard_error: standard_error.clone(),
             forbid_new_machine_code,
             stacks,
-            rule,
+            rule: rule.to_owned(),
         })))
         .spawn(ChildKind::Content, Confinement::LockedDown, tries)
         .expect("a child with the Linux lockdown starts");
@@ -986,7 +991,7 @@ fn be_the_first_process(secret: &str) {
         let (name, error) = if run.log.contains("held by a mount namespace") {
             ("a mount namespace", libc::ENOENT)
         } else {
-            assert!(run.log.contains("held by Landlock"), "{}", run.log);
+            assert!(run.log.contains("held by Landlock)"), "{}", run.log);
             ("Landlock", libc::EACCES)
         };
         for place in PLACES {
@@ -1050,4 +1055,152 @@ fn be_the_first_process(secret: &str) {
         assert_eq!(held_by, ["a mount namespace", "Landlock"]);
     }
     println!("the first process has looked, under {held_by:?}");
+}
+
+/// The start line says whether Landlock holds signals and abstract sockets (issue #939).
+#[test]
+fn the_start_line_of_a_content_process_says_whether_signals_are_held() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    let need_both = std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_some();
+    if need_both {
+        assert!(version >= 6, "Landlock version {version}");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let mut namespace_works = false;
+    for rule in rules() {
+        let run = start(directory.path(), "/etc/passwd", false, false, rule, None);
+        namespace_works |= run.log.contains("held by a mount namespace");
+        let words = if version >= 6 {
+            "signals and abstract sockets are held by Landlock"
+        } else {
+            "signals and abstract sockets are NOT held by Landlock"
+        };
+        assert!(run.log.contains(words), "{rule:?}\n{}", run.log);
+    }
+    if need_both {
+        assert!(namespace_works, "this machine is to have a mount namespace");
+    }
+    // Without Landlock only a mount namespace starts the process.
+    if namespace_works {
+        let run = start(
+            directory.path(),
+            "/etc/passwd",
+            false,
+            false,
+            NO_LANDLOCK,
+            None,
+        );
+        assert!(
+            run.log.contains(
+                "signals and abstract sockets are NOT held by Landlock (there is no Landlock)"
+            ),
+            "{}",
+            run.log
+        );
+    }
+}
+
+/// The acceptance criterion of issue #939: with the system call filter left out, a signal to the
+/// first process fails under Landlock, whichever rule holds the paths. So does a connection to an
+/// abstract socket of the first process; in a namespace there is no such socket to begin with.
+#[test]
+fn without_the_filter_landlock_holds_signals_and_abstract_sockets() {
+    // SAFETY: with the flag `LANDLOCK_CREATE_RULESET_VERSION` (1) the call takes no structure.
+    let version = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            1u32,
+        )
+    };
+    // As CI sets it for the media process's tests: this machine is to have all of it.
+    if std::env::var_os("PRECK_MEDIA_TESTS_NEED_BOTH").is_some() {
+        assert!(version >= 6, "Landlock version {version}");
+    }
+    let reached = |rule: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let standard_error = directory.path().join("standard-error");
+        let socket = format!("preck-lockdown-test-{}-{rule}", std::process::id());
+        let address = SocketAddr::from_abstract_name(&socket).unwrap();
+        // It listens until the child has reported.
+        let _listener = UnixListener::bind_addr(&address).unwrap();
+        let (reply, replies) = ipc::channel::<Vec<String>>().unwrap();
+        let tries = Tries {
+            reply,
+            path: String::new(),
+            program: String::new(),
+            look: None,
+            unlisted: false,
+            signals_blocked: false,
+            allow_list: false,
+            reach: Some(Reach {
+                first: std::process::id(),
+                socket,
+            }),
+        };
+        let mut process = Launcher::new()
+            .program(Some(PathBuf::from(CHILD)))
+            .lockdown(Some(Arc::new(ToFile {
+                standard_error: standard_error.clone(),
+                forbid_new_machine_code: false,
+                stacks: false,
+                rule: rule.to_owned(),
+            })))
+            .spawn(ChildKind::Content, Confinement::LockedDown, tries)
+            .expect("a child with the Linux lockdown starts");
+        let report = replies.recv().unwrap_or_else(|_| {
+            panic!(
+                "no report: {}",
+                std::fs::read_to_string(&standard_error).unwrap_or_default()
+            )
+        });
+        assert!(process.wait().unwrap().success());
+        report
+    };
+    let refused = |what: &str| format!("{what}: error PermissionDenied (os error 1)");
+
+    // The control: with nothing taken from the child, all of it works.
+    assert_eq!(
+        reached("none"),
+        ["kill: ok", "tgkill: ok", "kill itself: ok", "connect: ok"]
+    );
+    for rule in rules() {
+        let landlock = rule == "landlock";
+        let without_filter = format!("{WITHOUT_FILTER}{rule}");
+        let report = reached(&without_filter);
+        // A namespace may be refused here; then Landlock holds the paths under either name.
+        if version >= 6 {
+            assert_eq!(report[0], refused("kill"), "{rule:?} {report:?}");
+            assert_eq!(report[1], refused("tgkill"), "{rule:?} {report:?}");
+        } else {
+            assert_eq!(report[..2], ["kill: ok", "tgkill: ok"], "{rule:?}");
+        }
+        assert_eq!(report[2], "kill itself: ok", "{rule:?}");
+        if landlock {
+            let expected = if version >= 6 {
+                refused("connect")
+            } else {
+                "connect: ok".to_owned()
+            };
+            assert_eq!(report[3], expected, "{rule:?}");
+        } else {
+            // In another network namespace the name is not there. Where a namespace is refused,
+            // Landlock holds the paths, and the socket too.
+            assert!(
+                report[3].starts_with("connect: error ConnectionRefused") ||
+                    report[3] == refused("connect") ||
+                    version < 6,
+                "{report:?}"
+            );
+        }
+    }
 }

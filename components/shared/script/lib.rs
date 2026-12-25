@@ -159,6 +159,9 @@ pub enum UpdatePipelineIdReason {
     /// The pipeline id is being updated due to a history traversal that had to load the
     /// document again. The `<iframe>` gets a `load` event when that load finishes.
     Reload,
+    /// The load that the `<iframe>` was asked to make a number for is not made. The pipeline
+    /// id is that of the page the frame has.
+    NotLoaded,
 }
 
 /// The document that is left or closed, of which a frame is told.
