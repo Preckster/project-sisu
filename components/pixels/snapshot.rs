@@ -504,6 +504,11 @@ impl SharedSnapshot {
     pub fn shared_memory(&self) -> GenericSharedMemory {
         (*self.data).clone()
     }
+
+    /// The length of all the shared memory, which may be more than the pixels.
+    pub fn memory_len(&self) -> usize {
+        self.data.len()
+    }
 }
 
 #[cfg(test)]

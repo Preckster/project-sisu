@@ -52,6 +52,7 @@ mod multiprocess {
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
     pub(crate) mod page_zoom;
+    pub(crate) mod port_messages;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;

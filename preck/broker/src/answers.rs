@@ -74,6 +74,7 @@ use crate::budget::{
     DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget, HeldDescriptors,
     MOST_PREFETCHES, MOST_WEBSOCKETS, Slot,
 };
+use crate::ports::WaitingPortMessages;
 
 /// How many senders that a content process wrote the first process may answer into at once, at
 /// the most. Each is a channel of the first process from the moment its message is read until the
@@ -159,6 +160,8 @@ struct Counters {
     /// Prefetches and WebSockets that are under way.
     prefetches: Arc<AtomicUsize>,
     websockets: Arc<AtomicUsize>,
+    /// The messages that wait for ports (check 56).
+    port_messages: Arc<WaitingPortMessages>,
 }
 
 /// Counts a sender that the process wrote until the first process lets go of it and nothing is
@@ -361,6 +364,11 @@ impl Answers {
     pub(crate) fn hold_descriptors(&self, cost: usize) -> Result<HeldDescriptors, String> {
         let left = self.site.get().map_or(0, |site| self.budget.left_by(site));
         self.budget.take(&self.counters.descriptors, left, cost)
+    }
+
+    /// What this process has waiting for ports.
+    pub(crate) fn waiting_port_messages(&self) -> &Arc<WaitingPortMessages> {
+        &self.counters.port_messages
     }
 
     /// A place for one more prefetch of this process (see [`crate::budget::MOST_PREFETCHES`]).

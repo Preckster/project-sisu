@@ -79,6 +79,11 @@ impl MessagePortImpl {
         }
     }
 
+    /// The messages that are buffered in the port.
+    pub(crate) fn buffered_tasks(&self) -> impl Iterator<Item = &PortMessageTask> {
+        self.message_buffer.iter().flatten()
+    }
+
     /// Get the Id.
     pub fn message_port_id(&self) -> &MessagePortId {
         &self.message_port_id

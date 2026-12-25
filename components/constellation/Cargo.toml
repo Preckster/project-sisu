@@ -47,6 +47,7 @@ ipc-channel = { workspace = true }
 keyboard-types = { workspace = true }
 layout_api = { workspace = true }
 log = { workspace = true }
+malloc_size_of = { workspace = true }
 media = { workspace = true }
 net = { workspace = true }
 net_traits = { workspace = true }
