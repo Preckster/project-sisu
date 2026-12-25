@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The frame of settings.html: its functions are the ones of "another realm". -->
+<meta charset="utf-8">
+<script>
+window.who = "frame";
+function incumbent() { return new TestBinding().incumbentGlobal().who; }
+function entry() { return new TestBinding().entryGlobal().who; }
+function both() { return incumbent() + "/" + entry(); }
+async function afterAwait() { await 0; await new Promise(done => setTimeout(done, 0)); return both(); }
+// A job whose handler is native: no script runs in it, so the incumbent is that of this call of `then`.
+function thenNative(promise, native) { return promise.then(native); }
+function report() { parent.record(both()); }
+// Not named `then`: that would make the window a thenable, and a promise that gets the window would call it.
+function thenJob(done) { done(both()); }
+function walker(document, filter) { return document.createTreeWalker(document.body, 1, filter); }
+</script>
