@@ -150,6 +150,12 @@ impl<T> Turns<T> {
         next
     }
 
+    /// Take out of the queue all that waits there, the longest waiting first. Those that go
+    /// ahead are not among them.
+    pub fn take_waiting(&mut self) -> Vec<T> {
+        self.waiting.drain(..).map(|(_, item)| item).collect()
+    }
+
     /// Take those of `ids` that still wait out of the queue.
     pub fn leave(&mut self, ids: &[RequestId]) -> Vec<(RequestId, T)> {
         if self.ahead.is_empty() && self.waiting.is_empty() {
