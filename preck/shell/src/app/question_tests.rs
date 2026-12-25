@@ -583,6 +583,9 @@ fn a_click_on_the_question_does_not_go_through_it() {
     assert!(matches!(said.as_slice(), [Message::OutsideQuestion]));
 }
 
+/// A picture about which the window says nothing.
+const NOTHING: [u64; 0] = [];
+
 /// What the window says when it makes a picture at `now`, and the picture it makes then.
 fn picture(laid: &mut Laid<'_>, now: Instant) -> Vec<u64> {
     let mut said = Vec::new();
@@ -621,6 +624,8 @@ fn picture(laid: &mut Laid<'_>, now: Instant) -> Vec<u64> {
 #[test]
 fn the_half_second_counts_from_the_picture_that_shows_the_question() {
     let mut app = an_app();
+    // A site's question is drawn over a page of the web only.
+    app.tabs.active_mut().content = Content::Web;
     app.permissions.show(Some("https://example.org/"));
     app.permissions.hold_clock();
     app.permissions.click_on_page();
@@ -633,15 +638,25 @@ fn the_half_second_counts_from_the_picture_that_shows_the_question() {
     assert!(app.permissions.question().is_some(), "nobody has seen it");
 
     let mut laid = Laid::new(app.view(), Size::new(1000.0, 800.0));
+    // It is in the window: this panics if it is not.
+    laid.places().of(question_view::QUESTION_ID);
     let start = Instant::now();
     // The question comes into view over some pictures: in the first nothing of it is drawn.
-    assert_eq!(picture(&mut laid, start), []);
-    assert_eq!(picture(&mut laid, start), [], "nothing of it was shown");
+    assert_eq!(picture(&mut laid, start), NOTHING);
+    assert_eq!(
+        picture(&mut laid, start),
+        NOTHING,
+        "nothing of it was shown"
+    );
     let later = start + Duration::from_secs(1);
-    assert_eq!(picture(&mut laid, later), [], "this picture is the first");
+    assert_eq!(
+        picture(&mut laid, later),
+        NOTHING,
+        "this picture is the first"
+    );
     let showing = app.permissions.showing();
     assert_eq!(picture(&mut laid, later), [showing]);
-    assert_eq!(picture(&mut laid, later), [], "it is said once");
+    assert_eq!(picture(&mut laid, later), NOTHING, "it is said once");
     drop(laid);
     let _ = app.update(Message::QuestionSeen(showing));
 
