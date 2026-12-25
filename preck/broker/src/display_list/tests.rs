@@ -1013,7 +1013,9 @@ fn check_18_a_list_whose_scene_is_too_large_is_refused() {
 #[ignore = "prints figures"]
 fn figures_of_the_largest_scenes() {
     let lists: [(&str, Step); 4] = [
-        ("one item", |builder| builder.push_rect(&common(), bounds(), ColorF::BLACK)),
+        ("one item", |builder| {
+            builder.push_rect(&common(), bounds(), ColorF::BLACK)
+        }),
         ("many items", |builder| {
             shadowed(builder, MOST_SCENE_WORK / (100 * 33), 100, 1)
         }),

@@ -52,8 +52,8 @@ use webrender_api::units::{
 use webrender_api::{
     self as wr, BorderDetails, BorderRadius, BorderSide, BoxShadowClipMode, BuiltDisplayList,
     ClipChainId, ClipMode, ColorF, CommonItemProperties, ComplexClipRegion, ExternalScrollId,
-    GlyphInstance, MAX_TEXT_RUN_LENGTH, MixBlendMode, NinePatchBorder, NinePatchBorderSource, NormalBorder,
-    PrimitiveFlags, PropertyBinding, PropertyBindingKey, RasterSpace, SpatialId,
+    GlyphInstance, MAX_TEXT_RUN_LENGTH, MixBlendMode, NinePatchBorder, NinePatchBorderSource,
+    NormalBorder, PrimitiveFlags, PropertyBinding, PropertyBindingKey, RasterSpace, SpatialId,
     StackingContextFlags, TransformStyle, units,
 };
 use wr::LineOrientation;
@@ -1454,7 +1454,10 @@ impl InspectorHighlight {
 /// The most lines that these decorations are drawn with. A double one is two.
 fn most_lines(decorations: &[FragmentTextDecoration]) -> usize {
     let kinds = |decoration: &FragmentTextDecoration| decoration.line.bits().count_ones() as usize;
-    decorations.iter().map(|decoration| 2 * kinds(decoration)).sum()
+    decorations
+        .iter()
+        .map(|decoration| 2 * kinds(decoration))
+        .sum()
 }
 
 impl Fragment {
