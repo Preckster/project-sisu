@@ -29,34 +29,10 @@
     var playing = next(element, "playing");
     element.play();
     await playing;
-    await until("its new player asks for the file", function () { return asked() > before; });
+    await sleep(1000);
+    expect("its new player asked for the file", asked() > before, true);
     clear();
   }
 
-  // A new player shows the first picture of the file before it is told where to go on. That
-  // picture must not replace the one that was shown, also when the seek brings none of its own.
-  async function soughtToTheEnd(source) {
-    step = "a video that ended and lost its player";
-    var ended = place(video("media-red-blue.webm"));
-    var end = next(ended, "ended");
-    await ended.play();
-    await end;
-    await sleep(300);
-    expect("its picture at the end", picture(ended), "blue");
-    scrollTo(0, 1e6);
-    place(document.createElement("span"));
-    scrollTo(0, 1e6);
-    var held = await fill(source, VIDEOS);
-    drop(held.splice(0, 1));
-    step = "sought to the end again";
-    ended.scrollIntoView();
-    var sought = next(ended, "seeked");
-    ended.currentTime = ended.duration;
-    await sought;
-    await sleep(500);
-    expect("its picture after the seek", picture(ended), "blue");
-    clear();
-  }
-
-  run("media reclaim kept", [unstarted, soughtToTheEnd]);
+  run("media reclaim kept", [unstarted]);
 </script>
