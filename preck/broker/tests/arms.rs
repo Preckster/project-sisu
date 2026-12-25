@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use cookie::Cookie;
 use hyper_serde::Serde;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder};
+use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{CookieOperationId, CookieSource, CoreResourceMsg, FetchChannels};
 use preck_broker::{ProcessRecord, Refused, resource, storage};
 use profile_traits::mem::{ProcessReports, ReportsChan};
@@ -753,7 +753,7 @@ fn check_2_no_handle_to_a_cache_is_given_with_service_workers_on() {
     let at = "http://www.own.example/";
     let request = || {
         let mut builder = RequestBuilder::new(
-            None,
+            Some(TEST_WEBVIEW_ID),
             UrlWithBlobClaim::for_url(url(at)).expect("not a blob address"),
             Referrer::NoReferrer,
         )
@@ -762,20 +762,23 @@ fn check_2_no_handle_to_a_cache_is_given_with_service_workers_on() {
         builder.retain_response_for_cache = true;
         builder
     };
+    let next = url("http://www.own.example/next.html");
     let redirect = net_traits::response::ResponseInit {
         url: url(at),
         headers: http::HeaderMap::new(),
         status_code: 302,
         referrer: None,
-        location_url: None,
+        location_url: Some(Ok(next.clone())),
     };
     let answered = GenericCallback::new(|_| {}).expect("a callback");
     for message in [
         CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch),
-        CoreResourceMsg::FetchRedirect(request(), redirect, answered),
+        CoreResourceMsg::FetchRedirect(request().mode(RequestMode::Navigate), redirect, answered),
     ] {
         let record = holding_one_site();
-        record.name_page(TEST_PIPELINE_ID, &own());
+        record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &url(at));
+        record.name_page(TEST_PIPELINE_ID, &url(at));
+        record.hold_answer(TEST_PIPELINE_ID, &url(at), Some(&next));
         match resource::rule(&record, message) {
             Some(
                 CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..),
