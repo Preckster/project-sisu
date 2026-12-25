@@ -96,7 +96,7 @@ impl Action {
     }
 }
 
-/// Which of the three pages of ours it is.
+/// Which of the pages of ours it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Which {
     /// A page for a load that failed (section 5).
@@ -105,6 +105,8 @@ pub enum Which {
     Certificate,
     /// The page that asks before a page is opened without encryption (section 7).
     Ask,
+    /// The page for a system that cannot lock a content process down (`--sandbox`).
+    NoLockdown,
     /// A load that the proxy made fail (`docs/design/proxy.md`, section 6).
     Proxy,
 }
@@ -268,6 +270,22 @@ fn crash_screen(address: &str) -> Screen {
                 failure::Button::Details => None,
             })
             .collect(),
+        under: Vec::new(),
+        open: false,
+    }
+}
+
+/// The page of ours for a system that cannot lock a content process down. It has no button:
+/// nothing that can be pressed here changes what the system offers.
+fn no_lockdown_screen() -> Screen {
+    Screen {
+        which: Which::NoLockdown,
+        heading: words::NO_LOCKDOWN_H.to_owned(),
+        sentences: vec![
+            words::NO_LOCKDOWN_B.to_owned(),
+            words::NO_LOCKDOWN_T.to_owned(),
+        ],
+        buttons: Vec::new(),
         under: Vec::new(),
         open: false,
     }
@@ -581,6 +599,9 @@ impl State {
     /// something to show, which can be after that page's address is known.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
         // The engine's reason is what the crash left behind, which is for no page (NR12).
+        if page.no_lockdown {
+            return Some(no_lockdown_screen());
+        }
         if page.crashed.is_some() {
             return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
         }
@@ -887,6 +908,28 @@ mod tests {
         let failed = state.screen(&page).expect("a page of ours");
         assert!(!failed.is_crash());
         assert_eq!(failed.title(), Some(failed.heading.as_str()));
+    }
+
+    #[test]
+    fn a_system_that_cannot_lock_a_page_down_has_a_page_that_says_why_and_what_to_do() {
+        let state = State::default();
+        let mut page = page_at("https://example.org/", None);
+        page.crashed = Some("why no process was started".to_owned());
+        page.no_lockdown = true;
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.which, Which::NoLockdown);
+        assert_eq!(
+            screen.title(),
+            Some("Pages cannot be locked down on this system")
+        );
+        assert!(
+            screen
+                .description()
+                .contains("neither a user namespace nor Landlock")
+        );
+        assert!(screen.description().contains("start it without --sandbox"));
+        assert!(screen.buttons.is_empty());
+        assert_eq!(screen.first_stop(), None);
     }
 
     #[test]

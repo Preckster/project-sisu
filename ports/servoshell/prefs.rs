@@ -825,6 +825,7 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         multiprocess: cmd_args.multiprocess,
         background_hang_monitor: cmd_args.background_hang_monitor,
         sandbox: cmd_args.sandbox,
+        parallelism: None,
         // servoshell is its own content process: it passes itself.
         content_process_program: std::env::current_exe().ok(),
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,

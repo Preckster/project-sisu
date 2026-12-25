@@ -247,7 +247,11 @@ impl App {
         }
         // A command whose keys the person changed answers to the new ones, and not to its own.
         let command = Command::for_shortcut(shortcut).filter(|command| {
-            !settings_window::keys_left(&self.loaded.profile, *command, &shortcut.describe())
+            !settings_window::keys_left(
+                &self.loaded.borrow().profile,
+                *command,
+                &shortcut.describe(),
+            )
         });
         if command == Some(Command::GoToAddress) &&
             let Some(task) = self.submit_password()
@@ -300,7 +304,8 @@ impl App {
             }
             return Task::none();
         }
-        match settings_window::command_for_keys(&self.loaded.profile, &chord) {
+        let command = settings_window::command_for_keys(&self.loaded.borrow().profile, &chord);
+        match command {
             // The keys that a command has of its own are read as shortcuts, which is where it is
             // run from.
             Some(command)
