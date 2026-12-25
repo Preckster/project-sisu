@@ -58,7 +58,7 @@ impl App {
             }
         }
         if request.has(Data::Downloads) {
-            self.change_downloads(|app| app.downloads.clear_since(request.since));
+            self.change_downloads(|app| app.downloads.borrow_mut().clear_since(request.since));
         }
         if request.has(Data::Answers) {
             self.forget_the_answers();
@@ -78,7 +78,7 @@ impl App {
     /// answered since (the list "Your answers to sites" of Settings), and lets the permissions
     /// and the page of Settings, if one is open, know.
     fn forget_the_answers(&mut self) {
-        let mut profile = self.loaded.profile.clone();
+        let mut profile = self.loaded.borrow().profile.clone();
         profile.lists.answers.clear();
         profile.lists.taken_back.clear();
         self.apply_profile(&profile);
@@ -186,7 +186,8 @@ impl App {
 
     /// The setting `history.keep` changed, or was read (rule HI3).
     pub(super) fn apply_history_setting(&mut self) {
-        self.history.keeping = settings_window::keeps_history(&self.loaded.profile, &self.context);
+        self.history.keeping =
+            settings_window::keeps_history(&self.loaded.borrow().profile, &self.context);
     }
 
     /// Shift+Delete on a highlighted row of the address field's suggestions that is a page of the
@@ -414,7 +415,7 @@ mod tests {
         let _ = app.history_act(HistoryStop::Delete(one.clone()));
         assert_closed(&app, &[&two, &site]);
         let _ = app.history_act(HistoryStop::Undo);
-        assert!(app.history.history.get(&one).is_some());
+        assert!(app.history.history.borrow().get(&one).is_some());
         assert_closed(&app, &[&two, &site]);
 
         // Shift+Delete on a row of the address field's suggestions.

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>A video that nobody started keeps no player</title>
+<style>
+  .post { height: 150vh; }
+</style>
+<p id="out">waiting</p>
+<div id="stage"></div>
+<script src="media-reclaim.js"></script>
+<script>
+  // Issue #797. A video that nobody started gives its player back once it shows its picture.
+  // Playing it then makes a new player, which asks for the file again.
+  async function unstarted() {
+    step = "nobody started it";
+    var address = new URL("media-red.webm?unstarted", location.href).href;
+    var asked = function () { return performance.getEntriesByName(address).length; };
+    place(document.createElement("span"));
+    var element = place(video(address));
+    await until("it shows its picture", function () { return element.readyState >= 2; });
+    await sleep(500);
+    var before = asked();
+    var playing = next(element, "playing");
+    element.play();
+    await playing;
+    await sleep(1000);
+    expect("its new player asked for the file", asked() > before, true);
+    clear();
+  }
+
+  run("media reclaim kept", [unstarted]);
+</script>

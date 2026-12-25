@@ -23,15 +23,20 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(test_link_headers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# Up to 26 cases, some with two pages: more than 60 s on Windows.
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(test_link_upgrade)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
 [[profile.default.overrides]]
-filter = 'test(test_media_process)'
+filter = 'test(test_media_process) | test(test_media_in_a_content_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
 # Runs itself twice, each time with Servo and several content processes (#1114).
 [[profile.default.overrides]]
-filter = 'package(servo) & binary(=multiprocess) & test(=test_a_process_cannot_state_fewer_sandboxing_flags)'
+filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_process_cannot_state_fewer_sandboxing_flags) | test(=test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it))'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Each quits a browser that a page holds up, and waits out the time that a quit allows (issue #1140).

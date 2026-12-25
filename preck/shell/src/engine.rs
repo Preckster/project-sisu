@@ -180,7 +180,7 @@ struct Shared {
     changes: Cell<u64>,
     loads: Cell<u64>,
     frame_ready: Cell<bool>,
-    crashed: RefCell<Option<String>>,
+    crashed: RefCell<Option<Crash>>,
     /// Whether the window has asked for a page since the crash. The crash is shown until a
     /// document of what was asked for is there.
     asked_after_crash: Cell<bool>,
@@ -227,9 +227,8 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
-    /// The site's icon, and the site that it was given for. No site: the icon came before the
-    /// engine said the page's first address, which says it then.
-    icon: RefCell<Option<(SiteIcon, Option<Site>)>>,
+    /// The site's icon, and the site of the document that it was read for.
+    icon: RefCell<Option<(SiteIcon, Site)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
     permissions: RefCell<Waiting<PipelineId, PermissionAsk>>,
@@ -515,26 +514,19 @@ fn site_of(url: &Url) -> Option<Site> {
 }
 
 /// The kept icon, if the page is still on the site that it was given for.
-fn icon_on(kept: Option<&(SiteIcon, Option<Site>)>, url: Option<&Url>) -> Option<SiteIcon> {
+fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
     let site = url.and_then(site_of)?;
-    kept.filter(|(_, of)| of.as_ref() == Some(&site))
+    kept.filter(|(_, of)| *of == site)
         .map(|(icon, _)| icon.clone())
 }
 
 impl Shared {
-    /// Keeps the icon that the engine has now, for the site of the address it has said.
-    fn keep_icon(&self, icon: Option<SiteIcon>) {
-        let site = self.url.borrow().as_ref().and_then(site_of);
-        *self.icon.borrow_mut() = icon.map(|icon| (icon, site));
-    }
-
-    /// Keeps the page's address. The engine says it and the icon on two channels and reads
-    /// them in no fixed order, so the first page's icon may be here first (issue #1621).
-    fn keep_address(&self, url: Url) {
-        if let Some((_, site @ None)) = self.icon.borrow_mut().as_mut() {
-            *site = site_of(&url);
-        }
-        *self.url.borrow_mut() = Some(url);
+    /// Keeps the icon that the engine has now, for the site of the document that it was read
+    /// for. That is not always the site of the address that was said last: the engine says the
+    /// address and the icon on two channels and reads them in no fixed order (issue #1627).
+    fn keep_icon(&self, icon: Option<(SiteIcon, Url)>) {
+        *self.icon.borrow_mut() =
+            icon.and_then(|(icon, document)| Some((icon, site_of(&document)?)));
     }
 }
 
@@ -590,7 +582,7 @@ impl WebViewDelegate for Delegate {
             // The failure is settled after the engine's other words have been read.
             self.0.moved.set(true);
         }
-        self.0.keep_address(url);
+        *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
     }
 
@@ -613,8 +605,8 @@ impl WebViewDelegate for Delegate {
     /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
     /// site for it, with or without this window.
     fn notify_favicon_changed(&self, webview: WebView) {
-        self.0
-            .keep_icon(webview.favicon().and_then(|image| site_icon(&image)));
+        let icon = webview.favicon().and_then(|image| site_icon(&image));
+        self.0.keep_icon(icon.zip(webview.favicon_document()));
         self.0.changed();
     }
 
@@ -805,8 +797,8 @@ impl WebViewDelegate for Delegate {
         self.0.frame_ready.set(true);
     }
 
-    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
-        *self.0.crashed.borrow_mut() = Some(reason);
+    fn notify_crashed(&self, _webview: WebView, reason: String, backtrace: Option<String>) {
+        *self.0.crashed.borrow_mut() = Some(Crash::new(reason, backtrace.as_deref()));
         *self.0.failure.borrow_mut() = None;
         self.0.asked_after_crash.set(false);
         self.0.changed();
@@ -829,6 +821,28 @@ impl WebViewDelegate for Delegate {
                     address: asked.question.address,
                 });
             }
+        }
+    }
+}
+
+/// A crash that the engine reported.
+struct Crash {
+    reason: String,
+    /// [`PageState::no_lockdown`].
+    no_lockdown: bool,
+}
+
+impl Crash {
+    /// A system that cannot lock a content process down has a page of its own, which advises
+    /// starting without `--sandbox`, so a content process must not be able to call it up. It
+    /// writes the reason of its own panic itself, and such a report always comes with a
+    /// backtrace; a process that could not be started is reported by the first process, without
+    /// one.
+    fn new(reason: String, backtrace: Option<&str>) -> Self {
+        let no_lockdown = backtrace.is_none() && reason.contains(preck_process::NO_PATH_RULE);
+        Self {
+            reason,
+            no_lockdown,
         }
     }
 }
@@ -1071,7 +1085,18 @@ impl View {
             can_go_forward: self.webview.can_go_forward(),
             changes: self.shared.changes.get(),
             loads: self.shared.loads.get(),
-            crashed: self.shared.crashed.borrow().clone(),
+            crashed: self
+                .shared
+                .crashed
+                .borrow()
+                .as_ref()
+                .map(|crash| crash.reason.clone()),
+            no_lockdown: self
+                .shared
+                .crashed
+                .borrow()
+                .as_ref()
+                .is_some_and(|crash| crash.no_lockdown),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
             failure_read: self.shared.failure_read.get(),
@@ -2331,6 +2356,43 @@ mod wheel_tests {
 }
 
 #[cfg(test)]
+mod crash_tests {
+    use super::{Crash, PageState};
+    use crate::broken::failure::Kind;
+    use crate::notice::{self, Which};
+
+    /// The page of ours that the window has for this report.
+    fn shown(reason: &str, backtrace: Option<&str>) -> Which {
+        let crash = Crash::new(reason.to_owned(), backtrace);
+        let page = PageState {
+            crashed: Some(crash.reason),
+            no_lockdown: crash.no_lockdown,
+            ..PageState::default()
+        };
+        let screen = notice::State::default().screen(&page);
+        screen.expect("a page of ours").which
+    }
+
+    #[test]
+    fn only_a_report_without_a_backtrace_can_call_up_the_page_for_no_lockdown() {
+        let ours = preck_process::NO_PATH_RULE;
+        let words = format!("No process: {ours}: why");
+        assert_eq!(shown(&words, None), Which::NoLockdown);
+        assert_eq!(shown("another", None), Which::Failure(Kind::Crash));
+        // A content process's own panic, whatever it says, has the ordinary crash page.
+        for reason in [ours, words.as_str()] {
+            for backtrace in ["", "at a frame"] {
+                assert_eq!(
+                    shown(reason, Some(backtrace)),
+                    Which::Failure(Kind::Crash),
+                    "{reason:?} {backtrace:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod icon_tests {
     use super::*;
 
@@ -2339,7 +2401,7 @@ mod icon_tests {
         let url = |address: &str| Url::parse(address).expect("an address");
         let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
         let site = site_of(&url("https://example.org/one")).expect("a site");
-        let kept = (icon.clone(), Some(site));
+        let kept = (icon.clone(), site);
         let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
         assert_eq!(on("https://example.org:443/two"), Some(icon));
         for other in [
@@ -2353,19 +2415,16 @@ mod icon_tests {
     }
 
     #[test]
-    fn an_icon_that_comes_before_the_address_is_shown_once_the_address_is_there() {
+    fn an_icon_is_of_the_site_of_its_document_and_not_of_the_address_said_last() {
         let url = |address: &str| Url::parse(address).expect("an address");
         let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
         let shared = Shared::default();
-        let shown = || icon_on(shared.icon.borrow().as_ref(), shared.url.borrow().as_ref());
+        let shown = |address: &str| icon_on(shared.icon.borrow().as_ref(), Some(&url(address)));
 
-        shared.keep_icon(Some(icon.clone()));
-        assert_eq!(shown(), None);
-        shared.keep_address(url("https://example.org/one"));
-        assert_eq!(shown(), Some(icon));
-
-        // It is that site's from then on, and of no site that comes later.
-        shared.keep_address(url("https://example.com/"));
-        assert_eq!(shown(), None);
+        // The icon of a page of another site is here before that page's address is.
+        *shared.url.borrow_mut() = Some(url("https://example.org/one"));
+        shared.keep_icon(Some((icon.clone(), url("https://example.com/"))));
+        assert_eq!(shown("https://example.org/one"), None);
+        assert_eq!(shown("https://example.com/"), Some(icon));
     }
 }
