@@ -45,8 +45,10 @@ mod multiprocess {
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
     pub(crate) mod file_bodies;
+    pub(crate) mod file_dates;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
+    pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
@@ -65,6 +67,8 @@ mod multiprocess {
     pub(crate) mod notify_crashed;
     pub(crate) mod opened_documents;
     pub(crate) mod page_zoom;
+    pub(crate) mod port_messages;
+    pub(crate) mod port_messages_kept;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
