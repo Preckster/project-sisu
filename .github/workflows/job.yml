@@ -45,6 +45,10 @@ on:
 permissions:
   contents: read
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   plan:
     name: Plan

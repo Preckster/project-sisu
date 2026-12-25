@@ -287,9 +287,7 @@ def self_test(files: dict[str, str]) -> list[str]:
             + "    permissions:\n      actions: write\n"
         },
         "`actions: write` for a job with a comment after its id, behind a job that deletes stores": {
-            "build-linux.yml": linux.replace(
-                "\n  linux:\n", "\n  x: # a comment\n    permissions:\n      actions: write\n\n  linux:\n", 1
-            )
+            "build-linux.yml": linux + "\n  x: # a comment\n    permissions:\n      actions: write\n"
         },
         "`write-all` in the release build": {
             "release-build.yml": release.replace("jobs:", "permissions: write-all\n\njobs:", 1)

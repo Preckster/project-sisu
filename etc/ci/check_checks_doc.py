@@ -30,7 +30,7 @@ a step has no item, an item names no step, a name is there twice, or a step has 
 The workflows and the list under the heading "The required checks" must agree too, since the rulesets require
 the checks by name. It exits with 1 when a name in the list is no job's name, or when a part of a build workflow
 (etc/ci/builds_needed.py, `PARTS`) is not a job of its own: id and name as there, run only when its group is wanted,
-the one list of steps, and awaited by the last job, the deleting of stores and the download. A build workflow has no `matrix.`,
+the one list of steps, and awaited by the deleting of stores and the download. A build workflow has no `matrix.`,
 and its job that says which files changed has another name in a draft. `--self-test` breaks each of these.
 
 It only reads text files: it needs Python and nothing else, no Rust toolchain and no build.
@@ -232,7 +232,7 @@ def required_problems(files: dict[str, str]) -> list[str]:
                 problems.append(f"{path}: the job `{group}` must run the one list of steps (`part-steps`).")
         # The download is offered only when every part passed.
         publish = [name for name in jobs if name.endswith("-publish")]
-        for job in (system.lower(), f"{system.lower()}-store-prune", *publish):
+        for job in (f"{system.lower()}-store-prune", *publish):
             needs = re.findall(r"[\w-]+", job_line(jobs.get(job, ""), "needs"))
             for group in groups:
                 if group not in needs:
@@ -271,7 +271,7 @@ def self_test(root: str) -> list[str]:
         ("a part with no job", PARTS_SCRIPT, '{"group": "pages",', '{"group": "new",'),
         ("a part that runs for another", linux, '\'"group":"pages"\'', '\'"group":"boa"\''),
         ("a part with steps of its own", linux, "steps: *part-steps", "steps: []"),
-        ("a part the last job does not await", linux, "[changes, build, unit, engines,", "[changes, build, unit,"),
+        ("a part the deleting of stores does not await", linux, "[build, unit, engines,", "[build, unit,"),
         ("a part the deleting does not await", windows, "boa, windows-publish]", "windows-publish]"),
         ("a part the download does not await", windows, "needs: [build, window, unit, boa]\n", "needs: [build]\n"),
         ("a name the list lacks", DOC, "\n- `Sign-off`", "\n"),

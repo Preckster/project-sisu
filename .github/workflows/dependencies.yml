@@ -27,6 +27,10 @@ concurrency:
   group: dependencies-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Cargo tries a download that breaks off this often again (docs/checks.md, "Downloads that break off").
+env:
+  CARGO_NET_RETRY: "10"
+
 jobs:
   dependencies:
     name: Dependencies
@@ -75,6 +79,12 @@ jobs:
           # cargo-deny only needs cargo, to read the dependency graph.
           rustup toolchain install "$channel" --profile minimal
           cargo --version
+
+      - name: Fetch the crates, tried twice (etc/ci/cargo_fetch.py)
+        run: |
+          set -euo pipefail
+          python3 etc/ci/cargo_fetch.py --self-test
+          python3 etc/ci/cargo_fetch.py
 
       - name: Check licences, bans, advisories and sources
         # The same flags that ./mach test-tidy passes, so that the two agree.
