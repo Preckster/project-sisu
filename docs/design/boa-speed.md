@@ -120,6 +120,43 @@ The times and peaks are in `allocator-windows-lists.tsv`.
 
 **From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 
+### Free lists for the whole program on Windows: the design
+
+A proposal, not built. No code of it goes into the browser before the second review for memory safety.
+
+**Fewer blocks did not make the lists needless.** Measured in a third run on 25 December 2026 on one of GitHub's machines with Windows: the same program, nine runs in turns, milliseconds on the clock, median (smallest to largest). "Before" is the fork with `borrowed-keys`, the lists are the simple ones of the first two runs:
+
+| | Eleven packages | The loop | All | How many times faster than the first row | Peak of memory after the packages | Peak after the loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 1,481 (1,440 to 1,647) | 1,602 (1,574 to 1,668) | 3,097 (3,030 to 3,221) | 1 | 340 MiB | 340 MiB |
+| Before, with lists | 1,199 (1,177 to 1,224) | 1,178 (1,150 to 1,256) | 2,377 (2,345 to 2,453) | 1.30 | 331 MiB | 390 MiB |
+| `few-arguments` | 1,453 (1,440 to 1,499) | 1,577 (1,565 to 1,601) | 3,033 (3,005 to 3,100) | 1.02 | 340 MiB | 340 MiB |
+| `few-arguments`, with lists | 1,192 (1,180 to 1,234) | 1,181 (1,172 to 1,254) | 2,379 (2,353 to 2,445) | 1.30 | 331 MiB | 390 MiB |
+
+With `few-arguments` the lists still make the program 1.27 times faster, far more than the 5% that the proposal set as its limit. The file is `allocator-windows-few.tsv`.
+
+**What is proposed.** A thread keeps some of the blocks that it frees, and gives them out again without asking the system.
+
+1. **Every block is one of the system's heap.** Nothing is cut out of larger pieces. So `HeapSize` and `HeapValidate`, which the memory report calls for each block (`usable_size` in `components/allocator`), stay right, and a kept block can go back to the system at any time. The simple lists of the table do not allow either.
+2. **Nothing is written into a freed block.** The addresses are in a table beside the blocks. Simple lists put the link to the next one into the freed block, where a write after the free can change it and so choose the next address that is given out.
+3. **One of the kept blocks is given out by chance,** and only when at least 16 of its size are kept; with fewer the system is asked. The system's heap gives small blocks out by chance too. Simple lists, last in and first out, give back the block that was freed a moment ago, which is what an attack on a use after free needs.
+4. **A limit for each size and one for all together,** in bytes. When a size is full, half of it goes back to the system. The limit for each size alone is not enough: with sizes in steps of 16 bytes up to 1 KiB, 256 blocks of each are 8 MiB for each thread and 4,096 are 130 MiB.
+5. **The end of a thread gives everything back.** A block that another thread freed is in the table of that thread, as the system's heap allows.
+6. **The start of the chance comes from the system's random numbers,** once for each thread, never from an address.
+7. **It stands in `components/allocator`, for Windows only.** Linux has jemalloc in `servoshell`. C and C++ code (SpiderMonkey, the media code) calls the system's heap itself and is not touched, neither its speed nor its protection.
+
+**What it still weakens, for the second review to weigh.**
+
+- The system's heap can notice that a block is freed twice, or an address that is none of its blocks. A kept block is not looked at until it goes back, and by then it may have been given out twice. A bit for each kept block would find the simplest case; what it costs is not known.
+- A freed block that is kept stays readable and keeps its old content. The system's heap mostly leaves it as it is too, but may give the page back.
+- The chance is among the kept blocks of one size (16 or more), not among all free places of the heap.
+
+**What the review has to decide:** whether the gain is worth this in the processes that run pages, and whether the process with the most rights (the broker) has the lists at all. The recommendation is no for the broker: it runs no scripts and gains nothing.
+
+**How it is tested:** the tests of the engine and the memory report with the lists on; a test each for the limit, for the end of a thread, for a block freed by another thread, and for a size with fewer than 16 kept; then the table above again.
+
+@@BOUNDED@@
+
 ## 2. The baseline
 
 **The goal is counted from the second recording** (the last table of this section): 3,064 ms for a first visit. The tables before it are those of the first recording. Steps 1 and 2 were measured on it, step 3 and all that follows on the second.
