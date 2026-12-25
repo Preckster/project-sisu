@@ -440,8 +440,9 @@ fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
     assert_eq!(record.kept_answers(), 1);
     record.close();
     assert_eq!(record.kept_answers(), 0);
-    assert!(names_passed_on(&record, &[&id]).is_empty());
-    assert_ne!(kept_as(&record, &id), id);
+    // Nothing is passed on for it any more (#532), and it notes nothing.
+    assert!(resource::rule(&record, preloading(&own(), Some(&id), &[&id])).is_none());
+    assert_ne!(record.keep_answer(&id), id);
     assert_eq!(record.kept_answers(), 0);
 }
 
@@ -1101,7 +1102,12 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
     vec![
         (
             "ReadFile",
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(read, id, o())),
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(
+                read,
+                id,
+                RelativePos::full_range(),
+                o(),
+            )),
             Box::new(move || {
                 matches!(
                     read_answer.recv_timeout(PATIENCE),

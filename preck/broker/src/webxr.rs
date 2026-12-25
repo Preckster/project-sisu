@@ -61,6 +61,7 @@ use servo_base::id::PipelineId;
 use webxr_api::{Error, Quitter, Registry, RegistryMsg, SessionMode};
 
 use crate::Refused;
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
 use crate::gate::gate_direct_inner;
 use crate::gpu::PendingReply;
 use crate::record::{ProcessRecord, WRITE_WINDOW};
@@ -653,16 +654,22 @@ fn forward(
                     None::<RegistryMsg>,
                 )))
             };
-            let ours =
-                match GenericCallback::new(move |_: Result<(), SendError>| for_main.mark(pipeline))
-                {
-                    Ok(ours) => ours,
-                    Err(error) => {
-                        return undo(format!(
-                            "the first process could not make a channel for it: {error:?}"
-                        ));
-                    },
-                };
+            // The callback is a channel of the first process, as long as the registry holds it.
+            let held = match record.answers().hold_descriptors(DESCRIPTORS_OF_A_CHANNEL) {
+                Ok(held) => held,
+                Err(why) => return undo(why),
+            };
+            let ours = match GenericCallback::new(move |_: Result<(), SendError>| {
+                let _held = &held;
+                for_main.mark(pipeline)
+            }) {
+                Ok(ours) => ours,
+                Err(error) => {
+                    return undo(format!(
+                        "the first process could not make a channel for it: {error:?}"
+                    ));
+                },
+            };
             match changes.add(pipeline, callback) {
                 Ok(()) => Ok(RegistryMsg::SetDeviceChangeCallback(pipeline, ours)),
                 Err(error) => undo(format!(
@@ -777,6 +784,7 @@ where
             look(record, &for_late.state(), prefs, Instant::now(), message).is_ok()
         })),
         None,
-    );
+    )
+    .expect("the content process's own gate");
     (Registry::for_process(gate), shared)
 }
