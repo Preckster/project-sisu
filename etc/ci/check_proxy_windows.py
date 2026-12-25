@@ -18,10 +18,11 @@ log of the DNS client (event 3006) names the program that asked for a name, and 
 left the computer, whoever sent them.
 
 The page and its rows are those of `check_proxy_leaks.py`, and after them a download. A second page is a real HTTPS
-page, for the certificate checks, and a third run only starts the browser and closes it. Each is run without a proxy
-(the control, which must show the program's lookups and direct connections, or nothing here proves anything), with
-an HTTP proxy and with a SOCKS5 proxy, both set in the settings of the profile. A run with no browser shows what the
-computer does by itself. `report.txt` in RESULTS_FOLDER holds every run; the captures are not kept.
+page, for the certificate checks, a third run only starts the browser and closes it, and a fourth starts it at a
+`file:` address of another computer (rule XP16), for which Windows itself would look the computer up and connect. Each
+is run without a proxy (the control, which must show the lookups and direct connections, or nothing here proves
+anything), with an HTTP proxy and with a SOCKS5 proxy, both set in the settings of the profile. A run with no browser
+shows what the computer does by itself. `report.txt` in RESULTS_FOLDER holds every run; the captures are not kept.
 """
 
 import csv
@@ -44,6 +45,10 @@ import check_proxy_leaks as linux
 # The one real page. Its host and those of what it loads are the only ones that the proxy connects to.
 REAL_PAGE = "https://www.digicert.com/"
 REAL_HOST = "www.digicert.com"
+# A file of a computer that does not exist, and the ports of Windows' file sharing.
+FILE_HOST = "share.invalid"
+FILE_ADDRESS = f"file://{FILE_HOST}/a.txt"
+SHARING_PORTS = (139, 445)
 DOWNLOAD_HOST = "download.invalid"
 DOWNLOAD_BODY = b"the downloaded file\n" * 1000
 # After the rows of the Linux test: say that the page got that far, and then ask for a file.
@@ -253,6 +258,14 @@ def leaks(record: Record, proxy: tuple[str, int], hosts: set[str]) -> list[str]:
     real = {name for name in others - names if any(linux.asked_name({name}, host) for host in hosts | {REAL_HOST})}
     found += [f"{name} was looked up by another process than the proxy" for name in sorted(real)]
     found += unnamed(record)
+    # File sharing is the system's, so the firewall names no program of the browser for it.
+    opened = [(c.address, c.port) for c in record.connections if c.outbound and c.protocol == 6]
+    opened += [(p.address, p.port) for p in record.packets if p.opens]
+    found += [
+        f"a connection of file sharing was opened to {address} port {port}"
+        for address, port in opened
+        if port in SHARING_PORTS and not is_loopback(address)
+    ]
     if connections and not any((c.address, c.port) == proxy for c in connections):
         found.append("the program connected, but not to the proxy")
     return sorted(set(found))
@@ -274,6 +287,11 @@ def control_failures(record: Record, page: str) -> list[str]:
             failures.append("the firewall's log shows no direct connection of the program to port 443")
         if not any(p.opens and (p.address, p.port) in direct for p in record.packets):
             failures.append("the capture holds no opening of a connection that the firewall's log gives the program")
+    if page == "file":
+        # Any process: the system looks the computer up, not the program.
+        asked = {q.name for q in record.queries} | {p.name for p in record.packets}
+        if not linux.asked_name(asked, FILE_HOST):
+            failures.append(f"nothing looked {FILE_HOST} up")
     return failures
 
 
@@ -484,7 +502,7 @@ def measure(binary: str, results: str) -> int:
         for line in described(record, names):
             say(line)
         for kind in ("control", "http", "socks5"):
-            for page in ("page", "https", "start"):
+            for page in ("page", "https", "start", "file"):
                 case = f"{kind}-{page}"
                 server = Server()
                 proxy = ("127.0.0.1", server.port)
@@ -493,7 +511,9 @@ def measure(binary: str, results: str) -> int:
                     server_url = f"{kind}://127.0.0.1:{server.port}"
                     values = f'"network.proxy": "manual", "network.proxy_server": "{server_url}"'
                 env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy") and k != "HOST_FILE"}
-                address = {"page": "http://page.invalid/page", "https": REAL_PAGE, "start": ""}[page]
+                address = {"page": "http://page.invalid/page", "https": REAL_PAGE, "start": "", "file": FILE_ADDRESS}[
+                    page
+                ]
                 if kind == "control" and page == "page":
                     host_file = os.path.join(folder, "hosts")
                     with open(host_file, "w") as file:
@@ -656,6 +676,28 @@ def self_test() -> int:
             == [],
         ),
         ("a silent control of the real page fails", len(control_failures(clean, "https")) == 3),
+        (
+            "a control of the file, looked up by the system",
+            control_failures(with_(queries=[Query(4, FILE_HOST)]), "file") == [],
+        ),
+        (
+            "or seen in the capture only",
+            control_failures(with_(packets=[Packet(17, "192.0.2.53", 53, FILE_HOST, False)]), "file") == [],
+        ),
+        ("a silent control of the file fails", len(control_failures(clean, "file")) == 1),
+        (
+            "the file's computer looked up with a proxy",
+            len(leaks(with_(queries=[Query(4, FILE_HOST)]), proxy, set())) == 1,
+        ),
+        (
+            "file sharing in the firewall's log",
+            len(leaks(with_(connections=[Connection(4, "system", True, 6, "192.0.2.7", 445)]), proxy, set())) == 1,
+        ),
+        (
+            "file sharing in the capture",
+            "a connection of file sharing was opened to 192.0.2.7 port 139"
+            in leaks(with_(packets=[Packet(6, "192.0.2.7", 139, "", True)]), proxy, set()),
+        ),
     ]
     failures = [name for name, passed in checks if not passed]
     for failure in failures:
