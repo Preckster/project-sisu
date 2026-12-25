@@ -59,37 +59,44 @@ impl PendingStateUpdates {
         false
     }
 
-    /// `page`, which belongs to `manager`, has run one task for `worker`. Returns whether that
-    /// was the last one.
+    /// `page` has run one task for `worker`. Returns the manager that now has nothing left to
+    /// wait for, if any.
+    ///
+    /// It is the manager that the page was told under. A redirect can have given the page
+    /// another origin since, so `current`, the manager of its origin now, is only looked at first.
     #[must_use]
     pub(crate) fn done(
         &mut self,
-        manager: &ServiceWorkerManagerKey,
+        current: &ServiceWorkerManagerKey,
         worker: ServiceWorkerId,
         page: PipelineId,
-    ) -> bool {
-        let Some(workers) = self.0.get_mut(manager) else {
-            return false;
+    ) -> Option<ServiceWorkerManagerKey> {
+        let lists = |workers: &FxHashMap<ServiceWorkerId, Pages>| {
+            workers
+                .get(&worker)
+                .is_some_and(|pages| pages.contains_key(&page))
         };
-        let Some(pages) = workers.get_mut(&worker) else {
-            return false;
+        let manager = if self.0.get(current).is_some_and(lists) {
+            current.clone()
+        } else {
+            self.0.iter().find(|(_, workers)| lists(workers))?.0.clone()
         };
-        let Some(tasks) = pages.get_mut(&page) else {
-            return false;
-        };
+        let workers = self.0.get_mut(&manager)?;
+        let pages = workers.get_mut(&worker)?;
+        let tasks = pages.get_mut(&page)?;
         *tasks = tasks.saturating_sub(1);
         if *tasks > 0 {
-            return false;
+            return None;
         }
         pages.remove(&page);
         if !pages.is_empty() {
-            return false;
+            return None;
         }
         workers.remove(&worker);
         if workers.is_empty() {
-            self.0.remove(manager);
+            self.0.remove(&manager);
         }
-        true
+        Some(manager)
     }
 
     /// `page` is gone. Returns the workers for which it was the last one, each with its manager.
@@ -159,15 +166,36 @@ mod tests {
             let mut pending = PendingStateUpdates::default();
             assert!(!pending.begin(&ours, worker(1), [page(1)]));
             assert!(!pending.begin(&other, worker(1), [page(2)]));
-            assert!(!pending.done(&ours, worker(1), page(2)));
-            assert!(pending.done(&ours, worker(1), page(1)));
-            assert!(pending.done(&other, worker(1), page(2)));
+            assert_eq!(pending.done(&ours, worker(1), page(1)), Some(ours.clone()));
+            assert_eq!(
+                pending.done(&other, worker(1), page(2)),
+                Some(other.clone())
+            );
 
             // The other manager says the id first, with no page to wait for.
             assert!(pending.begin(&other, worker(1), []));
             assert!(!pending.begin(&ours, worker(1), [page(1)]));
-            assert!(pending.done(&ours, worker(1), page(1)));
+            assert_eq!(pending.done(&ours, worker(1), page(1)), Some(ours.clone()));
         }
+    }
+
+    #[test]
+    fn a_redirected_page_answers_the_manager_that_told_it() {
+        let before = manager("https://a.example/", false);
+        let after = manager("https://b.example/", false);
+        let mut pending = PendingStateUpdates::default();
+        assert!(!pending.begin(&before, worker(1), [page(1)]));
+        assert!(!pending.begin(&after, worker(1), [page(2)]));
+        // The first page is at the second origin by the time it answers.
+        assert_eq!(
+            pending.done(&after, worker(1), page(1)),
+            Some(before.clone())
+        );
+        assert_eq!(
+            pending.done(&after, worker(1), page(2)),
+            Some(after.clone())
+        );
+        assert!(pending.0.is_empty());
     }
 
     #[test]
@@ -204,7 +232,7 @@ mod tests {
         assert!(!pending.begin(&ours, worker(1), [page(1), page(1)]));
         assert!(!pending.begin(&ours, worker(2), [page(1), page(2)]));
         assert_eq!(pending.page_gone(page(1)), vec![(ours.clone(), worker(1))]);
-        assert!(pending.done(&ours, worker(2), page(2)));
+        assert_eq!(pending.done(&ours, worker(2), page(2)), Some(ours.clone()));
         assert!(pending.0.is_empty());
     }
 }

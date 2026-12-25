@@ -3508,14 +3508,13 @@ where
         worker_id: ServiceWorkerId,
         pipeline_id: PipelineId,
     ) {
-        // The page says which manager's worker it means: that of its own origin and kind.
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
             return;
         };
-        let manager = (pipeline.url.origin(), pipeline.event_loop.is_private());
-        if self
-            .service_workers_pending_update
-            .done(&manager, worker_id, pipeline_id)
+        let current = (pipeline.url.origin(), pipeline.event_loop.is_private());
+        if let Some(manager) =
+            self.service_workers_pending_update
+                .done(&current, worker_id, pipeline_id)
         {
             self.finish_service_worker_install(&manager, worker_id);
         }
