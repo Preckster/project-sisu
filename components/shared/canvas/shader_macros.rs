@@ -25,7 +25,8 @@
 //! definition can also be without one where it is used.
 //!
 //! What is there when the macros are expanded has a limit too: for some long sources the time
-//! that ANGLE takes grows with the square of their length.
+//! that ANGLE takes grows with the square of their length. So has the source as it is written,
+//! because ANGLE also reads what is no token.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -42,6 +43,10 @@ const MOST_FOR_A_SOURCE: u64 = 400_000;
 /// The most tokens of a source, with those that its macros make. White space and comments are
 /// none.
 const MOST_TOKENS: u64 = 100_000;
+
+/// The most bytes of a source, with white space and comments. The largest known one of a page has
+/// less than a tenth.
+const MOST_BYTES: usize = 1_000_000;
 
 /// So deep can macros be made of other macros.
 const DEEPEST: usize = 256;
@@ -71,8 +76,11 @@ pub struct MacroWork {
 }
 
 impl MacroWork {
-    /// `None` if there is no telling, or if the source has too many tokens without its macros.
+    /// `None` if there is no telling, or if the source is too long without its macros.
     pub fn of(source: &str) -> Option<MacroWork> {
+        if source.len() > MOST_BYTES {
+            return None;
+        }
         let source = without_continued_lines(source);
         let mut macros = Macros::new();
         let mut texts = Vec::new();

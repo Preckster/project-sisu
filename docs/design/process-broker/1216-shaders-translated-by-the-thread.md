@@ -19,12 +19,12 @@ Before, the script did this in the content process and sent the translation. The
 * **What the sender says:** the source, and which of the three extensions of WebGL 1 that add words to the language are enabled. A false answer gives the shader words that WebGL has, and no way round ANGLE.
 * **A refused source** is not compiled. The script is not told: it sends a source only after it has found it valid.
 * **The check of the lines with a `#` is gone.** ANGLE refuses every other version and every unknown extension itself, and the text that it writes needs no check.
-* **The work of the translation has a limit for macros** (`components/shared/canvas/shader_macros.rs`, below). It holds in the script and in the thread, because it is part of the one translation.
+* **A source has limits: for its macros and for its length** (`components/shared/canvas/shader_macros.rs`, below). They hold in the script and in the thread, because they are part of the one translation.
 * **The stack of the thread** is as large as the script's (8 MiB, not 2 MiB). ANGLE calls itself for the parts of a shader. The script translates a page's shader first, so one that is too deep fails there and not in the thread that all pages share.
 
 ## The limit for macros
 
-A shader can define macros, and macros can be made of other macros. ANGLE limits how deep they nest and how many tokens it holds at one time, but not how many they make in all. A short source can ask for more than any computer can do, and ANGLE has no option against it. So both sides look at the macros before ANGLE gets the source, and refuse a source that makes too much: the page reads "the macros of this shader make too much" in the log of the shader, and a line goes to the log of the browser.
+A shader can define macros, and macros can be made of other macros. ANGLE limits how deep they nest and how many tokens it holds at one time, but not how many they make in all. A short source can ask for more than any computer can do, and ANGLE has no option against it. So both sides look at the macros before ANGLE gets the source, and refuse a source that makes too much: the page reads "this shader is too long, or its macros make too much" in the log of the shader, and a line goes to the log of the browser.
 
 * **The look expands nothing.** It computes a number that is never lower than the work of ANGLE's preprocessor. Each macro is counted once, for itself and for each token of its arguments. All branches of `#if` count, and of several definitions the largest.
 * **Where there is no telling, the source is refused.** A call can begin in one macro and end behind it, or get its name from an argument. What such a call repeats cannot be seen in the source. It is taken only if no macro with arguments in the source repeats or expands anything, as in a conformance test that has such a call. No other known shader has one.
@@ -37,10 +37,21 @@ A shader can define macros, and macros can be made of other macros. ANGLE limits
 
 * **The second limit is ANGLE's own.** It gives up at 10,000 tokens that it holds at one time, and goes on with half an expansion, for which the number would not hold.
 * **The known shaders:** the 8,590 sources that the conformance pages below translate, 1,479 shader files of the conformance tests, 461 of other web platform tests, 128 of three.js as it runs and 303 in its modules, and 12 of web sites. None is refused.
-* **At the limit** the translation took 0.03 to 0.26 seconds, depending on what the macros make.
+* **At the limit for a whole source** the translation took 0.03 to 0.26 seconds, depending on what the macros make.
 * **What the look costs:** 0.4 ms on average for a shader of three.js, 1.4 ms at most.
 * **It has limits for itself:** how deep macros are made of others (256), how many parameters one has (1,000), and how many tokens it reads.
-* **It was compared with ANGLE's preprocessor**, built alone with a counter: four million random sources with macros of every kind. The number was never lower than the count. Names that ANGLE itself defines (`__LINE__`, `GL_ES`) are left out of the count: each gives one token, so they multiply nothing.
+* **It was compared with ANGLE's preprocessor**, built alone with a counter: four million random sources with macros of every kind, and 960,000 more with characters outside ASCII, of which ANGLE takes each byte for a token. The number was never lower than the count. Names that ANGLE itself defines (`__LINE__`, `GL_ES`) are left out of the count: each gives one token, so they multiply nothing.
+
+## The limit for the length
+
+For some long sources the time that ANGLE takes grows with the square of their length. So a source is refused above one of these:
+
+| | The limit | The largest known one |
+| --- | --- | --- |
+| Tokens, with those that macros make, without white space and comments | 100,000 | 18,202 (three.js) |
+| Bytes, with everything | 1,000,000 | 86,710 (three.js) |
+
+The look at the macros counts the tokens on its way. For tokens that macros make, its number is again never lower than what ANGLE makes.
 
 ## The choice
 
@@ -69,13 +80,13 @@ Measured with an optimised build on a machine with 32 cores, with other work bes
 ## What is left
 
 * **ANGLE now reads a page's source in the first process.** It is a large program in C++, and a fault in it would be a fault there. Before, the compiler of the graphics driver read what a content process sent in the same place, with only the lines with a `#` checked. It is as large, differs on each computer, and was not made for hostile input. Now it reads only what ANGLE wrote.
-* **A source can still keep the thread busy, or end it**, as with the driver's compiler before. The thread is every page's. The remedy for both points is a process of its own for WebGL.
+* **Some sources stay slow to translate**, below all of the limits, and a source can still end the thread, as with the driver's compiler before. The thread is every page's. That is a ticket of its own (#1579), to be done before the process split is the default. It decides between a changed ANGLE and a process of its own for WebGL, which would also be the remedy for the point above.
 * **What a driver makes of ANGLE's text** is up to the driver.
 
 ## Tests
 
 * `components/webgl/shaders.rs`: both languages, for every kind of driver; sources of other versions and with other words, which are refused; the protections in the translation; the three extensions; a source of the wrong kind; shaders that are gone.
-  * For macros: chains and calls that make too much, written in many ways; sources just below each limit and just above it; odd sources that are valid.
+  * For the limits: chains and calls that make too much, written in many ways; sources just below each limit and just above it; characters outside ASCII; odd sources that are valid.
 * `components/webgl/webgl_thread.rs` (Mesa's software renderer, Linux): sources that the driver would take and the thread refuses; the driver gets the translation of the thread.
 * `components/servo/tests/webgl.rs`: a page draws with shaders of both languages, and with each of the three extensions.
 
@@ -87,10 +98,11 @@ Taken out once, and a test failed each time:
 * **The script:** it sends its translation instead of the source; it does not say which extensions are enabled.
 
 * **The limit for macros:** nobody looks, or an unclear source is taken; each of the two limits; each way in which a call can be unclear; a macro that is not defined where it is used, or that is in its own expansion; long names, continued lines, comments, line ends and numbers that are read in another way than ANGLE reads them; `#elif` and `#line`; the limits of the look itself.
+* **The limit for the length:** nobody counts the tokens, or the bytes; only what is written counts, or only what macros make; the ends of lines count; a character outside ASCII counts once.
 
 ## Conformance tests
 
 891 pages of WebGL 1 and 2, in an optimised build with Mesa's software renderer, without the change, with it, and with it and the limit for macros. All of the 46,889 results are the same, but for those of two pages in each run:
 
 * **`out-of-bounds-uniform-array-access.html` ran out of time with the change.** It needs 9.3 of its 10 seconds without the change, for thousands of draws with one program. Repeated ten times each on a machine with other work, it passed every time with the change and ran out of time every time without it, so the load of the machine decides.
-* **`vertex-array-object-and-disabled-attributes.html`** in one run with the change, **`transform_feedback.html`** in the other (both WebGL 2): the browser had stopped answering before the page began. Repeated with the change, the WebGL thread was still inside the graphics driver, in a command of the page before. Without the change the browser could not be closed after that same page, and after no other, so the fault seems to be older than the change. There it was the last page of its browser, and no result shows it.
+* **`vertex-array-object-and-disabled-attributes.html`** in one run with the change, **`transform_feedback.html`** in the other (both WebGL 2): the browser had stopped answering before the page began. The WebGL thread was still inside the graphics driver, in a command of the page before. The fault is older than the change: both pages were repeated 25 times behind that same page, and the browser stopped every time, with the change and without it. In the full run without the change that page was the last one of its browser, so no result shows it.

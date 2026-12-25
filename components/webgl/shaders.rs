@@ -477,26 +477,30 @@ mod tests {
     #[test]
     fn check_34_the_limit_for_macros() {
         let main = "void main() { gl_Position = vec4(1.0); }\n";
-        let ten = doubled(10, "+ 1");
+        let six = doubled(6, "+ 1");
+        let eleven = doubled(11, "+ 1");
         let twelve = doubled(12, "+ 1");
+        // Each call around it makes more work of the same tokens, so the source stays short.
+        let in_calls = format!("#if 1 {}A6{}\n#endif\n", "T(".repeat(8), ")".repeat(8));
+        let uses = |count| format!("#define T(x) x\n{six}{}{main}", in_calls.repeat(count));
         for (source, is_translated) in [
             // Many uses.
-            (
-                format!("{ten}{}{main}", "#if 1 A10\n#endif\n".repeat(48)),
-                true,
-            ),
-            (
-                format!("{ten}{}{main}", "#if 1 A10\n#endif\n".repeat(50)),
-                false,
-            ),
+            (uses(78), true),
+            (uses(79), false),
             // One use, without and with a macro that has arguments.
             (format!("{twelve}#if 1 A12\n#endif\n{main}"), true),
+            (
+                format!("#define T(x) x\n{eleven}#if 1 A11\n#endif\n{main}"),
+                true,
+            ),
             (
                 format!("#define T(x) x\n{twelve}#if 1 A12\n#endif\n{main}"),
                 false,
             ),
         ] {
-            let work = MacroWork::of(&source);
+            // None of them is refused for its length.
+            let work = MacroWork::of(&source).expect("a source that is clear");
+            assert!(work.tokens < 50_000, "{work:?}");
             let translated = translate_in_time(source);
             assert_eq!(translated.is_some(), is_translated, "{work:?}");
         }
@@ -510,6 +514,11 @@ mod tests {
         let argument = format!("T({}) ", ";".repeat(1_000));
         let argument = |count| format!("#define T(x) x\n{}", source(argument.repeat(count)));
         let blank = format!("/*{}*/{}", ";".repeat(500_000), " \n".repeat(200_000));
+        let bytes = |count| {
+            let source = source(String::new());
+            format!("//{}\n{source}", "-".repeat(count - source.len() - 3))
+        };
+        assert_eq!(bytes(1_000_000).len(), 1_000_000);
         for (source, is_translated) in [
             (source(";".repeat(99_900)), true),
             (source(";".repeat(100_001)), false),
@@ -524,6 +533,9 @@ mod tests {
             (argument(60), false),
             // White space, comments and the ends of lines are no tokens.
             (source(blank), true),
+            // But they are read, so all bytes have a limit of their own.
+            (bytes(1_000_000), true),
+            (bytes(1_000_001), false),
         ] {
             let work = MacroWork::of(&source);
             assert_eq!(
@@ -563,10 +575,10 @@ mod tests {
     #[test]
     fn check_34_the_look_at_macros_ends() {
         let mut deep = String::from("#define A0 1\n");
-        for level in 1..=100_000 {
+        for level in 1..=20_000 {
             deep += &format!("#define A{level} A{}\n", level - 1);
         }
-        deep += "#if A100000\n#endif\n";
+        deep += "#if A20000\n#endif\n";
         let names: String = (0..30).map(|name| format!(" M{name}")).collect();
         let mut knotted = String::new();
         for name in 0..30 {
