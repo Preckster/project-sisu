@@ -227,23 +227,63 @@ def plain_address(address: str) -> str:
     return str(ipaddress.ip_address(address.split("%")[0]))
 
 
-def unnamed(record: Record) -> list[str]:
-    """What the capture holds and no log gives a program, so that it could be the program's."""
+def unlogged(record: Record) -> list[tuple[object, str]]:
+    """What the capture holds and no log gives a program, so that it could be the program's: a name or a
+    (protocol, address, port), each with its finding."""
     connections = {(c.protocol, plain_address(c.address), c.port) for c in record.connections}
     names = {q.name for q in record.queries}
-    found = []
+    found: list[tuple[object, str]] = []
     for p in record.packets:
         # An opening of a TCP connection, or QUIC.
-        if (p.opens or (p.protocol, p.port) == (17, 443)) and (p.protocol, p.address, p.port) not in connections:
-            found.append(f"no log names who sent protocol {p.protocol} to {p.address} port {p.port}")
+        to = (p.protocol, p.address, p.port)
+        if (p.opens or (p.protocol, p.port) == (17, 443)) and to not in connections:
+            found.append((to, f"no log names who sent protocol {p.protocol} to {p.address} port {p.port}"))
         if p.name and p.name not in names:
-            found.append(f"no log names who asked for {p.name}")
+            found.append((p.name, f"no log names who asked for {p.name}"))
     return found
 
 
-def leaks(record: Record, proxy: tuple[str, int], hosts: set[str]) -> list[str]:
+def of_the_runner(runs: list[tuple[Record, dict[int, str]]], pages: set[str]) -> dict[object, str]:
+    """The names and (protocol, address, port) that a log of some run gives a program that is neither the browser nor
+    this test, with that program. A record of Windows can miss one there that it holds in another run. Nothing is taken
+    that is a name of the pages (`pages`, a test name, or one that the browser or the proxy asked for in any run) or an
+    address that either of them connected to."""
+    ours: set[str] = set()
+    names_of_pages = set(pages)
+    for record, _ in runs:
+        pids = record.program_pids | {record.proxy_pid} | {c.pid for c in record.connections if c.program == PROGRAM}
+        ours |= {plain_address(c.address) for c in record.connections if c.pid in pids}
+        names_of_pages |= {q.name for q in record.queries if q.pid in pids}
+    found: dict[object, str] = {}
+    for record, names in runs:
+        for q in record.queries:
+            # A process that was never seen by its name could be one of the browser's.
+            program = names.get(q.pid, "")
+            of_a_page = is_test_name(q.name) or any(linux.asked_name({q.name}, host) for host in names_of_pages)
+            if program and not of_a_page:
+                found[q.name] = program
+        for c in record.connections:
+            address = plain_address(c.address)
+            if address not in ours:
+                found[(c.protocol, address, c.port)] = c.program
+    return found
+
+
+def unnamed(record: Record, runner: dict[object, str]) -> list[str]:
+    return [finding for what, finding in unlogged(record) if what not in runner]
+
+
+def passed(record: Record, runner: dict[object, str]) -> list[str]:
+    """What `unnamed` let through, to be read in the report."""
+    return sorted(
+        {f"{finding}; another run names it for {runner[what]}" for what, finding in unlogged(record) if what in runner}
+    )
+
+
+def leaks(record: Record, proxy: tuple[str, int], hosts: set[str], runner: dict[object, str]) -> list[str]:
     """What a run with a proxy recorded and must not have. `hosts` are the names that the program asked for without a
-    proxy on the real page: its hosts and those of their certificates, which only the proxy may look up now."""
+    proxy on the real page: its hosts and those of their certificates, which only the proxy may look up now.
+    `runner` is what `of_the_runner` found in all the runs."""
     connections, names = of_the_program(record)
     found = []
     for c in connections:
@@ -258,7 +298,7 @@ def leaks(record: Record, proxy: tuple[str, int], hosts: set[str]) -> list[str]:
     others = {q.name for q in record.queries if q.pid != record.proxy_pid}
     real = {name for name in others - names if any(linux.asked_name({name}, host) for host in hosts | {REAL_HOST})}
     found += [f"{name} was looked up by another process than the proxy" for name in sorted(real)]
-    found += unnamed(record)
+    found += unnamed(record, runner)
     # File sharing is the system's, so the firewall names no program of the browser for it.
     opened = [(c.address, c.port) for c in record.connections if c.outbound and c.protocol == 6]
     opened += [(p.address, p.port) for p in record.packets if p.opens]
@@ -495,13 +535,16 @@ def measure(binary: str, results: str) -> int:
         report.flush()
 
     failed = []
-    # The names that the program asks for without a proxy on the real page; that run is before those with a proxy.
+    # The names that the program asks for without a proxy on the real page.
     hosts: set[str] = set()
+    runs: list[tuple[Record, dict[int, str]]] = []
+    judged = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         record, names = recorded(folder, "idle", lambda names: time.sleep(45))
         say("== no browser")
         for line in described(record, names):
             say(line)
+        runs.append((record, names))
         for kind in ("control", "http", "socks5"):
             for page in ("page", "https", "start", "file"):
                 case = f"{kind}-{page}"
@@ -524,27 +567,35 @@ def measure(binary: str, results: str) -> int:
                 act, after = browser(binary, folder, case, values, address, server, env)
                 record, names = recorded(folder, case, act)
                 problems = after()
-                if kind == "control":
-                    problems += control_failures(record, page)
-                    if page == "https":
-                        hosts |= of_the_program(record)[1]
-                else:
-                    problems += leaks(record, proxy, hosts)
-                    if page == "page":
-                        problems += proxy_failures(server.asked)
-                    if page == "https" and REAL_HOST not in server.real:
-                        problems.append(f"the proxy was not asked for {REAL_HOST}")
                 server.close()
-                say(f"== {case}: {'FAILED' if problems else 'ok'}")
-                for problem in problems:
-                    say(f"  ! {problem}")
+                runs.append((record, names))
+                with open(os.path.join(folder, f"{case}.out"), errors="replace") as output:
+                    judged.append((kind, page, record, proxy, server, problems, output.read()[-2000:]))
+                if kind == "control" and page == "https":
+                    hosts |= of_the_program(record)[1]
+                say(f"== {case}")
                 say(f"  the proxy was asked for: {', '.join(sorted(server.asked)) or 'nothing'}")
                 for line in described(record, names):
                     say(line)
-                if problems:
-                    failed.append(case)
-                    with open(os.path.join(folder, f"{case}.out"), errors="replace") as output:
-                        say(f"  the end of the browser's output:\n{output.read()[-2000:]}")
+    runner = of_the_runner(runs, hosts | {REAL_HOST, FILE_HOST})
+    for kind, page, record, proxy, server, problems, ending in judged:
+        case = f"{kind}-{page}"
+        if kind == "control":
+            problems += control_failures(record, page)
+        else:
+            problems += leaks(record, proxy, hosts, runner)
+            if page == "page":
+                problems += proxy_failures(server.asked)
+            if page == "https" and REAL_HOST not in server.real:
+                problems.append(f"the proxy was not asked for {REAL_HOST}")
+        say(f"{case}: {'FAILED' if problems else 'ok'}")
+        for problem in problems:
+            say(f"  ! {problem}")
+        for line in passed(record, runner) if kind != "control" else []:
+            say(f"  passed: {line}")
+        if problems:
+            failed.append(case)
+            say(f"  the end of the browser's output:\n{ending}")
     say(f"failed: {', '.join(failed)}" if failed else "every run is ok")
     report.close()
     return 1 if failed else 0
@@ -610,6 +661,17 @@ def self_test() -> int:
     looked = [Packet(17, "192.0.2.53", 53, "ws.invalid", False)]
     direct = Connection(10, PROGRAM, True, 6, "192.0.2.7", 443)
     opened = [Packet(6, "192.0.2.7", 443, "", True)]
+    agent = Connection(6, "agent.exe", True, 6, "192.0.2.7", 443)
+    seen = {6: "agent.exe", 7: "other.exe", 10: PROGRAM, 1: "python.exe"}
+    elsewhere = with_(connections=[agent], queries=[Query(6, "agent.example")])
+
+    def excused(*others: Record, pages: frozenset[str] = frozenset()) -> dict[object, str]:
+        return of_the_runner([(record, seen) for record in others], set(pages))
+
+    def asking(pid: int, name: str) -> Record:
+        return with_(queries=[Query(pid, name)])
+
+    agents = [*opened, Packet(17, "192.0.2.53", 53, "agent.example", False)]
     checks = [
         ("the firewall's events are read", connections[0] == Connection(10, PROGRAM, True, 6, "192.0.2.7", 443)),
         ("a blocked one too", connections[1].blocked and len(connections) == 2),
@@ -618,43 +680,46 @@ def self_test() -> int:
             "the capture is read, and a packet counts once",
             packets == [Packet(6, "192.0.2.7", 443, "", True), Packet(17, "192.0.2.7", 53, "ws.invalid", False)],
         ),
-        ("a run that only uses the proxy is clean", leaks(clean, proxy, set()) == []),
-        ("a direct connection is a leak", len(leaks(with_(connections=[to_proxy, direct]), proxy, set())) == 1),
+        ("a run that only uses the proxy is clean", leaks(clean, proxy, set(), {}) == []),
+        ("a direct connection is a leak", len(leaks(with_(connections=[to_proxy, direct]), proxy, set(), {})) == 1),
         (
             "a lookup by the program is a leak",
-            len(leaks(with_(queries=[Query(10, "example.org")]), proxy, set())) == 1,
+            len(leaks(with_(queries=[Query(10, "example.org")]), proxy, set(), {})) == 1,
         ),
         (
             "a name of the page in the capture is a leak",
-            "a name of the page was looked up: ws.invalid" in leaks(with_(packets=looked), proxy, set()),
+            "a name of the page was looked up: ws.invalid" in leaks(with_(packets=looked), proxy, set(), {}),
         ),
-        ("a query in the capture that no log names", unnamed(with_(packets=looked)) != []),
-        ("one that the DNS client's log names", unnamed(with_(packets=looked, queries=[Query(7, "ws.invalid")])) == []),
-        ("an opening that no log names", len(unnamed(with_(packets=opened))) == 1),
-        ("an opening that the firewall's log names", unnamed(with_(packets=opened, connections=[direct])) == []),
-        ("UDP to port 443 that no log names", len(unnamed(with_(packets=quic))) == 1),
-        ("a run with a proxy judges the capture", len(leaks(with_(packets=opened), proxy, set())) == 1),
+        ("a query in the capture that no log names", unnamed(with_(packets=looked), {}) != []),
+        (
+            "one that the DNS client's log names",
+            unnamed(with_(packets=looked, queries=[Query(7, "ws.invalid")]), {}) == [],
+        ),
+        ("an opening that no log names", len(unnamed(with_(packets=opened), {})) == 1),
+        ("an opening that the firewall's log names", unnamed(with_(packets=opened, connections=[direct]), {}) == []),
+        ("UDP to port 443 that no log names", len(unnamed(with_(packets=quic), {})) == 1),
+        ("a run with a proxy judges the capture", len(leaks(with_(packets=opened), proxy, set(), {})) == 1),
         (
             "a certificate's host looked up by another",
-            len(leaks(with_(queries=[Query(7, "ocsp.example")]), proxy, {"ocsp.example"})) == 1,
+            len(leaks(with_(queries=[Query(7, "ocsp.example")]), proxy, {"ocsp.example"}, {})) == 1,
         ),
         (
             "also with a search domain behind it",
-            len(leaks(with_(queries=[Query(7, "ocsp.example.lan")]), proxy, {"ocsp.example"})) == 1,
+            len(leaks(with_(queries=[Query(7, "ocsp.example.lan")]), proxy, {"ocsp.example"}, {})) == 1,
         ),
         (
             "the proxy may look a certificate's host up",
-            leaks(with_(queries=[Query(1, "ocsp.example")]), proxy, {"ocsp.example"}) == [],
+            leaks(with_(queries=[Query(1, "ocsp.example")]), proxy, {"ocsp.example"}, {}) == [],
         ),
         (
             "a lookup of the page's name by any process",
-            len(leaks(with_(queries=[Query(7, "a.onion")]), proxy, set())) == 1,
+            len(leaks(with_(queries=[Query(7, "a.onion")]), proxy, set(), {})) == 1,
         ),
-        ("the real host looked up by another", len(leaks(with_(queries=[Query(7, REAL_HOST)]), proxy, set())) == 1),
-        ("the proxy may look the real host up", leaks(with_(queries=[Query(1, REAL_HOST)]), proxy, set()) == []),
+        ("the real host looked up by another", len(leaks(with_(queries=[Query(7, REAL_HOST)]), proxy, set(), {})) == 1),
+        ("the proxy may look the real host up", leaks(with_(queries=[Query(1, REAL_HOST)]), proxy, set(), {}) == []),
         (
             "a program that connects elsewhere on this computer only",
-            len(leaks(with_(connections=[Connection(10, PROGRAM, True, 6, "127.0.0.1", 9)]), proxy, set())) == 1,
+            len(leaks(with_(connections=[Connection(10, PROGRAM, True, 6, "127.0.0.1", 9)]), proxy, set(), {})) == 1,
         ),
         (
             "a control that shows it all passes",
@@ -688,19 +753,57 @@ def self_test() -> int:
         ("a silent control of the file fails", len(control_failures(clean, "file")) == 1),
         (
             "the file's computer looked up with a proxy",
-            len(leaks(with_(queries=[Query(4, FILE_HOST)]), proxy, set())) == 1,
+            len(leaks(with_(queries=[Query(4, FILE_HOST)]), proxy, set(), {})) == 1,
         ),
         (
             "file sharing in the firewall's log",
-            len(leaks(with_(connections=[Connection(4, "system", True, 6, "192.0.2.7", 445)]), proxy, set())) == 1,
+            len(leaks(with_(connections=[Connection(4, "system", True, 6, "192.0.2.7", 445)]), proxy, set(), {})) == 1,
         ),
         (
             "file sharing in the capture",
             "a connection of file sharing was opened to 192.0.2.7 port 139"
-            in leaks(with_(packets=[Packet(6, "192.0.2.7", 139, "", True)]), proxy, set()),
+            in leaks(with_(packets=[Packet(6, "192.0.2.7", 139, "", True)]), proxy, set(), {}),
+        ),
+        (
+            "what another run names for a program of the runner passes",
+            leaks(with_(packets=agents), proxy, set(), excused(elsewhere)) == [],
+        ),
+        ("and is shown", len(passed(with_(packets=agents), excused(elsewhere))) == 2),
+        (
+            "what a run gives the browser only stays",
+            len(
+                unnamed(
+                    with_(packets=agents), excused(with_(connections=[direct], queries=[Query(10, "agent.example")]))
+                )
+            )
+            == 2,
+        ),
+        ("what no run names stays", len(unnamed(with_(packets=agents), excused(clean))) == 2),
+        (
+            "a name of the pages stays",
+            "a.example.lan" not in excused(asking(6, "a.example.lan"), pages=frozenset({"a.example"})),
+        ),
+        ("a test name stays", "ws.invalid" not in excused(asking(6, "ws.invalid"))),
+        (
+            "a name the browser asked for stays",
+            "a.example" not in excused(asking(6, "a.example"), asking(10, "a.example")),
+        ),
+        (
+            "a name the proxy asked for stays",
+            "a.example" not in excused(asking(6, "a.example"), asking(1, "a.example")),
+        ),
+        ("a name of a process never seen stays", "a.example" not in excused(asking(99, "a.example"))),
+        (
+            "an address the browser used stays",
+            (6, "192.0.2.7", 443) not in excused(elsewhere, with_(connections=[direct])),
+        ),
+        (
+            "an address the proxy used stays",
+            (6, "192.0.2.7", 443)
+            not in excused(elsewhere, with_(connections=[Connection(1, "python.exe", True, 6, "192.0.2.7", 80)])),
         ),
     ]
-    failures = [name for name, passed in checks if not passed]
+    failures = [name for name, ok in checks if not ok]
     for failure in failures:
         print(f"self-test failed: {failure}", file=sys.stderr)
     return 1 if failures else 0
