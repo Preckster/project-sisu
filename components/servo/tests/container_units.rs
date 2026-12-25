@@ -5,7 +5,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 //! The container query length units (`cqw` and the others) where there is no query
-//! container: they are a hundredth of the small viewport.
+//! container: they are a hundredth of the small viewport, except in the size of a font.
 //! <https://drafts.csswg.org/css-conditional-5/#container-lengths>
 mod common;
 
@@ -34,10 +34,15 @@ const PAGE: &str = "data:text/html,<!DOCTYPE html>\
   %23container { container-type: inline-size; width: 100px }\
   %23inner { width: 50cqw; height: 1px }\
   @container (min-width: 1px) { %23inner { height: 2px } }\
+  %23text { font-size: 20px }\
+  %23plain { font-size: 20px; font-size: 100cqh }\
+  %23computed { --icon: 1; font-size: min(100cqh, 100cqw / var(--icon)) }\
+  %23short { font: 20px serif; font: 100cqmin serif }\
 </style>\
 <div id=sum></div>\
 <div id=units></div>\
-<div id=container><div id=inner></div></div>";
+<div id=container><div id=inner></div></div>\
+<div id=text><div id=plain></div><div id=computed></div><div id=short></div></div>";
 
 /// What the page measures, and what it must measure in a window of its own size.
 const MEASURE: &str = "\
@@ -47,13 +52,14 @@ const MEASURE: &str = "\
   const got = [px('sum', 'width'), px('units', 'width'), px('units', 'height'),\
     px('units', 'marginLeft'), px('units', 'marginTop'), px('units', 'paddingLeft'),\
     px('units', 'paddingRight'), px('inner', 'width'), px('inner', 'height'),\
+    px('plain', 'fontSize'), px('computed', 'fontSize'), px('short', 'fontSize'),\
     CSS.supports('width', '1cqw')];\
   try {\
     CSS.registerProperty({ name: '--fixed', syntax: '<length>', inherits: false, initialValue: '1cqw' });\
     got.push('registered');\
   } catch (error) { got.push(error.name); }\
   const wanted = [100 * w - 40, 10 * w, 10 * h, 10 * w, 10 * h, 10 * Math.min(w, h),\
-    10 * Math.max(w, h), 50 * w].map(Math.round).concat([1, true, 'SyntaxError']);\
+    10 * Math.max(w, h), 50 * w].map(Math.round).concat([1, 20, 20, 20, true, 'SyntaxError']);\
   return got.join() === wanted.join() ? 'as wanted' : `got ${got}, wanted ${wanted}`;\
 })()";
 
