@@ -20,18 +20,58 @@
 //! [`crate::answers`]): the threads that answer behind a gate (the constellation, the network,
 //! storage, the fonts, painting, WebGL, the canvas) never wait for a process that does not read.
 
+use std::any::Any;
 use std::sync::Arc;
 use std::thread;
 
 use crossbeam_channel::{Receiver, bounded};
+use net_traits::CoreResourceMsg;
 use net_traits::blob_url_store::BlobUrlTransferGuard;
+use preck_media::MediaProcessRequest;
 use profile_traits::generic_callback::GenericCallback as ProfileCallback;
+use profile_traits::mem;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericCallback, GenericSender};
+use servo_canvas_traits::canvas::{CanvasCommand, CanvasMsg};
+use servo_canvas_traits::webgl::WebGLMsg;
+use webxr_api::RegistryMsg;
 
 use crate::answers::PROCESS_HAS_ENDED;
 use crate::budget::HeldDescriptors;
 use crate::record::ProcessRecord;
+
+/// Whether `message`, once its rule has passed it, has to reach its target even from a process
+/// that has broken the rules since (#1334): the rule has taken something off the record, so the
+/// clean-up at the end of the process no longer knows of it, and whoever holds it would keep it.
+/// **A rule that takes something off the record, or off what the gate itself gives back when it
+/// ends, names its message here** (painting has its own look, in `paint.rs`).
+fn gives_back(message: &dyn Any) -> bool {
+    if let Some((_, commands)) = message.downcast_ref::<CanvasMsg>() {
+        return commands
+            .iter()
+            .any(|command| matches!(command, CanvasCommand::Destroy));
+    }
+    matches!(
+        message.downcast_ref::<CoreResourceMsg>(),
+        Some(
+            CoreResourceMsg::RevokeTokenForFile(..) |
+                CoreResourceMsg::RemoveCookieListener(..) |
+                CoreResourceMsg::RemoveHistoryStates(..)
+        )
+    ) || matches!(
+        message.downcast_ref::<WebGLMsg>(),
+        Some(WebGLMsg::RemoveContext(..))
+    ) || matches!(
+        message.downcast_ref::<mem::ProfilerMsg>(),
+        Some(mem::ProfilerMsg::UnregisterReporter(..))
+    ) || matches!(
+        message.downcast_ref::<MediaProcessRequest>(),
+        Some(MediaProcessRequest::Lost { .. })
+    ) || matches!(
+        message.downcast_ref::<RegistryMsg>(),
+        Some(RegistryMsg::RemoveDeviceChangeCallbacks(..))
+    )
+}
 
 /// Make a channel for the content process that `record` stands for. What a content process sends
 /// into the returned sender goes through `rule`, on a thread of its own, and then into `target`.
@@ -428,6 +468,11 @@ where
                         },
                         Err(error) => Err(error),
                     };
+                    // The process is to be ended (check 50): what it sends is read, so that
+                    // what it holds is let go of, and dropped (#1334).
+                    if record.broke_the_rules() {
+                        continue;
+                    }
                     match (received, scope.turned_away()) {
                         (Ok(mut message), Some(why)) => {
                             // Only what was turned away because the process has ended: a
@@ -492,6 +537,10 @@ where
                 let Some(message) = rule(&record, message) else {
                     continue;
                 };
+                // The rule may have waited, or have counted the last refusal itself.
+                if record.broke_the_rules() && !gives_back(&message) {
+                    continue;
+                }
                 // The message is written again to be passed on. A claim on a blob URL in it is
                 // then the next one's: dropped here, this copy would revoke its token.
                 let claim = claim_of.and_then(|claim_of| claim_of(&message));
