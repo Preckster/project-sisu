@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A frame's page that is redirected to another site while the frame has asked for another load,
-//! and that load is not made either (issue #1409). Three sites of one server: the tab's page is
+//! and that load gives no page either (issue #1409). Three sites of one server: the tab's page is
 //! at `localhost`, the frame's at `127.0.0.1`, and the redirected one at `127.0.0.2`.
 
 use std::cell::Cell;
@@ -90,8 +90,14 @@ fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
     // A page of a frame says where it is when it is asked.
     let where_it_is = "onmessage = () => parent.postMessage(location.pathname, '*');";
     // And asks for another load when the test says so.
-    let asks_again = "fetch('/wait/ask').then(() => { location.href = '/land'; \
-                      setTimeout(() => fetch('/wait/asked'), 100); });";
+    let asks_again = |to: &str| {
+        format!(
+            "fetch('/wait/ask').then(() => {{ location.href = '{to}'; \
+             setTimeout(() => fetch('/wait/asked'), 100); }});"
+        )
+    };
+    // One that no page answers, so that the load is dropped.
+    let asks_for_nothing = asks_again("/nothing");
     // The test cannot run a script in the tab while it is loading, so the tab's page asks.
     let blocks_when_told = "fetch('/wait/block').then(() => block());";
     // The page of the tab. `block` keeps its event loop from answering until the test says so.
@@ -108,14 +114,14 @@ fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
     match path {
         // The tab's page sends its frame on, and then does not answer.
         "/tab/sends-its-frame" => tab(
-            format!("http://127.0.0.1:{port}/asks"),
+            format!("http://127.0.0.1:{port}/asks-for-nothing"),
             format!(
                 "onmessage = (event) => {{ said = event.data; if (said === 'ready') {{ \
                  frame.src = 'http://127.0.0.2:{third}/held'; block(); }} }};"
             ),
         ),
-        "/asks" if names.ask("asks-page") == 1 => html(format!(
-            "<script>{where_it_is} parent.postMessage('ready', '*'); {asks_again}</script>"
+        "/asks-for-nothing" => html(format!(
+            "<script>{where_it_is} parent.postMessage('ready', '*'); {asks_for_nothing}</script>"
         )),
         // The frame goes on by itself, and asks again later.
         "/tab/waits" => tab(
@@ -124,10 +130,18 @@ fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
         ),
         "/goes-on" if names.ask("goes-on-page") == 1 => html(format!(
             "<script>{where_it_is} location.href = 'http://127.0.0.2:{third}/held'; \
-             setTimeout(() => {{ {asks_again} }}, 200);</script>"
+             setTimeout(() => {{ {asks_for_nothing} }}, 200);</script>"
         )),
-        // Either page, when it is loaded again after going back.
-        "/asks" | "/goes-on" => html(format!("<script>{where_it_is}</script>")),
+        "/asks" if names.ask("asks-page") == 1 => html(format!(
+            "<script>{where_it_is} {}</script>",
+            asks_again("/land")
+        )),
+        // The same page, when history loads it again.
+        "/asks" => html(format!("<script>{where_it_is}</script>")),
+        "/nothing" => {
+            names.ask("nothing");
+            (204, String::new(), String::new())
+        },
         // The frame shows a page that history is to load again.
         "/tab/history" => tab(
             format!("http://127.0.0.2:{third}/once"),
@@ -217,7 +231,6 @@ struct GivenUpTest {
     webview: WebView,
     delegate: Rc<Delegate>,
     names: Arc<Names>,
-    ports: Ports,
 }
 
 impl GivenUpTest {
@@ -246,7 +259,6 @@ impl GivenUpTest {
             webview,
             delegate,
             names,
-            ports,
         }
     }
 
@@ -282,21 +294,14 @@ impl GivenUpTest {
         );
     }
 
-    /// Leave the tab's page while it has not answered, so that the frame's page is left when the
-    /// answer comes and the load that the frame asked for is dropped. Then come back.
-    fn drop_the_asked_load_and_come_back(&self) {
-        let away = format!("http://127.0.0.2:{}/land", self.ports.third);
-        self.webview.load(Url::parse(&away).expect("a URL"));
-        assert!(wait_for_title(&self.servo_test, &self.webview, "land"));
-        // The redirect, if it is still held back.
-        self.names.release("redirect");
-        self.settle();
+    /// Let the tab's page answer, so that the load that the frame asked for is made and then
+    /// dropped. The frame keeps its page, and the page around it gets its `load`.
+    fn drop_the_asked_load(&self) {
         self.names.release("tab");
+        self.wait_until_asked("nothing");
         self.settle();
         self.assert_nothing_is_pending();
-
         self.names.release("gate");
-        self.webview.go_back(1);
         assert!(
             wait_for_title(&self.servo_test, &self.webview, "loaded"),
             "the page around the frame got no `load` event"
@@ -311,8 +316,10 @@ fn test_a_redirect_after_the_frame_has_asked_for_another_load_leaves_nothing_pen
     test.names.release("ask");
     test.wait_until_asked("asked");
     test.settle();
-    test.drop_the_asked_load_and_come_back();
-    test.assert_frame_is_at("/asks");
+    test.names.release("redirect");
+    test.settle();
+    test.drop_the_asked_load();
+    test.assert_frame_is_at("/asks-for-nothing");
 }
 
 fn test_a_load_asked_for_after_the_redirect_leaves_nothing_pending() {
@@ -326,7 +333,7 @@ fn test_a_load_asked_for_after_the_redirect_leaves_nothing_pending() {
     test.names.release("ask");
     test.wait_until_asked("asked");
     test.settle();
-    test.drop_the_asked_load_and_come_back();
+    test.drop_the_asked_load();
     test.assert_frame_is_at("/goes-on");
 }
 
@@ -347,6 +354,12 @@ fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
     test.servo_test.spin_for(
         || "the end of the traversal".to_owned(),
         || !test.delegate.traversal_complete.get(),
+    );
+    // The history is back at the entry of the pages that are shown.
+    test.settle();
+    assert!(
+        !test.webview.can_go_forward(),
+        "the history is left where the traversal was going"
     );
     // The load that the frame asked for is made.
     test.names.release("tab");
