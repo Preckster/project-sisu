@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# What the steps do
+# The Style check
 
 ## The steps of the Style check
 
@@ -27,6 +27,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - `Tests of the runs of the smoke test side by side (etc/ci/smoke_runs.py)`: what runs the runs of the headless smoke test at the same time (below): that they do run at the same time, that a failed run and one that does not end fail the step, and that no output is lost.
 - `Documents that a build or a test reads (etc/ci/builds_needed.py)`: such a document does not count as [documents only](../checks.md#documents-only).
 - `No second door to the network (etc/ci/check_one_door.py)`: only one module opens connections (below).
+- `Routes without a group (etc/ci/check_router_groups.py)`: a route of an IPC router that is made without a group needs a reason in `etc/ci/router_groups_allowed.txt`, so that none that a content process writes into is made by accident (issue #1450; [the page](../design/process-broker/1450-groups-of-the-router.md)).
 - `No test that never runs (etc/ci/check_unit_tests_run.py)`: no test is written where it is never compiled (below).
 - `Every multiprocess test is in the list (etc/ci/check_multiprocess_tests.py)`: no test of the engine with content processes is left out of its program (below).
 - `Tests of the check for security releases (etc/ci/security_releases.py)`: the program that a scheduled job runs (below).

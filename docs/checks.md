@@ -81,6 +81,7 @@ python3 etc/ci/check_no_openprocess.py
 What it does in full, and why: [Dependencies](checks/dependencies.md).
 
 **No new C or C++ unseen** (issue #1244): every crate that can bring C, C++ or assembly into a program is on a list ([what the step does](checks/dependencies.md#no-new-c-or-c-unseen)).
+
 ### Sign-off
 
 Every commit that a pull request adds needs a `Signed-off-by` line, as `git commit -s` writes it. See the lines of your commits here (the page has the loop that judges them as the check does):

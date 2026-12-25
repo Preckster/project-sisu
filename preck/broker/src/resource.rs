@@ -2003,17 +2003,49 @@ where
 /// past the gates: say in the request whom it tells of a message that it cannot read (issue #835).
 /// Every request is written over, so that a process cannot have its messages counted against
 /// another. The one exception is a navigation with a body that the constellation put into the
-/// process: the body was written by whoever submitted the form, and it is that process that is
-/// told of.
+/// process: the first process kept that body and writes it over the request's, so that the
+/// network reads the stream of whoever submitted the form, and it is that process that is told
+/// of. A request that asks for its answer to be kept for the Cache API names the asking process:
+/// no navigation of the engine does, and the handles that its answer carries are in the group of
+/// the router of the process that is named here (issue #1450). The gate takes that mark off every
+/// request before this (`keep_nothing_for_the_cache_api`): the two conditions on it are for the
+/// day the gate of section 6.0a of `docs/design/process-broker.md` lets the mark through.
 fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg) {
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
-        let writer = match builder.pipeline_id {
-            Some(pipeline) if builder.mode == RequestMode::Navigate => record.body_writer(pipeline),
+        let carried = match builder.pipeline_id {
+            Some(pipeline)
+                if builder.mode == RequestMode::Navigate && !builder.retain_response_for_cache =>
+            {
+                record.navigation_body(pipeline)
+            },
             _ => None,
         };
-        builder.unreadable_report = writer.unwrap_or_else(|| record.unreadable_report());
+        // The page of a navigation can be released before this gate reads the request, and what
+        // was kept or noted for it goes with it. The stream that came with the request is then
+        // not asked: its chunks would be read as the asking process's. The request fails at the
+        // network.
+        if carried.is_none() &&
+            builder.mode == RequestMode::Navigate &&
+            !builder.retain_response_for_cache &&
+            let Some(body) = &builder.body
+        {
+            body.close_stream();
+        }
+        // A form that is sent again has no stream from elsewhere: the asking process writes
+        // the body.
+        builder.unreadable_report = match carried.flatten() {
+            Some(carried) => {
+                let report = carried.unreadable_report();
+                // A redirect that dropped the body has none to write over.
+                if let Some(body) = &mut builder.body {
+                    *body = carried;
+                }
+                report
+            },
+            None => record.unreadable_report(),
+        };
     }
 }
 
