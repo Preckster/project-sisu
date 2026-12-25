@@ -55,9 +55,6 @@ pub mod wrappers2 {
     /// Puts a promise's result in `dest` (`js::rust::wrappers2::JS_GetPromiseResult`): the value that fulfilled it,
     /// or the reason that rejected it. A promise that is still pending has no result: `dest` is `undefined`.
     ///
-    /// A result that Boa has and the stand-in has no `JSVal` for (a symbol, a big integer) is not given: `dest` is
-    /// `undefined`, and a `TypeError` is pending, as for every conversion of this slice.
-    ///
     /// # Safety
     /// `promise` must hold a live object, and the thread's runtime must not be in use through another
     /// `&mut JSContext` for the length of the call (it is the thread's own context that converts the value).
