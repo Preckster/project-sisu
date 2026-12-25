@@ -95,6 +95,7 @@ impl App {
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
                     hints: tab_menu.is_none(),
+                    marked: self.drag_mark(),
                     groups: &groups,
                     label_keyboard: match focus {
                         Focus::Group(id) => Some(id),

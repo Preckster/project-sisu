@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use embedder_traits::{
@@ -338,6 +339,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             EmbedderMsg::GetClipboardText(webview, ClipboardReader::Person, callback()),
         ),
         (
+            "ClipboardReadRefused",
+            EmbedderMsg::ClipboardReadRefused(webview, source(page, false)),
+        ),
+        (
             "SetClipboardText",
             EmbedderMsg::SetClipboardText(webview, "text".to_owned()),
         ),
@@ -573,6 +578,7 @@ const WINDOW_ONLY: &[&str] = &[
 
 /// The ones that only the first process sends.
 const FIRST_PROCESS_ONLY: &[&str] = &[
+    "ClipboardReadRefused",
     "OnDevtoolsStarted",
     "RequestDevtoolsConnection",
     "GetSelectedBluetoothDevice",
@@ -593,7 +599,7 @@ const MORE_THAN_A_WINDOW: &[&str] = &[
     "MiddleClickedLink",
 ];
 
-/// The list is of every kind of message that the engine builds without the gamepad (33 of the 35
+/// The list is of every kind of message that the engine builds without the gamepad (34 of the 36
 /// of section 5.6), and each kind is in one class of the three above and in no other.
 #[test]
 fn every_message_is_built_here_once_and_is_in_one_class() {
@@ -601,8 +607,8 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
     let all = every(world.webview, world.page);
     let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();
-    assert_eq!(names.len(), 33);
-    assert_eq!(unique.len(), 33, "{names:?}");
+    assert_eq!(names.len(), 34);
+    assert_eq!(unique.len(), 34, "{names:?}");
     // Each name is the variant's own name (the one that a refusal carries).
     for (name, message) in &all {
         let variant: &'static str = message.into();
@@ -619,8 +625,9 @@ fn every_message_is_built_here_once_and_is_in_one_class() {
 }
 
 /// Section 5.6 of the design note, on its own page, has a row for each message: the 29 that F3
-/// listed, the two that were checked, the two that the list left out (the cursors), and the two
-/// of the middle button, 35 in all, and 33 of them built here (the other two, the gamepad's, only with its feature).
+/// listed, the two that were checked, the two that the list left out (the cursors), the two of the
+/// middle button and the news of a refused read (issue #1061), 36 in all, and 34 of them built
+/// here (the other two, the gamepad's, only with its feature).
 #[test]
 fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     let section = include_str!("../../../docs/design/process-broker/398-embedder-messages.md");
@@ -645,8 +652,9 @@ fn section_5_6_of_the_design_note_has_a_row_for_every_message() {
     );
     assert_eq!(
         row_names.len(),
-        35,
-        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button: {row_names:?}"
+        36,
+        "29 listed by F3, 2 checked, 2 cursors, 2 of the middle button, the refused read: \
+         {row_names:?}"
     );
     let world = world();
     for (name, _) in every(world.webview, world.page) {
@@ -1216,6 +1224,62 @@ fn check_5_a_page_reads_only_with_its_own_unused_activation_and_not_four_seconds
         says(&world.record, &top()).is_ok(),
         "the refusal used nothing up"
     );
+}
+
+/// Issue #1061: the window is told of a page's read that is refused for want of an act, so
+/// that it can show that the page asked. It gets the document and no way to answer, at most
+/// once a second for a page, and nothing of a read in another document's name.
+#[test]
+fn a_page_read_refused_for_want_of_an_act_is_told_to_the_window_and_no_other_refusal_is() {
+    let world = world();
+    let read = |reader: ClipboardReader| {
+        let (callback, answer) =
+            GenericCallback::<Result<String, String>>::new_blocking().expect("a callback");
+        let passed = embedder::rule(
+            &world.record,
+            EmbedderMsg::GetClipboardText(world.webview, reader, callback),
+        );
+        (passed, answer)
+    };
+    let own = || ClipboardReader::Page(source(world.page, false));
+    let other = ClipboardReader::Page(PermissionSource {
+        origin: "https://shop.other.example".to_owned(),
+        is_frame: false,
+        pipeline_id: world.page,
+    });
+    assert!(read(other).0.is_none(), "another document's name");
+    assert!(read(ClipboardReader::Person).0.is_none(), "no paste");
+
+    let (passed, answer) = read(own());
+    match passed {
+        Some(EmbedderMsg::ClipboardReadRefused(webview, told)) => {
+            assert_eq!(webview, world.webview);
+            assert_eq!(told.pipeline_id, world.page);
+        },
+        other => panic!("{:?}", other.as_ref().map(<&'static str>::from)),
+    }
+    assert!(answer.recv().expect("an answer").is_err());
+    let (passed, answer) = read(own());
+    assert!(passed.is_none(), "told twice within a second");
+    assert!(answer.recv().expect("an answer").is_err());
+    thread::sleep(Duration::from_millis(1100));
+    assert!(read(own()).0.is_some(), "a second later");
+
+    // Check 44: nothing is told of a page that the window has not shown for a while.
+    thread::sleep(Duration::from_millis(1100));
+    let long_ago = Instant::now()
+        .checked_sub(RELEASED_GRACE + Duration::from_secs(1))
+        .expect("a time before now");
+    world.record.leave_tab_at(world.page, long_ago);
+    assert!(read(own()).0.is_none(), "a page in the session history");
+    world.record.enter_tab(world.page);
+
+    // A read that has its act goes on as itself.
+    world.record.note_input(world.page, click());
+    assert!(matches!(
+        read(own()).0,
+        Some(EmbedderMsg::GetClipboardText(..))
+    ));
 }
 
 /// Check 11, what a process may say about the document that asks for a permission, besides its
