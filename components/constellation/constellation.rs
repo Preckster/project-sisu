@@ -1740,16 +1740,15 @@ where
                 // after the process's `RemoveProcess`, which would leave a media process that
                 // no entry ends.
                 let record = record.filter(|record| record.media_start_wanted(number));
-                // The page is one that the process holds, so that muting a page mutes it.
-                let webview = self
+                // The page is one that the process holds, so that muting a page mutes it, and
+                // one that is open, so that its close ends what is started for it.
+                let held = self
                     .pipelines
                     .values()
                     .filter(|pipeline| Some(pipeline.event_loop.id()) == event_loop)
-                    .map(|pipeline| pipeline.webview_id)
-                    .find(|webview| {
-                        let context = BrowsingContextId::from(*webview);
-                        (context.namespace_id.0, context.index.0.get()) == (page.0, page.1.get())
-                    });
+                    .map(|pipeline| pipeline.webview_id);
+                let webview =
+                    web_view_of_page(page, held, |webview| self.webviews.contains_key(webview));
                 match (event_loop, record, webview, &self.media_process) {
                     (Some(event_loop), Some(record), Some(webview), Some(setup)) => self
                         .media_processes
@@ -1975,12 +1974,13 @@ where
                 self.tell_event_loops_of_closed_tab(webview_id);
                 self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
-                #[cfg(feature = "multiprocess")]
-                self.media_processes.close_webview(webview_id);
             },
             EmbedderToConstellationMessage::SetWebViewMuted(webview_id, muted) => {
+                // Nothing is kept for a web view that is closed.
                 #[cfg(feature = "multiprocess")]
-                self.media_processes.set_muted(webview_id, muted);
+                if self.webviews.contains_key(&webview_id) {
+                    self.media_processes.set_muted(webview_id, muted);
+                }
                 #[cfg(not(feature = "multiprocess"))]
                 let _ = (webview_id, muted);
             },
@@ -5408,6 +5408,10 @@ where
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
         debug!("{webview_id}: Closing");
+
+        // Here, so that a page that closes itself ends its media process too.
+        #[cfg(feature = "multiprocess")]
+        self.media_processes.close_webview(webview_id);
 
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         self.webdriver_load_status_senders.remove(&webview_id);

@@ -184,7 +184,7 @@ fn mapped_plugins() -> Vec<String> {
 }
 
 /// Whether a process is gone within 3 seconds.
-fn goes_away(servo_test: &ServoTest, process: u32) -> bool {
+pub(crate) fn goes_away(servo_test: &ServoTest, process: u32) -> bool {
     let process = PathBuf::from(format!("/proc/{process}"));
     let start = Instant::now();
     while process.exists() && start.elapsed() < Duration::from_secs(3) {

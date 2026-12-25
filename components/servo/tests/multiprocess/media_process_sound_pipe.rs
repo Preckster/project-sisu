@@ -5,7 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The pipes that carry the sound of media processes (issue #1336): one for each page, which the
-//! first process stops reading with the media process.
+//! first process stops reading with the media process. And what goes by the page or by the
+//! document since each page has a media process of its own.
 
 #![cfg(all(target_os = "linux", feature = "media-gstreamer"))]
 
@@ -15,15 +16,20 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use servo::{CreateNewWebViewRequest, WebView, WebViewBuilder, WebViewDelegate};
+use servo::{CreateNewWebViewRequest, JSValue, WebView, WebViewBuilder, WebViewDelegate};
 
-use super::media_process::{MediaPage, descriptors, media_page, media_page_with, samples_of};
+use super::media_process::{
+    MediaPage, descriptors, goes_away, media_page, media_page_with, samples_of,
+};
 use crate::common::{ServoTest, evaluate_javascript};
 use crate::{comes_true, content_processes, kill, spin_for_at_most, wait_for_title};
 
 tests![
     test_media_process_sound_ends_while_the_pipe_is_held,
     test_media_process_sound_of_one_page_is_muted_alone,
+    test_media_process_of_a_page_that_closes_itself,
+    test_media_process_of_a_page_that_is_left_stands_still,
+    test_media_of_a_page_that_is_left_stands_still,
 ];
 
 /// A media process that was taken over can pass the writing end of its pipe on, so that the pipe
@@ -176,4 +182,111 @@ fn test_media_process_sound_of_one_page_is_muted_alone() {
     ends(&servo_test, &opener, "popup.seconds");
     assert!(loud(&file, unmuted) > 0, "The page should be heard again");
     server.close();
+}
+
+/// A page that closes itself ends its media process, while its content process lives on with
+/// the page that opened it.
+fn test_media_process_of_a_page_that_closes_itself() {
+    let MediaPage {
+        servo_test,
+        webview: _first,
+        delegate: _delegate,
+        server,
+        url,
+        list,
+    } = media_page();
+    let delegate = Rc::new(Opener {
+        servo_test_context: servo_test.rendering_context.clone(),
+        opened: Default::default(),
+    });
+    let opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &opener, "media"));
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "window.popup = window.open('popup')",
+    );
+    assert!(comes_true(
+        &servo_test,
+        &opener,
+        "typeof popup.play === 'function'"
+    ));
+    let before = content_processes(&list);
+    let _ = evaluate_javascript(&servo_test, opener.clone(), "popup.play()");
+    assert!(comes_true(
+        &servo_test,
+        &opener,
+        "popup.video.currentTime > 0"
+    ));
+    let media = *content_processes(&list)
+        .iter()
+        .find(|process| !before.contains(process))
+        .expect("A media process should have been started");
+
+    let _ = evaluate_javascript(&servo_test, opener.clone(), "popup.close()");
+    assert!(
+        goes_away(&servo_test, media),
+        "The media process of the closed page still runs"
+    );
+    server.close();
+}
+
+/// A clip of a page that is left for the history is paused, and goes on when the page is back.
+/// The clip is five seconds long.
+fn left_page_stands_still(media_process: bool) {
+    let MediaPage {
+        servo_test,
+        webview,
+        delegate: _delegate,
+        server,
+        ..
+    } = media_page_with(media_process, "");
+    let seconds = || match evaluate_javascript(&servo_test, webview.clone(), "video.currentTime") {
+        Ok(JSValue::Number(seconds)) => seconds,
+        other => panic!("No position: {other:?}"),
+    };
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "play()");
+    assert!(comes_true(&servo_test, &webview, "video.currentTime > 0"));
+    let left = seconds();
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "location.href = 'left'");
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "location.pathname === '/left'"
+    ));
+    spin_for_at_most(&servo_test, Duration::from_secs(4), || true);
+    webview.go_back(1);
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "location.pathname === '/' && !!window.video"
+    ));
+    // What the player said meanwhile is taken in.
+    spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
+    let back = seconds();
+    assert!(
+        back < left + 2.5,
+        "The clip played on in the history: {left} then {back}"
+    );
+    assert!(
+        comes_true(
+            &servo_test,
+            &webview,
+            &format!("video.currentTime > {back}")
+        ),
+        "The clip should go on"
+    );
+    server.close();
+}
+
+fn test_media_process_of_a_page_that_is_left_stands_still() {
+    left_page_stands_still(true);
+}
+
+/// The same without a media process, where the content process plays the clip itself.
+fn test_media_of_a_page_that_is_left_stands_still() {
+    left_page_stands_still(false);
 }

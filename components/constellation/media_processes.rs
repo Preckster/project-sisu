@@ -27,7 +27,7 @@ use preck_media::{FromMedia, MediaProcessRequest, ToMedia, TypeTable};
 use preck_process::{ChildKind, Confinement, EndWatch, Launcher, Lockdown};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericReceiver, GenericSender};
-use servo_base::id::{ScriptEventLoopId, WebViewId};
+use servo_base::id::{BrowsingContextId, ScriptEventLoopId, WebViewId};
 use servo_config::opts::{self, Opts};
 use servo_config::prefs::{self, Preferences};
 
@@ -73,6 +73,20 @@ pub(crate) struct MediaProcesses {
     /// By the event loop of the content process and the web view that each is for.
     running: HashMap<(ScriptEventLoopId, WebViewId), Running>,
     muted: HashSet<WebViewId>,
+}
+
+/// The web view that `page` names, if a content process holds it (`held`: the web views of its
+/// pipelines) and it is open. A closed one has pipelines until they have exited.
+pub(crate) fn web_view_of_page(
+    page: preck_media::Page,
+    mut held: impl Iterator<Item = WebViewId>,
+    is_open: impl Fn(&WebViewId) -> bool,
+) -> Option<WebViewId> {
+    held.find(|webview| {
+        let context = BrowsingContextId::from(*webview);
+        (context.namespace_id.0, context.index.0.get()) == (page.0, page.1.get()) &&
+            is_open(webview)
+    })
 }
 
 /// Dropping this ends the media process.
@@ -335,8 +349,24 @@ fn media_lockdown(_registry: PathBuf) -> Option<Arc<dyn Lockdown>> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use servo_base::generic_channel;
+    use servo_base::id::{PipelineNamespace, PipelineNamespaceId};
 
     use super::*;
+
+    /// A start that is read after its web view was closed names a page that pipelines still
+    /// hold. No process is started for it: nothing would end it with the page.
+    #[test]
+    fn nothing_is_started_for_a_web_view_that_is_closed() {
+        PipelineNamespace::install(PipelineNamespaceId(1));
+        let webview = WebViewId::mock_for_testing(BrowsingContextId::new());
+        let context = BrowsingContextId::from(webview);
+        let page = (context.namespace_id.0, context.index.0);
+        let held = || [webview].into_iter();
+        assert_eq!(web_view_of_page(page, held(), |_| true), Some(webview));
+        assert_eq!(web_view_of_page(page, held(), |_| false), None);
+        // A page that the process does not hold.
+        assert_eq!(web_view_of_page(page, [].into_iter(), |_| true), None);
+    }
 
     /// A thread that cannot be started is a failed start, which the content process is answered
     /// with no channel for; its elements then get an error (`preck/media/tests/starting.rs`).

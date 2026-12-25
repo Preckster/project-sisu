@@ -2380,10 +2380,13 @@ impl HTMLMediaElement {
 
         let audio_renderer = self.audio_renderer.borrow().as_ref().cloned();
 
-        // By page and not by document: each page has a media process of its own, so that its
-        // sound can be muted alone.
+        // The document's, which `Document::set_activity` suspends and resumes by.
+        let pipeline_id = window.pipeline_id();
+        let client_context_id =
+            ClientContextId::build(pipeline_id.namespace_id.0, pipeline_id.index.0.get());
+        // Each page has a media process of its own, so that its sound can be muted alone.
         let page = BrowsingContextId::from(window.webview_id());
-        let client_context_id = ClientContextId::build(page.namespace_id.0, page.index.0.get());
+        let page_id = ClientContextId::build(page.namespace_id.0, page.index.0.get());
 
         // This player id will be set later when we have a player.
         // The callback will be the only valid user after this function.
@@ -2420,7 +2423,8 @@ impl HTMLMediaElement {
             }));
         })
         .unwrap();
-        let player = ServoMedia::get().create_player(
+        let player = ServoMedia::get().create_player_of_page(
+            &page_id,
             &client_context_id,
             stream_type,
             action_callback,

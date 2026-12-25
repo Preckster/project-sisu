@@ -143,6 +143,30 @@ fn each_page_has_a_media_process_of_its_own() {
     assert_ne!(pages[0], pages[1]);
 }
 
+/// A page that is closed makes no player that would replace its lost connection. It is dropped
+/// when another page needs one, with its threads: the writer's end of the channel closes.
+#[test]
+fn a_lost_connection_of_a_page_is_not_kept() {
+    let (backend, starter, hand) = backend(patient());
+    let first = Element::new(&backend, 1, StreamType::Seekable);
+    let (channels, from_first, to_content) = silent();
+    hand.send(Some(channels)).unwrap();
+    assert!(is_create(from_first.try_recv_timeout(PATIENCE).unwrap()));
+    drop(to_content);
+    first.wait_for_error();
+    drop(first);
+
+    let _other = Element::new(&backend, 2, StreamType::Seekable);
+    hand.send(None).unwrap();
+    until("the end of the lost connection", || {
+        matches!(
+            from_first.try_recv(),
+            Err(ipc_channel::TryRecvError::IpcError(_))
+        )
+    });
+    assert_eq!(starter.starts.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn the_time_of_a_start_is_not_time_without_an_answer() {
     let (backend, starter, hand) = backend(Timeouts {

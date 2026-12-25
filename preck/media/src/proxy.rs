@@ -785,8 +785,8 @@ impl RemoteBackend {
     }
 
     /// A backend that has `starter` start a media process for each page at its first player,
-    /// and another one at the first player after that process is lost. The context of a player
-    /// is its page.
+    /// and another one at the first player after that process is lost. The page is the one that
+    /// [`Backend::create_player_of_page`] names.
     pub fn starting(
         starter: Arc<dyn Starter>,
         types: TypeTable,
@@ -816,7 +816,8 @@ impl RemoteBackend {
     }
 
     /// The connection for a new player of `page`. Where a media process can be started and the
-    /// page has none that works, it is a new one.
+    /// page has none that works, it is a new one. Lost ones are dropped then, those of pages that
+    /// are closed among them: each holds its threads.
     fn connection(&self, page: ClientContextId) -> Arc<Connection> {
         let mut connections = self.connections();
         let key = self.starter.is_some().then_some(page);
@@ -828,6 +829,7 @@ impl RemoteBackend {
         let starter = self.starter.clone().expect("`new` sets the connection");
         let link = Link::Started(starter, page);
         let connection = Connection::open(link, self.refusals.clone(), self.timeouts);
+        connections.retain(|_, connection| !connection.players().gone);
         connections.insert(key, connection.clone());
         connection
     }
@@ -966,8 +968,30 @@ fn watch(connection: Weak<Connection>, woken: Receiver<Wake>, timeouts: Timeouts
 }
 
 impl Backend for RemoteBackend {
+    /// The context is taken as the page.
     fn create_player(
         &self,
+        context: &ClientContextId,
+        stream_type: StreamType,
+        events: GenericCallback<PlayerEvent>,
+        renderer: Option<Arc<Mutex<dyn VideoFrameRenderer>>>,
+        audio_renderer: Option<Arc<Mutex<dyn AudioRenderer>>>,
+        gl_context: Box<dyn PlayerGLContext>,
+    ) -> Arc<Mutex<dyn Player>> {
+        self.create_player_of_page(
+            context,
+            context,
+            stream_type,
+            events,
+            renderer,
+            audio_renderer,
+            gl_context,
+        )
+    }
+
+    fn create_player_of_page(
+        &self,
+        page: &ClientContextId,
         context: &ClientContextId,
         stream_type: StreamType,
         events: GenericCallback<PlayerEvent>,
@@ -986,7 +1010,7 @@ impl Backend for RemoteBackend {
             renderer,
             local: Default::default(),
         });
-        let connection = self.connection(*context);
+        let connection = self.connection(*page);
         let refused = {
             let mut players = connection.players();
             if players.gone {
