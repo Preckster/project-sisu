@@ -352,6 +352,8 @@ struct Forward {
     has: JsObject,
     own_keys: JsObject,
     set: JsObject,
+    /// The target of the proxy that was asked, set for each trap that runs.
+    asked: Option<JsObject>,
 }
 
 impl Forward {
@@ -373,6 +375,7 @@ impl Forward {
             has: function(js_string!("has")),
             own_keys: function(js_string!("ownKeys")),
             set: function(js_string!("set")),
+            asked: None,
         }
     }
 }
@@ -452,9 +455,10 @@ fn install_traps(ctx: &mut Context, handler: &JsObject, own: Traps) {
                         .with_message("not the trap of a window proxy or of a `Location`")
                 })?;
                 may_access(ctx, &global)?;
-                let forward = forward_of(&global).ok_or_else(|| {
+                let mut forward = forward_of(&global).ok_or_else(|| {
                     JsNativeError::typ().with_message("this window is not one of this thread's")
                 })?;
+                forward.asked = data;
                 (trap.0)(
                     ctx,
                     &forward,
@@ -710,25 +714,22 @@ fn window_get_own_property_descriptor(
         .get(js_string!("configurable"), ctx)?
         .to_boolean();
     if fixed && descriptor.has_own_property(js_string!("get"), ctx)? {
-        copy_to_target(ctx, &global, &key, &descriptor)?;
+        copy_to_target(ctx, forward.asked.as_ref(), &key, &descriptor)?;
     } else {
         descriptor.set(js_string!("configurable"), true, true, ctx)?;
     }
     Ok(descriptor.into())
 }
 
-/// Puts the accessor `descriptor`, which is not configurable, on the target of the proxy of the window whose
-/// global object is `global`, so that the proxy may report it.
+/// Puts the accessor `descriptor`, which is not configurable, on `data`, the target of the window proxy that was
+/// asked, so that the proxy may report it.
 fn copy_to_target(
     ctx: &mut Context,
-    global: &JsValue,
+    data: Option<&JsObject>,
     key: &JsValue,
     descriptor: &JsObject,
 ) -> JsResult<()> {
-    let Some(data) = global
-        .as_object()
-        .and_then(|global| window_data(&outer_object(global)))
-    else {
+    let Some(data) = data else {
         return Ok(());
     };
     let key = key.to_property_key(ctx)?;
