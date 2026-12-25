@@ -53,11 +53,17 @@ Neither uses a third-party action.
   Each job has a `timeout-minutes`: 10 or 30 for the three fast checks, 120 for `Clippy` and the Linux parts, 150 for the Windows parts.
   The limits of the build jobs are several times what the jobs use, so that a slow runner does not fail a good build;
   a job stuck for longer is cancelled.
-  In the build jobs, each step that runs the window's program (`preck-shell`) also has a `timeout-minutes` of 10, so that one that hangs does not hold the runner for the job's whole limit (issue #646).
+  **Each step that runs tests has a `timeout-minutes` of its own** (issues #646 and #1613), so that one that hangs does not hold the runner for the job's whole limit.
+  It is about five times the step's usual length, and never under 10 minutes where the step runs the program or compiles (5 for a test of a check in `Style`, which takes seconds; the title bar's step on Windows has 5 too): a compile whose results are not in the build cache takes several times as long.
+  For the same reason some steps have more: after a large merge of Servo, `Tests of generated glue with SpiderMonkey` took up to 17 minutes against a usual 2, and it has 30.
+  Some have less than five times, because the job's own limit or a limit inside the step comes first, above all `Unit tests` on Windows (about 29 minutes, limit 90).
+  A new step that runs tests gets a limit too: `etc/ci/check_step_limits.py`, a step of `Style`, fails without one. It knows such a step by the words of its command, and names the few that need no limit, with the reason.
+  When a step reaches it, GitHub ends the step, says `The action '…' has timed out after N minutes.` and keeps what the step had printed, and the later steps that keep logs still run.
+  So that the lines are there, the build jobs set `PYTHONUNBUFFERED`, and a step that writes a program's output to a file passes it on as it comes or ends the program by itself first.
+  `job.yml` has no step limit of this kind: the run is started with the job's limit.
   The checks in the window (`--check`, `--check-start-pages`, `--check-tabs`, `--check-tabs-again`, `--check-tabs-restarted`, `--check-downloads`, `--check-place`) and every run with `--screenshot` end by themselves first: each prints every step when it starts, from the start of the program on, and after 180 seconds the program says which step it was in and ends with an error (`preck/shell/src/limit.rs`, tried with a step that hangs on purpose in `preck/shell/tests/check_limit.rs`).
   The two steps that start the program from a copy ("Run both programs from the collected copy", and the step of the release build that unzips the download) wait 210 seconds, longer than that, and have the same `timeout-minutes` of 10.
-  The page tests on Linux (`cargo test -p preck-shell --test …`) have limits of their own too: 10 minutes each, and 60 for the first, `blocker_no_tab` since issue #787 (`blocker_page` before it), which compiles the tests (7 to 10 minutes; the other steps take under 1 minute);
-  a page test added before it in the order takes over that longer limit.
+  On Linux the first step of the page tests that compiles the engine, the window's own unit tests, has 60 minutes; a step added before it takes over that longer limit.
 - **A panic fails a check of the window** (issue #1361): [which runs, and why](tests/preck-shell.md#a-panic-fails-a-check-of-the-window).
   The known ones are listed by name there, each only where a check brings its cause about. After the step of `--check-tabs-again` that ends drawing on purpose (issue #968), which sends WebRender's scene builder a transaction for a document that it never had: `WRSceneBuilder#0` in `scene_builder_thread.rs`, and a call into WebRender that finds the thread gone, in `render_api.rs`. In a run with `--lose-card` (issue #1221), which takes the graphics card away: `main` in `wgpu_core.rs`, where `wgpu` panics on the lost device and the window catches it.
   Closing a tab or a window does not send that: the painter removes no document while it draws.

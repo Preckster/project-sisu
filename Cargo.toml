@@ -55,8 +55,8 @@ base64 = "0.23.0"
 base64ct = { version = "1.8", features = ["alloc"] }
 bitflags = "2.11"
 blurmock = "0.1.2"
-boa_engine = { git = "https://github.com/Preckster/boa", rev = "38c1ce4a474bf5b4b7985a46885ec8aa105e25cd", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
-boa_gc = { git = "https://github.com/Preckster/boa", rev = "38c1ce4a474bf5b4b7985a46885ec8aa105e25cd", features = ["crossbeam-channel"] }
+boa_engine = { git = "https://github.com/Preckster/boa", rev = "cbdb754b7ac119f13199bd6596f6181c46892430", default-features = false, features = ["annex-b", "float16", "intl_bundled", "xsum"] }
+boa_gc = { git = "https://github.com/Preckster/boa", rev = "cbdb754b7ac119f13199bd6596f6181c46892430", features = ["crossbeam-channel"] }
 bpaf = "0.9.26"
 brotli = "9.1.1"
 btleplug = "0.13"
@@ -548,6 +548,10 @@ iced_wgpu = { path = "third_party/iced_wgpu" }
 # the same copy. It goes away with the first release that has the correction. See
 # docs/decisions/0001-servo-fork-layout.md, "Our other forks have to move along".
 cssparser = { git = "https://github.com/Preckster/rust-cssparser", rev = "5792b30f5f851e172349cb97b34fff98aaf31590" }
+# Our fork of mozangle, pinned by full revision: the branch `preck-0.7.1` of
+# Preckster/mozangle, which is mozangle 0.7.1 with a limit for the work of ANGLE's shader
+# translator (PRECK.md there). See docs/design/process-broker/1579-bounds-for-the-translation.md.
+mozangle = { git = "https://github.com/Preckster/mozangle", rev = "e311b7ff0578342abc41e617ecf2c48eaa99bd45" }
 # Our fork of WebRender, pinned by full revision: the branch `preck-0.70` of
 # Preckster/webrender, which is WebRender 0.70.1 with Servo's unmerged Skrifa
 # glyph rasteriser and a few changes of ours (PRECK.md there lists them). See

@@ -61,6 +61,7 @@ pub enum Stop {
 pub enum ServerField {
     Host,
     Port,
+    User,
 }
 
 /// A key, as the page takes it (section 10.1).
@@ -512,6 +513,7 @@ impl Page {
         match field {
             ServerField::Host => server.host,
             ServerField::Port => server.port,
+            ServerField::User => server.user,
         }
     }
 
@@ -523,6 +525,7 @@ impl Page {
         let text = match field {
             ServerField::Host => proxy::typed_host(text),
             ServerField::Port => proxy::typed_port(text),
+            ServerField::User => proxy::typed_user(text),
         };
         self.said.clear();
         self.draft = Some((field, text));
@@ -546,6 +549,7 @@ impl Page {
                 None => server.host = text,
             },
             ServerField::Port => server.port = text,
+            ServerField::User => server.user = text,
         }
         if server == before {
             return;
@@ -674,6 +678,7 @@ impl Page {
                 stops.extend([
                     Stop::Field(ServerField::Host),
                     Stop::Field(ServerField::Port),
+                    Stop::Field(ServerField::User),
                 ]);
             }
             if thing.is_setting() && self.is_changed(thing) {

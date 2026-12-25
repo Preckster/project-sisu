@@ -325,6 +325,7 @@ pub const SERVER_HTTP: &str = "HTTP";
 pub const SERVER_SOCKS: &str = "SOCKS5";
 pub const SERVER_HOST: &str = "Server";
 pub const SERVER_PORT: &str = "Port";
+pub const SERVER_USER: &str = "User name (optional)";
 pub const SERVER_INCOMPLETE: &str =
     "Pages will not load until the server and the port are filled in.";
 pub const SET_BYPASS_NAME: &str = "Sites that do not use the proxy";
@@ -341,6 +342,9 @@ pub const PROXY_OFF_QUESTION: &str = "Stop using the proxy?";
 pub const PROXY_OFF_SAYS: &str =
     "Sites will see your internet address, and your system will look up their names.";
 pub const PROXY_OFF_YES: &str = "Stop using the proxy";
+pub const PASSWORD_QUESTION: &str = "The proxy asks for a password for {user}.";
+pub const PASSWORD_FIELD: &str = "Password";
+pub const PASSWORD_YES: &str = "Use this password";
 pub const PROXY_DOWN: &str =
     "The proxy did not answer. The page was not loaded, and nothing was sent around the proxy.";
 pub const PROXY_REFUSED: &str =
