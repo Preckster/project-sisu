@@ -6384,10 +6384,12 @@ where
         };
     }
 
-    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
-    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
-    /// once), so it is told how far the load of the page that stays is (issue #1388). For
-    /// WebDriver the navigation it waited for is over.
+    /// A navigation of the tab is over and no other page has taken the place of the tab's page:
+    /// an answer of 204 or 205 or a download (issue #1388), a navigation that the embedder
+    /// refused, or a traversal that only moved frames. The embedder may take the tab to be
+    /// loading, so it is told how far the load of the page that stays is: that page may have
+    /// finished while a Back in one of its frames waited (issue #1404). For WebDriver the
+    /// navigation it waited for is over.
     fn end_load_of_tab(&mut self, webview_id: WebViewId) {
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         // With no page shown, the tab has stopped.
@@ -8647,7 +8649,7 @@ where
             return;
         }
         if aborted {
-            self.set_webview_load_status(webview_id, LoadStatus::Stopped);
+            self.end_load_of_tab(webview_id);
         } else {
             self.set_webview_load_status(webview_id, LoadStatus::Complete);
         }
