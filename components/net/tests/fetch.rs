@@ -30,6 +30,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use ipc_channel::ipc;
+use ipc_channel::router::ROUTER;
 use mime::{self, Mime};
 use net::async_runtime::spawn_blocking_task;
 use net::connector::CACertificates;
@@ -43,8 +44,8 @@ use net_traits::blob_url_store::{BlobTokenCommunicator, UrlWithBlobClaim};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::{
-    BodyChunkRequest, BodyChunkResponse, BodySource, Destination, RedirectMode, Referrer, Request,
-    RequestBody, RequestBuilder, RequestMode,
+    BodyChunkRequest, BodyChunkResponse, BodySource, Destination, InsecureRequestsPolicy, Origin,
+    RedirectMode, Referrer, Request, RequestBody, RequestBuilder, RequestClient, RequestMode,
 };
 use net_traits::response::{CacheState, Response, ResponseBody, ResponseType};
 use net_traits::{
@@ -1969,6 +1970,89 @@ fn test_allowcert_adds_the_certificate_of_a_body_that_is_written() {
     writer.join().unwrap();
 }
 
+/// #532: the page's process writes the chunks of a request's body. What cannot be read as a
+/// chunk ends that request, and the router, which every route of this process shares, goes on.
+#[test]
+fn test_a_body_chunk_that_cannot_be_read_ends_the_request_and_not_the_router() {
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_server(handler);
+    let (body_sender, body_receiver) = ipc::channel::<BodyChunkRequest>().unwrap();
+    let writer = thread::spawn(move || {
+        let Ok(BodyChunkRequest::Connect(sender)) = body_receiver.recv() else {
+            panic!("expected the sender for the body");
+        };
+        sender.to_opaque().to::<u32>().send(u32::MAX).unwrap();
+        // Open until the network lets go of it.
+        while body_receiver.recv().is_ok() {}
+    });
+    let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .method(Method::POST)
+        .body(Some(RequestBody::new(
+            body_sender,
+            BodySource::Object,
+            None,
+        )))
+        .destination(Destination::Document)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default())
+        .build();
+    let response = fetch(request, None);
+    assert!(response.is_network_error(), "{response:?}");
+
+    let (sender, receiver) = ipc::channel::<u32>().unwrap();
+    let (passed_on, arrived) = unbounded();
+    ROUTER.add_typed_route(
+        receiver,
+        Box::new(move |message| {
+            let _ = passed_on.send(message.unwrap());
+        }),
+    );
+    sender.send(7).unwrap();
+    assert_eq!(arrived.recv_timeout(Duration::from_secs(5)), Ok(7));
+    drop(writer);
+    let _ = server.close();
+}
+
+/// #532: a fetch that is cancelled lets go of a server that has not answered, so that the
+/// requests of a process that was given up do not keep their connections.
+#[test]
+fn test_a_cancelled_fetch_does_not_wait_for_the_answer() {
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            thread::sleep(Duration::from_secs(5));
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_server(handler);
+    let request = RequestBuilder::new(None, url.clone(), Referrer::NoReferrer)
+        .destination(Destination::Document)
+        .origin(mock_origin())
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .policy_container(Default::default())
+        .build();
+    let mut context = new_fetch_context(None, None, None);
+    let listener = context.cancellation_listener.clone();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        listener.cancel();
+    });
+    let started = Instant::now();
+    let response = fetch_with_context(request, &mut context);
+    assert!(response.is_network_error(), "{response:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    canceller.join().unwrap();
+    let _ = server.close();
+}
+
 /// Keeps the body of a fetch, which a blob hands over only in pieces.
 #[derive(Default)]
 pub(crate) struct BodyCollector {
@@ -2086,6 +2170,86 @@ fn a_blob_answers_ranges_as_fetch_says() {
     let url = ServoUrl::parse(&format!("blob:{}{}", origin.as_str(), id.simple())).unwrap();
 
     assert_local_ranges(&context, url, origin.origin());
+}
+
+#[test]
+fn a_failed_timing_allow_check_hides_the_secure_connection_start() {
+    let handler =
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            if request.uri().path() == "/allowed" {
+                response
+                    .headers_mut()
+                    .insert("Timing-Allow-Origin", HeaderValue::from_static("*"));
+            }
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, mut url) = make_ssl_server(handler);
+    url.as_mut_url().set_scheme("https").unwrap();
+
+    // The path, what the answer is for, whether a frame asks, and whether the time is shown.
+    let cases = [
+        ("/", Destination::Image, false, false),
+        ("/allowed", Destination::Image, false, true),
+        ("/", Destination::IFrame, false, false),
+        // A link followed inside a frame.
+        ("/", Destination::Document, true, false),
+        // The tab's own page.
+        ("/", Destination::Document, false, true),
+    ];
+
+    for (path, destination, is_nested_browsing_context, shown) in cases {
+        let mut context = new_fetch_context(None, None, None);
+        for certificate in server.certificates.as_ref().unwrap().iter() {
+            context.state.override_manager.add_override(certificate);
+        }
+
+        let mut url = url.clone();
+        url.as_mut_url().set_path(path);
+        let navigation = destination != Destination::Image;
+        let client = RequestClient {
+            preloaded_resources: Default::default(),
+            policy_container: Default::default(),
+            origin: Origin::Origin(mock_origin()),
+            is_nested_browsing_context,
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            upgrade_insecure_navigations_set: Default::default(),
+            has_trustworthy_ancestor_origin: false,
+            network_partition_key: None,
+            top_level_url: None,
+        };
+        let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url, Referrer::NoReferrer)
+            .destination(destination)
+            .mode(if navigation {
+                RequestMode::Navigate
+            } else {
+                RequestMode::NoCors
+            })
+            .origin(mock_origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+            .client(client)
+            .build();
+        let response = fetch_with_context(request, &mut context);
+
+        assert!(
+            !response.is_network_error(),
+            "{:?}",
+            response.get_network_error()
+        );
+        let secure_connection_start = response
+            .resource_timing
+            .inner()
+            .final_connection_timing_info
+            .as_ref()
+            .and_then(|info| info.secure_connection_start_time);
+        assert_eq!(
+            secure_connection_start.is_some(),
+            shown,
+            "{path} {destination:?}, in a frame: {is_nested_browsing_context}"
+        );
+    }
+    server.close();
 }
 
 #[test]
