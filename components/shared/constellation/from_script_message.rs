@@ -856,6 +856,11 @@ pub enum ScriptToConstellationMessage {
         usize,
         GenericSender<Option<BrowsingContextId>>,
     ),
+    /// Say the origin and the internal ancestor origin objects list of the sender's document. The
+    /// constellation keeps them and answers [`Self::GetDocumentOrigin`] and
+    /// [`Self::GetDocumentOriginDetails`] from them, so that no script thread waits for another
+    /// one for them.
+    SetDocumentOriginDetails(OriginSnapshot, Vec<ImmutableOrigin>),
     /// Get the origin of the document corresponding to the given pipeline
     GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
     /// If the document corresponding to the given pipeline is fully active
@@ -934,6 +939,9 @@ pub enum ScriptToConstellationMessage {
     DiscardLeftPage,
     /// Discard the browsing context.
     DiscardTopLevelBrowsingContext,
+    /// The sender's page is about to be left, and has frames: fire `beforeunload` in those of
+    /// them that the sender's script thread does not run.
+    FireBeforeUnloadInFrames,
     /// Notifies the constellation that this pipeline has exited.
     PipelineExited,
     /// Send messages from postMessage calls from serviceworker

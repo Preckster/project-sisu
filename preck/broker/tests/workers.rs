@@ -36,7 +36,7 @@ use servo_constellation_traits::{
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::ServoUrl;
+use servo_url::{MutableOrigin, ServoUrl};
 use webrender_api::IdNamespace;
 use webrender_api::units::LayoutVector2D;
 
@@ -191,9 +191,17 @@ fn page_messages(own_page: PipelineId, webview: WebViewId) -> Vec<(&'static str,
             M::SetFinalUrl(url("http://www.own.example/x")),
         ),
         ("ActivateDocument", M::ActivateDocument),
+        (
+            "SetDocumentOriginDetails",
+            M::SetDocumentOriginDetails(
+                MutableOrigin::new(url("http://www.own.example/").origin()).snapshot(),
+                Vec::new(),
+            ),
+        ),
         ("TopLevelHeadParsed", M::TopLevelHeadParsed),
         ("DiscardDocument", M::DiscardDocument),
         ("DiscardLeftPage", M::DiscardLeftPage),
+        ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
         ("PipelineExited", M::PipelineExited),
         ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         (
