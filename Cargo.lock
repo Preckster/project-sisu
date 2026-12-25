@@ -11031,7 +11031,6 @@ dependencies = [
  "mozangle",
  "nom-rfc8288",
  "num-traits",
- "num_cpus",
  "parking_lot",
  "percent-encoding",
  "phf",

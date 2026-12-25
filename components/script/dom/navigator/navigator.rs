@@ -74,12 +74,12 @@ use crate::fetch::network_listener::{
 
 pub(crate) fn hardware_concurrency() -> u64 {
     // A content process has the first process's count: it may not be able to read the limit of
-    // its control group.
+    // its control group. The method counts where nothing was sent, so that the number is the
+    // same with and without content processes.
     static CPUS: LazyLock<u64> = LazyLock::new(|| {
         servo_config::opts::get()
-            .parallelism
-            .unwrap_or_else(num_cpus::get)
-            .try_into()
+            .parallelism()
+            .and_then(|count| count.try_into().ok())
             .unwrap_or(1)
     });
 
