@@ -19,17 +19,17 @@ import sys
 from PIL import Image, ImageChops
 
 
-def differences(a, b):
+def differences(a: Image.Image, b: Image.Image) -> Image.Image:
     """The largest difference of the three colours, pixel by pixel."""
     red, green, blue = ImageChops.difference(a, b).split()
     return ImageChops.lighter(ImageChops.lighter(red, green), blue)
 
 
-def count(largest, above):
+def count(largest: Image.Image, above: int) -> int:
     return sum(largest.histogram()[above + 1 :])
 
 
-def main():
+def main() -> None:
     folder = pathlib.Path(sys.argv[1])
     lines = [
         "| picture | tree | pixels that differ | by > 8 | by > 32 | largest | where "
