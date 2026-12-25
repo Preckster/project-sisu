@@ -173,6 +173,7 @@ fn run() -> ExitCode {
         });
     if on_the_card {
         preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+        drawing::draw_pages_beside_the_window();
     }
     if options.share_picture {
         preck_shell::engine::share_the_picture();

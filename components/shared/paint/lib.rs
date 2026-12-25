@@ -26,6 +26,7 @@ pub mod display_list;
 pub mod rendering_context;
 pub mod scene_work;
 pub mod viewport_description;
+mod window_adapter;
 
 use std::sync::{Arc, Mutex};
 

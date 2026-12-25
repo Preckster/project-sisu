@@ -1066,6 +1066,7 @@ impl Paint {
                     .filter(draws_into_it)
                     .cloned()
                     .collect();
+                Painter::follow_adapter(&sharing, self);
                 if Painter::go_on_with_renewal(&sharing, self, &mut self.device_losses.borrow_mut()) &&
                     self.moved_to_processor.get().is_none()
                 {

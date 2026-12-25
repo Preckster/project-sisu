@@ -642,6 +642,32 @@ impl Painter {
         }
     }
 
+    /// The window has gone to another graphics adapter: draws on that one from now on (#1763),
+    /// by the way of a lost device, but one that does not count towards the processor. A page
+    /// that draws with GL stays where it is, as it could not be taken along, and so then does
+    /// every other painter of its context. `painters` are all that draw into that context.
+    pub(crate) fn follow_adapter(painters: &[Rc<RefCell<Painter>>], paint: &Paint) {
+        let can_follow = painters.iter().all(|painter| {
+            let painter = painter.borrow();
+            !painter.drawing.has_ended() &&
+                painter.rendering_context.adapter_changed() &&
+                !painter
+                    .record
+                    .has_gl_images(&paint.webrender_external_image_id_manager())
+        });
+        if !can_follow {
+            return;
+        }
+        let renewal = Some(Renewal {
+            failed: 0,
+            not_before: Instant::now(),
+            too_many_losses: Some(false),
+        });
+        for painter in painters {
+            painter.borrow().await_renewal(renewal);
+        }
+    }
+
     /// Whether the device can be replaced without leaving anything of this painter behind.
     fn may_renew(&self, paint: &Paint) -> bool {
         // WebGL contexts, and video that is drawn with GL, would be left on the old device.

@@ -12,7 +12,7 @@ With `--card-for-pages` the engine draws the pages on the graphics card. A drive
 
 ## In short
 
-The first process makes a new context and a new WebRender and gives it again everything that the old one held, from copies of its own. Content processes send nothing again, so the broker gets no new message from them. WebGL contexts are the exception: they are lost and restored as the WebGL specification says.
+The first process makes a new context and a new WebRender and gives it again everything that the old one held, from copies of its own. Content processes send nothing again, so the broker gets no new message from them. WebGL contexts are the exception: they are lost and restored as the WebGL specification says. On Windows WebGL does not use the card at all: it stays on the software renderer (WARP), and each of its pictures is copied to the card through the processor (about 2 ms for 1280x720, 13 ms for 3840x2160, measured where the card was WARP too), so a loss of the card leaves it as it was.
 
 ## 1. Noticing the loss
 
