@@ -91,7 +91,7 @@ use crate::dom::types::{DocumentFragment, HTMLIFrameElement};
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::fetch::body::Extractable;
-use crate::navigation::navigate;
+use crate::navigation::{may_open, navigate, refuse_the_file};
 
 /// <https://html.spec.whatwg.org/multipage/#the-form-element>
 #[dom_struct]
@@ -954,6 +954,12 @@ impl HTMLFormElement {
         // Step 21. Let noopener be the result of getting an element's noopener with form,
         // parsed action, and target.
         let noopener = self.relations.get().get_element_noopener(target.as_ref());
+
+        // Before a target is chosen: a refusal opens no tab.
+        if !may_open(&action_components, &doc) {
+            refuse_the_file(cx, doc.window(), &action_components);
+            return;
+        }
 
         // Step 22. Let targetNavigable be the first return value of applying the rules
         // for choosing a navigable given target, form's node navigable, and noopener.

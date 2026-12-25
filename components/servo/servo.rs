@@ -467,7 +467,18 @@ impl ServoInner {
         while let Some(message) = selector.try_recv_one_message() {
             match message {
                 Message::FromUnknown(message) => self.handle_embedder_message(message),
-                Message::FromNet(message) => self.handle_net_embedder_message(message),
+                Message::FromNet(message) => {
+                    // The channels are read in no order. What was said before a request is heard
+                    // before it, so that a frame's request comes after the announcement of the
+                    // page that the frame is in.
+                    for _ in 0..self.embedder_receiver.len() {
+                        let Ok(queued) = self.embedder_receiver.try_recv() else {
+                            break;
+                        };
+                        self.handle_embedder_message(queued);
+                    }
+                    self.handle_net_embedder_message(message)
+                },
                 Message::FromConstellation(message) => {
                     self.handle_constellation_embedder_message(message)
                 },
@@ -795,11 +806,11 @@ impl ServoInner {
                         .notify_unused_middle_press(webview, press);
                 }
             },
-            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url, link) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview
                         .delegate()
-                        .notify_middle_clicked_link(webview, url, document_url);
+                        .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
             EmbedderMsg::SetFavicon(webview_id, image) => {
@@ -812,9 +823,14 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
+            EmbedderMsg::NotifyNewDocument(webview_id, pipeline_id) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.page_says_load_status(load_status, shown_again);
+                    webview.delegate().notify_new_document(webview, pipeline_id);
+                }
+            },
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, may_be_outdated) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.page_says_load_status(load_status, may_be_outdated);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {

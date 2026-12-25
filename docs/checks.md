@@ -6,20 +6,22 @@
 
 # Automated checks and branch protection
 
-Every pull request to `dev` or `main` of `preck-dev/project-sisu` is checked for code style, for dependencies and their licences, for a sign-off on each commit, for Rust lints, and for whether the browser builds and passes its tests on Linux and on Windows. The same six checks run again on every push to `dev` or `main`. Pull requests land on `dev`, and `main` moves only at a release, which is a pull request from `dev` into `main` (`docs/decisions/0002-dev-and-main.md`). This page says what each check does, how to run the same thing on your own machine, how long they take, and which branch protection settings make them binding.
+Every pull request to `dev` or `main` of `preck-dev/project-sisu` is checked for code style, for dependencies and their licences, for a sign-off on each commit, for Rust lints, and for whether the browser builds and passes its tests on Linux and on Windows. The same checks run again on every push to `dev` or `main`. Pull requests land on `dev`, and `main` moves only at a release, which is a pull request from `dev` into `main` (`docs/decisions/0002-dev-and-main.md`). This page says what each check does, how to run the same thing on your own machine, how long they take, and which branch protection settings make them binding.
 
-The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("What must be true before #4 adds our workflows" and "What our checks are built from"), and `docs/decisions/0002-dev-and-main.md` for the two branches. The three build and test jobs are the work of issue #16; how to build by hand is in [building.md](building.md).
+The workflows follow `docs/decisions/0001-servo-fork-layout.md`, section 6 ("What must be true before #4 adds our workflows" and "What our checks are built from"), and `docs/decisions/0002-dev-and-main.md` for the two branches. The three build and test workflows began with issue #16; how to build by hand is in [building.md](building.md).
 
-## The six checks
+## The checks
 
-| Check (the name branch protection uses) | Workflow file | What it looks at | Typical run time |
+The rulesets of `dev` and `main` require 15 checks, one for each job of these six workflows ([The required checks](#the-required-checks) has the names).
+
+| Workflow | Workflow file | What it looks at | Typical run time |
 | --- | --- | --- | --- |
 | `Style` | `.github/workflows/style.yml` | Listed below the table | 2 min 10 s |
 | `Dependencies` | `.github/workflows/dependencies.yml` | Licences, banned crates, security advisories and sources of every crate in `Cargo.lock`; that no code that a content process on Windows could reach calls `OpenProcess`; that every crate that can bring C, C++ or assembly into a program is on a list; and that the three licence pages are what `cargo-about` writes for the current `Cargo.lock` | 6 min 50 s (1 min 15 s of it before the licence pages; the pages add 5 min 30 s, see [Dependencies](#dependencies)) |
 | `Sign-off` | `.github/workflows/sign-off.yml` | The commit messages of the pull request | 10 s |
 | `Clippy` | `.github/workflows/clippy.yml` | Rust's lints (`./mach clippy`) over the whole workspace, and over our own crates with their tests | 8 min, and about 3 min more for our crates and their tests |
-| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests, and the same page rendered by a build of it on Boa, in five parts that run at the same time | 18 to 22 min (about 41 before issue #477) |
-| `Windows build and test` | `.github/workflows/build-windows.yml` | Listed below the table | 17 to 24 min (about 41 before issue #477) |
+| `Linux build and test` | `.github/workflows/build-linux.yml` | A debug build of servoshell on Ubuntu, its smoke test, the script tests and the unit tests, and the same page rendered by a build of it on Boa, in five parts that run at the same time, each a check | 18 to 22 min (about 41 before issue #477) |
+| `Windows build and test` | `.github/workflows/build-windows.yml` | Listed below the table; four parts, each a check | 17 to 24 min (about 41 before issue #477) |
 
 What `Style` looks at:
 
@@ -38,18 +40,16 @@ What `Windows build and test` looks at:
 - the build-check pages rendered by a build of it on Boa
 - in four parts that run at the same time
 
-The names are the `name:` of each job.
+A check has the `name:` of its job.
 `Style`, `Dependencies`, `Sign-off` and `Clippy` are one job each (`Clippy` passes without linting when nothing needed building, [Documents only](#documents-only)).
-`Linux build and test` and `Windows build and test` are each the **last job of a workflow whose tests run in parts at the same time** ([The parts of the two build jobs](#the-parts-of-the-two-build-jobs), issue #477): the job with the name that the rulesets require only waits for the parts and passes when all of them passed, so the names of the six checks did not change with the split.
-A push to a pull request takes 17 runners (Linux 7, Windows 6, `Clippy` 1, and the three others), and a change of documents only takes 8 (Linux 2, Windows 2, `Clippy` 1, and the three others);
-before issue #592, with `Clippy` in three jobs, 19 and 9.
-Do not rename a job without changing the branch protection with it.
-The parts and the two `changed files` jobs can be required by their own names, which is to replace the two last jobs: [The required checks](#the-required-checks).
+`Linux build and test` and `Windows build and test` are names of workflows and not of checks: each is a first job that says what has to be built (`Linux changed files`, `Windows changed files`) and the **parts that run at the same time** ([The parts of the two build workflows](#the-parts-of-the-two-build-workflows), issue #477), and each of these jobs is required by its own name.
+A push to a pull request takes 15 runners (Linux 6, Windows 5, `Clippy` 1, and the three others), and a change of documents only takes 6 (the two first jobs, `Clippy`, and the three others).
+Do not rename a job without changing the rulesets with it.
 
-None of the six has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. The six therefore run on every pull request, whatever it changes, a change to documents included. For a pull request that changes only documents, the three that build say so and pass without building ([Documents only](#documents-only)).
-A draft runs only part of the two builds, under other names ([Drafts](#drafts)).
+None of the six workflows has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. They therefore run on every pull request, whatever it changes, a change to documents included. For a pull request that changes only documents, the parts are skipped, which counts as passed, and `Clippy` passes without linting ([Documents only](#documents-only)).
+A draft runs only part of the two builds, and its first jobs have other names, so it never counts as checked ([Drafts](#drafts)).
 
-These other workflows are **not** among the six and are not required checks:
+These other workflows are **not** among the six and make no required check:
 
 - `.github/workflows/release-build.yml`: it does not run for pull requests or pushes, only when a release is published (or by hand), and it attaches a Windows zip of the browser window to that release ([Releases](#releases)).
 - `.github/workflows/codeql.yml`: it scans the code once a week ([Code scanning](checks/code-scanning.md#code-scanning)).
@@ -75,6 +75,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - `Tests of the runner of a job started by hand (etc/ci/job_run.py)`: see [Jobs by hand](#jobs-by-hand).
 - `Tests of the clean-up of the branches of jobs (etc/ci/job_branches.py)`: which branches of jobs are deleted, see [Jobs by hand](#jobs-by-hand).
 - `Tests of the check of a release's tag (etc/ci/check_release_version.py)`: the tag against the version of the program, see [Releases](#releases).
+- `Tests of the check of the legal texts (etc/ci/check_legal_texts.py)`: what a release build runs so that no build shows the first-run screen by default while its legal wording is still to be written, see [Releases](#releases) and [the first-run screen](design/first-run.md#52-the-rules) (rule FN9). The screen is off by default until a lawyer and the owner have approved the texts (#172).
 - `Tests of the list of retried tests (etc/ci/flaky_tests.py)`: what names the tests that passed only on a retry in the two build workflows.
 - `Tests of the runs of the smoke test side by side (etc/ci/smoke_runs.py)`: what runs the runs of the headless smoke test at the same time (below): that they do run at the same time, that a failed run and one that does not end fail the step, and that no output is lost.
 - `Documents that a build or a test reads (etc/ci/builds_needed.py)`: such a document does not count as [documents only](#documents-only).
@@ -86,6 +87,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - `Tests of the check of the build-check pictures (etc/ci/test_check_page.py)`: what the Boa part does when [a picture differs](checks/style-steps.md#the-build-check-pictures-test) (below).
 - `Install uv, taplo and cargo-deny`: the tools that `./mach test-tidy` needs ("How the runner is prepared", below).
 - `Install the Rust toolchain named in rust-toolchain.toml`: with `rustfmt` only.
+- `Fetch the crates, tried twice (etc/ci/cargo_fetch.py)`: before the next step needs them ([Downloads that break off](#what-every-workflow-has-in-common)).
 - `Tidy and formatting (./mach test-tidy)`: Servo's tidy lints and the formatting (below).
 
 #### What the steps do
@@ -154,7 +156,7 @@ A change **concerns Windows** when a changed file is `Cargo.toml`, `Cargo.lock` 
 
 The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts.
 
-**The required checks do not pass from a short run.** In a short run the first and the last job of each build workflow have other names: `Linux changed files (draft)` and `Linux build and test (draft)`, and the same for Windows. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
+**The required checks do not pass from a short run.** In a short run the first job of each build workflow has another name: `Linux changed files (draft)` and `Windows changed files (draft)`. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
 
 **The whole.** Marking the pull request ready runs everything on the same head (`ready_for_review`). A draft gets the whole with the label `full-checks`: adding it starts the builds again (`labeled`), and every later push runs the whole while the label is there. From a command line: `gh api repos/preck-dev/project-sisu/issues/<number>/labels -f 'labels[]=full-checks'`. GitHub cannot start a workflow for one label only, so adding any other label to a pull request starts its two build workflows again too (and cancels the runs in progress). Taking the label off starts nothing.
 
@@ -162,15 +164,15 @@ A short run that is cancelled this way before it ended, by marking the draft rea
 
 Pushes to `dev` and `main` and pull requests into `main` run everything.
 
-### The parts of the two build jobs
+### The parts of the two build workflows
 
-Which part runs what, and how to add a test step: [The parts of the two build jobs](checks/build/parts.md).
+Which part runs what, and how to add a test step: [The parts of the two build workflows](checks/build/parts.md).
 
 ### The required checks
 
-**Why (issue #592).** `Linux build and test` and `Windows build and test` run for some seconds after the last part, and stood at the end of the queue for a runner for 10 to 40 minutes. With the parts required by their own names, GitHub works out the result itself and no job waits for another. A commit status reported by the last part was not taken: it needs a right to write statuses in a job that runs the pull request's code.
+**Why (issue #592).** Each build workflow used to end in a job of the workflow's name that waited for the parts and was the one required. It ran for some seconds, and stood at the end of the queue for a runner for 10 to 40 minutes. With the parts required by their own names, GitHub works out the result itself and no job waits for another. A commit status reported by the last part was not taken: it needs a right to write statuses in a job that runs the pull request's code.
 
-These are the names that the rulesets of `dev` and `main` are to require. `etc/ci/check_checks_doc.py`, a step of `Style`, fails if this list and the names in the workflows differ.
+These are the 15 names that the rulesets of `dev` and `main` require. `etc/ci/check_checks_doc.py`, a step of `Style`, fails if this list and the names in the workflows differ.
 
 - `Clippy`
 - `Dependencies`
@@ -195,7 +197,7 @@ These are the names that the rulesets of `dev` and `main` are to require. `etc/c
 - In a draft the two `changed files` jobs have the names `... (draft)`, so the required name is missing until the whole run is there, although the parts that a short run leaves out show as skipped. For a moment after a pull request is marked ready, the new `changed files` job can have passed while GitHub has not yet made the checks of the parts and the skipped ones of the short run still stand. `Clippy`, which runs again too and takes minutes, is not green in that moment.
 - Each of the two Linux parts that renders the build-check page hands on its pictures and then looks for the other's, so the later one compares them.
 
-**Changing the rulesets**, for the owner or the orchestrator, once this list has been on `dev` with the jobs of these names. The last jobs stay in the workflows until a later pull request. A pull request whose last run is older than these jobs can lack a required name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; the first block writes nothing to GitHub.
+**Changing the rulesets**, for the owner or the orchestrator, when a name in the list changes. The new name has to be on `dev` with its job first. A pull request whose last run is older than the job can lack the name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; the first block writes nothing to GitHub.
 
 ```sh
 sed -n '/^### The required checks$/,/^### Linux build and test$/p' docs/checks.md | sed -n 's/^- `\([^`]*\)`$/\1/p' |
@@ -217,7 +219,7 @@ for id in 29120974 29118210; do
 done
 ```
 
-**The way back**, to the six checks: `gh api --method PUT repos/preck-dev/project-sisu/rulesets/<id> --input before-<id>.json`, for both ids.
+**The way back**, to the names before the change: `gh api --method PUT repos/preck-dev/project-sisu/rulesets/<id> --input before-<id>.json`, for both ids. A name in that list that no workflow makes any more never reports, and nothing could be merged.
 
 ### Linux build and test
 
@@ -395,11 +397,11 @@ A test that ends in `CRASH` or `TIMEOUT` has one line, for itself: how many of i
 
 ## The window with pages in content processes
 
-Since issue #934 `preck-shell --multiprocess` runs its pages in content processes ([building.md](building.md#running-pages-in-content-processes)). Both build workflows run `--check`, `--check-tabs`, `--check-tabs-again` and `--check-downloads` once more with the option (`Linux build and test` after the same checks without it, `Windows build and test` in its window part), then `--check` once more with `--sandbox` too (issue #945; on Linux the step also requires the line with which a locked-down content process says so), and all the page tests of the window with `cargo test -p preck-shell --tests` and `PRECK_SHELL_TEST_MULTIPROCESS=1`, which has the engine of each test start `preck-shell` as its content processes (`preck/shell/tests/support/processes.rs`). One of them, `preck/shell/tests/crash_page.rs`, is always run that way: it ends the process of one of two tabs from outside and checks that the window is told, that the tab shows the page for a crashed tab, that the other tab goes on, and that "reload" brings the page back with its scripts (issue #1030); it then ends the processes again and checks that asking for another address leaves the crash too, and last that the process of an empty page (`about:blank`), which is not fetched, also leaves the page for a crashed tab. Last (issue #1155) it asks right after the crash, before the page for a crashed tab is there: 50 times for another address, and then for Reload, Back and Forward, and checks that each does what it says and that the lost page is still in the history. The same with every page in the program's own process, where a panic ends the page's thread, is `test_a_request_right_after_a_crash_is_not_lost` in `components/servo/tests/crash.rs`, which `./mach test-unit` runs. A second test in the same file starts `preck-shell --check-location --multiprocess` and checks that a content process is started. It is not one of the six checks' names; it is part of the two build checks.
+Since issue #934 `preck-shell --multiprocess` runs its pages in content processes ([building.md](building.md#running-pages-in-content-processes)). Both build workflows run `--check`, `--check-tabs`, `--check-tabs-again` and `--check-downloads` once more with the option (on Linux after the same checks without it, on Windows in the window part), then `--check` once more with `--sandbox` too (issue #945; on Linux the step also requires the line with which a locked-down content process says so), and all the page tests of the window with `cargo test -p preck-shell --tests` and `PRECK_SHELL_TEST_MULTIPROCESS=1`, which has the engine of each test start `preck-shell` as its content processes (`preck/shell/tests/support/processes.rs`). One of them, `preck/shell/tests/crash_page.rs`, is always run that way: it ends the process of one of two tabs from outside and checks that the window is told, that the tab shows the page for a crashed tab, that the other tab goes on, and that "reload" brings the page back with its scripts (issue #1030); it then ends the processes again and checks that asking for another address leaves the crash too, and last that the process of an empty page (`about:blank`), which is not fetched, also leaves the page for a crashed tab. Last (issue #1155) it asks right after the crash, before the page for a crashed tab is there: 50 times for another address, and then for Reload, Back and Forward, and checks that each does what it says and that the lost page is still in the history. The same with every page in the program's own process, where a panic ends the page's thread, is `test_a_request_right_after_a_crash_is_not_lost` in `components/servo/tests/crash.rs`, which `./mach test-unit` runs. A second test in the same file starts `preck-shell --check-location --multiprocess` and checks that a content process is started. It is no check of its own; it is part of the two build workflows.
 
 ## What runs on every pull request, and what does not
 
-**On every pull request** that changes more than documents ([Documents only](#documents-only)) and is not a draft ([Drafts](#drafts)) (and every push to `dev` or `main`), in the six checks above:
+**On every pull request** that changes more than documents ([Documents only](#documents-only)) and is not a draft ([Drafts](#drafts)) (and every push to `dev` or `main`), in the checks above:
 
 | What | Where | Why it is on every pull request |
 | --- | --- | --- |
@@ -429,7 +431,7 @@ it needs an origin, so `check-page.sh` serves it on 127.0.0.1 with `python3 -m h
 Every run of `check-page.sh` has a storage of its own (`--temporary-storage`, since [#1288](https://github.com/preck-dev/project-sisu/issues/1288)): the port can be one that an earlier run had, and with a storage that stays, the database of `build-check-stubs.html` would be there already, no `upgradeneeded` would come and the run would not end.
 A run fails if servoshell does not end with status 0 within 120 seconds, if it logs a panic (a stub of the Boa build that is reached panics, decision D3 of the milestone), if it writes no PNG, and the second also fails if no content process logged `preck-lockdown: content process N: ... new machine code is banned` on a line marked `[content N]` with the same number (since [#936](https://github.com/preck-dev/project-sisu/issues/936)), so a content process that did not start, or did not get the lockdown or the ban, fails it.
 Both PNGs of the build-check page must also be the same bytes as the one that the SpiderMonkey build made in the step "The build-check pages, rendered on SpiderMonkey (check-page.sh)" of the build part, which also renders the page of classic scripts and its expected page and compares the two (and since [#630](https://github.com/Preckster/project-sisu/issues/630) the pages of `eval` under a content security policy and under Trusted Types, `build-check-eval.html` and `build-check-trusted-eval.html`, which the Boa part loads in both ways too);
-the comparison between the builds is a step of the job `Linux build and test`, which runs it when every part has passed.
+the comparison between the builds is a step of whichever of the two parts is later.
 Since issue [#540](https://github.com/Preckster/project-sisu/issues/540) it does the same with a second page, `build-check-slots.html` (a `<details>` with content and a shadow tree with a slotted node, which layout reads through the slot), in both ways, and compares with the PNG that SpiderMonkey made of that page.
 A check of the part `servoshell on Boa` that fails does not end its step (issue #1169): the pages after it are loaded too, and the step fails at its end with a list of what failed.
 When two pictures differ, `check-page.sh` prints the log of `servoshell` of each, and the pictures and logs are uploaded as the artefact `differing-pictures-boa`, kept for 7 days.
@@ -467,7 +469,7 @@ A check does not guess how long a server of its own takes to start: it waits unt
 ## What every workflow has in common
 
 These follow the rules in the ticket for #4.
-They are the rules of the six checks' workflows.
+They are the rules of the six workflows of the checks.
 `windows-start-loop.yml` (issue #701) keeps them too, but is started by hand only (below), and so is `job.yml` (issue #758, [Jobs by hand](#jobs-by-hand)).
 Two workflows have other triggers and a wider permission, and give their own rules: `release-build.yml` (issue #234, [Releases](#releases)) and `codeql.yml` (issue #681, [Code scanning](checks/code-scanning.md#code-scanning)).
 Neither uses a third-party action.
@@ -481,39 +483,39 @@ Neither uses a third-party action.
   Uploaded: the Windows test build of issue #122, and only for a push to `dev` and when every part passed ([The Windows download](#the-windows-download);
   before it is offered, the build part keeps the same folder for one day as `windows-programs-staged`);
   the pictures of the window's checks and of the Boa build on Windows (14 days);
-  and, on every run of `Linux build and test`, the build-check pictures of the SpiderMonkey and the Boa build (`build-check-spidermonkey` and `build-check-boa`, one day each), which its last job downloads and compares;
+  and, on every run of `Linux build and test`, the build-check pictures of the SpiderMonkey and the Boa build (`build-check-spidermonkey` and `build-check-boa`, one day each), which the later of the two parts downloads and compares;
   when pictures differ on the Boa build on Linux, those pictures with the logs of `servoshell` (`differing-pictures-boa`, 7 days);
   and, only for a push to `dev`, each [part's store](#the-parts-own-stores-issue-592) (14 days), which that part downloads in later runs: the one kind of artefact that a run takes from another run.
   The job `Windows download` downloads `windows-programs-staged`.
   No other job downloads an artefact.
   (`job.yml` keeps the log and results of each of its parts for 7 days.)
-- **Actions.** Only GitHub's own, each pinned to a full commit: `actions/checkout`, `3d3c42e5aac5ba805825da76410c181273ba90b1`, which is `v7.0.1`; `actions/upload-artifact`, `cf430e030ddbb5b0abf93d22962f4752f3646cd9`, which is `v7.0.2` (both build workflows and `job.yml`); and `actions/download-artifact`, `9000827ccba6bdab643e8b6fd33ac0654aef8333`, which is `v8.0.2` (the job `Linux build and test` and the job `Windows download`). There is no third-party action. Everything else is a plain shell step, among them the download of `sccache`, which is a program and not an action ([The build cache](#the-build-cache), "Why it is trusted").
+- **Actions.** Only GitHub's own, each pinned to a full commit: `actions/checkout`, `3d3c42e5aac5ba805825da76410c181273ba90b1`, which is `v7.0.1`; `actions/upload-artifact`, `cf430e030ddbb5b0abf93d22962f4752f3646cd9`, which is `v7.0.2` (both build workflows and `job.yml`); and `actions/download-artifact`, `9000827ccba6bdab643e8b6fd33ac0654aef8333`, which is `v8.0.2` (two Linux parts and the job `Windows download`). There is no third-party action. Everything else is a plain shell step, among them the download of `sccache`, which is a program and not an action ([The build cache](#the-build-cache), "Why it is trusted").
 - **Concurrency.** Each workflow has its own group per pull request (`style-<number>`, and so on).
   A new push to a pull request cancels the run it makes out of date, which saves runner time on a pull request that is pushed to often.
   **No job may have `always()` in its `if:`** (issue #592): such a job runs in a cancelled run too, so it waits for a runner although its result is of no use.
   On 23 December 2026 the closing jobs of superseded runs stood in a queue of over 100 jobs, and 8 such runs were cancelled by hand.
-  A closing job has `if: ${{ !cancelled() }}`: it still runs when a job before it failed, and in a cancelled run GitHub marks it cancelled, not skipped, so it does not pass for the check.
+  A job that has to run after a failed one has `if: ${{ !cancelled() }}`.
   The step `python3 etc/ci/builds_needed.py check` of `Style` fails for a job with `always()`.
   **Seen on `dev`** (24 December 2026, UTC): merges at 18:14:05, 18:17:24 and 18:19:25 and one more at 18:23:06. In each of `Clippy`, Linux and Windows the run of 18:11:15 went on, the runs of the first three merges were cancelled while they waited, and the newest one waited (Linux runs 51641237155 and 51643098650).
   A push to `main` is never cancelled and never replaced, and neither is a push to `dev` of `Sign-off`, `Style` or `Dependencies`: the group of such a run is its own number (`style-<run id>`).
   **For pushes to `dev`, `Clippy`, `Linux build and test` and `Windows build and test` have one group each** (`clippy-dev`, and so on;
   issue #592): the run in progress finishes (`cancel-in-progress` is off for pushes), one newer run waits, and when a still newer push arrives GitHub cancels the one that was waiting.
   So merges in quick succession leave at most one running and one waiting run of each workflow, and pull requests do not wait behind a queue of old commits.
-  - **A cancelled run of a push to `dev` means that a newer commit took its place**, not that something failed. The commit got no build of its own on `dev`; its pull request had passed the six checks before the merge, and the newer commit contains it. When a later run fails, the fault can come from any commit since the last run that was built, the dropped ones included.
+  - **A cancelled run of a push to `dev` means that a newer commit took its place**, not that something failed. The commit got no build of its own on `dev`; its pull request had passed the required checks before the merge, and the newer commit contains it. When a later run fails, the fault can come from any commit since the last run that was built, the dropped ones included.
   - **The badges** in the README show a cancelled run as `failing`, so they can be red from the moment a run is dropped until a newer run has finished. Then they show that run. To see whether something really failed, open the runs.
   - **Nothing needs a run for every commit.** The release build starts from a release and its tag, the release pull request has its own checks, and the [Windows download](#the-windows-download) is taken from the newest run that passed. A dropped commit has no download and uploads no store; the next run that is built does.
   - **Do not re-run an old run of `dev` while a newer one waits:** the re-run joins the same group and takes the waiting run's place.
 
   Until issue #592 every push had a group of its own, so that no badge turned red (issue #162), and on 22 December 2026 nine Linux and Windows runs of `dev` waited or ran at once while pull requests waited behind them.
-  A push or a pull request starts 5 short jobs (`Style`, `Dependencies`, `Sign-off`, and the first job of the Linux and of the Windows workflow) and then 10 that build (`Clippy`, five Linux parts and four Windows parts);
-  with the two jobs that close the Linux and the Windows workflow that is 17.
+  A push or a pull request starts 5 short jobs (`Style`, `Dependencies`, `Sign-off`, and the first job of the Linux and of the Windows workflow) and then 10 that build (`Clippy`, five Linux parts and four Windows parts): 15.
   About 60 jobs ran at once around noon that day (107 in the evening, [Jobs by hand](#jobs-by-hand)), so at least three runs go on at the same time before jobs wait for a runner.
   If bursts grow, merge fewer pull requests at a time (GitHub documents the rule that a waiting run is replaced in its page on `concurrency`).
-- **Retries of downloads on Windows.** `Windows build and test` tries `.\mach fetch` and `.\mach bootstrap-gstreamer` up to four times, waiting 15, 30 and 45 seconds between the tries, and prints a warning that names the command and the try each time it has to try again. It was added after run 48581087451, in which a download of the GStreamer package from Servo's `servo-build-deps` release failed with HTTP 502 ("Bad Gateway") and `Windows build and test` failed for it, on a push to `dev`, with no change of ours. The downloads of `uv` and `cargo-nextest` have the same retry (`Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 15`). A command that fails four times still fails the job, so a real fault is only delayed by about a minute and a half. A retry that has to be used is shown in the log of the step as `::warning::mach bootstrap-gstreamer failed with exit code 1 (attempt 1 of 4). Trying again in 15 seconds.` The Linux jobs have no retry: their downloads come from the same place, but none has failed.
+- **Downloads that break off.** Every workflow that runs Cargo sets `CARGO_NET_RETRY` to 10, so that Cargo tries a request that broke off ten times more (its default is 3). A git source can break off with an error that Cargo does not try again: a `Clippy` run failed with "failed to get `boa_engine`", an SSL error. So `Style`, `Dependencies`, `Clippy` and the Linux parts fetch the crates in a step of their own, `python3 etc/ci/cargo_fetch.py`, which runs `cargo fetch --locked` and, if that fails, once more after 15 seconds (`--self-test` tries this; `Dependencies` runs it). `Clippy` and the Linux parts fetch for Linux only (`--target`).
+- **Retries of downloads on Windows.** `Windows build and test` tries `.\mach fetch` (which runs `cargo fetch`) and `.\mach bootstrap-gstreamer` up to four times, waiting 15, 30 and 45 seconds between the tries, and prints a warning that names the command and the try each time it has to try again. It was added after run 48581087451, in which a download of the GStreamer package from Servo's `servo-build-deps` release failed with HTTP 502 ("Bad Gateway") and `Windows build and test` failed for it, on a push to `dev`, with no change of ours. The downloads of `uv` and `cargo-nextest` have the same retry (`Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 15`). A command that fails four times still fails the job, so a real fault is only delayed by about a minute and a half. A retry that has to be used is shown in the log of the step as `::warning::mach bootstrap-gstreamer failed with exit code 1 (attempt 1 of 4). Trying again in 15 seconds.` The other downloads of the Linux jobs have no retry.
 - **Pinned tools.** `uv` 0.11.16 (Servo's pin), `taplo` 0.10.0 and `cargo-deny` 0.20.2 (the version in `python/servo/platform/base.py`), `cargo-nextest` 0.9.140 (the version in Servo's workflows) and `cargo-binstall` 1.27.0 (the version `./mach bootstrap` installs, which would otherwise compile it for 4 minutes in each job). Each has its SHA-256 sum in the workflow, for Linux and for Windows where it is used on both. To move one, change the version and the sum together, and keep `cargo-deny` the same in `style.yml` and `dependencies.yml`.
 - **What is downloaded and not pinned.** `./mach bootstrap` and `.\mach bootstrap-gstreamer` fetch the system packages (`apt`), the Rust toolchain (`rust-toolchain.toml` names the version), GStreamer (Servo's `servo-build-deps` release, a fixed version, with no sum) and the crates (`Cargo.lock` names versions and sums, and `--locked` enforces them). Those are Servo's own steps, run as Servo runs them. The GStreamer download has no checksum in `python/servo/platform/windows.py`; if you want one, it is a change to that file.
 - **Runner.** `ubuntu-24.04` and `windows-2022`, not `ubuntu-latest` or `windows-latest`, so that the image changes only when we say so.
-  Each job has a `timeout-minutes`: 10 or 30 for the three fast checks, 120 for `Clippy` and `Linux build and test`, 150 for `Windows build and test`.
+  Each job has a `timeout-minutes`: 10 or 30 for the three fast checks, 120 for `Clippy` and the Linux parts, 150 for the Windows parts.
   The limits of the build jobs are several times what the jobs use, so that a slow runner does not fail a good build;
   a job stuck for longer is cancelled.
   In the build jobs, each step that runs the window's program (`preck-shell`) also has a `timeout-minutes` of 10, so that one that hangs does not hold the runner for the job's whole limit (issue #646).
@@ -585,7 +587,7 @@ The branch must be made from a `dev` that has the workflow. On any other branch,
 
 ## How long they take
 
-The six checks start together, so the time a contributor waits is that of the slowest, which is one of the two build and test checks (18 to 24 minutes, [before and after issue #477](checks/history/times.md#before-and-after-issue-477)). The figures of earlier runs, of time, memory and disk, are in [history](checks/history/times.md).
+The checks start together, so the time a contributor waits is that of the slowest, which is a part of one of the two build and test workflows (18 to 24 minutes, [before and after issue #477](checks/history/times.md#before-and-after-issue-477)). The figures of earlier runs, of time, memory and disk, are in [history](checks/history/times.md).
 
 **What we propose if a Windows run fails for lack of memory** (none of this has been tried or measured, and none of it weakens what is built), in this order: fewer compiler jobs for the build and for compiling the tests, with `.\mach build -j 3` and `CARGO_BUILD_JOBS=3` set for `.\mach test-unit` (cargo reads that variable), which is slower and keeps fewer compiler processes in memory at once; then no debugging information at all, `CARGO_PROFILE_DEV_DEBUG=0` instead of `line-tables-only`, which makes the object files and the linker's work smaller. The jobs have not been changed, because [the four passing runs](checks/history/times.md#runner-usage) do not show that either is needed, and each costs minutes on one of the two slowest checks. A failure for lack of memory should be reported in the pull request that finds it, with the run's number, and the fix made in its own pull request.
 
