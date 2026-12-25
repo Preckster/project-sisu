@@ -42,6 +42,7 @@ mod multiprocess {
     pub(crate) mod blob_slices;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
+    pub(crate) mod escaped_windows;
     pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
     pub(crate) mod history_fragment_state;

@@ -81,9 +81,9 @@ fn test_a_process_cannot_state_fewer_sandboxing_flags() {
 }
 
 /// Keeps the windows that pages open.
-struct Popups {
-    rendering_context: Rc<dyn servo::RenderingContext>,
-    opened: RefCell<Vec<WebView>>,
+pub(crate) struct Popups {
+    pub(crate) rendering_context: Rc<dyn servo::RenderingContext>,
+    pub(crate) opened: RefCell<Vec<WebView>>,
 }
 
 impl WebViewDelegate for Popups {
