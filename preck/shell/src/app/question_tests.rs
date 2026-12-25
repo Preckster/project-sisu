@@ -196,6 +196,8 @@ fn asking<'a>(question: &Question, window: Size, rows: bool) -> Laid<'a> {
         crate::toolbar::rows_are_stacked(window.width),
         crate::toolbar::is_low(window.height),
         Message::QuestionScrolled,
+        0,
+        Message::QuestionSeen,
     );
     let low = crate::toolbar::is_low(window.height) && !rows.is_empty();
     let left = page_area::under_the_button(window.width, look::QUESTION_WIDTH);
@@ -562,6 +564,8 @@ fn a_click_on_the_question_does_not_go_through_it() {
         false,
         true,
         Message::QuestionScrolled,
+        0,
+        Message::QuestionSeen,
     );
     // A button of a row under the question, such as "Close" of the find bar.
     let under = iced::widget::button(Space::new().width(Fill).height(Fill))

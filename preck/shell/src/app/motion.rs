@@ -237,17 +237,15 @@ impl App {
                 self.risen(
                     way,
                     kind,
-                    question_view::watched(
-                        question_view::card(
-                            paint,
-                            question,
-                            scale,
-                            focus,
-                            Message::QuestionAnswer,
-                            crate::toolbar::rows_are_stacked(self.window_width),
-                            crate::toolbar::is_low(self.window_height),
-                            Message::QuestionScrolled,
-                        ),
+                    question_view::card(
+                        paint,
+                        question,
+                        scale,
+                        focus,
+                        Message::QuestionAnswer,
+                        crate::toolbar::rows_are_stacked(self.window_width),
+                        crate::toolbar::is_low(self.window_height),
+                        Message::QuestionScrolled,
                         self.permissions.showing(),
                         Message::QuestionSeen,
                     ),

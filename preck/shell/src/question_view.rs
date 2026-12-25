@@ -235,7 +235,8 @@ fn sentence_spans<'a>(sentence: &str, host: &str, name: Option<&str>) -> Vec<Spa
         .collect()
 }
 
-/// The question: its sentence, the lines that follow, the three answers and the last line.
+/// The question: its sentence, the lines that follow, the three answers and the last line. It says
+/// `seen(showing)` once a picture has shown it (rule PQ10).
 #[allow(clippy::too_many_arguments)]
 pub fn card<'a, M: Clone + 'a>(
     paint: Paint,
@@ -246,6 +247,8 @@ pub fn card<'a, M: Clone + 'a>(
     stacked: bool,
     low: bool,
     scrolled: M,
+    showing: u64,
+    seen: fn(u64) -> M,
 ) -> Element<'a, M> {
     // The site's name stands out in the sentence, as in the address field (rule PQ7).
     let name = Site::of(&format!("https://{}/", question.host)).map(|site| site.name);
@@ -353,7 +356,7 @@ pub fn card<'a, M: Clone + 'a>(
         .width(Fill)
         .max_width(WIDTH)
         .style(paint.panel());
-    opaque(frame)
+    watched(opaque(frame), showing, seen)
 }
 
 /// `content`, the question, which says `seen(showing)` once a picture has shown it: the half
@@ -361,13 +364,9 @@ pub fn card<'a, M: Clone + 'a>(
 ///
 /// Drawing cannot send a message, so it is noted, and said at the next picture, which is after
 /// the noted one has been handed to the screen. Until then another picture is asked for.
-pub fn watched<'a, M: 'a>(
-    content: impl Into<Element<'a, M>>,
-    showing: u64,
-    seen: fn(u64) -> M,
-) -> Element<'a, M> {
+fn watched<'a, M: 'a>(content: Element<'a, M>, showing: u64, seen: fn(u64) -> M) -> Element<'a, M> {
     Element::new(Watched {
-        content: content.into(),
+        content,
         showing,
         seen,
     })
