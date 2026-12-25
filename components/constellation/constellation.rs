@@ -441,6 +441,15 @@ pub struct Constellation<STF, SWF> {
     namespace_receiver: RoutedReceiver<PipelineNamespaceRequest>,
     pub(crate) namespace_ipc_sender: GenericSender<PipelineNamespaceRequest>,
 
+    /// The requests for a pipeline namespace of the processes that have a gate, each with the
+    /// record of the process that asked.
+    #[cfg(feature = "multiprocess")]
+    process_namespace_receiver: Receiver<preck_broker::NamespaceAsked>,
+
+    /// What the gate of a new process is given to put its requests into.
+    #[cfg(feature = "multiprocess")]
+    pub(crate) process_namespace_sender: Sender<preck_broker::NamespaceAsked>,
+
     /// What content processes say about their media processes, through their gates.
     #[cfg(feature = "multiprocess")]
     media_receiver: RoutedReceiver<MediaProcessRequest>,
@@ -873,6 +882,8 @@ where
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+                #[cfg(feature = "multiprocess")]
+                let (process_namespace_sender, process_namespace_receiver) = unbounded();
 
                 #[cfg(feature = "multiprocess")]
                 let (media_ipc_sender, media_ipc_receiver) =
@@ -948,6 +959,10 @@ where
                     service_workers_pending_update: Default::default(),
                     namespace_receiver,
                     namespace_ipc_sender,
+                    #[cfg(feature = "multiprocess")]
+                    process_namespace_receiver,
+                    #[cfg(feature = "multiprocess")]
+                    process_namespace_sender,
                     #[cfg(feature = "multiprocess")]
                     media_receiver,
                     #[cfg(feature = "multiprocess")]
@@ -1541,6 +1556,9 @@ where
             ServiceWorkerManager(ServiceWorkerManagerMsg, bool),
             SharedWorkerManagerExited(ScriptEventLoopId),
             PipelineNamespace(PipelineNamespaceRequest),
+            /// The same from a process that has a gate of its own, with its record.
+            #[cfg(feature = "multiprocess")]
+            ProcessPipelineNamespace(PipelineNamespaceRequest, Arc<preck_broker::ProcessRecord>),
             #[cfg(feature = "multiprocess")]
             MediaProcess(MediaProcessRequest),
             Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
@@ -1583,9 +1601,11 @@ where
 
         #[cfg(feature = "multiprocess")]
         sel.recv(&self.media_receiver);
+        #[cfg(feature = "multiprocess")]
+        sel.recv(&self.process_namespace_receiver);
 
         // The lifelines of the processes come after the receivers above.
-        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 8 } else { 7 };
+        const FIRST_LIFELINE: usize = if cfg!(feature = "multiprocess") { 9 } else { 7 };
         #[cfg(feature = "multiprocess")]
         self.process_manager.register(&mut sel);
 
@@ -1636,6 +1656,13 @@ where
                     .recv(&self.media_receiver)
                     .expect("Unexpected media process channel panic in constellation")
                     .map(Request::MediaProcess),
+                #[cfg(feature = "multiprocess")]
+                8 => {
+                    let (record, request) = oper
+                        .recv(&self.process_namespace_receiver)
+                        .expect("Unexpected namespace channel panic in constellation");
+                    request.map(|request| Request::ProcessPipelineNamespace(request, record))
+                },
                 _ => {
                     // A process has ended and has been collected.
                     let process_index = index - FIRST_LIFELINE;
@@ -1672,8 +1699,13 @@ where
                 self.handle_request_from_service_worker_manager(message, is_private);
             },
             Request::PipelineNamespace(message) => {
-                self.handle_request_for_pipeline_namespace(message)
+                self.handle_request_for_pipeline_namespace(message, |_| {})
             },
+            #[cfg(feature = "multiprocess")]
+            Request::ProcessPipelineNamespace(message, record) => self
+                .handle_request_for_pipeline_namespace(message, |namespace| {
+                    record.note_namespace(namespace)
+                }),
             #[cfg(feature = "multiprocess")]
             Request::MediaProcess(message) => self.handle_media_process_request(message),
             Request::Embedder(message) => self.handle_request_from_embedder(message),
@@ -1748,10 +1780,16 @@ where
     }
 
     #[servo_tracing::instrument(skip_all)]
-    fn handle_request_for_pipeline_namespace(&mut self, request: PipelineNamespaceRequest) {
+    fn handle_request_for_pipeline_namespace(
+        &mut self,
+        request: PipelineNamespaceRequest,
+        note: impl FnOnce(PipelineNamespaceId),
+    ) {
         let PipelineNamespaceRequest(sender) = request;
         match self.next_pipeline_namespace_id() {
             Some(namespace_id) => {
+                // Before the answer: the process names numbers of it as soon as it has it.
+                note(namespace_id);
                 let _ = sender.send(namespace_id);
             },
             None => {
@@ -3206,7 +3244,7 @@ where
                 preck_broker::admit_font_service(record, &senders.system_font_service_sender);
             senders.namespace_request_sender = preck_broker::admit_namespace_requests(
                 record,
-                senders.namespace_request_sender.clone(),
+                self.process_namespace_sender.clone(),
             );
             return Some(record.clone());
         }
@@ -4009,6 +4047,17 @@ where
                     None => constellation_sender,
                 };
 
+                #[cfg_attr(not(feature = "multiprocess"), expect(unused_mut))]
+                let mut namespace_request_sender = self.namespace_ipc_sender.clone();
+                #[cfg(feature = "multiprocess")]
+                if let Some(record) = &manager_record {
+                    record.serves_service_workers_of(&origin);
+                    namespace_request_sender = preck_broker::admit_namespace_requests(
+                        record,
+                        self.process_namespace_sender.clone(),
+                    );
+                }
+
                 let sw_senders = SWManagerSenders {
                     constellation_sender,
                     resource_threads,
@@ -4016,7 +4065,7 @@ where
                     receiver,
                     paint_api: self.paint_proxy.cross_process_paint_api.clone(),
                     system_font_service_sender: self.system_font_service.to_sender(),
-                    namespace_request_sender: self.namespace_ipc_sender.clone(),
+                    namespace_request_sender,
                 };
 
                 #[cfg(feature = "multiprocess")]

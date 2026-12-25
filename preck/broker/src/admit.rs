@@ -14,10 +14,11 @@ use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use ipc_channel::router::ROUTER;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
-use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use servo_base::generic_channel::{self, GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::{
     ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerManagerMsg,
@@ -26,7 +27,7 @@ use servo_url::ImmutableOrigin;
 use storage_traits::StorageThreads;
 
 use crate::embedder::CHANNEL as EMBEDDER_CHANNEL;
-use crate::gate::{gate, gate_late, gate_late_with_claims};
+use crate::gate::{failed, gate, gate_late, gate_late_with_claims};
 use crate::record::ProcessRecord;
 use crate::{
     Refused, constellation, embedder, fonts, paint, profilers, resource, service_workers, storage,
@@ -317,11 +318,39 @@ impl Drop for FontGate {
     }
 }
 
-/// The process's own channel for its requests for a pipeline namespace (check 31).
+/// A request for a pipeline namespace that has passed a process's gate, with whose it is.
+pub type NamespaceAsked = (
+    Arc<ProcessRecord>,
+    Result<PipelineNamespaceRequest, SendError>,
+);
+
+/// The process's own channel for its requests for a pipeline namespace (check 31). What passes
+/// arrives in `asked` with the process's record, on which the answerer notes the namespace
+/// (check 64).
 pub fn admit_namespace_requests(
     record: &Arc<ProcessRecord>,
-    target: GenericSender<PipelineNamespaceRequest>,
+    asked: Sender<NamespaceAsked>,
 ) -> GenericSender<PipelineNamespaceRequest> {
+    let Some((target, receiver)) = generic_channel::channel() else {
+        return failed(
+            record,
+            "no channel for the namespace requests could be made".to_owned(),
+        );
+    };
+    // Only a content or a manager process has a gate, and in that mode every channel is an IPC one.
+    let Some(receiver) = receiver.into_ipc() else {
+        return failed(
+            record,
+            "the channel for the namespace requests is not between processes".to_owned(),
+        );
+    };
+    let whose = Arc::clone(record);
+    ROUTER.add_typed_route(
+        receiver,
+        Box::new(move |request| {
+            let _ = asked.send((Arc::clone(&whose), request.map_err(Into::into)));
+        }),
+    );
     profilers::namespace_gate(record, target)
 }
 
