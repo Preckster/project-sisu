@@ -89,6 +89,9 @@ async function removedFrame() {
     window.frameTextures = null;
     await collect();
     window.frameTexture = window.frameContext.createTexture();
+    // Waits for the WebGL thread, so all that was sent before is in its log. getError() would not: it asks that
+    // thread only after a draw.
+    window.frameContext.finish();
 }
 
 async function run() {
@@ -118,7 +121,6 @@ async function run() {
 
     await removedFrame();
 
-    // Waits for the WebGL thread, so all that was sent before is in its log.
     report("no error", gl.getError() === gl.NO_ERROR);
 }
 
