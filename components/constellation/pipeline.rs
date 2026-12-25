@@ -142,10 +142,6 @@ pub struct Pipeline {
     /// no active document, the [`Pipeline`] will never be unthrottled. Throttled pipelines do
     /// not update animations and their timers are slowed.
     has_active_document: bool,
-
-    /// Whether another page has taken this one's place and it was told to unload. It stays so
-    /// if the history shows it again.
-    pub(crate) told_to_unload: bool,
 }
 
 impl Drop for Pipeline {
@@ -254,7 +250,6 @@ impl Pipeline {
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
             has_active_document: true,
-            told_to_unload: false,
         };
 
         if webview_hidden {

@@ -200,7 +200,7 @@ mod from_script {
                 Self::PostRedirectedToGet => target!("PostRedirectedToGet"),
                 Self::ResendForm => target!("ResendForm"),
                 Self::LogEntry(..) => target!("LogEntry"),
-                Self::DiscardDocument => target!("DiscardDocument"),
+                Self::DiscardDocument { .. } => target!("DiscardDocument"),
                 Self::DiscardLeftPage => target!("DiscardLeftPage"),
                 Self::DiscardTopLevelBrowsingContext => target!("DiscardTopLevelBrowsingContext"),
                 Self::FireBeforeUnloadInFrames => target!("FireBeforeUnloadInFrames"),

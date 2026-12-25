@@ -170,7 +170,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("SetFinalUrl", M::SetFinalUrl(own())),
             ("ActivateDocument", M::ActivateDocument),
             ("TopLevelHeadParsed", M::TopLevelHeadParsed),
-            ("DiscardDocument", M::DiscardDocument),
+            ("DiscardDocument", M::DiscardDocument { left: true }),
             ("DiscardLeftPage", M::DiscardLeftPage),
             ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
             ("PostRedirectedToGet", M::PostRedirectedToGet),
@@ -2473,7 +2473,7 @@ fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longe
         vec![
             ("TitleChanged", M::TitleChanged(made, "a".into())),
             ("PipelineExited", M::PipelineExited),
-            ("DiscardDocument", M::DiscardDocument),
+            ("DiscardDocument", M::DiscardDocument { left: true }),
             ("DiscardLeftPage", M::DiscardLeftPage),
             ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
             (
