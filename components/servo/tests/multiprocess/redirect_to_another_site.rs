@@ -37,6 +37,7 @@ tests![
     test_a_frame_is_redirected_to_another_site,
     test_a_form_that_posts_into_a_frame_is_redirected_to_another_site,
     test_a_resize_before_the_redirect_reaches_the_page_in_the_other_process,
+    test_a_typed_address_that_is_redirected_leaves_the_old_pages_event_loop,
 ];
 
 /// What the server remembers.
@@ -88,6 +89,14 @@ fn answer(
                 thread::sleep(Duration::from_millis(10));
             }
             redirect(302, &format!("{other}/land"))
+        },
+        // Held back like `/held`, and then to a third site, on `third`.
+        ["", "held-third", third] => {
+            state.held.fetch_add(1, Ordering::SeqCst);
+            while !state.released.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            redirect(302, &format!("http://127.0.0.2:{third}/land"))
         },
         ["", "land"] => page(format!(
             "<title>landed {method} {body}</title><script>\
@@ -144,6 +153,22 @@ fn serve(stream: TcpStream, port: u16, state: &ServerState) -> std::io::Result<(
     )
 }
 
+/// Serve `address` on a port of its own, which is returned.
+fn listen(address: &str, state: &Arc<ServerState>) -> u16 {
+    let listener = TcpListener::bind((address, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let state = state.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let state = state.clone();
+            thread::spawn(move || {
+                let _ = serve(stream, port, &state);
+            });
+        }
+    });
+    port
+}
+
 /// A browser with several processes, and the server.
 struct RedirectTest {
     servo_test: ServoTest,
@@ -153,18 +178,8 @@ struct RedirectTest {
 
 impl RedirectTest {
     fn new(history_length: Option<i64>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let port = listener.local_addr().expect("an address").port();
         let server = Arc::new(ServerState::default());
-        let state = server.clone();
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let state = state.clone();
-                thread::spawn(move || {
-                    let _ = serve(stream, port, &state);
-                });
-            }
-        });
+        let port = listen("127.0.0.1", &server);
         let servo_test = ServoTest::new_with_builder(|builder| {
             let mut opts = opts::Opts::default();
             opts.multiprocess = true;
@@ -420,4 +435,54 @@ fn test_a_resize_before_the_redirect_reaches_the_page_in_the_other_process() {
     test.assert_title(&webview, "start");
     test.run(&webview, "location.href = '/held'");
     resize_while_held(&test, &webview, 2, 340);
+}
+
+/// The person's address cuts the tab's ties (issue #871), and so it does when a redirect moves
+/// the page to another process: the page is not made in an event loop of the old page's group.
+fn test_a_typed_address_that_is_redirected_leaves_the_old_pages_event_loop() {
+    let test = RedirectTest::new(None);
+    let third = listen("127.0.0.2", &test.server);
+    let delegate = Rc::new(Popup {
+        rendering_context: test.servo_test.rendering_context.clone(),
+        opened: None.into(),
+    });
+    let webview = WebViewBuilder::new(
+        test.servo_test.servo(),
+        test.servo_test.rendering_context.clone(),
+    )
+    .delegate(delegate.clone())
+    .url(test.url("/start"))
+    .build();
+    test.assert_title(&webview, "start");
+    let before = processes();
+
+    // An address of another site, which the server holds back before it redirects.
+    let mut typed = test.url(&format!("/held-third/{third}"));
+    typed.set_host(Some("127.0.0.1")).expect("an address");
+    webview.load(typed);
+    let server = test.server.clone();
+    test.servo_test
+        .spin(move || server.held.load(Ordering::SeqCst) < 1);
+
+    // Meanwhile the old page opens a window of the site that the redirect leads to.
+    test.run(
+        &webview,
+        &format!("window.open('http://127.0.0.2:{third}/land')"),
+    );
+    let waiting = delegate.clone();
+    test.servo_test
+        .spin(move || waiting.opened.borrow().is_none());
+    let popup = delegate.opened.borrow().clone().expect("a window");
+    test.assert_title(&popup, "landed GET");
+
+    test.server.released.store(true, Ordering::SeqCst);
+    test.assert_title(&webview, "landed GET");
+    for page in [&webview, &popup] {
+        assert_eq!(
+            evaluate_javascript(&test.servo_test, page.clone(), "window.opener === null"),
+            Ok(servo::JSValue::Boolean(true))
+        );
+    }
+    // The typed address's process, the window's, and one more for the page after the redirect.
+    assert_eq!(processes(), before + 3);
 }

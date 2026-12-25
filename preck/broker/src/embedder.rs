@@ -36,6 +36,7 @@ use servo_base::id::{PipelineId, WebViewId};
 use servo_url::ServoUrl;
 
 use crate::Refused;
+use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
 use crate::record::{
     Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, Shown, UserInput,
     WRITE_WINDOW,
@@ -696,6 +697,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // `LoadFinished`.
         EmbedderMsg::NotifyLoadStatusChanged(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
+        EmbedderMsg::ClipboardReadRefused(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |
         EmbedderMsg::GetSelectedBluetoothDevice(..) => first_process_only(name)?,
     }
@@ -768,12 +770,16 @@ pub fn answer_refusal(message: EmbedderMsg, reason: &str) {
 /// through the first process on its way back, so that a later request for a position or a
 /// notification can be told from one that the person never allowed (check 29), and so that the
 /// question counts as answered (check 11).
+/// An error if the first process cannot make the channel; the process is then told "not now".
 fn watch_the_answer(
     record: &Arc<ProcessRecord>,
     webview: WebViewId,
     feature: PermissionFeature,
     callback: GenericCallback<PermissionAnswer>,
-) -> GenericCallback<PermissionAnswer> {
+) -> Result<GenericCallback<PermissionAnswer>, String> {
+    let descriptors = record
+        .answers()
+        .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
     let record = Arc::clone(record);
     let what = match feature {
         PermissionFeature::Geolocation => Some(Allowed::Geolocation),
@@ -781,6 +787,7 @@ fn watch_the_answer(
         _ => None,
     };
     GenericCallback::new(move |answer: Result<PermissionAnswer, _>| {
+        let _held = &descriptors;
         record.close_question();
         match answer {
             Ok(answer) => {
@@ -797,11 +804,35 @@ fn watch_the_answer(
             },
         }
     })
-    .expect("Failed to create the channel for the window's answer")
+    .map_err(|error| {
+        format!("the first process could not make a channel for the answer: {error:?}")
+    })
+}
+
+/// What the window is told of a `message` that was refused: nothing, except for a page's read
+/// of the clipboard that was refused only for want of an act of the user (check 5). The window
+/// shows that the page asked (issue #1061). The read itself is not passed on, so the window has
+/// no way to give the text. A read in another document's name is not told (check 11), nor one of
+/// a page that the window does not show (check 44), and a page is told of at most once in
+/// [`TOLD_AGAIN_AFTER`](crate::record::TOLD_AGAIN_AFTER).
+fn told_of_a_refusal(record: &ProcessRecord, message: &EmbedderMsg) -> Option<EmbedderMsg> {
+    let EmbedderMsg::GetClipboardText(webview, ClipboardReader::Page(source), _) = message else {
+        return None;
+    };
+    window_held(record, "GetClipboardText", *webview).ok()?;
+    document_that_asks(record, "GetClipboardText", *webview, source).ok()?;
+    // Check 44: a page that the window does not show has nothing to say in the tab.
+    if record.shown_page(source.pipeline_id, *webview) != Shown::Now {
+        return None;
+    }
+    record
+        .tell_of_a_refused_read(source.pipeline_id)
+        .then(|| EmbedderMsg::ClipboardReadRefused(*webview, source.clone()))
 }
 
 /// Check `message` and pass it on, drop it if it comes too late, or refuse it, record the refusal
-/// and answer it.
+/// and answer it. A refused read of the clipboard by a page is passed on as the news that it was
+/// refused ([`told_of_a_refusal`]).
 pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<EmbedderMsg> {
     match check(record, &message) {
         Ok(Timing::TooLate) => {
@@ -810,19 +841,25 @@ pub fn rule(record: &Arc<ProcessRecord>, message: EmbedderMsg) -> Option<Embedde
         },
         Ok(Timing::InTime) => Some(match message {
             EmbedderMsg::RequestPermission(webview, feature, source, callback) => {
-                EmbedderMsg::RequestPermission(
-                    webview,
-                    feature,
-                    source,
-                    watch_the_answer(record, webview, feature, callback),
-                )
+                match watch_the_answer(record, webview, feature, callback.clone()) {
+                    Ok(watched) => {
+                        EmbedderMsg::RequestPermission(webview, feature, source, watched)
+                    },
+                    Err(reason) => {
+                        record.close_question();
+                        record.refuse_asked(CHANNEL, "RequestPermission", reason);
+                        let _ = callback.send(PermissionAnswer::NotNow);
+                        return None;
+                    },
+                }
             },
             other => other,
         }),
         Err(refused) => {
             record.turn_away(CHANNEL, &refused);
+            let told = told_of_a_refusal(record, &message);
             answer_refusal(message, &refused.reason);
-            None
+            told
         },
     }
 }

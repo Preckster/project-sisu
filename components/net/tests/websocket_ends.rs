@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use crossbeam_channel::{Sender, unbounded};
 use embedder_traits::WebResourceResponseMsg;
+use ipc_channel::ipc;
+use ipc_channel::router::ROUTER;
 use net::connector::CACertificates;
 use net::embedder::NetToEmbedderMsg;
 use net::protocols::ProtocolRegistry;
@@ -37,7 +39,7 @@ use crate::create_generic_embedder_proxy_and_receiver;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// A network thread with an embedder that lets every request go.
-fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
+pub(crate) fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
     // The network thread needs the async runtime of the test helpers, which this starts once.
     let _ = create_embedder_proxy();
     let (proxy, embedder) = create_generic_embedder_proxy_and_receiver();
@@ -145,6 +147,46 @@ fn test_cancel_closes_an_open_websocket() {
 
     network.send(CoreResourceMsg::Cancel(vec![id])).unwrap();
     wait_for_the_close(socket.get_mut());
+}
+
+/// The page's process writes the channel of a WebSocket's actions, and the network reads it on
+/// the router that every route of the first process shares.
+#[test]
+fn test_an_unreadable_websocket_action_ends_the_websocket_and_not_the_router() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    enum Raw {
+        Ipc(ipc::IpcReceiver<u32>),
+    }
+    let directory = TempDir::new().unwrap();
+    let network = network(&directory);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    // A `CallbackSetter` whose channel the test can write anything into.
+    let (page, from_page) = ipc::channel::<u32>().unwrap();
+    let (setter_sender, setter_receiver) =
+        ipc::channel::<CallbackSetter<WebSocketDomAction>>().unwrap();
+    setter_sender
+        .to_opaque()
+        .to::<Raw>()
+        .send(Raw::Ipc(from_page))
+        .unwrap();
+    let action_receiver = setter_receiver.recv().unwrap();
+    let (events, _received) = unbounded();
+    // The connection has been made, so the listener for the page's actions is set.
+    let (_, mut connection) = connect(&network, &server, action_receiver, events);
+
+    page.send(u32::MAX).unwrap();
+    wait_for_the_close(&mut connection);
+
+    let (sender, receiver) = ipc::channel::<u32>().unwrap();
+    let (passed_on, arrived) = unbounded();
+    ROUTER.add_typed_route(
+        receiver,
+        Box::new(move |message| {
+            let _ = passed_on.send(message.unwrap());
+        }),
+    );
+    sender.send(7).unwrap();
+    assert_eq!(arrived.recv_timeout(WAIT), Ok(7));
 }
 
 /// A server that sends its headers and a part of the body holds the request no longer than
