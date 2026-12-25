@@ -240,6 +240,11 @@ impl ProcessRecord {
         Ok(gpu.images.commit(plan))
     }
 
+    /// The images that `updates` add do not reach painting (#744).
+    pub(crate) fn lose_images(&self, updates: &[ImageUpdate]) {
+        self.gpu().images.lose(updates);
+    }
+
     /// Those of `keys` whose next picture painting may wait for (check 18).
     pub(crate) fn images_to_wait_for(
         &self,

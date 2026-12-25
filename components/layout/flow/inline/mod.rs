@@ -1705,6 +1705,18 @@ impl InlineFormattingContextLayout<'_> {
             CollapsedMargin::zero(),
             block_offset_from_containining_block_top,
         );
+        let containing_block_offset = state.current_containing_block_offset();
+        if let Some(line_clamp) = state.line_clamp.as_mut() {
+            let margin_box = LogicalSides::from_physical(
+                &float.fragment.fragment.padding_border_margin(),
+                self.placement_state.containing_block.style.writing_mode,
+            );
+            line_clamp.add_inline_float(
+                containing_block_offset +
+                    float.fragment.logical_rect.max_block_position() +
+                    margin_box.block_end,
+            );
+        }
         self.positioning_context
             .adjust_static_position_of_hoisted_fragments_in_range(
                 &float.fragment.logical_rect,

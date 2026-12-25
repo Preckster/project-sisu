@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Text and inline boxes in a -webkit-box, and what a clamped one does with them, as in Chrome</title>
+<link rel="stylesheet" href="/fonts/ahem.css">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  body { margin: 0; }
+  .box { display: -webkit-box; position: relative; width: 200px; font: 20px/20px Ahem; }
+  .clamp { -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  b { font-weight: normal; }
+  .float { float: left; width: 10px; height: 20px; }
+</style>
+<div class="box" id="centred" style="text-align: center"><!---->XX</div>
+<div class="box" id="long">XXXX XXXX XXXX</div>
+<div class="box" id="beside">XX<div>X</div></div>
+<div class="box" id="inline"><span>XX</span><b>XX</b><div>X</div></div>
+<div class="box" id="runs"><span>X</span><div>X</div><span>X</span></div>
+<div class="box" id="column" style="-webkit-box-orient: vertical"><span>XX</span><b>XX</b><div>X</div></div>
+<div class="box clamp" id="middle" style="height: 100px; align-content: center"><span>X</span><br>X<br>X<br>X<br>X</div>
+<div class="box clamp" id="float-after"><div>X<br>X<br>X<br>X<br>X<br>X<br>X</div><div class="float"></div></div>
+<div class="box clamp" id="float-in-block">X<br>X<br>X<br>X<br>X<br>X<br>X<div><div class="float"></div></div></div>
+<div class="box clamp" id="float-in-later-block"><div>X<br>X<br>X<br>X<br>X<br>X<br>X</div><div><div class="float"></div></div></div>
+<div class="box clamp" id="tall-float"><div>X<br>X<br>X</div><div class="float" style="height: 100px"></div></div>
+<div class="box clamp" id="float-on-line">X<br>X<br>X<br>X <span class="float" style="height: 200px"></span><br>X</div>
+<div class="box clamp" id="wide-float-on-line">X<br>X<br>X<br>XXXXX <span class="float" style="width: 150px; height: 200px"></span><br>X</div>
+<div class="box clamp" id="two-floats"><div>X<br>X<br>X</div><div class="float" style="width: 150px; height: 50px"></div><div class="float" style="width: 150px; height: 50px"></div></div>
+<div class="box clamp" id="margin-float"><div>X<br>X<br>X</div><div class="float" style="height: 100px; margin: 7px 0 9px; padding: 3px"></div></div>
+<div class="box" id="floated"><span>XX</span><div style="float: left">X</div></div>
+<div id="host"></div>
+<script>
+const $ = id => document.getElementById(id);
+function textRect(element, node = element.lastChild) {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return range.getBoundingClientRect();
+}
+
+promise_test(async () => {
+  await document.fonts.ready;
+}, "Ahem is loaded");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals(textRect($("centred")).left, 0);
+}, "Bare text is one item at the start, which text-align does not move");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  assert_equals($("long").offsetHeight, 40);
+}, "Bare text wraps at the width of the box");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const block = $("beside").querySelector("div");
+  assert_equals(block.offsetLeft, 40);
+  assert_equals($("beside").offsetHeight, 20);
+}, "A block is beside bare text");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const box = $("inline");
+  assert_equals(box.querySelector("b").offsetLeft, 40);
+  assert_equals(box.querySelector("div").offsetLeft, 80);
+  assert_equals(box.offsetHeight, 20);
+}, "Neighbouring inline boxes are one item beside a block");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const [first, second] = $("runs").querySelectorAll("span");
+  assert_equals(first.offsetLeft, 0);
+  assert_equals($("runs").querySelector("div").offsetLeft, 20);
+  assert_equals(second.offsetLeft, 40);
+}, "A block between inline boxes makes two items of them");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const box = $("column");
+  assert_equals(box.querySelector("b").offsetLeft, 40);
+  assert_equals(box.querySelector("b").offsetTop, 0);
+  assert_equals(box.querySelector("div").offsetTop, 20);
+}, "In a column the inline boxes share a line above the block");
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const box = $("middle");
+  assert_equals(box.querySelector("span").getBoundingClientRect().top - box.getBoundingClientRect().top, 30);
+}, "align-content centres a clamped box by the lines that it shows");
+
+for (const id of ["float-after", "float-in-block", "float-in-later-block", "tall-float"]) {
+  promise_test(async () => {
+    await document.fonts.ready;
+    assert_equals($(id).clientHeight, 40);
+    assert_equals($(id).scrollHeight, 140);
+  }, `A float after the clamp point starts there: ${id}`);
+}
+
+for (const [id, height, description] of [
+  ["float-on-line", 260, "A float on a hidden line counts where that line is"],
+  ["wide-float-on-line", 280, "A float pushed below a hidden line counts where it would be"],
+  ["two-floats", 140, "Floats after the clamp point stack as they would if they showed"],
+  ["margin-float", 162, "The margins and padding of a float after the clamp point count"],
+]) {
+  promise_test(async () => {
+    await document.fonts.ready;
+    assert_equals($(id).clientHeight, 40);
+    assert_equals($(id).scrollHeight, height);
+  }, description);
+}
+
+promise_test(async () => {
+  await document.fonts.ready;
+  const box = $("floated");
+  const div = box.querySelector("div");
+  for (const float of ["left", "", "left"]) {
+    div.style.float = float;
+    assert_equals(box.querySelector("span").offsetLeft, 0);
+    assert_equals(div.offsetLeft, 40, `float: "${float}"`);
+    assert_equals(box.offsetHeight, 20);
+  }
+}, "A floated child is an item beside inline content");
+
+test(() => {
+  const items = "<i style='display: table-cell'>X</i>X<div>X</div>".repeat(40);
+  for (let i = 0; i < 20; i++) {
+    $("host").innerHTML = `<div class="box">${items}</div>`;
+    assert_greater_than($("host").firstChild.offsetHeight, 0);
+  }
+  $("host").innerHTML = "";
+}, "Many items with table cells in them are built");
+</script>

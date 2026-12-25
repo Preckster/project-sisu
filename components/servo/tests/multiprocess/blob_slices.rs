@@ -19,6 +19,7 @@ use servo::{Preferences, WebViewBuilder};
 use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl};
+use crate::multiprocess::webdriver_file_upload::{element, name_file};
 use crate::wait_for_title;
 
 tests![
@@ -26,9 +27,10 @@ tests![
     test_slices_of_blobs_are_right_in_several_processes,
 ];
 
-/// The page of [`slices_of_blobs_are_right`]; `FILE` stands for the path of a file that holds
-/// the same digits as the blob in memory. Each case is the arguments of one `slice()` after
-/// another and the text of what is left, as Chromium 156 answers.
+/// The page of [`slices_of_blobs_are_right`]; `SELECT` stands for the page's choice of a file
+/// that holds the same digits as the blob in memory, if the page makes it. Each case is the
+/// arguments of one `slice()` after another and the text of what is left, as Chromium 156
+/// answers.
 const SLICES: &str = r#"<!DOCTYPE html><title>reading</title><input type="file"><script>
 const cases = [
     [[[2, 8], [-3]], '567'],
@@ -81,7 +83,7 @@ async function check(what, blob, expected) {
 
 async function run() {
     const input = document.querySelector('input');
-    input.selectFiles([FILE]);
+    SELECT
     while (!input.files.length) {
         await new Promise(resolve => setTimeout(resolve, 10));
     }
@@ -127,7 +129,13 @@ fn slices_of_blobs_are_right(multiprocess: bool) {
     let directory = tempfile::tempdir().expect("a directory");
     let file = directory.path().join("digits");
     std::fs::write(&file, "0123456789").expect("a file");
-    let page = SLICES.replace("FILE", &format!("{:?}", file.to_str().expect("a path")));
+    // With several processes a page is given no file that it names itself: a session names it.
+    let select = if multiprocess {
+        String::new()
+    } else {
+        format!("input.selectFiles([{:?}]);", file.to_str().expect("a path"))
+    };
+    let page = SLICES.replace("SELECT", &select);
     let (server, url) = make_server(
         move |_: HyperRequest<Incoming>,
               response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
@@ -143,6 +151,11 @@ fn slices_of_blobs_are_right(multiprocess: bool) {
         .url(url.join("/page").expect("a URL").into_url())
         .delegate(Rc::new(WebViewDelegateImpl::default()))
         .build();
+    if multiprocess {
+        assert!(wait_for_title(&servo_test, &webview, "reading"));
+        let input = element(&servo_test, &webview, "input").expect("the input");
+        name_file(&servo_test, &webview, input, &file);
+    }
     let read = wait_for_title(&servo_test, &webview, "read");
     let title = webview.page_title();
     let _ = server.close();
