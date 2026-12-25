@@ -3585,7 +3585,7 @@ impl DocumentEventHandler {
 
         let target_window = target_document.window();
         let target = Trusted::new(target_window);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        let load_data = LoadData::new_for_no_page(url);
         let task = task!(open_link_in_new_webview: move |cx| {
             let window = target.root();
             let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);

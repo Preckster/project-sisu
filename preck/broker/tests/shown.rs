@@ -193,7 +193,7 @@ fn picker(
 }
 
 fn load(page: PipelineId) -> ScriptToConstellationMessage {
-    let mut load = LoadData::new_for_new_unrelated_webview(url(OWN));
+    let mut load = LoadData::new_for_no_page(url(OWN));
     load.creator_pipeline_id = Some(page);
     ScriptToConstellationMessage::LoadUrl(load, NavigationHistoryBehavior::Push, Default::default())
 }
@@ -204,7 +204,7 @@ fn open_a_window(
     answer: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
 ) -> ScriptToConstellationMessage {
     ScriptToConstellationMessage::CreateAuxiliaryWebView(AuxiliaryWebViewCreationRequest {
-        load_data: LoadData::new_for_new_unrelated_webview(url(OWN)),
+        load_data: LoadData::new_for_no_page(url(OWN)),
         opener_webview_id: tab,
         opener_pipeline_id: page,
         response_sender: answer,

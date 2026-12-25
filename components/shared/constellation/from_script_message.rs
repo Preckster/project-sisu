@@ -43,7 +43,7 @@ use servo_base::id::{
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLChan;
-use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
+use servo_url::{ImmutableOrigin, MutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::client_storage::connection::ToClient;
 use storage_traits::webstorage_thread::WebStorageType;
@@ -279,6 +279,18 @@ impl LoadData {
             false,
             SandboxingFlagSet::empty(),
         )
+    }
+
+    /// Like [`Self::new_for_new_unrelated_webview`], for a load that a content process sends:
+    /// its initiator is an opaque origin, which is no page's. The request is the same. With the
+    /// process split, the first process refuses a content process that says that a load is its
+    /// own ([`LoadOrigin::Constellation`]) or WebDriver's.
+    pub fn new_for_no_page(url: ServoUrl) -> Self {
+        let nobody = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        Self {
+            load_origin: LoadOrigin::Script(nobody.snapshot()),
+            ..Self::new_for_new_unrelated_webview(url)
+        }
     }
 }
 

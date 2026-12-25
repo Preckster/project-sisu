@@ -117,7 +117,7 @@ fn world() -> World {
 }
 
 fn load_of(url: ServoUrl, creator: Option<PipelineId>) -> LoadData {
-    let mut load = LoadData::new_for_new_unrelated_webview(url);
+    let mut load = LoadData::new_for_no_page(url);
     load.creator_pipeline_id = creator;
     load
 }
@@ -879,7 +879,7 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
     };
 
     // The page that the process holds is the initiator of a load that it makes; so is a page
-    // with no origin, and a load that no page made (the constellation's own, the embedder's).
+    // with no origin, which is also what a process names for a load that no page made.
     for (name, message) in loads_by(origin(&own())) {
         assert_eq!(says(&world, message), Ok(()), "{name} by its own site");
     }
@@ -894,6 +894,101 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
             refused.contains("whose site it does not hold"),
             "{name}: {refused}"
         );
+    }
+}
+
+/// The four messages that carry a load, each with the load at `at` after `change`. A new iframe
+/// is an `about:blank` one, whatever `at` is; it is the last of the four.
+fn loads_with(
+    world: &World,
+    at: ServoUrl,
+    change: impl Fn(&mut LoadData),
+) -> [(&'static str, M); 4] {
+    let (sender, _receiver) = channel().expect("a channel");
+    let load = || {
+        let mut load = load_of(at.clone(), Some(world.page));
+        change(&mut load);
+        load
+    };
+    let iframe = |url: ServoUrl, context: BrowsingContextId| {
+        let mut loaded = iframe_load(world.page, world.webview, PipelineId::new(), context, url);
+        change(&mut loaded.load_data);
+        loaded
+    };
+    [
+        (
+            "LoadUrl",
+            M::LoadUrl(load(), NavigationHistoryBehavior::Push, Default::default()),
+        ),
+        (
+            "ScriptLoadedURLInIFrame",
+            M::ScriptLoadedURLInIFrame(iframe(at.clone(), context(1, 77))),
+        ),
+        (
+            "CreateAuxiliaryWebView",
+            M::CreateAuxiliaryWebView(
+                servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+                    load_data: load(),
+                    opener_webview_id: world.webview,
+                    opener_pipeline_id: world.page,
+                    response_sender: sender,
+                },
+            ),
+        ),
+        (
+            "ScriptNewIFrame",
+            M::ScriptNewIFrame(iframe(url("about:blank"), BrowsingContextId::new())),
+        ),
+    ]
+}
+
+fn is_refused_for(world: &World, name: &str, message: M, said: &str) {
+    let refused = says(world, message).expect_err(&format!("{name}: {said}"));
+    assert!(refused.contains(said), "{name}: {refused}");
+}
+
+/// The kinds of origin that are not a page's (`constellation::load_data`, issue #1138): the
+/// constellation's own loads and WebDriver's. Neither is in a content process.
+fn a_load_that_says_its_origin_is(kind: LoadOrigin, said: &str) {
+    let world = world();
+    for (name, message) in loads_with(&world, own(), |load| load.load_origin = kind.clone()) {
+        is_refused_for(&world, name, message, said);
+    }
+}
+
+#[test]
+fn check_15_a_load_that_a_content_process_says_is_the_first_processs_own_is_refused() {
+    a_load_that_says_its_origin_is(
+        LoadOrigin::Constellation,
+        "the first process started the load",
+    );
+}
+
+#[test]
+fn check_15_a_load_that_a_content_process_says_is_webdrivers_is_refused() {
+    a_load_that_says_its_origin_is(LoadOrigin::WebDriver, "WebDriver started the load");
+}
+
+#[test]
+fn check_15_a_content_process_does_not_give_a_load_after_a_crash() {
+    let world = world();
+    let kept =
+        |load: &mut LoadData| load.before_crash = Some(Box::new(LoadData::new_for_no_page(own())));
+    for (name, message) in loads_with(&world, own(), kept) {
+        is_refused_for(&world, name, message, "to bring back after a crash");
+    }
+}
+
+#[test]
+fn check_15_only_an_about_blank_load_is_called_the_initial_one() {
+    let world = world();
+    let initial = |load: &mut LoadData| load.is_initial_about_blank = true;
+    for (name, message) in loads_with(&world, url("about:blank"), initial) {
+        assert_eq!(says(&world, message), Ok(()), "{name}");
+    }
+    // Not the new iframe: it is at `about:blank`.
+    for (name, message) in loads_with(&world, own(), initial).into_iter().take(3) {
+        is_refused_for(&world, name, message, "the initial about:blank");
     }
 }
 

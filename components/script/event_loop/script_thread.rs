@@ -5119,7 +5119,7 @@ impl ScriptThread {
                     document.webview_id(),
                     pipeline_id,
                     ScriptToConstellationMessage::LoadUrl(
-                        LoadData::new_for_new_unrelated_webview(url),
+                        LoadData::new_for_no_page(url),
                         NavigationHistoryBehavior::Push,
                         TargetSnapshotParams::default(),
                     ),
