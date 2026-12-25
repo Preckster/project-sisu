@@ -31,8 +31,8 @@ namespace ServoTestUtils {
   [Exposed=Window]
   undefined stateNoSandboxingFlags();
 
-  // Switches service workers on in this process only, not in the first one, as a process that
-  // was taken over could. Pages that are made after the call have them.
+  // Switches service workers on in this process only, not in the first one. Pages that are
+  // made after the call have them.
   [Exposed=Window]
   undefined turnOnServiceWorkersHere();
 
