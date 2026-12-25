@@ -46,13 +46,17 @@ A shader can define macros, and macros can be made of other macros. ANGLE limits
 
 For some long sources the time that ANGLE takes grows with the square of their length. So a source is refused above one of these:
 
-| | The limit | The largest known one | The largest of a real page |
+| | The limit | The largest known valid one | The largest of a real page |
 | --- | --- | --- | --- |
 | Tokens, with those that macros make, without white space and comments | 100,000 | 25,032 (a conformance test) | 18,202 (three.js) |
 | Bytes, with everything | 1,000,000 | 209,121 (the same test) | 86,710 (three.js) |
 
-* **The largest one** is built by `temp-expressions-should-not-crash.html`. The next one, of `long-expressions-should-not-crash.html`, has 20,027 tokens and 180,107 bytes. Both pages are in `conformance/glsl/bugs/`, and both were counted outside the browser.
-* **Not all shaders of the conformance tests have been measured for their length yet.** The runs at the end of this page were made before these two limits.
+* **The largest one** is built by `temp-expressions-should-not-crash.html`. The next one, of `long-expressions-should-not-crash.html`, has 20,027 tokens and 180,107 bytes. Both pages are in `conformance/glsl/bugs/`, and both are translated.
+* **Seven sources of the 891 conformance pages below are refused**, all of them sources that need not work. No result of a page changes:
+  * Six of `conformance/glsl/misc/shader-uniform-packing-restrictions.html`, of 1,026,503 to 1,124,866 bytes. They have 16,385 uniforms of one component, one more than fit, and the page requires that they fail.
+  * One of `conformance/glsl/bugs/nested-functions-should-not-crash.html`, with 110,029 tokens: 10,000 functions that call each other. The page ignores whether it works. ANGLE itself refuses the same source with 1,000 functions.
+* **How long these sources are depends on the driver:** the first page builds them for as many uniforms as the driver has, here 4,096 vectors.
+* **One page that the list of tests leaves out** (`conformance/glsl/bugs/complex-glsl-does-not-crash.html`, disabled for a fault on macOS) builds sources with as many uniforms as fit. By count, 12 of them are over a limit here, with up to 245,780 tokens. The page ignores whether they work. Whether ANGLE would take them was not tried.
 
 The look at the macros counts the tokens on its way. For tokens that macros make, its number is again never lower than what ANGLE makes.
 
@@ -105,7 +109,7 @@ Taken out once, and a test failed each time:
 
 ## Conformance tests
 
-891 pages of WebGL 1 and 2, in an optimised build with Mesa's software renderer, without the change, with it, and with it and the limit for macros. All of the 46,889 results are the same, but for those of two pages in each run:
+891 pages of WebGL 1 and 2, in an optimised build with Mesa's software renderer, without the change, with it, with it and the limit for macros, and with all limits. All of the 46,889 results are the same, but for those of two pages in each run with the change:
 
 * **`out-of-bounds-uniform-array-access.html` ran out of time with the change.** It needs 9.3 of its 10 seconds without the change, for thousands of draws with one program. Repeated ten times each on a machine with other work, it passed every time with the change and ran out of time every time without it, so the load of the machine decides.
-* **`vertex-array-object-and-disabled-attributes.html`** in one run with the change, **`transform_feedback.html`** in the other (both WebGL 2): the browser had stopped answering before the page began. The WebGL thread was still inside the graphics driver, in a command of the page before. The fault is older than the change: both pages were repeated 25 times behind that same page, and the browser stopped every time, with the change and without it. In the full run without the change that page was the last one of its browser, so no result shows it.
+* **`vertex-array-object-and-disabled-attributes.html`** in one run with the change, **`transform_feedback.html`** in the other two (both WebGL 2): the browser had stopped answering before the page began. The WebGL thread was still inside the graphics driver, in a command of the page before. The fault is older than the change: both pages were repeated 25 times behind that same page, and the browser stopped every time, with the change and without it. In the full run without the change that page was the last one of its browser, so no result shows it.
