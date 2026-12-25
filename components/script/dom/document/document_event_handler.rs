@@ -97,7 +97,7 @@ use crate::dom::window::scrolling_box::{
 };
 use crate::dom::window::windowproxy::WindowOpenType;
 use crate::drag::drag_gesture::DragGesture;
-use crate::navigation::{may_load_a_file, navigate, refuse_the_file};
+use crate::navigation::{may_open, navigate, refuse_the_file};
 use crate::realms::enter_auto_realm;
 
 /// A data structure used for tracking the state of a particular mouse button's clicks.
@@ -3600,14 +3600,9 @@ impl DocumentEventHandler {
         // The new WebView names no page as its initiator, so what may open a local file is
         // decided here, by the page of the link.
         let opens_a_file = url.scheme() == "file";
-        if opens_a_file {
-            let document = self.window.Document();
-            let mut of_this_page = LoadData::new_for_no_page(url.clone());
-            of_this_page.load_origin = LoadOrigin::Script(document.origin().snapshot());
-            if !may_load_a_file(&of_this_page, &document) {
-                refuse_the_file(cx, &self.window, &url);
-                return;
-            }
+        if !may_open(&url, &self.window.Document()) {
+            refuse_the_file(cx, &self.window, &url);
+            return;
         }
         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
         else {

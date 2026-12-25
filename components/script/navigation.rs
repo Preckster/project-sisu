@@ -316,17 +316,27 @@ pub(crate) fn determine_the_origin(
     MutableOrigin::new(url.origin())
 }
 
-/// Whether the page of `source` may make the load: every load but one of a `file:` address, which
-/// only a local file may ask for, as in Chrome and Firefox. A web page's link, frame, form or
-/// script does not open a file. The origin of a `file:` page goes on to its `about:blank` and
-/// `about:srcdoc` pages; a sandboxed one has another, and is known by its address. A load that
-/// no page made is the constellation's own or WebDriver's.
+/// Whether the page of `source` may open `url`: every address but a `file:` one, which only a
+/// local file may ask for, as in Chrome and Firefox. A web page's link, frame, form or script
+/// does not open a file. The origin of a `file:` page goes on to its `about:blank` and
+/// `about:srcdoc` pages; a sandboxed one has another, and is known by its address.
+///
+/// Asked before a target is chosen for a link, a form or `window.open`, so that a refusal
+/// leaves no empty tab.
+pub(crate) fn may_open(url: &ServoUrl, source: &Document) -> bool {
+    url.scheme() != "file" ||
+        source.url().scheme() == "file" ||
+        source.origin().immutable().is_file_origin()
+}
+
+/// Whether the page of `source` may make the load ([`may_open`]). The load's own origin counts
+/// too: "open in a new tab" marks it for a local file, and its `source` is the new tab's empty
+/// page. A load that no page made is the constellation's own or WebDriver's.
 ///
 /// With the process split, the first process also refuses such a load from a process that holds no
 /// `file:` page (`preck-broker`).
 pub(crate) fn may_load_a_file(load_data: &LoadData, source: &Document) -> bool {
-    load_data.url.scheme() != "file" ||
-        source.url().scheme() == "file" ||
+    may_open(&load_data.url, source) ||
         match &load_data.load_origin {
             LoadOrigin::Script(initiator) => initiator.immutable().is_file_origin(),
             LoadOrigin::Constellation | LoadOrigin::WebDriver => true,

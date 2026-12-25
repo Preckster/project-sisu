@@ -167,13 +167,59 @@ pub fn only_a_local_file_opens_a_local_file(servo_test: ServoTest) {
     refused(3);
     middle_click_the_link(&servo_test, &web);
     refused(4);
+    // What would open a new tab opens none: `window.open`, a link and a form.
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            web.clone(),
+            format!("window.open('{next}') === null"),
+        ),
+        Ok(JSValue::Boolean(true))
+    );
+    refused(5);
+    let _ = evaluate_javascript(
+        &servo_test,
+        web.clone(),
+        "const link = document.querySelector('a'); link.target = '_blank'; link.click()",
+    );
+    refused(6);
+    let _ = evaluate_javascript(
+        &servo_test,
+        web.clone(),
+        format!(
+            "const form = document.body.appendChild(document.createElement('form')); \
+             form.action = '{next}'; form.target = '_blank'; form.submit()"
+        ),
+    );
+    refused(7);
     wait_until(&servo_test, &web, "document.title === 'web'");
     wait_until(&servo_test, &web, blank);
     assert!(delegate.opened.borrow().is_empty());
 
-    // A local file, which the person opens: the same four go.
+    // A local file, which the person opens: what it asks for goes.
     let local = open(&servo_test, &delegate, file);
     wait_until(&servo_test, &local, "heard === 'b'");
+    // A script of its `about:blank` frame opens a file in a tab with no opener, whose own origin
+    // is nobody's: what counts is who asks.
+    let _ = evaluate_javascript(
+        &servo_test,
+        local.clone(),
+        format!(
+            "const script = frames[1].document.createElement('script'); \
+             script.text = \"window.open('{linked}', '_blank', 'noopener')\"; \
+             frames[1].document.body.appendChild(script)"
+        ),
+    );
+    servo_test.spin_for(
+        || "a tab with no opener".to_owned(),
+        || delegate.opened.borrow().is_empty(),
+    );
+    let unopened = delegate.opened.borrow()[0].clone();
+    wait_until(
+        &servo_test,
+        &unopened,
+        "document.title === 'the linked file'",
+    );
     // An `about:blank` frame is its maker's, and so what it may open is.
     let _ = evaluate_javascript(
         &servo_test,
@@ -184,9 +230,9 @@ pub fn only_a_local_file_opens_a_local_file(servo_test: ServoTest) {
     middle_click_the_link(&servo_test, &local);
     servo_test.spin_for(
         || "a new tab".to_owned(),
-        || delegate.opened.borrow().is_empty(),
+        || delegate.opened.borrow().len() < 2,
     );
-    let opened = delegate.opened.borrow()[0].clone();
+    let opened = delegate.opened.borrow()[1].clone();
     wait_until(&servo_test, &opened, "document.title === 'the linked file'");
     let _ = evaluate_javascript(
         &servo_test,
@@ -194,7 +240,7 @@ pub fn only_a_local_file_opens_a_local_file(servo_test: ServoTest) {
         format!("location.href = '{next}'"),
     );
     wait_until(&servo_test, &local, "document.title === 'the next file'");
-    assert_eq!(delegate.refusals(), 4);
+    assert_eq!(delegate.refusals(), 7);
 
     let _ = server.close();
 }

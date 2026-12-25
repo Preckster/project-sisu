@@ -8,7 +8,7 @@ The first process starts a process with the right to local files (check 4) for t
 
 ## What a web page may do
 
-A web page's link, form, frame, `location`, `window.open`, `<meta http-equiv=refresh>` and "open in a new tab" of a `file:` address do nothing: the page stays, a frame keeps the page that it has, and the console says `Not allowed to load local resource`. A local file's page, and its `about:blank` and `about:srcdoc` pages, open other files as before. This is the engine's rule (`may_load_a_file` in `components/script/navigation.rs`), so it is **the same with one process**.
+A web page's link, form, frame, `location`, `window.open`, `<meta http-equiv=refresh>` and "open in a new tab" of a `file:` address do nothing: the page stays, a frame keeps the page that it has, no new tab is made (`window.open` returns null), and the console says `Not allowed to load local resource`. A local file's page, and its `about:blank` and `about:srcdoc` pages, open other files as before, in a tab with no opener too: what counts is the page that asks. This is the engine's rule (`may_open` and `may_load_a_file` in `components/script/navigation.rs`), so it is **the same with one process**. It is asked before a target is chosen, and again by `navigate`.
 
 Chrome refuses these with the same words, and Firefox refuses them with a security error (its `CheckLoadURI`). Both let a local file open another. This is what their documentation and source are known to say; it was not tried in either for this page.
 
@@ -27,5 +27,7 @@ What the person opens is not touched: the address bar, a file given to the windo
 |---|---|
 | The first process lets the load by | `check_4_a_load_of_a_file_address_is_asked_for_by_a_process_with_a_file_page_only` |
 | `navigate` lets the load by | `test_only_a_local_file_opens_a_local_file` |
+| `window.open`, a link or a form is not asked before a target is chosen | `test_only_a_local_file_opens_a_local_file` |
+| The page that asks is judged by its address alone, not by its origin too | `test_only_a_local_file_opens_a_local_file` |
 | A frame lets the load by | `test_only_a_local_file_opens_a_local_file` |
 | "Open in a new tab" lets the load by | `test_only_a_local_file_opens_a_local_file` |
