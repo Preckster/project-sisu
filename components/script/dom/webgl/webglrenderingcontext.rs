@@ -320,7 +320,7 @@ impl WebGLRenderingContext {
         let default_framebuffer_has_stencil = attrs.stencil;
         webgl_chan
             .send(WebGLMsg::CreateContext(
-                webview_id.into(),
+                webview_id,
                 webgl_version,
                 size,
                 attrs,
