@@ -147,7 +147,7 @@ imsz = "0.4"
 indexmap = { version = "2.14.0", features = ["std"] }
 inventory = "0.3.24"
 # Our fork of ipc-channel 0.23.1. See docs/decisions/0004-windows-transport.md.
-ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "9f4964c98a2be71ab45d59c7cf2c4fbcf855acb5" }
+ipc-channel = { git = "https://github.com/Preckster/ipc-channel", rev = "c8487b87b98ce163895d2880b6f4bb9113e3413a" }
 ipnet = "2"
 itertools = "0.16"
 jiff = "1.0.0"

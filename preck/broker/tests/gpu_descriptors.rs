@@ -291,7 +291,8 @@ fn a_canvas_thread_that_does_not_read() {
     let (peak, flood) = flood_peak(before, move || {
         for _ in 0..FLOOD {
             let (reply, _answers) = channel().expect("a channel");
-            let _ = gate_for_flood.send((CanvasId(1), CanvasCommand::GetImageData(None, reply)));
+            let _ =
+                gate_for_flood.send((CanvasId(1), vec![CanvasCommand::GetImageData(None, reply)]));
         }
     });
     open_handles::report(
