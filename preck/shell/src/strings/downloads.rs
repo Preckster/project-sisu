@@ -25,11 +25,29 @@ pub const CLEAR_NOTE: &str = "The files stay where they are.";
 pub const EMPTY: &str = "Nothing has been downloaded.";
 pub const NONE_LEFT: &str = "The list is empty.";
 pub const LIST_NAME: &str = "Downloads";
+/// The sentence under the heading of the page (sketch 8).
+pub const SENTENCE: &str = "Files you downloaded. Clearing the list keeps the files.";
+pub const SEARCH_LABEL: &str = "Search downloads";
+pub const NO_MATCH: &str = "No download matches.";
+pub const OPEN_FOLDER: &str = "Open folder";
+/// The headings over the rows of the page: what is still going, and a day that was not written
+/// down. The other days are named as the history names them.
+pub const IN_PROGRESS: &str = "In progress";
+pub const EARLIER: &str = "Earlier";
+/// The name of the button with three dots of a row.
+pub const MORE: &str = "More for {name}";
+
+/// How long a download still takes.
+pub const LEFT_SECONDS: &str = "about {count} seconds left";
+pub const LEFT_MINUTE: &str = "about 1 minute left";
+pub const LEFT_MINUTES: &str = "about {count} minutes left";
+pub const LEFT_HOUR: &str = "about 1 hour left";
+pub const LEFT_HOURS: &str = "about {count} hours left";
 
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const CANCEL: &str = "Cancel";
-pub const RETRY: &str = "Retry";
+pub const RETRY: &str = "Try again";
 pub const OPEN: &str = "Open";
 pub const SHOW_IN_FOLDER: &str = "Show in folder";
 pub const REMOVE: &str = "Remove from the list";

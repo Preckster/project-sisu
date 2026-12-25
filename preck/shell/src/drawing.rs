@@ -7,7 +7,9 @@
 //! What draws the window: the graphics card (Iced's `wgpu` renderer), or else the processor
 //! (its `tiny-skia` renderer). Issue #1221.
 //!
-//! Iced tries the first and takes the second by itself when the first cannot start. It reads
+//! Iced tries the first and takes the second by itself when the first cannot start, or finds
+//! only the system's stand-in for a card, which runs on the processor and is slower than
+//! `tiny-skia` (`third_party/iced_wgpu`; `ICED_BACKEND=wgpu` takes the stand-in). It reads
 //! what it is to try from the environment, which is set here before the window starts. A value
 //! that a person has set there already is left as it is.
 
