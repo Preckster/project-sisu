@@ -41,7 +41,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
-use crate::{Refused, canvas};
+use crate::{Refused, canvas, resource};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "script-to-constellation";
@@ -53,6 +53,18 @@ pub type Message = (WebViewId, PipelineId, ScriptToConstellationMessage);
 /// The name of a message's variant, for the log. The names are those of the enum.
 pub fn variant_name(message: &ScriptToConstellationMessage) -> &'static str {
     message.into()
+}
+
+/// **Check 62.** The preference is the first process's own, whatever a content process says of
+/// it: no honest page asks for a service worker while it is off (`Navigator.webidl`).
+fn service_workers_are_on(message: &'static str) -> Result<(), Refused> {
+    if servo_config::pref!(dom_serviceworker_enabled) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        "service workers are switched off".to_owned(),
+    ))
 }
 
 fn own_pipeline(
@@ -474,7 +486,7 @@ fn its_own_port_numbers(
         M::NewMessagePortRouter(router, _) |
         M::RemoveMessagePortRouter(router) |
         M::CompleteMessagePortTransfer(router, _) |
-        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::MessagePortTransferResult(router, ..) => (router.namespace_id, None),
         M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
         M::NewBroadcastChannelRouter(router, ..) |
         M::RemoveBroadcastChannelRouter(router, _) |
@@ -559,7 +571,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         // Nothing but the sender is in it, or what is in it is the constellation's to check
         // against what it holds (a port, a worker, a router, an evaluation).
         M::ConnectSharedWorker(_) | // check 10, by the constellation (`may_start_worker_of`)
-        M::ServiceWorkerAlgorithm(_) |
         M::CompleteMessagePortTransfer(..) |
         M::MessagePortTransferResult(..) |
         M::NewMessagePort(..) |
@@ -622,6 +633,10 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         // A log line or the report of a panic: the constellation takes a panic's event loop for
         // the one that has crashed.
         M::LogEntry(named, ..) => own_event_loop(record, "LogEntry", *named),
+
+        // Check 62: no service worker is registered or started while they are switched off.
+        // Every one of these algorithms would start the manager of the origin's workers.
+        M::ServiceWorkerAlgorithm(_) => service_workers_are_on("ServiceWorkerAlgorithm"),
 
         // The sender's own pipeline.
         M::ServiceWorkerStateUpdateDone(_, named) => {
@@ -698,8 +713,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 ),
             ))
         },
-        M::PushHistoryState(_, url, _) => history_address(record, "PushHistoryState", pipeline, url),
-        M::ReplaceHistoryState(_, url) => {
+        M::PushHistoryState(state, url, _) => {
+            resource::history_state_that_is_free(record, "PushHistoryState", state)?;
+            history_address(record, "PushHistoryState", pipeline, url)
+        },
+        M::ReplaceHistoryState(state, url) => {
+            resource::history_state_that_is_free(record, "ReplaceHistoryState", state)?;
             history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {
@@ -1258,11 +1277,8 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
-            // The worker goes on to speak for the page after it has closed (check 50). With
-            // service workers off, no honest engine registers one.
-            if servo_config::pref!(dom_serviceworker_enabled) &&
-                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
-                    &message.2
+            // The worker goes on to speak for the page after it has closed (check 50).
+            if let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) = &message.2
             {
                 record.note_service_worker_registration(message.1, message.0);
             }

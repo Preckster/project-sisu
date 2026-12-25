@@ -208,7 +208,7 @@ impl App {
     pub(super) fn window(program: Program, mut options: Options, system: look::System) -> App {
         // Every window is of the profile that the program holds.
         options.profile.clone_from(&program.folder);
-        program.open_window();
+        let number = program.open_window();
         let row = program.open_tabs.borrow_mut().add();
         let context = program.context.clone();
         let loaded = program.loaded.clone();
@@ -225,6 +225,7 @@ impl App {
         let settings_seen = loaded.borrow().changes;
         let applied = loaded.borrow().profile.clone();
         let mut app = App {
+            number,
             focused: true,
             shown: false,
             wants_window: false,

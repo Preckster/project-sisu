@@ -195,8 +195,7 @@ impl Windows {
                 )
             },
             (Which::First, Step::Three, [(_, a), (_, b)])
-                if titled(b, TITLES[2]) &&
-                    kept(a) == [vec![one.clone()], vec![two.clone(), three.clone()]] =>
+                if titled(b, TITLES[2]) && kept(a) == [&pages[..1], &pages[1..]] =>
             {
                 ok("the file of the tabs holds those of both windows");
                 // Both stay open: whoever runs the check kills the process now.
@@ -218,7 +217,7 @@ impl Windows {
             (Which::Again, Step::Before(looks), _) if looks > 0 => {
                 (Step::Before(looks - 1), Task::none())
             },
-            (Which::Again, Step::Closed, [(_, a)]) if kept(a) == [vec![one.clone()]] => {
+            (Which::Again, Step::Closed, [(_, a)]) if kept(a) == [&pages[..1]] => {
                 ok("closing the second window took its tabs out of the file");
                 return self.tabs_check_passes();
             },

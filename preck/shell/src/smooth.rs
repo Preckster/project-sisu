@@ -359,6 +359,8 @@ pub struct Facts {
     pub window_drawer: Option<Drawer>,
     /// What `wgpu` draws with, where it draws the window.
     pub window_adapter: Option<Adapter>,
+    /// How the page's picture reaches the window.
+    pub picture: Option<String>,
 }
 
 /// Whether OpenGL's name of what draws is one of the processor's.
@@ -409,6 +411,9 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
         None => "not known".to_string(),
     };
     let _ = writeln!(out, "the window is drawn by: {window_drawn}");
+    if let Some(way) = &facts.picture {
+        let _ = writeln!(out, "the page's picture reaches the window: {way}");
+    }
     let _ = writeln!(out, "processor cores: {}", facts.cores);
     let _ = writeln!(
         out,
@@ -852,6 +857,19 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("the window is drawn by: "));
         line.unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn the_report_says_how_the_picture_reaches_the_window() {
+        let facts = Facts {
+            picture: Some("shared on the graphics card".to_string()),
+            ..Facts::default()
+        };
+        let text = report(&facts, &Recorder::default());
+        assert!(
+            text.contains("the page's picture reaches the window: shared on the graphics card\n"),
+            "{text}"
+        );
     }
 
     #[test]

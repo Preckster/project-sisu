@@ -757,6 +757,10 @@ impl App {
     /// draws a window no more they are kept for the next start whatever the setting says (issue
     /// #1032).
     pub(super) fn remember_tabs(&mut self) {
+        // The window does not hold what it was to open: the files stay as they are.
+        if self.engine_failed() {
+            return;
+        }
         let tabs = SavedTabs::of(&self.tabs);
         let stopped = self.engine.as_ref().is_some_and(Engine::drawing_stopped);
         let news = self
@@ -778,6 +782,11 @@ impl App {
             self.write_last_tabs();
             self.remembered = tabs;
         }
+    }
+
+    /// Whether the engine of this window did not start.
+    pub(super) fn engine_failed(&self) -> bool {
+        self.engine.is_none() && self.problem.is_some()
     }
 
     /// Says what this window holds without writing anything: at the start, so that the first

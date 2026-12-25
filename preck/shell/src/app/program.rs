@@ -44,6 +44,8 @@ pub(super) struct Program {
     pub(super) blocker_failed: Option<Arc<AtomicBool>>,
     /// How many windows there are.
     windows: Rc<Cell<usize>>,
+    /// How many there have been: the last one's number.
+    opened: Rc<Cell<u64>>,
     /// The tabs that each of them holds, for the files of the tabs.
     pub(super) open_tabs: Rc<RefCell<OpenTabs>>,
 }
@@ -99,13 +101,17 @@ impl Program {
             ))),
             blocker_failed,
             windows: Rc::default(),
+            opened: Rc::default(),
             open_tabs: Rc::default(),
         };
         (program, hook)
     }
 
-    pub(super) fn open_window(&self) {
+    /// A window is new. Answers its number, which no other window of this run has.
+    pub(super) fn open_window(&self) -> u64 {
         self.windows.set(self.windows.get() + 1);
+        self.opened.set(self.opened.get() + 1);
+        self.opened.get()
     }
 
     /// A window is gone. Answers whether it was the last.
@@ -338,6 +344,30 @@ mod tests {
         assert_eq!(kept(&a), [[FILE]]);
     }
 
+    /// A start whose engine failed shows none of the tabs of last time, and writes nothing
+    /// over them.
+    #[test]
+    fn a_start_without_an_engine_keeps_the_file_of_the_tabs() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        set(&mut a, "startup.open", "last_tabs");
+        show(&mut a, PAGE);
+        a.remember_tabs();
+        show(&mut b, OTHER);
+        b.remember_tabs();
+        let written = || {
+            let store = crate::settings::store::Store::new(folder.path());
+            format!("{:?}", store.last_tabs())
+        };
+        let kept = written();
+        assert!(kept.contains(PAGE) && kept.contains(OTHER), "{}", written());
+
+        a.problem = Some("no engine".to_owned());
+        show(&mut a, FILE);
+        a.remember_tabs();
+        assert_eq!(written(), kept);
+    }
+
     /// Rule WN2: a setting that one window changed is done by the other too, not only kept.
     #[test]
     fn the_other_window_does_what_a_changed_setting_says() {
@@ -351,6 +381,46 @@ mod tests {
         assert!(!b.history.keeping);
         assert_ne!(b.text_scale, was);
         assert_eq!(b.text_scale, a.text_scale);
+    }
+
+    /// What a download says for a screen reader is said in the window that it was begun in,
+    /// also when another window looks first. Once that window is closed, another says it.
+    #[test]
+    fn a_download_is_announced_in_its_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        let downloads = a.downloads.clone();
+        let say = |window: u64| {
+            let mut downloads = downloads.borrow_mut();
+            downloads.belongs_to(1, window);
+            downloads.say(1, "a.zip finished");
+        };
+
+        say(b.number);
+        a.pump_downloads();
+        assert_eq!(a.downloads_said, None);
+        b.pump_downloads();
+        assert_eq!(b.downloads_said.as_deref(), Some("a.zip finished"));
+
+        say(b.number);
+        drop(b);
+        a.pump_downloads();
+        assert_eq!(a.downloads_said.as_deref(), Some("a.zip finished"));
+    }
+
+    /// Rule WN4: a permission question is announced in the tree of its window and in no other.
+    #[test]
+    fn a_permission_question_is_in_the_tree_of_its_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        for app in [&mut a, &mut b] {
+            show(app, PAGE);
+            let _ = app.permissions.show(Some(PAGE));
+        }
+        b.permissions.click_on_page();
+        let _ = b.permissions.request(Feature::Geolocation);
+        assert!(a.access_state().question.is_none());
+        assert!(b.access_state().question.is_some());
     }
 
     /// The window that "New window" opens has one tab on the new tab page, the keyboard in the

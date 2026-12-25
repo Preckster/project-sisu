@@ -104,7 +104,11 @@ impl Windows {
             .after;
             app.loaded.borrow_mut().keep(&profile);
         }
-        let more = std::mem::take(&mut app.more_windows);
+        let mut more = std::mem::take(&mut app.more_windows);
+        // Without an engine no further window can show anything: the file keeps them.
+        if app.engine_failed() {
+            more.clear();
+        }
         let (id, opened) = window::open(settings);
         app.access.window = Some(id);
         let mut windows = Windows {
@@ -440,5 +444,55 @@ mod tests {
                 .is_focused()
         });
         assert_eq!(focused, [true, false]);
+    }
+
+    /// The window whose tabs were written last is closed: those of the window that is left are
+    /// written at once, without a message to it.
+    #[test]
+    fn closing_a_window_writes_the_tabs_of_the_one_left() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let options = Options {
+            profile: Some(folder.path().to_owned()),
+            ..Options::default()
+        };
+        let system = look::System {
+            dark: false,
+            contrast: None,
+        };
+        let (mut left, _) = App::without_engine(options, system);
+        let mut closed = App::window(left.program.clone(), Options::default(), system);
+        let change = crate::settings::profile::change(
+            &left.context,
+            &left.loaded.borrow().profile,
+            "startup.open",
+            "last_tabs",
+        );
+        left.apply_profile(&change.after);
+        for (app, address) in [
+            (&mut left, "https://left.example/"),
+            (&mut closed, "https://closed.example/"),
+        ] {
+            let tab = app.tabs.active_mut();
+            tab.content = Content::Web;
+            tab.page.url = Some(address.to_owned());
+            app.remember_tabs();
+        }
+        let ids = [window::Id::unique(), window::Id::unique()];
+        let mut windows = Windows {
+            open: vec![(ids[0], left), (ids[1], closed)],
+            front: ids[1],
+            ended: false,
+            check: None,
+            tabs_check: None,
+        };
+        let written = || {
+            let store = crate::settings::store::Store::new(folder.path());
+            format!("{:?}", store.last_tabs())
+        };
+        assert!(written().contains("closed.example"), "{}", written());
+
+        let _ = windows.closed(ids[1]);
+        assert!(written().contains("left.example"), "{}", written());
+        assert!(!written().contains("closed.example"), "{}", written());
     }
 }
