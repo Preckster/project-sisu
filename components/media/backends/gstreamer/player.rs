@@ -829,7 +829,7 @@ impl GStreamerPlayer {
         let inner = self.inner.borrow();
         let inner = inner.as_ref().unwrap();
         let observer = self.observer.clone();
-        let input_ended = inner.input_ended.clone();
+        let input_ended = inner.lock().unwrap().input_ended.clone();
         // Handle `end-of-stream` signal.
         signal_adapter.connect_end_of_stream(move |_| {
             // The end was not lost. The pipeline stays playing with its position at the end,
