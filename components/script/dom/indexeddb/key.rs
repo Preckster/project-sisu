@@ -246,6 +246,10 @@ impl ConversionResult {
     }
 }
 
+/// The most arrays inside one another that make a key. A key goes to the first process in a
+/// message, and a message is read only up to a depth (#1482): each array is two levels of it.
+const MOST_ARRAYS_IN_A_KEY: usize = 100;
+
 // https://www.w3.org/TR/IndexedDB-3/#convert-value-to-key
 #[expect(unsafe_code)]
 pub fn convert_value_to_key(
@@ -354,6 +358,9 @@ pub fn convert_value_to_key(
                 return Err(Error::JSFailed);
             }
             if is_array {
+                if seen.len() >= MOST_ARRAYS_IN_A_KEY {
+                    return Ok(ConversionResult::Invalid);
+                }
                 // 3.1. Let len be ? ToLength( ? Get(input, "length")).
                 let mut len = 0;
                 if !GetArrayLength(cx, object.handle(), &mut len) {

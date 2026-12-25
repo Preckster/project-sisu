@@ -75,11 +75,13 @@ webxr-api = { workspace = true }
 [dev-dependencies]
 app_units = { workspace = true }
 cookie = { workspace = true }
+devtools_traits = { workspace = true }
 hyper_serde = { workspace = true }
 # The tests that fill what a process may have raise the limit on descriptors as the engine does.
 libc = { workspace = true }
 media = { workspace = true }
 pixels = { workspace = true }
+postcard = { workspace = true }
 profile = { workspace = true }
 servo-default-resources = { workspace = true }
 stylo = { workspace = true }
