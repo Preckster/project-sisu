@@ -51,6 +51,26 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets the output directory"));
     fs::write(out.join("palette.rs"), code).expect("the output directory can be written");
     write_version(&manifest, &out);
+    delay_the_window_system(&manifest);
+}
+
+/// As a content process the program is not to load the window system, so on Windows the
+/// libraries of the list are loaded at the first call into them, and a content process makes none.
+fn delay_the_window_system(manifest: &Path) {
+    // The target's values: the script itself is built for the host.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let list = manifest.join("../process/window_system_libraries.txt");
+    println!("cargo:rerun-if-changed={}", list.display());
+    for library in fs::read_to_string(&list)
+        .expect("the list of the window system's libraries can be read")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }
 
 /// What git prints for `arguments` in the package's directory, if there is git and a repository.

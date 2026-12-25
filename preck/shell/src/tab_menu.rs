@@ -102,20 +102,24 @@ impl TabMenu {
     /// Where a key takes the keyboard from `here`, which is `None` when it is on no entry (the
     /// menu was opened with the pointer). Down, Up and Tab come round.
     pub fn step(&self, here: Option<Stop>, to: Step) -> Option<Stop> {
-        let stops = self.stops();
-        let count = stops.len();
-        let at = stops.iter().position(|stop| Some(*stop) == here);
-        let next = match to {
-            Step::First => 0,
-            Step::Last => count.checked_sub(1)?,
-            Step::Down | Step::Tab => at.map_or(0, |at| (at + 1) % count.max(1)),
-            Step::Up | Step::ShiftTab => {
-                at.map_or(count.checked_sub(1)?, |at| (at + count - 1) % count)
-            },
-            Step::Left | Step::Right => return here,
-        };
-        stops.get(next).copied()
+        step_in(&self.stops(), here, to)
     }
+}
+
+/// Where a key takes the keyboard from `here` among the controls of a menu of the row of tabs.
+pub(crate) fn step_in<T: Copy + PartialEq>(stops: &[T], here: Option<T>, to: Step) -> Option<T> {
+    let count = stops.len();
+    let at = stops.iter().position(|stop| Some(*stop) == here);
+    let next = match to {
+        Step::First => 0,
+        Step::Last => count.checked_sub(1)?,
+        Step::Down | Step::Tab => at.map_or(0, |at| (at + 1) % count.max(1)),
+        Step::Up | Step::ShiftTab => {
+            at.map_or(count.checked_sub(1)?, |at| (at + count - 1) % count)
+        },
+        Step::Left | Step::Right => return here,
+    };
+    stops.get(next).copied()
 }
 
 /// What choosing an entry has done to the list.
@@ -125,6 +129,8 @@ pub struct Done {
     pub moved: Option<Move>,
     /// What the status says (rule GR13).
     pub said: Option<String>,
+    /// The group that was just made, whose menu opens (rule GR3).
+    pub made: Option<GroupId>,
 }
 
 /// Does to the list what an entry says. "Close tab" is not the list's alone to do (the last tab
@@ -143,15 +149,16 @@ pub fn choose(tabs: &mut Tabs, tab: TabId, stop: Stop) -> Done {
                 said: tabs
                     .group(id)
                     .map(|group| strings::group_made(group.label())),
+                made: Some(id),
             }
         },
         Stop::AddTo(id) => Done {
             moved: tabs.add_to_group(index, id),
-            said: None,
+            ..Done::default()
         },
         Stop::Remove => Done {
             moved: tabs.remove_from_group(index),
-            said: None,
+            ..Done::default()
         },
         Stop::Close => Done::default(),
     }

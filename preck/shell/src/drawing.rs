@@ -7,7 +7,9 @@
 //! What draws the window: the graphics card (Iced's `wgpu` renderer), or else the processor
 //! (its `tiny-skia` renderer). Issue #1221.
 //!
-//! Iced tries the first and takes the second by itself when the first cannot start. It reads
+//! Iced tries the first and takes the second by itself when the first cannot start, or finds
+//! only the system's stand-in for a card, which runs on the processor and is slower than
+//! `tiny-skia` (`third_party/iced_wgpu`; `ICED_BACKEND=wgpu` takes the stand-in). It reads
 //! what it is to try from the environment, which is set here before the window starts. A value
 //! that a person has set there already is left as it is.
 
@@ -149,8 +151,19 @@ impl Draws for iced::Renderer {
 /// Writes which renderer draws the window, the first time it is called.
 #[cfg(feature = "window")]
 pub fn say(drawer: Drawer) {
-    static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| eprintln!("{}", drawer.line()));
+    SAID.get_or_init(|| {
+        eprintln!("{}", drawer.line());
+        drawer
+    });
+}
+
+#[cfg(feature = "window")]
+static SAID: std::sync::OnceLock<Drawer> = std::sync::OnceLock::new();
+
+/// Which renderer draws the window, once the window has drawn the page.
+#[cfg(feature = "window")]
+pub fn said() -> Option<Drawer> {
+    SAID.get().copied()
 }
 
 /// The processor's renderer, for the tests that lay out and draw widgets with no window.
