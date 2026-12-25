@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use dpi::PhysicalSize;
 use preck_shell::engine::{Engine, lock_down_content_processes, run_pages_in_content_processes};
 use preck_shell::notice::{self, Which};
-use seccompiler::{SeccompAction, SeccompFilter, apply_filter};
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter};
 use url::Url;
 
 /// Has the system call `call` fail with `error` from now on, for this thread and all that it
@@ -39,7 +39,7 @@ fn refuse(call: libc::c_long, error: libc::c_int) {
         std::env::consts::ARCH.try_into().expect("a known system"),
     )
     .expect("a filter");
-    let program = filter.try_into().expect("a program of the filter");
+    let program: BpfProgram = filter.try_into().expect("a program of the filter");
     apply_filter(&program).expect("the filter is set");
 }
 

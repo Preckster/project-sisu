@@ -44,6 +44,7 @@ use std::{fs, io};
 use libc::{c_int, c_long};
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter_all_threads};
 
+use crate::error::NO_PATH_RULE;
 use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
 use crate::{allow_list, linux};

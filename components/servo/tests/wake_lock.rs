@@ -299,6 +299,48 @@ fn a_permission_answered_while_hidden_gives_no_lock() {
     assert_eq!(system.asked(), "");
 }
 
+#[test]
+fn a_page_releases_its_lock_itself() {
+    let (servo_test, system) = servo_test();
+    let (_server, url) = server();
+    let tab = Tab::open(&servo_test, &url);
+    tab.lock("window", "one");
+    tab.lock("window", "two");
+    wait_for_system(&servo_test, &system, "acquire", LONG);
+
+    // The event comes before the promise is resolved, and the other lock stays.
+    tab.string("log.length = 0; locks.one.release().then(() => log.push('resolved')); 'run'");
+    tab.wait("log.join(', ')", "one released true, resolved");
+    tab.wait("locks.two.released", "false");
+    settle(&servo_test);
+    assert_eq!(system.asked(), "acquire");
+
+    // A second call for a released lock resolves and fires nothing.
+    tab.string(
+        "log.length = 0; locks.two.release(); \
+         locks.two.release().then(() => log.push('again')); 'run'",
+    );
+    tab.wait("log.join(', ')", "two released true, again");
+    wait_for_system(&servo_test, &system, "acquire release", LONG);
+}
+
+#[test]
+fn without_a_delegate_a_request_is_refused() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_wakelock_enabled = true;
+        builder.preferences(preferences)
+    });
+    let (_server, url) = server();
+    // This client would allow the request, but is not asked.
+    let tab = Tab::open(&servo_test, &url);
+    tab.delegate.ask.set(true);
+    tab.string("lock(window, 'one'); 'run'");
+    tab.wait("log.includes('one NotAllowedError')", "true");
+    assert!(tab.delegate.permissions.borrow().is_empty());
+}
+
 /// A page whose script runs on cannot release its lock itself for now. The system must not
 /// wait for it.
 /// `end` gives back the tab if it is to stay open.
