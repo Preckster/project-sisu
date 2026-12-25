@@ -205,7 +205,7 @@ impl EventLoop {
                     preck_broker::admit_memory_profiler(record, &constellation.mem_profiler_chan),
                     preck_broker::admit_namespace_requests(
                         record,
-                        constellation.namespace_ipc_sender.clone(),
+                        constellation.process_namespace_sender.clone(),
                     ),
                 ),
                 None => (

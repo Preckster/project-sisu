@@ -461,6 +461,45 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
     Ok(())
 }
 
+/// **Check 64.** A message port router, a broadcast channel router and a new message port are
+/// named by the namespace of the thread that made them and a counter, which a process can write
+/// for any other process's. What a message gives as the sender's own router, or as a port that the
+/// sender has just made, is of a namespace that the constellation gave to the sender.
+fn its_own_port_numbers(
+    record: &ProcessRecord,
+    content: &ScriptToConstellationMessage,
+) -> Result<(), Refused> {
+    use ScriptToConstellationMessage as M;
+    let (router, port) = match content {
+        M::NewMessagePortRouter(router, _) |
+        M::RemoveMessagePortRouter(router) |
+        M::CompleteMessagePortTransfer(router, _) |
+        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
+        M::NewBroadcastChannelRouter(router, ..) |
+        M::RemoveBroadcastChannelRouter(router, _) |
+        M::NewBroadcastChannelNameInRouter(router, ..) |
+        M::RemoveBroadcastChannelNameInRouter(router, ..) |
+        M::ScheduleBroadcast(router, _) => (router.namespace_id, None),
+        _ => return Ok(()),
+    };
+    if !record.may_name_as_its_own(router) {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("it named a router of {router:?}, a namespace that it was not given"),
+        ));
+    }
+    if let Some(port) = port &&
+        !record.may_name_as_its_own(port)
+    {
+        return Err(Refused::new(
+            variant_name(content),
+            format!("it made a port of {port:?}, a namespace that it was not given"),
+        ));
+    }
+    Ok(())
+}
+
 /// **Checks 13 to 16** for one message of the process that `record` stands for, on the thread of
 /// its gate (the table is section 5.7 of the design note):
 ///
@@ -513,6 +552,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
             ),
         ));
     }
+
+    its_own_port_numbers(record, content)?;
 
     match content {
         // Nothing but the sender is in it, or what is in it is the constellation's to check

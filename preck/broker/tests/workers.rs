@@ -75,6 +75,8 @@ fn manager() -> (Arc<ProcessRecord>, WebViewId, PipelineId) {
     let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
     let connected = page(1);
     record.hold_pipeline(connected, webview, &at);
+    // The namespace of the manager's thread, which the constellation gave it (check 64).
+    record.note_namespace(PipelineNamespaceId(9));
     (record, webview, connected)
 }
 

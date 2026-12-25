@@ -45,7 +45,7 @@ use webrender_api::{FontInstanceKey, FontKey};
 
 use crate::answers::{AnswerBounds, Answers};
 use crate::budget::DescriptorBudget;
-use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner};
+use crate::ids::{COOKIE_LISTENERS, HISTORY_STATES, Owner, SERVICE_WORKER_NAMESPACES};
 use crate::media::{MEDIA_START_WINDOW, MOST_MEDIA_STARTS};
 use crate::orb::SniffedMedia;
 use crate::page::PageAddress;
@@ -870,6 +870,11 @@ struct Held {
     /// The namespace of the pipeline and browsing context numbers that the process makes for
     /// itself, for the iframes of its own pages. No other process has it.
     own_namespace: Option<u32>,
+    /// The namespaces that the constellation has given to threads of the process since, each on a
+    /// request of the process (check 64).
+    given_namespaces: HashSet<u32>,
+    /// The origin whose service workers the process runs, if it is a service worker's manager.
+    service_workers_of: Option<ImmutableOrigin>,
     /// The numbers of the process's own namespace that the constellation put into **another**
     /// process (an iframe of another site that this process made a number for). They stopped
     /// being the process's to speak for at that moment.
@@ -2114,6 +2119,44 @@ impl ProcessRecord {
     /// constellation gave it the namespace, and no other process has it.
     pub fn set_own_namespace(&self, namespace: PipelineNamespaceId) {
         self.held().own_namespace = Some(namespace.0);
+    }
+
+    /// The process is the manager of the service workers of `origin`.
+    pub fn serves_service_workers_of(&self, origin: &ImmutableOrigin) {
+        self.held().service_workers_of = Some(origin.clone());
+    }
+
+    /// The constellation gives `namespace` to a thread of the process, which asked for one on the
+    /// process's own channel. Noted before the answer is sent (check 64).
+    pub fn note_namespace(&self, namespace: PipelineNamespaceId) {
+        let origin = {
+            let mut held = self.held();
+            held.given_namespaces.insert(namespace.0);
+            held.service_workers_of.clone()
+        };
+        if let Some(origin) = origin {
+            SERVICE_WORKER_NAMESPACES.note(namespace.0, origin);
+        }
+    }
+
+    /// Whether the numbers of `namespace` are the process's to name as its own (check 64): the
+    /// constellation gave the namespace to it, or to a thread of a service worker's manager that
+    /// speaks through it. A service worker sends through the channel of the process whose page
+    /// registered it, and its numbers are of a namespace that its manager's process asked for.
+    pub(crate) fn may_name_as_its_own(&self, namespace: PipelineNamespaceId) -> bool {
+        let has_registered = {
+            let held = self.held();
+            if held.own_namespace == Some(namespace.0) ||
+                held.given_namespaces.contains(&namespace.0)
+            {
+                return true;
+            }
+            !held.service_worker_registrations.is_empty()
+        };
+        has_registered &&
+            SERVICE_WORKER_NAMESPACES
+                .origin_of(namespace.0)
+                .is_some_and(|origin| self.holds_site_of_origin(&origin))
     }
 
     /// Whether the process made a number for `pipeline` itself (an iframe of a page that it
@@ -4063,6 +4106,16 @@ impl ProcessRecord {
     /// The first refusals of this process (up to 200).
     pub fn refusals(&self) -> Vec<Refusal> {
         self.held().refusals.clone()
+    }
+}
+
+/// The label only: nothing that the process holds goes into a log.
+impl std::fmt::Debug for ProcessRecord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProcessRecord")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
     }
 }
 
