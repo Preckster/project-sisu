@@ -12,16 +12,22 @@ use profile_traits::mem::ProfilerChan;
 use servo_base::generic_channel::GenericReceiver;
 use servo_base::id::ScriptEventLoopId;
 
+use crate::serviceworker_updates::ServiceWorkerManagerKey;
+
 /// Says once that a process has ended and has been collected.
 type ProcessReceiver = Receiver<()>;
 
 /// What a child process was started for. When the process ends, this says whose work was lost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum ProcessOwner {
     /// A script event loop: the pages of one or more tabs run in it.
     ScriptEventLoop(ScriptEventLoopId),
-    /// The service worker manager of one origin.
-    ServiceWorkerManager,
+    /// The service worker manager of one origin and kind, and the private session in which it
+    /// was started.
+    ServiceWorkerManager {
+        key: ServiceWorkerManagerKey,
+        private_session: u64,
+    },
 }
 
 pub(crate) struct ProcessManager {
