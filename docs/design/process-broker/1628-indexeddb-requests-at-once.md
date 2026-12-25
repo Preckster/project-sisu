@@ -13,7 +13,10 @@ without an answer, and the page waited for ever. The bound stays; every message 
 * **A request over three quarters of the bound** (576) is answered at once with
   `QuotaExceededError` and not passed on. The page can handle the error and go on. If it does not,
   the transaction is aborted, as for any failed request.
-* **The last quarter is for what ends a transaction** (commit, abort) and for opening databases.
+* **Requests leave the last quarter** for what ends a transaction (commit, abort) and for opening
+  databases. This is no guarantee: a refused request keeps its place until its error is written, so
+  a burst of them can fill the quarter for a moment. A commit or abort that comes then, also of
+  another transaction, is turned away and gets the error.
 * **A message over the whole bound** is answered with the same error: a request, a commit, an abort,
   an open or a schema change.
 * **The gate owes at most 256 such answers** that the process has not taken. It reads no further

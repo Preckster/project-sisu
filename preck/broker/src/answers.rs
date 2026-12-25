@@ -53,6 +53,9 @@
 //! * **An IndexedDB request is never left without an answer** (#1628). A page may have any number
 //!   of them under way: from three quarters of the gate's bound a request is answered with an
 //!   error (`QuotaExceededError`), and the rest of the gate is for commits, aborts and the like.
+//!   That rest is no guarantee: a refused request keeps its place until its error is written,
+//!   so a burst of them can fill it for a moment, and a commit or abort that comes then is
+//!   turned away, with the same error.
 //!
 //! Windows: a send into a pipe whose buffer is full waits as one into a socket does, and the gates
 //! read and replace in the same way (since #510). The handles of a message that no gate has read
