@@ -464,7 +464,17 @@ impl ServoInner {
         while let Some(message) = selector.try_recv_one_message() {
             match message {
                 Message::FromUnknown(message) => self.handle_embedder_message(message),
-                Message::FromNet(message) => self.handle_net_embedder_message(message),
+                Message::FromNet(message) => {
+                    // The channels are read in no order. What was said before a request is heard
+                    // before it, so that a new document is announced before what it asks for.
+                    for _ in 0..self.embedder_receiver.len() {
+                        let Ok(queued) = self.embedder_receiver.try_recv() else {
+                            break;
+                        };
+                        self.handle_embedder_message(queued);
+                    }
+                    self.handle_net_embedder_message(message)
+                },
                 Message::FromConstellation(message) => {
                     self.handle_constellation_embedder_message(message)
                 },

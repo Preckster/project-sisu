@@ -5326,7 +5326,7 @@ fn test_a_reload_is_announced_as_one_new_document() {
     server.close();
 }
 
-/// A page sends the tab on before its body has come: the load status never left "started",
+/// The tab goes on before the body of its page has come: the load status never left "started",
 /// and there are two documents (issue #1306).
 #[test]
 fn test_two_documents_of_one_host_in_a_row_are_both_announced() {
@@ -5338,12 +5338,17 @@ fn test_two_documents_of_one_host_in_a_row_are_both_announced() {
         .url(slow.url("/a"))
         .build();
     let start = format!(
-        "<!DOCTYPE html><html><head><script>location = '/b'</script>{}",
+        "<!DOCTYPE html><html><head><title>held</title></head>{}",
         "<!-- held -->".repeat(200)
     );
     slow.wait_for_requests(&servo_test, "/a", 1);
     slow.answer_headers("/a", start.len() + 100);
     slow.send_part("/a", &start);
+    spin_for(&servo_test, "the title of the held page", || {
+        webview.page_title().as_deref() == Some("held")
+    });
+    // Not by a script of the page: its navigation ends the parser, which makes a body.
+    webview.load(slow.url("/b"));
     slow.wait_for_requests(&servo_test, "/b", 1);
     spin_a_while(&servo_test);
     assert_eq!(delegate.new_documents.get(), 1);
@@ -5353,6 +5358,48 @@ fn test_two_documents_of_one_host_in_a_row_are_both_announced() {
     wait_for_page(&servo_test, &webview, &slow.url("/b"));
     spin_a_while(&servo_test);
     assert_eq!(delegate.new_documents.get(), 2);
+}
+
+/// What the embedder is told, in the order that it is told it.
+#[derive(Default)]
+struct Told(RefCell<Vec<String>>);
+
+impl WebViewDelegate for Told {
+    fn notify_new_document(&self, _webview: WebView) {
+        self.0.borrow_mut().push("new document".to_owned());
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: servo::WebResourceLoad) {
+        self.0
+            .borrow_mut()
+            .push(load.request().url.path().to_owned());
+    }
+}
+
+/// A new document is announced before what it asks for, also when the embedder comes to hear of
+/// both at once: else what is counted for it is thrown away as the old document's (issue #1306).
+#[test]
+fn test_a_new_document_is_announced_before_its_requests() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let told = Rc::new(Told::default());
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(told.clone())
+        .url(slow.url("/a"))
+        .build();
+    let images: String = (0..8).map(|i| format!("<img src='/{i}'>")).collect();
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    told.0.borrow_mut().clear();
+    slow.answer("/a", &format!("<!DOCTYPE html>{images}"));
+    // Nothing is heard meanwhile, so that all of it waits.
+    std::thread::sleep(Duration::from_secs(3));
+    spin_for(&servo_test, "a request of the page", || {
+        told.0.borrow().iter().any(|what| what == "/0")
+    });
+    assert_eq!(
+        told.0.borrow().first().map(String::as_str),
+        Some("new document")
+    );
 }
 
 /// A page's script that puts a new body into its document.

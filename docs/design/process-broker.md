@@ -421,7 +421,7 @@ What a content process can send to the first process is what it holds the sendin
 | `CacheNames` | **Yes** | the origin (2) |
 | `Exit` | **Yes** | refused from a content process (6) |
 
-### 5.6 The embedder: `EmbedderMsg` (35), through `ScriptToEmbedderChan::new_checked`
+### 5.6 The embedder: `EmbedderMsg` (36), through `ScriptToEmbedderChan::new_checked`
 
 It has a page of its own: [the embedder's messages](process-broker/398-embedder-messages.md).
 
