@@ -18,8 +18,6 @@
 
 #![allow(unsafe_code)]
 
-use std::num::NonZeroU32;
-
 use euclid::default::Size2D;
 use glow::{self as gl, Context as Gl, HasContext};
 use log::warn;
@@ -66,12 +64,9 @@ impl HeldDrawing {
     }
 
     /// The buffers have the formats of a surface's: the context of every surface is made with
-    /// alpha, depth and stencil.
+    /// alpha, depth and stencil. The caller puts the page's renderbuffer back.
     fn new(gl: &Gl, size: Size2D<i32>) -> Option<HeldDrawing> {
         unsafe {
-            // The page's own binding, which is put back.
-            let bound = NonZeroU32::new(gl.get_parameter_i32(gl::RENDERBUFFER_BINDING) as u32)
-                .map(gl::NativeRenderbuffer);
             let held = HeldDrawing {
                 framebuffer: gl.create_framebuffer().ok()?,
                 color: gl.create_renderbuffer().ok()?,
@@ -96,7 +91,6 @@ impl HeldDrawing {
                     Some(renderbuffer),
                 );
             }
-            gl.bind_renderbuffer(gl::RENDERBUFFER, bound);
             let status = gl.check_framebuffer_status(gl::FRAMEBUFFER);
             let error = take_error(gl);
             if status != gl::FRAMEBUFFER_COMPLETE || error.is_some() {

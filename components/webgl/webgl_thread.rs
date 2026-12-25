@@ -1065,6 +1065,14 @@ impl WebGLThread {
                 .get(context_id)
                 .expect("Where's the swap chain?");
 
+            // The page's renderbuffer, which is put back below: making a surface and making the
+            // buffers that keep a drawing both bind others.
+            let page_renderbuffer =
+                NonZeroU32::new(
+                    unsafe { data.gl.get_parameter_i32(gl::RENDERBUFFER_BINDING) } as u32,
+                )
+                .map(glow::NativeRenderbuffer);
+
             // Not surfman's `PreserveBuffer::Yes`: see `preserved_drawing`.
             let held = data.attributes.preserve_drawing_buffer && {
                 let surface = data
@@ -1111,6 +1119,10 @@ impl WebGLThread {
             // Rebind framebuffers as appropriate.
             debug!("Rebinding {:?}", context_id);
             framebuffer_rebinding_info.apply(&data.device, &data.ctx, &data.gl);
+            unsafe {
+                data.gl
+                    .bind_renderbuffer(gl::RENDERBUFFER, page_renderbuffer);
+            }
             debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
 
             let SurfaceInfo {
