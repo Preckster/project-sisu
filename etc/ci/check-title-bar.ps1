@@ -156,17 +156,7 @@ function Empty($lines) {
 }
 
 $script:errors = [System.IO.Path]::GetTempFileName()
-
-# A folder with a record of the first-run screen, so that the window opens and not that screen
-# (docs/design/first-run.md). Each start has a new one.
-function Recorded-Folder {
-    $folder = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
-    New-Item -ItemType Directory -Force $folder | Out-Null
-    Copy-Item (Join-Path $PSScriptRoot '..\..\preck\shell\tests\data\first-run.json') $folder
-    return $folder
-}
-
-$script:process = Start-Process -FilePath $Shell -ArgumentList '--profile', (Recorded-Folder), '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--no-profile', '--size', '800x600', 'about:blank' -RedirectStandardError $script:errors -PassThru
 try {
     & $Uia --pid $script:process.Id --wait 120 `
         expect Button Minimize expect Button Maximize expect Button Close `
@@ -299,7 +289,7 @@ function Title-Of {
     return $text.ToString()
 }
 
-$script:process = Start-Process -FilePath $Shell -ArgumentList '--profile', (Recorded-Folder), '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
+$script:process = Start-Process -FilePath $Shell -ArgumentList '--no-profile', '--size', '800x600', ([Uri]$page).AbsoluteUri -RedirectStandardError $script:errors -PassThru
 try {
     # A debug build takes a while to open its window.
     & $Uia --pid $script:process.Id --wait 120 expect Button Minimize

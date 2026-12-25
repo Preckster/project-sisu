@@ -21,7 +21,7 @@ use iced::{Element, Size, Subscription, Task, event, keyboard, system, theme};
 
 use crate::bridge::{self, FromPlatform};
 use crate::cli::Options;
-use crate::first_run::{self, Key, Outcome, Screen, Stop, View};
+use crate::first_run::{self, Arrow, Key, Outcome, Screen, Stop};
 use crate::first_run_view::{self, Press};
 use crate::paint::Paint;
 use crate::settings::tree::Mode;
@@ -39,6 +39,8 @@ const FRAMES_A_STEP: u32 = 8;
 enum Message {
     Press(Press),
     Key(Key),
+    /// Down (`true`) or Up.
+    Arrow(bool),
     /// An arrow or a paging key in a text that scrolls; `None` for Home and End.
     Scroll(Option<f32>, bool),
     PointerDown,
@@ -277,11 +279,17 @@ impl FirstRun {
                 Task::none()
             },
             Message::Key(key) => self.key(key),
+            Message::Arrow(down) => match self.screen.arrow(down) {
+                Arrow::Key(key) => self.key(key),
+                Arrow::Scroll(lines) => {
+                    self.by_keyboard = true;
+                    self.restyle();
+                    let by = f32::from(lines) * look::TARGET;
+                    self.act(Message::Scroll(Some(by), false))
+                },
+            },
             Message::Scroll(by, to_end) => {
-                if !matches!(
-                    self.screen.view,
-                    View::FullPrivacy | View::FullTerms | View::Comparison
-                ) {
+                if !self.screen.scrolls() {
                     return Task::none();
                 }
                 match by {
@@ -438,8 +446,8 @@ fn input_of(event: iced::Event, _status: event::Status, _window: window::Id) -> 
                 Named::Escape => Message::Key(Key::Escape),
                 Named::ArrowRight => Message::Key(Key::Next),
                 Named::ArrowLeft => Message::Key(Key::Previous),
-                Named::ArrowDown => Message::Key(Key::Next),
-                Named::ArrowUp => Message::Key(Key::Previous),
+                Named::ArrowDown => Message::Arrow(true),
+                Named::ArrowUp => Message::Arrow(false),
                 Named::PageDown => Message::Scroll(Some(line * 8.0), false),
                 Named::PageUp => Message::Scroll(Some(-line * 8.0), false),
                 Named::Home => Message::Scroll(None, false),

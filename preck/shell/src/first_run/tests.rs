@@ -87,6 +87,21 @@ fn a_view_opened_from_a_step_gives_the_keyboard_back_where_it_was() {
 }
 
 #[test]
+fn up_and_down_scroll_a_text_and_the_comparison_and_move_between_the_modes_on_a_step() {
+    let mut screen = Screen::default();
+    for view in [View::FullPrivacy, View::FullTerms, View::Comparison] {
+        screen.view = view;
+        assert_eq!(screen.arrow(true), Arrow::Scroll(1), "{view:?}");
+        assert_eq!(screen.arrow(false), Arrow::Scroll(-1), "{view:?}");
+    }
+    for view in [View::Terms1, View::Protection] {
+        screen.view = view;
+        assert_eq!(screen.arrow(true), Arrow::Key(Next), "{view:?}");
+        assert_eq!(screen.arrow(false), Arrow::Key(Key::Previous), "{view:?}");
+    }
+}
+
+#[test]
 fn a_control_of_another_view_cannot_be_pressed() {
     let mut screen = Screen::default();
     assert_eq!(screen.press(Stop::Start), Outcome::Stay);

@@ -164,6 +164,14 @@ pub enum Key {
     Escape,
 }
 
+/// What Up and Down do (section 10.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Arrow {
+    /// Scroll what is shown by so many lines.
+    Scroll(i8),
+    Key(Key),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
     Stay,
@@ -204,6 +212,24 @@ impl Screen {
                 Stop::Back,
                 Stop::Start,
             ],
+        }
+    }
+
+    /// Whether the view is a full text or the comparison, which scroll.
+    pub fn scrolls(&self) -> bool {
+        matches!(
+            self.view,
+            View::FullPrivacy | View::FullTerms | View::Comparison
+        )
+    }
+
+    /// Up and Down scroll a view that scrolls; on a step they move between the two modes.
+    pub fn arrow(&self, down: bool) -> Arrow {
+        match (self.scrolls(), down) {
+            (true, true) => Arrow::Scroll(1),
+            (true, false) => Arrow::Scroll(-1),
+            (false, true) => Arrow::Key(Key::Next),
+            (false, false) => Arrow::Key(Key::Previous),
         }
     }
 
@@ -282,10 +308,7 @@ impl Screen {
             Key::Next | Key::Previous => {},
             // On a step it neither quits nor accepts.
             Key::Escape => {
-                if matches!(
-                    self.view,
-                    View::FullPrivacy | View::FullTerms | View::Comparison
-                ) {
+                if self.scrolls() {
                     self.back();
                 }
             },

@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 OPEN = "preck-shell: first-run: the screen is open"
 FINISHED = "preck-shell: first-run: finished"
@@ -55,7 +56,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *arguments) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
@@ -71,6 +72,7 @@ class Window:
         self.reader.start()
 
     def read(self) -> None:
+        assert self.process.stderr is not None
         for line in self.process.stderr:
             sys.stderr.write(line)
             self.seen[line.strip()] = self.server.connections

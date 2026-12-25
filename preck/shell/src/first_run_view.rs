@@ -339,7 +339,11 @@ pub fn view<'a>(paint: Paint, screen: &Screen, https_only: bool) -> Element<'a, 
                     Stop::ShowTerms,
                     legal::TERMS_SHORT,
                 ))
-                .push(marked(paint, legal::ACCEPT_MEANING));
+                // No ring stands over the third box, so its room is added here.
+                .push(
+                    container(marked(paint, legal::ACCEPT_MEANING))
+                        .padding(Padding::ZERO.top(RING)),
+                );
             row![
                 large(paint, screen, Stop::Quit, words::QUIT),
                 large(paint, screen, Stop::Accept, words::ACCEPT),

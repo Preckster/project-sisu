@@ -91,6 +91,7 @@ The owner's design of the main window (21 December 2026) draws the two steps, an
 
 | Where | What the screen has |
 | --- | --- |
+| The title bar | The system's own, as FL1 says, and not the drawn one. The window's own bar, with its dragging, resizing and three buttons for the keyboard and a screen reader, is part of the main window's program; this screen is a program of its own that has none of it, and the system's bar gives all of it |
 | Step 1 and step 2, the top | "Step 1 of 2" and "Step 2 of 2" stand over the heading, not at its right |
 | Step 1, the buttons to the full texts (FN2) | Both read "Show the full text" and stand beside the heading of their part; a screen reader is given "Show the full text of the privacy notice" and "... of the terms of use" |
 | The places for legal words (FN9) | Dashed boxes that read "[THE PRIVACY NOTICE, STILL TO BE WRITTEN]", "[THE TERMS OF USE, STILL TO BE WRITTEN]" and "[WHAT ACCEPTING MEANS, STILL TO BE WRITTEN]"; the full texts say the same of themselves. The check of a release looks for "STILL TO BE WRITTEN" and "PLACEHOLDER" (`etc/ci/check_legal_texts.py`). The identifiers of the marked places are `terms-0000` and `privacy-0000` |
@@ -104,7 +105,7 @@ The owner's design of the main window (21 December 2026) draws the two steps, an
 
 **What waits for the browser (FM5, FP4).** The browser does not yet ask before a page without encryption (`connections.https_only`), so neither description and no row of the comparison says anything about it until it does. The comparison has no row on embedded sites and none on blocking, which no published build does yet, and "Deleted" has no words about sites to keep, since there is no list of them yet.
 
-**Not built yet:** step 1 shown again (FR11), the files and pages of the full texts and the public address with "Copy address" (FN7), the list of versions (FN13) and the installer's hand-over (section 3.2).
+**Not built yet:** step 1 shown again (FR11), the files and pages of the full texts and the public address with "Copy address" (FN7), the list of versions (FN13) and the installer's hand-over (section 3.2). Ctrl+A and Ctrl+C in a full text (section 10.1): the text cannot be selected or copied.
 
 ## 1. What issue #129 asks for, and where it is
 

@@ -23,11 +23,11 @@ pub const BACK: &str = "Back";
 pub const VERSION: &str = "Version: ";
 pub const MODE_HEADING: &str = "Choose a protection mode";
 pub const MODE_GROUP: &str = "Protection mode";
-pub const UF_KEEPS: &str = "You stay signed in to sites when you close the browser.";
+// The same words as in Settings, from one place (rule FM11).
+pub use super::settings::{PF_WARNING, UF_1 as UF_KEEPS};
 pub const UF_HTTP: &str = "A page without encryption opens, marked \u{201c}Not secure\u{201d}.";
 pub const PF_DELETES: &str = "Cookies and site data are deleted every time you close the browser.";
 pub const PF_HTTP: &str = "A page without encryption opens only after you agree.";
-pub const PF_WARNING: &str = "Some sites will not work properly, and some logins will not be kept.";
 pub const COMPARE: &str = "Compare the two";
 pub const START: &str = "Start browsing";
 pub const NO_CHOICE: &str = "Choose User-friendly or Privacy first to continue.";
