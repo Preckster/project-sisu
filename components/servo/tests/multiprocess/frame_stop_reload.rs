@@ -73,12 +73,15 @@ addEventListener('load', () => setTimeout(() => {
 </script>"#;
 
 /// A first page of the frame that reloads in its `load` handler, and whose own `load` ends
-/// only after the question was asked.
+/// only after the question was asked. It reloads when the page around it is busy already, so
+/// that the question waits there.
 const RELOADS_IN_ITS_LOAD: &str = r#"<!DOCTYPE html><title>frame</title><script>
+const busy = (ms) => { const end = Date.now() + ms; while (Date.now() < end); };
 addEventListener('load', () => {
   parent.postMessage('go', '*');
+  busy(200);
   location.reload();
-  const end = Date.now() + 500; while (Date.now() < end);
+  busy(500);
 });
 </script>"#;
 
@@ -418,12 +421,15 @@ fn test_a_204_lets_the_page_load(multiprocess: bool) {
 }
 
 /// Issue #1322: the frame asks for another page while one that will be answered with 204 is
-/// on its way. The `<iframe>` still waits for the second.
+/// on its way, and the 204 comes while that question waits for the page around the frame,
+/// which is busy. The `<iframe>` still waits for the second page.
 fn test_a_204_leaves_the_next_load_the_frame_asked_for(multiprocess: bool) {
     let servo_test = browser(multiprocess);
     let then = "{ location.href = '/nothing'; \
                 setTimeout(() => location.href = '/slow-page', 500); }";
-    let (_server, page, _asked) = server("", then, 100, true);
+    // Busy from before the second question until after the 204.
+    let on_go = "setTimeout(() => busy(2000), 300);";
+    let (_server, page, _asked) = server(on_go, then, 100, true);
     let (webview, _navigations) = open(&servo_test, page);
 
     assert!(comes_true(
