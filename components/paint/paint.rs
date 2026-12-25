@@ -24,7 +24,7 @@ use log::{debug, warn};
 use paint_api::rendering_context::RenderingContext;
 use paint_api::{
     PaintMessage, PaintProxy, PainterSurfmanDetails, PainterSurfmanDetailsMap,
-    WebRenderExternalImageIdManager, WebViewTrait,
+    WebRenderExternalImageIdManager, WebViewTrait, image_keys_in_a_batch,
 };
 use profile_traits::mem::{
     ProcessReports, ProfilerRegistration, Report, ReportKind, perform_memory_report,
@@ -560,8 +560,8 @@ impl Paint {
             PaintMessage::GenerateImageKey(webview_id, result_sender) => {
                 self.handle_generate_image_key(webview_id, result_sender);
             },
-            PaintMessage::GenerateImageKeysForPipeline(webview_id, pipeline_id) => {
-                self.handle_generate_image_keys_for_pipeline(webview_id, pipeline_id);
+            PaintMessage::GenerateImageKeysForPipeline(webview_id, pipeline_id, waiting) => {
+                self.handle_generate_image_keys_for_pipeline(webview_id, pipeline_id, waiting);
             },
             PaintMessage::UpdateImages(painter_id, updates) => {
                 if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
@@ -741,8 +741,8 @@ impl Paint {
             PaintMessage::GenerateImageKey(webview_id, result_sender) => {
                 self.handle_generate_image_key(webview_id, result_sender);
             },
-            PaintMessage::GenerateImageKeysForPipeline(webview_id, pipeline_id) => {
-                self.handle_generate_image_keys_for_pipeline(webview_id, pipeline_id);
+            PaintMessage::GenerateImageKeysForPipeline(webview_id, pipeline_id, waiting) => {
+                self.handle_generate_image_keys_for_pipeline(webview_id, pipeline_id, waiting);
             },
             PaintMessage::GenerateFontKeys(
                 number_of_font_keys,
@@ -1053,10 +1053,11 @@ impl Paint {
         &self,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
+        waiting: u32,
     ) {
         let painter_id = webview_id.into();
         let painter = self.maybe_painter(painter_id);
-        let image_keys = (0..pref!(image_key_batch_size))
+        let image_keys = (0..image_keys_in_a_batch(waiting, pref!(image_key_batch_size)))
             .map(|_| {
                 painter.as_ref().map_or_else(
                     || ImageKey::new(painter_id.into(), 0),
