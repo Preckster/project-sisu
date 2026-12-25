@@ -406,7 +406,10 @@ fn test_cors_preflight_fetch() {
 /// asked first, about each of their names.
 #[test]
 fn test_cors_preflight_when_safelisted_headers_are_too_long_together() {
-    for (more, expected) in [(0, None), (1, Some("accept,accept-language,content-language"))] {
+    for (more, expected) in [
+        (0, None),
+        (1, Some("accept,accept-language,content-language")),
+    ] {
         let asked = Arc::new(Mutex::new(None));
         let asked_by_server = asked.clone();
         let handler =
