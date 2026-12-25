@@ -182,9 +182,12 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
     spin_for(&engine, Duration::from_millis(200));
     assert!(engine.clock().ticks() > before, "the clock does not run");
     hold(&engine, &screen);
+    // The question itself gives the animation one picture: a message to a page that waits for a
+    // picture sets the script thread's own fallback timer, once. An engine that is not on the
+    // clock gives many more in this time.
     let stood = pictures(&engine);
-    spin_for(&engine, Duration::from_millis(300));
-    assert_eq!(pictures(&engine), stood, "not on the window's clock");
+    spin_for(&engine, Duration::from_secs(1));
+    assert!(pictures(&engine) <= stood + 1, "not on the window's clock");
     screen.held.store(false, Ordering::SeqCst);
     told(&engine);
 
@@ -237,9 +240,10 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
         "a picture of a hidden window"
     );
     spin_for(&engine, Duration::from_millis(200));
+    // As above, the question gives one picture.
     let stood = pictures(&engine);
-    spin_for(&engine, Duration::from_millis(300));
-    assert_eq!(pictures(&engine), stood, "pictures while hidden");
+    spin_for(&engine, Duration::from_secs(1));
+    assert!(pictures(&engine) <= stood + 1, "pictures while hidden");
     assert!(
         engine.take_frame().is_none(),
         "a picture of a hidden window"
@@ -248,6 +252,10 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
     // Shown: both go on.
     screen.hidden.store(false, Ordering::SeqCst);
     assert!(takes_a_frame(&engine), "no picture after it was shown");
-    spin_for(&engine, Duration::from_millis(300));
-    assert!(pictures(&engine) > stood, "the animation does not go on");
+    spin_for(&engine, Duration::from_secs(1));
+    // More than the questions alone give.
+    assert!(
+        pictures(&engine) > stood + 5,
+        "the animation does not go on"
+    );
 }
