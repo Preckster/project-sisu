@@ -8,6 +8,7 @@
 //! (issue #1424).
 
 use std::io::Write;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -27,6 +28,37 @@ use crate::common::{ServoTest, evaluate_javascript};
 use crate::spin_for_at_most;
 
 tests![test_webdriver_upload_gives_only_the_named_files];
+
+/// The first element of the page that `selector` matches.
+pub(crate) fn element(servo_test: &ServoTest, webview: &WebView, selector: &str) -> Option<String> {
+    let (sender, receiver) = channel().expect("a channel");
+    command(
+        servo_test,
+        webview,
+        WebDriverScriptCommand::FindElementsCSSSelector(selector.to_owned(), sender),
+    );
+    answer(servo_test, receiver)
+        .expect("the elements")
+        .into_iter()
+        .next()
+}
+
+/// Name the file at `path` for the file input `element`, as a session does.
+pub(crate) fn name_file(servo_test: &ServoTest, webview: &WebView, element: String, path: &Path) {
+    let (sender, receiver) = channel().expect("a channel");
+    command(
+        servo_test,
+        webview,
+        WebDriverScriptCommand::WillSendKeys(
+            element,
+            path.to_str().expect("a path").to_owned(),
+            false,
+            sender,
+        ),
+    );
+    // `false`: it was a file input, so no keys are to be sent.
+    assert!(matches!(answer(servo_test, receiver), Ok(false)));
+}
 
 /// Run the session's `command` in the page of `webview`.
 fn command(servo_test: &ServoTest, webview: &WebView, command: WebDriverScriptCommand) {
@@ -100,29 +132,8 @@ fn test_webdriver_upload_gives_only_the_named_files() {
     .expect("the script runs");
 
     // The session names a path for the other input.
-    let (sender, receiver) = channel().expect("a channel");
-    command(
-        &servo_test,
-        &webview,
-        WebDriverScriptCommand::FindElementsCSSSelector("#named".to_owned(), sender),
-    );
-    let element = answer(&servo_test, receiver)
-        .expect("the elements")
-        .pop()
-        .expect("the input");
-    let (sender, receiver) = channel().expect("a channel");
-    command(
-        &servo_test,
-        &webview,
-        WebDriverScriptCommand::WillSendKeys(
-            element,
-            honest.path().to_str().expect("a path").to_owned(),
-            false,
-            sender,
-        ),
-    );
-    // `false`: it was a file input, so no keys are to be sent.
-    assert!(matches!(answer(&servo_test, receiver), Ok(false)));
+    let named = element(&servo_test, &webview, "#named").expect("the input");
+    name_file(&servo_test, &webview, named, honest.path());
 
     let count = |id: &str| {
         evaluate_javascript(
