@@ -9934,6 +9934,7 @@ dependencies = [
  "euclid",
  "glow 0.17.0",
  "kurbo 0.13.1",
+ "libc",
  "log",
  "malloc_size_of_derive",
  "mozangle",
@@ -9947,6 +9948,7 @@ dependencies = [
  "strum",
  "stylo",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

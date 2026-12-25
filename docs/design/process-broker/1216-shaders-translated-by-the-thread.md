@@ -14,7 +14,7 @@ Before, the script did this in the content process and sent the translation. The
 
 ## How it works
 
-* **One translation, made in two places** (`components/shared/canvas/shader_translation.rs`). The script still translates each shader, because the page may ask at once whether it is valid and what its log says. It keeps those two answers and drops the translation. Both sides run the same code with the same options, so they agree.
+* **One translation, made in two places** (`components/shared/canvas/shader_translation.rs`). The script still translates each shader, because the page may ask at once whether it is valid and what its log says. It keeps those two answers and drops the translation. Both sides run the same code with the same options, so they agree. The script alone also refuses a shader whose translation takes too long ([#1579](1579-bounds-for-the-translation.md)).
 * **What the thread knows by itself** (`components/webgl/shaders.rs`): the version of WebGL, the limits and the shader language of the driver, and whether a shader is a vertex or a fragment shader. None of this comes with the command.
 * **What the sender says:** the source, and which of the three extensions of WebGL 1 that add words to the language are enabled. A false answer gives the shader words that WebGL has, and no way round ANGLE.
 * **A refused source** is not compiled. The script is not told: it sends a source only after it has found it valid.

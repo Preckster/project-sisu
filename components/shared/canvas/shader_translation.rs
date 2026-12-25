@@ -14,19 +14,26 @@
 
 use std::os::raw::c_int;
 use std::sync::Once;
+use std::time::Duration;
 
 use log::warn;
 use mozangle::shaders::{BuiltInResources, CompileOptions, Output, ShaderValidator, initialize};
 
 use crate::shader_macros::MacroWork;
-use crate::webgl::{GLLimits, GlType, ShaderExtensions, WebGLSLVersion, WebGLVersion};
+use crate::thread_time::thread_time;
+use crate::webgl::{
+    GLLimits, GlType, ShaderExtensions, WebGLCommand, WebGLSLVersion, WebGLShaderId, WebGLVersion,
+};
 
 static INITIALIZATION: Once = Once::new();
 
 /// The most bytes of one variable or uniform block, in the `std140` layout (#1579,
 /// `docs/design/process-broker/1579-bounds-for-the-translation.md`). ANGLE has the same limit for
-/// variables that are no uniforms.
-const LARGEST_VARIABLE: usize = 1024 * 1024;
+/// variables that are no uniforms. A page is told no larger size for a uniform block.
+pub const LARGEST_VARIABLE: usize = 1024 * 1024;
+
+/// The most processor time that the translation of one shader may take the script.
+pub const LONGEST_TRANSLATION: Duration = Duration::from_secs(1);
 
 /// What the shaders of a context are translated for.
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +54,51 @@ pub struct Translation {
     pub info_log: String,
 }
 
+/// What the script does with a shader that a page compiles.
+#[derive(Debug)]
+pub struct Compilation {
+    /// The command for the WebGL thread, or `None` if the shader is refused. Then the thread is
+    /// told nothing.
+    pub command: Option<WebGLCommand>,
+    /// The log that the page can read.
+    pub info_log: String,
+}
+
 impl ShaderTarget<'_> {
+    /// Compile a shader for a page, in the script. A translation that takes this thread more than
+    /// `longest` of processor time is refused, because it would take the WebGL thread, which all
+    /// pages share, as long again.
+    ///
+    /// This protects the thread only while the script can be trusted: a content process that has
+    /// been taken over does not ask here.
+    pub fn compile(
+        &self,
+        shader: WebGLShaderId,
+        kind: u32,
+        source: String,
+        extensions: ShaderExtensions,
+        longest: Duration,
+    ) -> Compilation {
+        let before = thread_time();
+        let translation = self.translate(kind, &source, extensions);
+        let took = thread_time().saturating_sub(before);
+        if translation.source.is_some() && took > longest {
+            warn!("A shader is refused: its translation took {took:?}");
+            return Compilation {
+                command: None,
+                info_log: "ERROR: this shader takes too long to translate".into(),
+            };
+        }
+        // The translation here is only for what the page is told. The WebGL thread takes none from
+        // a content process: it makes its own, in the same way.
+        Compilation {
+            command: translation
+                .source
+                .map(|_| WebGLCommand::CompileShader(shader, source, extensions)),
+            info_log: translation.info_log,
+        }
+    }
+
     /// Translate the page's own `source` of a shader of this `kind` (`VERTEX_SHADER` or
     /// `FRAGMENT_SHADER`).
     pub fn translate(&self, kind: u32, source: &str, extensions: ShaderExtensions) -> Translation {
