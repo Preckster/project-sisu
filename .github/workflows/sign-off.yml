@@ -138,10 +138,16 @@ jobs:
           git log --no-walk=unsorted --stdin -z --format='%H%x00%h  %s%x00%B' \
             <<<"$commits" >"$messages"
 
+          # read takes bytes (LC_ALL=C): in a UTF-8 locale it would take the
+          # NUL after an incomplete character as part of that character, and a
+          # commit would go unread. The count below stops the check if any
+          # commit did.
           missing=0
-          while IFS= read -r -d '' commit \
-              && IFS= read -r -d '' title \
-              && IFS= read -r -d '' message; do
+          checked=0
+          while LC_ALL=C IFS= read -r -d '' commit \
+              && LC_ALL=C IFS= read -r -d '' title \
+              && LC_ALL=C IFS= read -r -d '' message; do
+            checked=$((checked + 1))
             if grep -Eq '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' <<<"$message"; then
               echo "ok       $title"
             elif grep -qxF -- "$commit" <<<"$exceptions"; then
@@ -151,6 +157,11 @@ jobs:
               missing=$((missing + 1))
             fi
           done <"$messages"
+
+          if [ "$checked" -ne "$(wc -l <<<"$commits")" ]; then
+            echo "Read $checked commit(s), not all of the commits to check."
+            exit 1
+          fi
 
           if [ "$missing" -ne 0 ]; then
             echo
