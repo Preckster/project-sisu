@@ -26,8 +26,8 @@ use crate::{comes_true, spin_for_at_most, wait_for_title};
 
 tests![
     test_a_redirect_after_the_frame_has_asked_for_another_load_leaves_nothing_pending,
-    test_a_load_asked_for_after_the_redirect_leaves_nothing_pending,
     test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal,
+    test_a_load_asked_for_after_the_redirect_of_a_traversal_ends_it,
 ];
 
 /// How often each name was asked for, and whether it is released.
@@ -122,15 +122,6 @@ fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
         ),
         "/asks-for-nothing" => html(format!(
             "<script>{where_it_is} parent.postMessage('ready', '*'); {asks_for_nothing}</script>"
-        )),
-        // The frame goes on by itself, and asks again later.
-        "/tab/waits" => tab(
-            format!("http://127.0.0.1:{port}/goes-on"),
-            format!("onmessage = (event) => said = event.data; {blocks_when_told}"),
-        ),
-        "/goes-on" if names.ask("goes-on-page") == 1 => html(format!(
-            "<script>{where_it_is} location.href = 'http://127.0.0.2:{third}/held'; \
-             setTimeout(() => {{ {asks_for_nothing} }}, 200);</script>"
         )),
         "/asks" if names.ask("asks-page") == 1 => html(format!(
             "<script>{where_it_is} {}</script>",
@@ -300,12 +291,13 @@ impl GivenUpTest {
         self.names.release("tab");
         self.wait_until_asked("nothing");
         self.settle();
-        self.assert_nothing_is_pending();
+        // A picture also waits for the page's `load` event, which the image holds back.
         self.names.release("gate");
         assert!(
             wait_for_title(&self.servo_test, &self.webview, "loaded"),
             "the page around the frame got no `load` event"
         );
+        self.assert_nothing_is_pending();
     }
 }
 
@@ -322,22 +314,10 @@ fn test_a_redirect_after_the_frame_has_asked_for_another_load_leaves_nothing_pen
     test.assert_frame_is_at("/asks-for-nothing");
 }
 
-fn test_a_load_asked_for_after_the_redirect_leaves_nothing_pending() {
-    let test = GivenUpTest::open("/tab/waits");
-    test.wait_until_asked("redirect");
-    // The tab's page has answered for the redirected page. Now it stops answering.
-    test.names.release("block");
-    test.wait_until_asked("tab");
-    test.names.release("redirect");
-    test.settle();
-    test.names.release("ask");
-    test.wait_until_asked("asked");
-    test.settle();
-    test.drop_the_asked_load();
-    test.assert_frame_is_at("/goes-on");
-}
-
-fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
+/// Go back to a page of the frame that history loads again. That load is redirected, and the
+/// frame's page asks for another load while the tab's page does not answer. The traversal ends
+/// while the tab's page still does not answer: it waits for no page that will not come.
+fn give_up_a_traversal(redirect_first: bool) {
     let test = GivenUpTest::open("/tab/history");
     test.names.release("gate");
     assert!(wait_for_title(&test.servo_test, &test.webview, "loaded"));
@@ -347,10 +327,18 @@ fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
     test.wait_until_asked("redirect");
     test.names.release("block");
     test.wait_until_asked("tab");
-    test.names.release("ask");
-    test.wait_until_asked("asked");
-    test.settle();
-    test.names.release("redirect");
+    if redirect_first {
+        // The tab's page is asked for the number of the page that is to follow.
+        test.names.release("redirect");
+        test.settle();
+        test.names.release("ask");
+        test.wait_until_asked("asked");
+    } else {
+        test.names.release("ask");
+        test.wait_until_asked("asked");
+        test.settle();
+        test.names.release("redirect");
+    }
     test.servo_test.spin_for(
         || "the end of the traversal".to_owned(),
         || !test.delegate.traversal_complete.get(),
@@ -365,4 +353,12 @@ fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
     test.names.release("tab");
     test.assert_frame_is_at("/land");
     test.assert_nothing_is_pending();
+}
+
+fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
+    give_up_a_traversal(false);
+}
+
+fn test_a_load_asked_for_after_the_redirect_of_a_traversal_ends_it() {
+    give_up_a_traversal(true);
 }
