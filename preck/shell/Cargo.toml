@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.4.2"
+version = "0.5.0"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -36,6 +36,7 @@ window = [
     "dep:euclid",
     "dep:iced",
     "dep:iced_renderer",
+    "dep:iced_runtime",
     "dep:iced_tiny_skia",
     "dep:iced_wgpu",
     "dep:image",
@@ -82,6 +83,9 @@ iced = { version = "0.14", optional = true, default-features = false, features =
 ] }
 # Iced's two renderers by name, so that the window can say which one draws. Already in `iced`.
 iced_renderer = { version = "0.14", optional = true, default-features = false }
+# Iced's tasks by their actions, for what one of several windows does to widgets
+# (`src/app/windows.rs`). Already in `iced`.
+iced_runtime = { version = "0.14", optional = true, default-features = false }
 # Iced's software renderer by name, for `tests/check_box.rs`, which asks it what changed between
 # two frames. Already the renderer of `iced`. Not a dev-dependency: those are built also without
 # the window, where `softbuffer` has no backend and does not compile.
@@ -251,6 +255,12 @@ required-features = ["window"]
 # own page for the failure, and a `mailto:` address that a page's link leads to is refused.
 [[test]]
 name = "failure_pages"
+required-features = ["window"]
+
+# The page test of the proxy's password (issue #589): the engine asks for it on a load that the
+# proxy refuses, and gives what was typed to that proxy alone.
+[[test]]
+name = "proxy_password_page"
 required-features = ["window"]
 
 # The page test of notifications (issue #333): a page makes a notification after it was refused

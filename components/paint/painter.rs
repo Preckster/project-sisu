@@ -63,7 +63,7 @@ use webrender_api::{
 use wr_malloc_size_of::MallocSizeOfOps;
 
 use crate::Paint;
-use crate::drawing::DrawingWatch;
+use crate::drawing::{DrawingWatch, catch_drawing_panic};
 use crate::embedded_pages::EmbeddedPages;
 use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
 use crate::paint::{RepaintReason, WebRenderDebugOption};
@@ -71,11 +71,138 @@ use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
 };
 use crate::render_notifier::RenderNotifier;
+use crate::resource_record::ResourceRecord;
 use crate::screenshot::ScreenshotTaker;
 use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
 use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
+
+/// A WebRender instance on the device of a rendering context.
+struct WebRenderInstance {
+    renderer: webrender::Renderer,
+    api: RenderApi,
+    document: DocumentId,
+}
+
+/// Makes the WebRender of the painter `painter_id`, the `generation`th after its first.
+fn create_webrender(
+    paint: &Paint,
+    rendering_context: &Rc<dyn RenderingContext>,
+    painter_id: PainterId,
+    generation: u32,
+    drawing: DrawingWatch,
+) -> Result<WebRenderInstance, webrender::RendererError> {
+    let webrender_gl = rendering_context.gleam_gl_api();
+
+    let id_manager = paint.webrender_external_image_id_manager();
+    let mut external_image_handlers = Box::new(WebRenderExternalImageHandlers::new(id_manager));
+
+    // Set WebRender external image handler for WebGL textures.
+    #[cfg(feature = "webgl")]
+    {
+        let image_handler = Box::new(WebGLExternalImages::new(
+            paint.webgl_threads(),
+            rendering_context.clone(),
+            paint.webgl_paint.swap_chains.clone(),
+            paint.webgl_paint.busy_webgl_contexts_map.clone(),
+        ));
+        external_image_handlers.set_handler(image_handler, WebRenderImageHandlerType::WebGl);
+    }
+
+    #[cfg(feature = "webgpu")]
+    external_image_handlers.set_handler(
+        Box::new(webgpu::WebGpuExternalImages::new(paint.webgpu_image_map())),
+        WebRenderImageHandlerType::WebGpu,
+    );
+
+    WindowGLContext::initialize_image_handler(&mut external_image_handlers);
+
+    rendering_context.prepare_for_rendering();
+    let clear_color = servo_config::pref!(shell_background_color_rgba);
+    let clear_color = ColorF::new(
+        clear_color[0] as f32,
+        clear_color[1] as f32,
+        clear_color[2] as f32,
+        clear_color[3] as f32,
+    );
+
+    // Use same texture upload method as Gecko with ANGLE:
+    // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
+    let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
+        UploadMethod::Immediate
+    } else {
+        UploadMethod::PixelBuffer(ONE_TIME_USAGE_HINT)
+    };
+    let worker_threads = std::thread::available_parallelism()
+        .map(|i| i.get())
+        .unwrap_or(pref!(thread_pool_fallback_workers) as usize)
+        .min(pref!(thread_pool_webrender_workers_max).max(1) as usize);
+    let workers = Some(Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(worker_threads)
+            .thread_name(|idx| format!("WRWorker#{}", idx))
+            .start_handler(|_| {
+                servo_base::threadboost::boost_thread(
+                    ThreadPriority::Elevated,
+                    BoostAffinity::Boost,
+                )
+            })
+            .build()
+            .expect("Unable to initialize WebRender worker pool."),
+    ));
+
+    let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
+        webrender_gl.clone(),
+        Box::new(RenderNotifier::new(
+            painter_id,
+            generation,
+            paint.paint_proxy.clone(),
+            drawing.clone(),
+        )),
+        webrender::WebRenderOptions {
+            // We force the use of optimized shaders here because rendering is broken
+            // on Android emulators with unoptimized shaders. This is due to a known
+            // issue in the emulator's OpenGL emulation layer.
+            // See: https://github.com/servo/servo/issues/31726
+            use_optimized_shaders: true,
+            resource_override_path: opts::get().shaders_path.clone(),
+            debug_flags: webrender::DebugFlags::empty(),
+            precache_flags: if pref!(gfx_precache_shaders) {
+                ShaderPrecacheFlags::FULL_COMPILE
+            } else {
+                ShaderPrecacheFlags::empty()
+            },
+            enable_aa: pref!(gfx_text_antialiasing_enabled),
+            enable_subpixel_aa: pref!(gfx_subpixel_text_antialiasing_enabled),
+            allow_texture_swizzling: pref!(gfx_texture_swizzling_enabled),
+            enable_dithering: true,
+            clear_color,
+            upload_method,
+            workers,
+            size_of_op: Some(servo_allocator::usable_size),
+            // This ensures that we can use the `PainterId` as the `IdNamespace`, which allows mapping
+            // from `FontKey`, `FontInstanceKey`, and `ImageKey` back to `PainterId`.
+            namespace_alloc_by_client: true,
+            render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
+            scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing))),
+            shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
+            ..Default::default()
+        },
+        None,
+    )?;
+
+    webrender_renderer.set_external_image_handler(external_image_handlers);
+
+    let webrender_api = webrender_api_sender.create_api_by_client(painter_id.into());
+    let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
+
+    Ok(WebRenderInstance {
+        renderer: webrender_renderer,
+        api: webrender_api,
+        document: webrender_document,
+    })
+}
 
 /// A [`Painter`] is responsible for all of the painting to a particular [`RenderingContext`].
 /// This holds all of the WebRender specific data structures and state necessary for painting
@@ -163,25 +290,26 @@ pub(crate) struct Painter {
     /// Drawing has ended because the graphics device is lost.
     device_lost: Cell<bool>,
 
+    /// A loss that has not been answered with a new WebRender or with the end yet.
+    renewal_due: Cell<bool>,
+
+    /// How often this painter's WebRender has been made anew. Its reports carry the number.
+    pub(crate) webrender_generation: u32,
+
+    /// The number of the last image key. It goes on over a renewal of WebRender, so that no
+    /// key is given out twice; WebRender's own count would start again.
+    last_image_key: Cell<u32>,
+
+    /// The images and display lists that WebRender holds, for a new one (#1416).
+    record: ResourceRecord,
+
     /// Whether the end of drawing has been acted on.
     drawing_end_noticed: bool,
 }
 
 impl Drop for Painter {
     fn drop(&mut self) {
-        if let Err(error) = self.rendering_context.make_current() {
-            error!("Failed to make the rendering context current: {error:?}");
-        }
-
-        // With a thread gone, the shutdown would wait for an answer that does not come.
-        self.drawing.guard(|| {
-            self.webrender_api.stop_render_backend();
-            self.webrender_api.shut_down(true);
-        });
-
-        if let Some(renderer) = self.webrender_renderer.take() {
-            renderer.deinit();
-        }
+        self.take_down_webrender();
     }
 }
 
@@ -195,29 +323,6 @@ impl Painter {
         }
         debug_assert_eq!(webrender_gl.get_error(), gleam::gl::NO_ERROR,);
 
-        let id_manager = paint.webrender_external_image_id_manager();
-        let mut external_image_handlers = Box::new(WebRenderExternalImageHandlers::new(id_manager));
-
-        // Set WebRender external image handler for WebGL textures.
-        #[cfg(feature = "webgl")]
-        {
-            let image_handler = Box::new(WebGLExternalImages::new(
-                paint.webgl_threads(),
-                rendering_context.clone(),
-                paint.webgl_paint.swap_chains.clone(),
-                paint.webgl_paint.busy_webgl_contexts_map.clone(),
-            ));
-            external_image_handlers.set_handler(image_handler, WebRenderImageHandlerType::WebGl);
-        }
-
-        #[cfg(feature = "webgpu")]
-        external_image_handlers.set_handler(
-            Box::new(webgpu::WebGpuExternalImages::new(paint.webgpu_image_map())),
-            WebRenderImageHandlerType::WebGpu,
-        );
-
-        WindowGLContext::initialize_image_handler(&mut external_image_handlers);
-
         let embedder_to_constellation_sender = paint.embedder_to_constellation_sender.clone();
         let timer_refresh_driver = LazyCell::default();
         let refresh_driver = Rc::new(BaseRefreshDriver::new(
@@ -229,86 +334,14 @@ impl Painter {
             embedder_to_constellation_sender.clone(),
         ));
 
-        rendering_context.prepare_for_rendering();
-        let clear_color = servo_config::pref!(shell_background_color_rgba);
-        let clear_color = ColorF::new(
-            clear_color[0] as f32,
-            clear_color[1] as f32,
-            clear_color[2] as f32,
-            clear_color[3] as f32,
-        );
-
-        // Use same texture upload method as Gecko with ANGLE:
-        // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
-        let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
-            UploadMethod::Immediate
-        } else {
-            UploadMethod::PixelBuffer(ONE_TIME_USAGE_HINT)
-        };
-        let worker_threads = std::thread::available_parallelism()
-            .map(|i| i.get())
-            .unwrap_or(pref!(thread_pool_fallback_workers) as usize)
-            .min(pref!(thread_pool_webrender_workers_max).max(1) as usize);
-        let workers = Some(Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(worker_threads)
-                .thread_name(|idx| format!("WRWorker#{}", idx))
-                .start_handler(|_| {
-                    servo_base::threadboost::boost_thread(
-                        ThreadPriority::Elevated,
-                        BoostAffinity::Boost,
-                    )
-                })
-                .build()
-                .expect("Unable to initialize WebRender worker pool."),
-        ));
-
         let painter_id = PainterId::next();
         let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
-        let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
-            webrender_gl.clone(),
-            Box::new(RenderNotifier::new(
-                painter_id,
-                paint.paint_proxy.clone(),
-                drawing.clone(),
-            )),
-            webrender::WebRenderOptions {
-                // We force the use of optimized shaders here because rendering is broken
-                // on Android emulators with unoptimized shaders. This is due to a known
-                // issue in the emulator's OpenGL emulation layer.
-                // See: https://github.com/servo/servo/issues/31726
-                use_optimized_shaders: true,
-                resource_override_path: opts::get().shaders_path.clone(),
-                debug_flags: webrender::DebugFlags::empty(),
-                precache_flags: if pref!(gfx_precache_shaders) {
-                    ShaderPrecacheFlags::FULL_COMPILE
-                } else {
-                    ShaderPrecacheFlags::empty()
-                },
-                enable_aa: pref!(gfx_text_antialiasing_enabled),
-                enable_subpixel_aa: pref!(gfx_subpixel_text_antialiasing_enabled),
-                allow_texture_swizzling: pref!(gfx_texture_swizzling_enabled),
-                enable_dithering: true,
-                clear_color,
-                upload_method,
-                workers,
-                size_of_op: Some(servo_allocator::usable_size),
-                // This ensures that we can use the `PainterId` as the `IdNamespace`, which allows mapping
-                // from `FontKey`, `FontInstanceKey`, and `ImageKey` back to `PainterId`.
-                namespace_alloc_by_client: true,
-                render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
-                scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing.clone()))),
-                shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
-                ..Default::default()
-            },
-            None,
-        )
-        .expect("Unable to initialize WebRender.");
-
-        webrender_renderer.set_external_image_handler(external_image_handlers);
-
-        let webrender_api = webrender_api_sender.create_api_by_client(painter_id.into());
-        let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
+        let WebRenderInstance {
+            renderer: webrender_renderer,
+            api: webrender_api,
+            document: webrender_document,
+        } = create_webrender(paint, &rendering_context, painter_id, 0, drawing.clone())
+            .expect("Unable to initialize WebRender.");
 
         let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
         let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
@@ -338,6 +371,10 @@ impl Painter {
             fonts: Default::default(),
             drawing,
             device_lost: Cell::default(),
+            renewal_due: Cell::default(),
+            webrender_generation: 0,
+            last_image_key: Cell::default(),
+            record: Default::default(),
             drawing_end_noticed: false,
             animation_image_cache: FxHashMap::default(),
             web_content_animator: WebContentAnimator::new(
@@ -402,9 +439,118 @@ impl Painter {
         if !is_loss(error) && !self.rendering_context.is_device_lost() {
             return false;
         }
-        self.device_lost.set(true);
+        if !self.device_lost.replace(true) {
+            self.renewal_due.set(true);
+        }
         self.drawing.end();
         true
+    }
+
+    /// A key for a new image, one that this painter has not given out before.
+    pub(crate) fn generate_image_key(&self) -> ImageKey {
+        let number = self.last_image_key.get() + 1;
+        self.last_image_key.set(number);
+        ImageKey::new(self.webrender_api.get_namespace_id(), number)
+    }
+
+    /// Whether the device has been lost since this was asked the last time.
+    pub(crate) fn take_renewal_due(&self) -> bool {
+        self.renewal_due.take()
+    }
+
+    /// Stops the threads of WebRender and frees what its renderer holds, without touching the
+    /// objects of any other context.
+    fn take_down_webrender(&mut self) {
+        // Already done, by a renewal that could not finish.
+        let Some(renderer) = self.webrender_renderer.take() else {
+            return;
+        };
+
+        // A context that is lost cannot be made current, and another one may be: that of
+        // another window, or this one's new one. With none current, nothing is deleted.
+        let may_delete = match self.rendering_context.make_current() {
+            Ok(()) => true,
+            Err(error) => {
+                warn!("Failed to make the rendering context current: {error:?}");
+                self.rendering_context.make_no_context_current().is_ok()
+            },
+        };
+
+        // With a thread gone, the shutdown would wait for an answer that does not come.
+        if !self.drawing.has_lost_a_thread() {
+            let _ = catch_drawing_panic(|| {
+                self.webrender_api.stop_render_backend();
+                self.webrender_api.shut_down(true);
+            });
+        }
+
+        if may_delete {
+            // It may panic on a lost device.
+            let _ = catch_drawing_panic(|| renderer.deinit());
+        } else {
+            // Dropping it without `deinit` asserts, and `deinit` could delete another
+            // context's objects.
+            std::mem::forget(renderer);
+        }
+    }
+
+    /// After a loss of the device: makes the context and WebRender anew, and gives WebRender
+    /// all that the old one held. If that cannot be done, drawing stays ended.
+    pub(crate) fn renew(&mut self, paint: &Paint) {
+        // WebGL contexts, and video that is drawn with GL, would be left on the old device.
+        if self
+            .record
+            .has_gl_images(&paint.webrender_external_image_id_manager())
+        {
+            warn!("{}: not renewed, a page draws with GL", self.painter_id);
+            return;
+        }
+
+        self.take_down_webrender();
+        if let Err(error) = self.rendering_context.renew() {
+            warn!("{}: no new graphics device: {error:?}", self.painter_id);
+            return;
+        }
+        if !paint.replace_surfman_details(self.painter_id, &self.rendering_context) {
+            warn!("{}: WebGL will be unavailable", self.painter_id);
+        }
+
+        let generation = self.webrender_generation + 1;
+        let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
+        let instance = match create_webrender(
+            paint,
+            &self.rendering_context,
+            self.painter_id,
+            generation,
+            drawing.clone(),
+        ) {
+            Ok(instance) => instance,
+            Err(error) => {
+                warn!("{}: no new WebRender: {error:?}", self.painter_id);
+                return;
+            },
+        };
+        self.webrender_gl = self.rendering_context.gleam_gl_api();
+        self.webrender_renderer = Some(instance.renderer);
+        self.webrender_api = instance.api;
+        self.webrender_document = instance.document;
+        self.webrender_generation = generation;
+        self.drawing = drawing;
+        self.device_lost.set(false);
+        self.drawing_end_noticed = false;
+        // The frames of the old WebRender that had not been reported never will be.
+        self.pending_frames.set(0);
+        self.needs_repaint.set(RepaintReason::empty());
+        for webview_renderer in self.webview_renderers.values_mut() {
+            webview_renderer.set_webrender(self.webrender_document, self.drawing.clone());
+        }
+        self.clear_background();
+
+        for transaction in self.fonts.replay() {
+            self.send_transaction(transaction);
+        }
+        self.send_transaction(self.record.replay());
+        self.send_root_pipeline_display_list();
     }
 
     /// Returns whether the device is lost, which is not a GL error to assert on.
@@ -535,7 +681,7 @@ impl Painter {
         );
 
         // The device may have gone while the frame was drawn: then there is no picture of it.
-        if self.device_is_lost(self.webrender_gl.get_error()) || self.drawing.has_ended() {
+        if self.check_gl_error() || self.drawing.has_ended() {
             return;
         }
 
@@ -1103,6 +1249,7 @@ impl Painter {
                 webview_renderer.left_pipelines.remove(&pipeline_id);
             }
             self.embedded_pages.remove(pipeline_id.into());
+            self.record.remove_display_list(pipeline_id.into());
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
             self.send_transaction(transaction);
@@ -1123,6 +1270,8 @@ impl Painter {
         details.display_list_epoch = Some(starting_epoch);
         self.embedded_pages.remove(pipeline_id);
 
+        self.record
+            .set_display_list(pipeline_id, starting_epoch.into(), Default::default());
         let mut txn = Transaction::new();
         txn.set_display_list(starting_epoch.into(), (pipeline_id, Default::default()));
 
@@ -1421,12 +1570,15 @@ impl Painter {
             self.send_root_pipeline_display_list_in_transaction(&mut transaction);
         }
 
+        self.record
+            .set_display_list(pipeline_id, epoch, built_display_list.clone());
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
         for page in left_out {
             warn!(
                 "The display list of {page:?} is too deep or too large for its place, or too \
                  large for the window"
             );
+            self.record.remove_display_list(page);
             transaction.remove_pipeline(page);
         }
 
@@ -1483,24 +1635,24 @@ impl Painter {
         for update in updates {
             match update {
                 ImageUpdate::AddImage(key, description, data, is_animated_image) => {
-                    txn.add_image(
+                    let data = self.serializable_image_data_to_image_data_maybe_caching(
                         key,
-                        description,
-                        self.serializable_image_data_to_image_data_maybe_caching(
-                            key,
-                            data,
-                            is_animated_image,
-                        ),
-                        None,
+                        data,
+                        is_animated_image,
                     );
+                    self.record.set_image(key, description, data.clone());
+                    txn.add_image(key, description, data, None);
                 },
                 ImageUpdate::AddImages(bundle) => {
                     for (key, descriptor, data) in bundle.iter() {
-                        txn.add_image(key, descriptor, ImageData::new(data.to_vec()), None);
+                        let data = ImageData::new(data.to_vec());
+                        self.record.set_image(key, descriptor, data.clone());
+                        txn.add_image(key, descriptor, data, None);
                     }
                 },
                 ImageUpdate::DeleteImage(key) => {
                     txn.delete_image(key);
+                    self.record.delete_image(key);
                     self.frame_delayer.delete_image(key);
                     self.animation_image_cache.remove(&key);
                 },
@@ -1508,7 +1660,9 @@ impl Painter {
                     if let Some(epoch) = epoch {
                         self.frame_delayer.update_image(key, epoch);
                     }
-                    txn.update_image(key, desc, data.into(), &DirtyRect::All)
+                    let data: ImageData = data.into();
+                    self.record.update_image(key, desc, data.clone());
+                    txn.update_image(key, desc, data, &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
                     let Some(image) =
@@ -1516,6 +1670,7 @@ impl Painter {
                     else {
                         continue;
                     };
+                    self.record.update_image(image_key, desc, image.clone());
                     txn.update_image(image_key, desc, image, &DirtyRect::All);
                 },
             }
@@ -1685,6 +1840,7 @@ impl Painter {
         let mut transaction = Transaction::new();
         for pipeline_id in webview_renderer.pipelines.keys() {
             self.embedded_pages.remove(pipeline_id.into());
+            self.record.remove_display_list(pipeline_id.into());
             transaction.remove_pipeline(pipeline_id.into());
         }
         self.send_transaction(transaction);
@@ -1854,7 +2010,8 @@ impl Painter {
         rect: Option<WebViewRect>,
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
-        if self.drawing.has_ended() {
+        // A request between a loss and the renewal waits for the new WebRender.
+        if self.drawing.has_ended() && !self.renewal_due.get() {
             self.screenshot_taker.fail_new_request(callback);
             // Nothing else may happen for a long time, and the callback waits for a turn.
             self.drawing.wake();

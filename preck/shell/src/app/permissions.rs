@@ -111,7 +111,8 @@ impl App {
         let address = tab.page.url.clone().filter(|url| {
             (self.shows_a_site() || tab.content.leaves_the_page_behind()) && url != "about:blank"
         });
-        let front = self.shows_a_site();
+        // A tab of a window without the keyboard is behind (rules WN4 and PG4).
+        let front = self.shows_a_site() && self.focused;
         let new_document = std::mem::take(&mut self.new_document);
         let step = self.held.step_in(
             &mut self.permissions,

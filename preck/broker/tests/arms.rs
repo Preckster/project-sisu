@@ -766,7 +766,10 @@ fn check_2_no_handle_to_a_cache_is_given_with_service_workers_on() {
     let next = url("http://www.own.example/next.html");
     let redirect = net_traits::response::ResponseInit {
         url: url(at),
-        headers: http::HeaderMap::new(),
+        headers: http::HeaderMap::from_iter([(
+            http::header::LOCATION,
+            http::HeaderValue::from_static("http://www.own.example/next.html"),
+        )]),
         status_code: 302,
         referrer: None,
         location_url: Some(Ok(next.clone())),

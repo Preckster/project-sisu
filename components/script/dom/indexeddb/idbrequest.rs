@@ -58,8 +58,7 @@ pub(crate) fn read_record_value(
     stored: &[u8],
     value: MutableHandleValue,
 ) -> Fallible<()> {
-    let data: StructuredSerializedData =
-        postcard::from_bytes(stored).map_err(|_| unreadable_record())?;
+    let data = StructuredSerializedData::from_stored_bytes(stored).ok_or_else(unreadable_record)?;
     // A value is stored without a transfer list, so a record that carries transferred objects is
     // not one that was stored here.
     if data.ports.is_some() ||

@@ -153,7 +153,7 @@ fn picker_of_a_page_of_the_process(
                 control.pipeline_id, control.webview_id
             ),
         )
-        .asked_by_a_page_if(record.has_gone(control.pipeline_id)));
+        .asked_by_a_page_if(record.has_gone_from(control.pipeline_id, control.webview_id)));
     }
     // Check 44: the picker comes up in the window, which may show another site by now.
     if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
