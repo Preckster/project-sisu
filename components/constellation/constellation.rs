@@ -661,6 +661,11 @@ pub struct Constellation<STF, SWF> {
     /// was asked before they stopped, so it is not loaded.
     stopping: FxHashSet<PipelineId>,
 
+    /// The scripts that the embedder has sent to a page and that are not answered, and the page
+    /// that was asked. A page that goes answers none (its process may have ended with the script
+    /// still waiting in it), so this answers for it (issue #1375).
+    pending_javascript_evaluations: FxHashMap<JavaScriptEvaluationId, PipelineId>,
+
     /// Bitmask which indicates which combination of mouse buttons are
     /// currently being pressed.
     pressed_mouse_buttons: MouseButtons,
@@ -981,6 +986,7 @@ where
                     last_navigation_request: Default::default(),
                     reloads_asked_for: Default::default(),
                     stopping: Default::default(),
+                    pending_javascript_evaluations: Default::default(),
                     pressed_mouse_buttons: MouseButtons::empty(),
                     active_keyboard_modifiers: Modifiers::empty(),
                     hard_fail,
@@ -1865,10 +1871,8 @@ where
                     };
                     goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
                 });
-                // What the page that is left asked of the history does not follow the person.
-                if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                    webview.drop_history_calls_of_pages();
-                }
+                // What waits in the history does not follow the newer wish of the person.
+                let dropped = self.drop_queued_history_traversals(webview_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -1880,6 +1884,9 @@ where
                     LoadAskedBy::Person,
                     cuts_ties,
                 );
+                if dropped {
+                    self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+                }
             },
             // Create a new top level browsing context. Will use response_chan to return
             // the browsing context id.
@@ -2156,16 +2163,35 @@ where
             return;
         };
 
+        let pipeline_id = pipeline.id;
         if pipeline
             .event_loop
             .send(ScriptThreadMessage::EvaluateJavaScript(
                 webview_id,
-                pipeline.id,
+                pipeline_id,
                 evaluation_id,
                 script,
             ))
             .is_err()
         {
+            self.handle_finish_javascript_evaluation(
+                evaluation_id,
+                Err(JavaScriptEvaluationError::InternalError),
+            );
+        } else {
+            self.pending_javascript_evaluations
+                .insert(evaluation_id, pipeline_id);
+        }
+    }
+
+    /// Answers the scripts that the page `pipeline_id`, which is gone, has not answered.
+    fn fail_javascript_evaluations(&mut self, pipeline_id: PipelineId) {
+        let unanswered: Vec<_> = self
+            .pending_javascript_evaluations
+            .extract_if(|_, asked| *asked == pipeline_id)
+            .map(|(evaluation_id, _)| evaluation_id)
+            .collect();
+        for evaluation_id in unanswered {
             self.handle_finish_javascript_evaluation(
                 evaluation_id,
                 Err(JavaScriptEvaluationError::InternalError),
@@ -2721,7 +2747,14 @@ where
                     .send(mem::ProfilerMsg::Report(sender));
             },
             ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
-                self.handle_finish_javascript_evaluation(evaluation_id, result)
+                // Only the page that was asked answers, and only once: the embedder has no
+                // second place for an answer.
+                if self.pending_javascript_evaluations.get(&evaluation_id) ==
+                    Some(&source_pipeline_id)
+                {
+                    self.pending_javascript_evaluations.remove(&evaluation_id);
+                    self.handle_finish_javascript_evaluation(evaluation_id, result)
+                }
             },
             ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) &&
@@ -4256,6 +4289,7 @@ where
             return;
         };
 
+        self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
         // The network keeps the answers of the page's preloads; no request will use them now.
@@ -6762,7 +6796,7 @@ where
             })
             .unwrap_or_default();
         for pipeline_id in left_pages {
-            let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+            let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
                 continue;
             };
             if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6839,10 +6873,10 @@ where
         };
     }
 
-    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
-    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
-    /// once), so it is told how far the load of the page that stays is (issue #1388). For
-    /// WebDriver the navigation it waited for is over.
+    /// A navigation of the tab is over and no other page has taken the place of the tab's page:
+    /// an answer of 204 or 205 or a download (issue #1388), or a traversal that only moved
+    /// frames (issue #1404). The embedder may take the tab to be loading, so it is told how far
+    /// the load of the page that stays is. For WebDriver the navigation it waited for is over.
     fn end_load_of_tab(&mut self, webview_id: WebViewId) {
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         // With no page shown, the tab has stopped.
@@ -6942,7 +6976,7 @@ where
             NavigationHistoryBehavior::Replace => {
                 webview
                     .session_history
-                    .replace_history_state(pipeline_id, None, new_url);
+                    .replace_history_state(pipeline_id, None, new_url, 0);
                 self.notify_history_changed(webview_id);
             },
             _ => {
@@ -7300,6 +7334,14 @@ where
         }
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, browsing_context_id, false, None);
+        // What is queued behind the ended traversal follows the frame's new page. The caller
+        // has yet to add the load of that page.
+        if browsing_context_id != BrowsingContextId::from(webview_id) &&
+            let Some(webview) = self.webviews.get_mut(&webview_id) &&
+            !webview.session_history_traversal_request_queue.is_empty()
+        {
+            webview.traversals_wait_for_frame = Some(browsing_context_id);
+        }
         self.notify_history_changed(webview_id);
         self.set_frame_tree_for_webview(webview_id);
         pipelines_to_close
@@ -7418,8 +7460,39 @@ where
             // 1. A traversal started above (implies a pipeline is created which has load)
             // 2. A document that is still loading will clear the outstanding status itself.
             // Otherwise do it manually.
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
+
+        let waited: Vec<_> = self
+            .webviews
+            .iter_mut()
+            .filter_map(|(webview_id, webview)| {
+                webview
+                    .take_ended_wait_of_traversals(&self.browsing_contexts)
+                    .then_some(*webview_id)
+            })
+            .collect();
+        for webview_id in waited {
+            self.apply_queued_session_history_traversal_requests(webview_id);
+        }
+    }
+
+    /// The person asked for something newer than what still waits in the history of a tab: none
+    /// of it is applied. The embedder is told that its traversals are over. Returns whether
+    /// there was one.
+    fn drop_queued_history_traversals(&mut self, webview_id: WebViewId) -> bool {
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return false;
+        };
+        webview.traversals_wait_for_frame = None;
+        let dropped: Vec<_> = webview
+            .session_history_traversal_request_queue
+            .drain(..)
+            .collect();
+        for request in &dropped {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+        !dropped.is_empty()
     }
 
     /// Whether this webview will report the end of a navigation itself.
@@ -7486,7 +7559,7 @@ where
             self.notify_embedder_of_completed_session_history_traversal_request(&traversal_request);
         }
         if completed_any {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+            self.finish_webview_traversal_if_idle(webview_id);
         }
     }
 
@@ -7800,7 +7873,7 @@ where
     /// An entry that a page added has ended a traversal: what waits behind it is applied now.
     fn continue_after_an_ended_traversal(&mut self, webview_id: WebViewId) {
         self.apply_queued_session_history_traversal_requests(webview_id);
-        self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        self.finish_webview_traversal_if_idle(webview_id);
     }
 
     /// The document of `pipeline_id` added an entry to the history while history loads only
@@ -7863,8 +7936,16 @@ where
     ) {
         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                pipeline.history_state_id = Some(history_state_id);
-                pipeline.set_url(url.clone());
+                // A document that added an entry while the history waited before it is held
+                // at the state it had before. What it replaces now is the added entry.
+                let held = self
+                    .webviews
+                    .get(&pipeline.webview_id)
+                    .is_some_and(|webview| webview.not_put_back.contains(&pipeline_id));
+                if !held {
+                    pipeline.set_url(url.clone());
+                    pipeline.history_state_id = Some(history_state_id);
+                }
                 pipeline.webview_id
             },
             None => {
@@ -7879,9 +7960,7 @@ where
             return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
         };
 
-        webview
-            .session_history
-            .replace_history_state(pipeline_id, Some(history_state_id), url);
+        webview.replace_history_entry(pipeline_id, history_state_id, url);
         self.notify_history_changed(webview_id);
     }
 
@@ -7895,7 +7974,9 @@ where
             },
         };
 
-        // What is pending ends, and the page that is shown is loaded again.
+        // What is pending ends, and the page that is shown is loaded again. What waits in the
+        // history does not follow the reload, which reports the end of the navigation itself.
+        self.drop_queued_history_traversals(webview_id);
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), false, None);
         if !pipelines_to_close.is_empty() {
@@ -7919,8 +8000,8 @@ where
         }
     }
 
-    /// What loads the page of `pipeline_id` again after a crash.
-    /// See [`LoadData::for_loading_again`].
+    /// What loads the page of `pipeline_id` again once it is gone, on every way back to it:
+    /// after a crash, and when the history did not keep it. See [`LoadData::for_loading_again`].
     fn load_data_to_load_again(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.refresh_load_data(pipeline_id)
             .map(LoadData::for_loading_again)
@@ -8044,21 +8125,8 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
-
         // A traversal that waits for the one that is ended here would go on after it.
-        let waiting: Vec<_> = self
-            .webviews
-            .get_mut(&webview_id)
-            .map(|webview| {
-                webview
-                    .session_history_traversal_request_queue
-                    .drain(..)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for request in &waiting {
-            self.notify_embedder_of_completed_session_history_traversal_request(request);
-        }
+        self.drop_queued_history_traversals(webview_id);
 
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
@@ -8444,10 +8512,20 @@ where
         browsing_context_id: BrowsingContextId,
         cmd: WebDriverScriptCommand,
     ) {
-        let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+        let pipeline_id = self
+            .browsing_contexts
+            .get(&browsing_context_id)
+            .map(|browsing_context| browsing_context.pipeline_id)
+            .filter(|pipeline_id| self.pipelines.contains_key(pipeline_id));
+        let Some(pipeline_id) = pipeline_id else {
+            // The embedder may hold a clone of the sender, so dropping the command does not
+            // close the channel: a script has to be answered. This happens between the loss of
+            // a page's process and the crash page.
+            if let WebDriverScriptCommand::ExecuteScriptWithCallback(_, sender) = cmd {
+                let _ = sender.send(Err(JavaScriptEvaluationError::InternalError));
+            }
             return warn!("{}: Browsing context is not ready", browsing_context_id);
         };
-        let pipeline_id = browsing_context.pipeline_id;
         let control_msg = ScriptThreadMessage::WebDriverScriptCommand(pipeline_id, cmd);
         self.send_message_to_pipeline(pipeline_id, control_msg, "ScriptCommand after closure");
     }
@@ -9002,7 +9080,7 @@ where
             if is_shown(&self.pipelines, &self.browsing_contexts, evicted_id) {
                 continue;
             }
-            let Some(load_data) = self.refresh_load_data(evicted_id) else {
+            let Some(load_data) = self.load_data_to_load_again(evicted_id) else {
                 continue;
             };
 
@@ -9153,6 +9231,14 @@ where
             self.set_webview_load_status(webview_id, LoadStatus::Stopped);
         } else {
             self.set_webview_load_status(webview_id, LoadStatus::Complete);
+        }
+    }
+
+    /// A traversal is over. One that only moved frames has left the tab's page in place, which
+    /// may have finished loading meanwhile (issue #1404).
+    fn finish_webview_traversal_if_idle(&mut self, webview_id: WebViewId) {
+        if !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
     }
 
@@ -9490,7 +9576,7 @@ where
     // Discard the pipeline for a given document, udpdate the joint session history.
     #[servo_tracing::instrument(skip_all)]
     fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
-        let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+        let Some(load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("{}: Discarding closed pipeline", pipeline_id);
         };
         match self.webviews.get_mut(&webview_id) {
