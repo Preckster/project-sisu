@@ -495,7 +495,9 @@ fn pipeline_of_the_process(
     Err(Refused::new(
         message,
         format!("it asked about {pipeline:?}, a page that the first process did not put in it"),
-    ))
+    )
+    // A service worker's `fetch` with `keepalive` asks for the page that registered it.
+    .asked_by_a_page_if(record.service_worker_outlived(pipeline)))
 }
 
 /// **Check 20, the cookie listeners of the process.** A cookie store is named by a number, a pair

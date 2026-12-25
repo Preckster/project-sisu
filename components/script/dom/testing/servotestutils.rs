@@ -10,7 +10,8 @@ use layout_api::ReflowPhasesRun;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::DomRoot;
-use servo_constellation_traits::ScriptToConstellationMessage;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_constellation_traits::{ScriptToConstellationChan, ScriptToConstellationMessage};
 use time::Duration;
 use webrender_api::ExternalScrollId;
 
@@ -83,6 +84,17 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
 
     fn Panic(_: &GlobalScope) {
         panic!("explicit panic from script")
+    }
+
+    fn SpeakForAnotherPage(global: &GlobalScope, times: u32) {
+        let another = ScriptToConstellationChan {
+            sender: global.script_to_constellation_sender(),
+            webview_id: TEST_WEBVIEW_ID,
+            pipeline_id: TEST_PIPELINE_ID,
+        };
+        for _ in 0..times {
+            let _ = another.send(ScriptToConstellationMessage::ActivateDocument);
+        }
     }
 
     fn ScrollIdOf(_: &GlobalScope, node: &Node) -> u64 {
