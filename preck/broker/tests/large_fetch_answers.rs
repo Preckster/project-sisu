@@ -132,9 +132,13 @@ impl Page {
 }
 
 fn next(answers: &GenericReceiver<FetchResponseMsg>) -> FetchResponseMsg {
-    answers
-        .try_recv_timeout(Duration::from_secs(60))
-        .unwrap_or_else(|error| panic!("a part of the answer is missing: {error:?}"))
+    match answers.try_recv_timeout(Duration::from_secs(60)) {
+        Ok(message) => message,
+        Err(TryReceiveError::Empty) => panic!("a part of the answer did not come in 60 seconds"),
+        Err(TryReceiveError::ReceiveError(error)) => {
+            panic!("a part of the answer is missing: {error:?}")
+        },
+    }
 }
 
 /// The page gets the response, the whole body and the end.
