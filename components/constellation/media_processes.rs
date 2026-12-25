@@ -354,6 +354,6 @@ mod tests {
             || reply.send(None).expect("the answer"),
         );
         assert!(playing.is_none());
-        assert!(answer.try_recv().expect("an answer").is_none());
+        assert!(matches!(answer.try_recv(), Ok(None)));
     }
 }
