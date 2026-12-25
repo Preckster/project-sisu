@@ -57,8 +57,9 @@ pub fn admit(
     waker: Box<dyn EventLoopWaker>,
 ) -> Admitted {
     let record = ProcessRecord::new(label);
-    // A test or WebDriver session lets a page's file input select the files at the paths that it
-    // names (check 25); WebDriver turns this preference on in the first process.
+    // With this preference, which WebDriver turns on, a page's script may ask for files by their
+    // paths. It is given none that WebDriver did not name, and the asking is not held against the
+    // process (check 25).
     record.allow_file_selection_for_testing(servo_config::pref!(
         dom_testing_html_input_element_select_files_enabled
     ));
@@ -88,7 +89,11 @@ pub fn admit_with(
         waker,
         record.answers().scope_of(EMBEDDER_CHANNEL),
         move |message| embedder::rule(&checked, message),
-    );
+    )
+    .unwrap_or_else(|error| {
+        record.fail_start(format!("no way to the embedder could be made: {error}"));
+        ScriptToEmbedderChan::dead()
+    });
 
     Admitted {
         record,

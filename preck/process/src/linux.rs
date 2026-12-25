@@ -49,8 +49,9 @@
 //! that it could name, it can open only those, and only to read. `/proc` of the first process and
 //! of every other process is not on the list. Where neither rule works the child is not started.
 //! The calls that change a file's mode, owner, size, times or attributes are refused, because
-//! Landlock does not hold them. What stays open (signals, the two outputs, among others) is
-//! listed in `docs/design/process-lockdown-linux.md`, section 2.5.
+//! Landlock does not hold them. From Linux 6.12, Landlock also holds signals and abstract
+//! sockets, as a second guard beside the filter (issue #939). What stays open (the two outputs,
+//! among others) is listed in `docs/design/process-lockdown-linux.md`, section 2.5.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -411,7 +412,8 @@ impl Lockdown for LinuxLockdown {
 
         // Before the root directory is held, so that what is opened through it is under the
         // same rule.
-        let held = media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
+        let (held, scopes) =
+            media_lockdown::hold_paths(kind, &readable_paths(), self.path_rule, true)?;
         media_lockdown::limit(libc::RLIMIT_AS, MOST_ADDRESS_SPACE)?;
         limit_threads(held, MOST_THREADS)?;
 
@@ -444,15 +446,23 @@ impl Lockdown for LinuxLockdown {
         // and in the test `the_child_says_that_it_is_locked_down`.
         let line = format!(
             "preck-lockdown: {} {}: open, socket and exec are refused with EPERM and logged (a few files \
-             that describe the machine may be read, held by {}); new \
+             that describe the machine may be read, held by {}); {}; new \
              machine code is {machine_code}\n",
             kind.label(),
             std::process::id(),
-            held.name()
+            held.name(),
+            scopes.words()
         );
         let _ = io::Write::write_all(&mut io::stderr(), line.as_bytes());
         Ok(())
     }
+}
+
+/// The lockdown of a content process up to its kernel rules, without the system call filter: for
+/// the tests only, to show what those rules hold by themselves.
+#[doc(hidden)]
+pub fn hold_content_paths_only(rule: PathRule) -> io::Result<()> {
+    media_lockdown::hold_paths(ChildKind::Content, &readable_paths(), rule, true).map(|_| ())
 }
 
 /// What the kernel rule over paths leaves a content or worker process (issue #621): what the

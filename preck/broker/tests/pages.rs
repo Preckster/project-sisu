@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use embedder_traits::{AnimationState, ViewportDetails};
+use embedder_traits::{AnimationState, JSValue, JavaScriptEvaluationId, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
 use net_traits::request::{BodySource, RequestBody, UnreadableReport};
 use paint_api::{
@@ -723,8 +723,8 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
     for (name, same, foreign) in [
         (
             "PushHistoryState",
-            M::PushHistoryState(state, own()),
-            M::PushHistoryState(state, other()),
+            M::PushHistoryState(state, own(), own()),
+            M::PushHistoryState(state, other(), own()),
         ),
         (
             "ReplaceHistoryState",
@@ -733,8 +733,8 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
         ),
         (
             "NavigatedToFragment",
-            M::NavigatedToFragment(own(), NavigationHistoryBehavior::Push),
-            M::NavigatedToFragment(other(), NavigationHistoryBehavior::Push),
+            M::NavigatedToFragment(own(), NavigationHistoryBehavior::Push, own()),
+            M::NavigatedToFragment(other(), NavigationHistoryBehavior::Push, own()),
         ),
         (
             "NewBroadcastChannelNameInRouter",
@@ -1351,6 +1351,9 @@ impl Pages for Known {
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
     }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
+    }
 }
 
 /// What the constellation knows of nothing: every page has closed.
@@ -1374,6 +1377,9 @@ impl Pages for Closed {
     }
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
@@ -1399,6 +1405,9 @@ impl Pages for Stranger {
     }
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
@@ -1742,6 +1751,9 @@ impl Pages for Closing {
     }
     fn is_being_closed(&self, pipeline: PipelineId) -> bool {
         self.being_closed.contains(&pipeline)
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
@@ -2682,33 +2694,44 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         ("another scheme of its own origin", other_scheme),
     ] {
         for message in [
-            M::PushHistoryState(state, address.clone()),
+            M::PushHistoryState(state, address.clone(), own()),
             M::ReplaceHistoryState(state, address.clone()),
         ] {
             let said = says(&world, message);
             assert!(said.is_err(), "{name} address: {said:?}");
         }
-        let said = says(&world, M::NavigatedToFragment(address.clone(), fragment()));
+        let said = says(
+            &world,
+            M::NavigatedToFragment(address.clone(), fragment(), own()),
+        );
         assert!(said.is_err(), "{name} address, a fragment: {said:?}");
     }
 
     // Its own origin: any address; a fragment of the address that it was at, and no other.
     assert_eq!(
-        says(&world, M::PushHistoryState(state, later.clone())),
+        says(&world, M::PushHistoryState(state, later.clone(), own())),
         Ok(())
     );
     assert_eq!(says(&world, M::ReplaceHistoryState(state, later)), Ok(()));
     assert_eq!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/page.html#top"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/page.html#top"),
+                fragment(),
+                own()
+            )
         ),
         Ok(())
     );
     assert!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/else.html#top"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/else.html#top"),
+                fragment(),
+                own()
+            )
         )
         .is_err(),
         "a fragment of an address that the page was not at"
@@ -2721,14 +2744,18 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         (
             world.webview,
             world.page,
-            M::PushHistoryState(state, pushed),
+            M::PushHistoryState(state, pushed, own()),
         ),
     );
     assert!(passed.is_some());
     assert_eq!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/pushed.html#a"),
+                fragment(),
+                own()
+            )
         ),
         Ok(())
     );
@@ -2740,7 +2767,11 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             second,
-            M::NavigatedToFragment(url("http://www.own.example/pushed.html#a"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/pushed.html#a"),
+                fragment(),
+                own()
+            )
         )
         .is_err(),
         "an address that another page of the process went to"
@@ -2751,7 +2782,11 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
     assert!(
         constellation::rule(
             &world_rule,
-            (world.webview, second, M::PushHistoryState(state, at_second))
+            (
+                world.webview,
+                second,
+                M::PushHistoryState(state, at_second, own())
+            )
         )
         .is_some()
     );
@@ -2760,14 +2795,22 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             second,
-            M::NavigatedToFragment(url("http://www.own.example/second.html#b"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/second.html#b"),
+                fragment(),
+                own()
+            )
         ),
         Ok(())
     );
     assert!(
         says(
             &world,
-            M::NavigatedToFragment(url("http://www.own.example/second.html#b"), fragment())
+            M::NavigatedToFragment(
+                url("http://www.own.example/second.html#b"),
+                fragment(),
+                own()
+            )
         )
         .is_err(),
         "an address that another page of the process went to"
@@ -2792,7 +2835,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
         .hold_pipeline(blank, world.webview, &url("about:blank"));
     for address in ["about:blank", "about:blank#newhash"] {
         for message in [
-            M::PushHistoryState(state, url(address)),
+            M::PushHistoryState(state, url(address), own()),
             M::ReplaceHistoryState(state, url(address)),
         ] {
             assert_eq!(
@@ -2807,7 +2850,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, own())
+            M::PushHistoryState(state, own(), own())
         )
         .is_err(),
         "a page at about:blank is not at an address of the web"
@@ -2817,7 +2860,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             blank,
-            M::PushHistoryState(state, bank)
+            M::PushHistoryState(state, bank, own())
         )
         .is_err()
     );
@@ -2827,7 +2870,7 @@ fn check_15_the_address_of_a_history_entry_is_of_an_origin_that_the_page_was_at(
             &world,
             world.webview,
             PipelineId::new(),
-            M::PushHistoryState(state, own())
+            M::PushHistoryState(state, own(), own())
         )
         .is_err()
     );
@@ -3091,7 +3134,7 @@ fn replaces(world: &World, page: PipelineId, address: &ServoUrl) -> Result<(), S
 }
 
 fn goes_to_fragment(world: &World, page: PipelineId, address: &str) -> Result<(), String> {
-    let message = M::NavigatedToFragment(url(address), NavigationHistoryBehavior::Push);
+    let message = M::NavigatedToFragment(url(address), NavigationHistoryBehavior::Push, own());
     says_for(world, world.webview, page, message)
 }
 
@@ -3122,7 +3165,7 @@ fn check_15_a_blank_page_that_document_open_gave_its_makers_address_may_say_it()
             (
                 world.webview,
                 frame,
-                M::PushHistoryState(HistoryStateId::new(), elsewhere.clone())
+                M::PushHistoryState(HistoryStateId::new(), elsewhere.clone(), own())
             )
         )
         .is_some()
@@ -3230,4 +3273,72 @@ fn check_15_a_blank_page_is_given_no_address_but_one_of_its_origin_from_its_make
     refused(given, &own(), "a page of another process");
     world.record.release_pipeline(world.page);
     refused(frame, &own(), "a frame whose maker is gone");
+}
+
+/// A constellation that sent one script to one page. Nothing else is asked of it.
+struct Asked {
+    page: PipelineId,
+    evaluation: JavaScriptEvaluationId,
+}
+
+impl Pages for Asked {
+    fn pipeline_in_process_or_above(&self, _: PipelineId, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn browsing_context_in_group(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        None
+    }
+    fn iframe_in_process_of(&self, _: PipelineId, _: BrowsingContextId) -> Option<bool> {
+        None
+    }
+    fn is_top_level_page(&self, _: PipelineId) -> Option<bool> {
+        None
+    }
+    fn knows_page(&self, pipeline: PipelineId) -> bool {
+        pipeline == self.page
+    }
+    fn is_being_closed(&self, _: PipelineId) -> bool {
+        false
+    }
+    fn was_asked_to_evaluate(
+        &self,
+        source: PipelineId,
+        evaluation: JavaScriptEvaluationId,
+    ) -> Option<bool> {
+        self.knows_page(source)
+            .then_some(evaluation == self.evaluation)
+    }
+}
+
+#[test]
+fn check_61_the_answer_of_a_script_that_was_not_asked_for_is_refused_and_counted() {
+    // `constellation::check_named`, `Pages::was_asked_to_evaluate`.
+    let world = world();
+    let pages = Asked {
+        page: world.page,
+        evaluation: JavaScriptEvaluationId(1),
+    };
+    let passes = |sender, number| {
+        let answer =
+            M::FinishJavaScriptEvaluation(JavaScriptEvaluationId(number), Ok(JSValue::Undefined));
+        let message = (world.webview, sender, answer);
+        constellation::rule_named(&world.record, &pages, message).is_some()
+    };
+    assert!(passes(world.page, 1));
+    // A page that has gone: the constellation does not use its late answer.
+    let gone = pipeline(1, 2);
+    world.record.hold_pipeline(gone, world.webview, &own());
+    world.record.release_pipeline(gone);
+    assert!(passes(gone, 1));
+    // Nor is it counted when its number is no longer pending.
+    assert!(passes(gone, 3));
+    assert_eq!(world.record.refused(), 0);
+    assert!(!passes(world.page, 2));
+    assert_eq!(world.record.refused(), 1);
+    // A number of the process's own that no page has had, pending or not.
+    let made_up = pipeline(OWN_NAMESPACE, 7);
+    assert!(!passes(made_up, 1));
+    assert_eq!(world.record.refused(), 2);
+    assert!(!passes(made_up, 3));
+    assert_eq!(world.record.refused(), 3);
 }

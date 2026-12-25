@@ -10,8 +10,12 @@ use std::thread::LocalKey;
 use js::context::JSContext;
 #[cfg(not(feature = "spidermonkey"))]
 use js::dom::interface::JsValue;
+#[cfg(not(feature = "spidermonkey"))]
+use js::dom::window_proxy_global;
 #[cfg(feature = "spidermonkey")]
 use js::glue::{IsWrapper, JSPrincipalsCallbacks, UnwrapObjectStatic};
+#[cfg(not(feature = "spidermonkey"))]
+use js::jsapi::JSObject;
 #[cfg(feature = "spidermonkey")]
 use js::jsapi::{
     CallArgs, DOMCallbacks, HandleObject as RawHandleObject, JSContext as RawJSContext, JSObject,
@@ -31,11 +35,19 @@ use crate::dom::bindings::codegen::{InterfaceObjectMap, PrototypeList};
 use crate::dom::bindings::constructor::call_html_constructor;
 use crate::dom::bindings::conversions::DerivedFrom;
 use crate::dom::bindings::error::{Error, report_pending_exception, throw_dom_exception};
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::bindings::inheritance::Castable;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::bindings::principals::PRINCIPALS_CALLBACKS;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::settings_stack;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::dissimilaroriginwindow::DissimilarOriginWindow;
 use crate::dom::globalscope::GlobalScope;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::window::Window;
+#[cfg(not(feature = "spidermonkey"))]
+use crate::dom::windowproxy::WindowProxy;
 #[cfg(feature = "spidermonkey")]
 use crate::dom::windowproxy::WindowProxyHandler;
 use crate::event_loop::script_thread::ScriptThread;
@@ -189,6 +201,23 @@ impl DomHelpers<crate::DomTypeHolder> for crate::DomTypeHolder {
         rval: MutableHandleValue,
     ) -> bool {
         call_html_constructor::<T>(cx, new_target, global, proto_id, creator, rval)
+    }
+
+    #[cfg(not(feature = "spidermonkey"))]
+    #[expect(unsafe_code)]
+    fn window_proxy_of_object(object: *mut JSObject) -> Option<DomRoot<WindowProxy>> {
+        let global = window_proxy_global(object);
+        if global.is_null() {
+            return None;
+        }
+        // SAFETY: a window proxy points at the global object of a window, which it keeps alive.
+        let global = unsafe { GlobalScope::from_object(global) };
+        if let Some(window) = global.downcast::<Window>() {
+            return window.window_proxy_if_any();
+        }
+        global
+            .downcast::<DissimilarOriginWindow>()
+            .map(DissimilarOriginWindow::window_proxy)
     }
 
     fn settings_stack() -> &'static LocalKey<RefCell<Vec<StackEntry<crate::DomTypeHolder>>>> {
