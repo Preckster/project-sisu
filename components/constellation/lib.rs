@@ -26,6 +26,7 @@ mod event_loop;
 mod frame_load;
 mod frame_request;
 mod left_page;
+mod load_checks;
 mod logging;
 #[cfg(feature = "multiprocess")]
 mod media_processes;
@@ -33,6 +34,7 @@ mod pipeline;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+mod resubmission;
 mod sandbox_limits;
 #[cfg(feature = "multiprocess")]
 mod sandboxing;
