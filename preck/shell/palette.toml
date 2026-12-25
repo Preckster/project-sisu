@@ -101,9 +101,10 @@ window_buttons_before = 8.0
 # The space above and below the row of tabs, inside its band: with the ring round a tab it makes
 # the band 42 high.
 strip_padding = 4.0
-# The height that the tab row, the toolbar and the padding take from the window, used only to
-# guess the size of the page before the window has reported the real one.
-chrome_height = 103
+# The height that the tab row and the toolbar with its padding take from the window: what the
+# engine's first page is given before the window has been laid out. It has to be exact, since a
+# page can read it (issue #1310); a test lays the window out and holds it to this.
+chrome_height = 91
 # The pages of the window itself: the width of their text column and the space round it, the
 # width of the list of categories of Settings, and the largest height of the panel of downloads.
 page_column = 640.0
@@ -116,6 +117,17 @@ new_tab_heading = 18.0
 new_tab_gap = 20.0
 icon_blocked_line = 18.0
 sidebar_width = 226.0
+# The pages for a load that failed and the warnings (issue #552): the width of their column and
+# the room over it; the side of the icon over the heading and of the one on "Try again"; the room
+# over and under the heading, between two sentences and over the buttons.
+failed_column = 600.0
+failed_top = 40.0
+failed_icon = 28.0
+failed_button_icon = 15.0
+failed_heading_top = 12.0
+failed_heading_bottom = 8.0
+failed_line_gap = 6.0
+failed_before_buttons = 18.0
 # The sidebar of the four pages (issue #548): the height of a row, the icon at its start, the
 # space inside a row and between the icon and the words, the space round the column and above its
 # second heading; then the same for the rows of a narrow window, and the width under which the

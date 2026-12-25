@@ -32,7 +32,7 @@ use embedder_traits::{
 use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericCallback;
-use servo_base::id::WebViewId;
+use servo_base::id::{PipelineId, WebViewId};
 use servo_url::ServoUrl;
 
 use crate::Refused;
@@ -139,6 +139,17 @@ fn window_held(
     ))
 }
 
+/// **Check 50, a page that has closed.** For a refusal of a message that names `page`: it does not
+/// count towards ending the process if the process had that page and the constellation has closed
+/// it. The closed page may have been the window's last one of the process, so this is asked of
+/// [`window_held`]'s refusals too.
+fn not_counted_if_closed(
+    record: &ProcessRecord,
+    page: PipelineId,
+) -> impl FnOnce(Refused) -> Refused {
+    move |refused| refused.asked_by_a_page_if(record.has_gone(page))
+}
+
 /// **Check 44, what the window shows now.** What shows something in a window, or asks the person
 /// something there, is passed on only while the window shows a page of the process (`shown` says
 /// so, of the page that the message names, or of any if it names none). A page that another page
@@ -233,7 +244,8 @@ fn control_held(
             "it spoke for a control of the page {:?} in the window {:?}, which are not a page of its own and its window",
             id.pipeline_id, id.webview_id
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_gone(id.pipeline_id)))
 }
 
 /// **Check 26, for a watch of the position.** The same, for the pair that names a watch.
@@ -251,7 +263,8 @@ fn watch_held(
             "it spoke for a watch of the page {:?} in the window {:?}, which are not a page of its own and its window",
             id.pipeline_id, id.webview_id
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_gone(id.pipeline_id)))
 }
 
 /// **Check 27, what is the first process's own.** Developer tools and Bluetooth are started by
@@ -439,7 +452,8 @@ fn document_that_asks(
                 "it asked in the name of the page {:?}, which is not a page of its own in the window {webview:?}",
                 source.pipeline_id
             ),
-        ));
+        )
+        .asked_by_a_page_if(record.has_gone(source.pipeline_id)));
     }
     match record.is_frame(source.pipeline_id) {
         // A page that was closed lately is not known any more: it says what it says.
@@ -516,7 +530,9 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // says it late too. The window opens a file only from a file, so a document that says it
         // is one must have been put at that address.
         EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document) => {
-            if window_shows_it(record, name, *webview)? == Timing::TooLate {
+            let timing = window_shows_it(record, name, *webview)
+                .map_err(not_counted_if_closed(record, *pipeline))?;
+            if timing == Timing::TooLate {
                 return Ok(Timing::TooLate);
             }
             if !record.holds_pipeline_of(*pipeline, *webview) {
@@ -525,7 +541,8 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                     format!(
                         "it named the page {pipeline:?}, which is not a page of its own in the window {webview:?}"
                     ),
-                ));
+                )
+                .asked_by_a_page_if(record.has_gone(*pipeline)));
             }
             if document.scheme() == "file" {
                 // A page that was closed lately is not known any more: its link is dropped.
@@ -559,11 +576,9 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::GetWindowRect(webview, _) |
         EmbedderMsg::GetScreenMetrics(webview, _) |
         EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview)?,
-        // What is the window's own, not an iframe's or a history page's: the title, the icon and
-        // the load status of the tab (check 26).
-        EmbedderMsg::ChangePageTitle(webview, _) |
-        EmbedderMsg::SetFavicon(webview, _) |
-        EmbedderMsg::NotifyLoadStatusChanged(webview, ..) => {
+        // What is the window's own, not an iframe's or a history page's: the title and the icon
+        // of the tab (check 26).
+        EmbedderMsg::ChangePageTitle(webview, _) | EmbedderMsg::SetFavicon(webview, _) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
         },
@@ -582,10 +597,11 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
             optional_window_held(record, name, *webview)?;
         },
         EmbedderMsg::ShowSimpleDialog(webview, dialog) => {
-            window_held(record, name, *webview)?;
             let (SimpleDialogRequest::Alert { id, .. } |
             SimpleDialogRequest::Confirm { id, .. } |
             SimpleDialogRequest::Prompt { id, .. }) = dialog;
+            window_held(record, name, *webview)
+                .map_err(not_counted_if_closed(record, id.pipeline_id))?;
             let timing = control_shown(record, name, id)?;
             if id.webview_id != *webview {
                 return Err(Refused::new(
@@ -607,7 +623,13 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
             written(record, name, *webview)?;
         },
         EmbedderMsg::GetClipboardText(webview, reader, _) => {
-            window_held(record, name, *webview)?;
+            let held = window_held(record, name, *webview);
+            match reader {
+                ClipboardReader::Person => held?,
+                ClipboardReader::Page(source) => {
+                    held.map_err(not_counted_if_closed(record, source.pipeline_id))?
+                },
+            }
             return read_of_the_clipboard(record, *webview, reader);
         },
         // A permission (check 11, and what follows it, check 29).
@@ -622,6 +644,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 )
             };
             window_held(record, name, *webview)
+                .map_err(not_counted_if_closed(record, source.pipeline_id))
                 .and_then(|()| document_that_asks(record, name, *webview, source))
                 .map_err(outlived)?;
             // One that is too late is not asked, so it opens no question.
@@ -684,7 +707,10 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                 ));
             }
         },
-        // Check 27: the first process starts these, not a content process.
+        // Check 27: the first process starts these, not a content process. The load status of a
+        // tab is the constellation's to say; a page tells it with `TopLevelHeadParsed` and
+        // `LoadFinished`.
+        EmbedderMsg::NotifyLoadStatusChanged(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |
         EmbedderMsg::GetSelectedBluetoothDevice(..) => first_process_only(name)?,

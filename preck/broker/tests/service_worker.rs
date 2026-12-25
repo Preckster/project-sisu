@@ -208,9 +208,9 @@ fn check_50_a_service_worker_of_a_closed_page_does_not_end_its_process() {
         let record = process(true, iframe, stays_in);
         never_ends::never_ends(&record, || say(&record, on, iframe, page));
         let record = process(false, iframe, stays_in);
-        // The constellation's gate counts no refusal for a closed page that it numbered,
-        // whatever registered (#1281).
-        if on == "constellation" && !iframe {
+        // The constellation's gate and that of a permission count no refusal for a closed page
+        // that the constellation numbered, whatever registered (#1281, #1366).
+        if (on == "constellation" || on == "permission") && !iframe {
             never_ends::never_ends(&record, || say(&record, on, iframe, page));
         } else {
             assert!(
@@ -261,8 +261,9 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
     PipelineNamespace::install(PipelineNamespaceId(9));
     let (window_a, window_b) = (window(3), window(4));
     let (a, b) = (pipeline(20), pipeline(21));
-    // For the constellation's gate the two are iframes' pages: it counts no refusal for a
-    // closed page that it numbered, whatever registered (#1281).
+    // For the gates of the constellation and of a permission the two are iframes' pages: they
+    // count no refusal for a closed page that the constellation numbered, whatever registered
+    // (#1281, #1366).
     let process = |iframes: bool| {
         let record = ProcessRecord::quiet("test");
         if iframes {
@@ -285,7 +286,7 @@ fn check_50_a_service_worker_excuses_only_the_page_that_registered_it() {
         "fonts",
         "painting",
     ] {
-        let iframes = on == "constellation";
+        let iframes = on == "constellation" || on == "permission";
         let record = process(iframes);
         never_ends::never_ends(&record, || {
             say_as_the_worker(&record, on, window_a, false, a)
@@ -308,9 +309,12 @@ fn check_50_a_service_worker_excuses_no_window_or_site_that_was_never_held() {
     PipelineNamespace::install(PipelineNamespaceId(9));
     let (window_a, window_b, never) = (window(3), window(4), window(5));
     let (a, b) = (pipeline(20), pipeline(21));
-    // With `stays`, the process still has a page in the window of A.
+    // With `stays`, the process still has a page in the window of A. The pages are iframes'
+    // pages: for one that the constellation numbered, the gate counts no refusal once it has
+    // gone (#1366).
     let process = |stays: bool| {
         let record = ProcessRecord::quiet("test");
+        record.set_own_namespace(a.namespace_id);
         record.hold_url(&own());
         record.hold_pipeline(a, window_a, &own());
         record.hold_pipeline(b, window_b, &own());
