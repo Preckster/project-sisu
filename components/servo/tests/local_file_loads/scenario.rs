@@ -195,6 +195,9 @@ pub fn only_a_local_file_opens_a_local_file(servo_test: ServoTest) {
     wait_until(&servo_test, &web, "document.title === 'web'");
     wait_until(&servo_test, &web, blank);
     assert!(delegate.opened.borrow().is_empty());
+    // All web views share one rendering context, where a click goes to whichever of the shown
+    // ones is on top, and their order is not that of opening. Only the clicked one stays shown.
+    web.hide();
 
     // A local file, which the person opens: what it asks for goes.
     let local = open(&servo_test, &delegate, file);
@@ -220,6 +223,7 @@ pub fn only_a_local_file_opens_a_local_file(servo_test: ServoTest) {
         &unopened,
         "document.title === 'the linked file'",
     );
+    unopened.hide();
     // An `about:blank` frame is its maker's, and so what it may open is.
     let _ = evaluate_javascript(
         &servo_test,
