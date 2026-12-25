@@ -210,6 +210,7 @@ class MachCommands(CommandBase):
             "servo-canvas",
             "servo-constellation",
             "servo-devtools",
+            "servo-devtools-traits",
             "servo-fonts",
             "servo-hyper-serde",
             "servo-layout",
@@ -404,6 +405,11 @@ class MachCommands(CommandBase):
 
         print("Running command_base tests...")
         passed = servo.command_base_tests.run_tests() and passed
+
+        import python.servo.gstreamer_tests as gstreamer_tests
+
+        print("Running tests of the packaged GStreamer...")
+        passed = gstreamer_tests.run_tests() and passed
 
         print("Running WPT tests...")
         passed = wpt.run_tests() and passed

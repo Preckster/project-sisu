@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use content_security_policy::CspList;
@@ -9,6 +10,21 @@ use malloc_size_of_derive::MallocSizeOf;
 use serde::{Deserialize, Serialize};
 
 use crate::ReferrerPolicy;
+use crate::request::{InsecureRequestsPolicy, UpgradeInsecureNavigations};
+
+/// What a `blob:` URL keeps of the environment that made it, for the page that is loaded from it.
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct BlobUrlPolicy {
+    /// <https://html.spec.whatwg.org/multipage/#policy-containers>
+    pub policy_container: PolicyContainer,
+    /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#insecure-requests-policy>
+    ///
+    /// Not part of the policy container: a maker may have it from the page around it, with no
+    /// `upgrade-insecure-requests` in its own CSP list.
+    pub insecure_requests_policy: InsecureRequestsPolicy,
+    /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-insecure-navigations-set>
+    pub upgrade_insecure_navigations_set: HashSet<UpgradeInsecureNavigations>,
+}
 
 /// When a policy container is associated with a request, it has an additional state of "Client". As
 /// per the spec:

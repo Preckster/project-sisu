@@ -871,6 +871,8 @@ struct App {
     /// What the last download to end said, for the line at the foot of the page, until the next
     /// key or click.
     downloads_said: Option<String>,
+    /// Which window this is, for what it shares with the others (`Program::open_window`).
+    number: u64,
     /// Why this window keeps nothing, when it was not asked to (rules DF6 to DF8): said in the
     /// panel over the page until the next key.
     kept_said: Option<String>,
@@ -1630,6 +1632,7 @@ impl Drop for App {
             self.loaded.borrow_mut().keep(&page.profile);
         }
         // The downloads are the program's: they go on while another window is open.
+        self.downloads.borrow_mut().window_gone(self.number);
         if self.program.close_window() {
             self.downloads.borrow_mut().stop_all();
         }

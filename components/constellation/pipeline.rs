@@ -120,6 +120,10 @@ pub struct Pipeline {
     /// The active history state for this pipeline.
     pub history_state_id: Option<HistoryStateId>,
 
+    /// For a page that history loaded again: the history states that the document before
+    /// stored. This one cannot read them itself, so it is sent their data.
+    pub inherited_history_states: FxHashSet<HistoryStateId>,
+
     /// The sandbox flags that the constellation knows this page to be limited by: those it was
     /// made with. A window or nested frame that it makes gets no fewer (`sandbox_limits.rs`).
     pub sandboxing_flags: SandboxingFlagSet,
@@ -266,6 +270,7 @@ impl Pipeline {
             load_data,
             document_origin_details: None,
             history_state_id: None,
+            inherited_history_states: Default::default(),
             sandboxing_flags,
             completely_loaded: false,
             load_finished: false,
