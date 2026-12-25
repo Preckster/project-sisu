@@ -47,7 +47,7 @@ use servo_base::id::{
     CookieStoreId, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID,
     TEST_WEBVIEW_ID, WebViewId,
 };
-use servo_constellation_traits::{LoadData, ScriptToConstellationMessage};
+use servo_constellation_traits::{LoadData, ScriptToConstellationMessage, ServiceWorkerAlgorithm};
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::{ImmutableOrigin, ServoUrl};
@@ -220,7 +220,6 @@ mod claim_on;
 mod never_ends;
 #[path = "support/register.rs"]
 mod register;
-use register::register_a_service_worker;
 
 /// Check 50: addresses that a page may name and may not have.
 #[test]
@@ -423,7 +422,8 @@ fn check_50_a_service_worker_registration_counts_for_nothing_while_they_are_off(
                 Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
             );
         }
-        register_a_service_worker(&record, webview, page);
+        let registration = (webview, page, register::registration());
+        assert!(constellation::rule(&record, registration).is_none());
         record.release_pipeline_at(
             page,
             Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
@@ -688,6 +688,38 @@ fn check_2_storage_of_an_origin_that_the_process_does_not_hold_is_refused() {
         )
         .is_ok()
     );
+}
+
+/// Check 62: while service workers are off, none is registered, unregistered or looked up, which
+/// would each start the manager of the origin's workers. Each try is counted.
+#[test]
+fn check_62_no_service_worker_is_started_while_they_are_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let record = holding_one_site();
+    let ScriptToConstellationMessage::ServiceWorkerAlgorithm(
+        ServiceWorkerAlgorithm::StartRegister(job),
+    ) = register::registration()
+    else {
+        panic!("not a registration")
+    };
+    let algorithms = [
+        register::registration(),
+        ScriptToConstellationMessage::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::Unregister(
+            job,
+        )),
+        ScriptToConstellationMessage::ServiceWorkerAlgorithm(
+            ServiceWorkerAlgorithm::MatchServiceWorkerRegistration {
+                storage_key: origin(&own()),
+                client_url: own(),
+                result_handler: GenericCallback::new(|_| {}).expect("a callback"),
+            },
+        ),
+    ];
+    for (count, algorithm) in algorithms.into_iter().enumerate() {
+        assert!(constellation::rule(&record, (TEST_WEBVIEW_ID, PAGE, algorithm)).is_none());
+        assert_eq!(record.refused(), count + 1);
+    }
 }
 
 /// Check 2, the handle of a cache: `no_handle_to_a_cache` in `src/storage.rs`. What is sent

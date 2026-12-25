@@ -95,7 +95,8 @@ pub mod jsapi {
 
     /// The global object of the realm that `obj` was made in (`js::jsapi::GetNonCCWObjectGlobal`), or null if the
     /// thread has no runtime. The realm is found as `AutoRealm::new` finds it (`stand-in-slice-1.md`, row 7): the
-    /// realm of a wrapper, of an object that `JS_NewObject` made, or of a global; the current realm for any other
+    /// realm of a wrapper, of an object that `JS_NewObject` made, of a function, or of a global or an
+    /// `Object.prototype` in the object's chain of prototypes; the current realm for any other
     /// object.
     ///
     /// # Safety

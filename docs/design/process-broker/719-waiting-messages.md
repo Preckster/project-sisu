@@ -30,7 +30,9 @@ page's title that waits in the channel could come after the end of its load. A p
 more than 16 things while the window is busy can still be overtaken so. A constellation reader that
 holds one message also lags the script: in tests under load, going back 21 entries was then refused
 as too far (the tests of trimmed history entries failed in 20 of 20 runs; with 16 in 8 of 20,
-with no bound in 7 of 20, so those tests are not steady under load either way, #1619).
+with no bound in 7 of 20, so those tests are not steady under load either way, #1619). The tests of
+discarded entries failed in 20 of 20 runs with one message, in 4 with 16, in 3 with 64 and in 1
+with no bound; whether 16 is a little worse than no bound there is not settled by 20 runs.
 
 For each process there then waits, on these paths, at most 16 messages in the window's queue and
 at most 16 in each of the constellation's readers, plus the ones in the gates' hands.
@@ -49,6 +51,8 @@ a gate with a thread of its own, not in `admit_relay`.
   wait behind a process;
 - painting's queues;
 - the service worker managers' channels to the constellation;
+- the constellation's queue of redirected page loads (`redirect_receiver`, #941), which has no
+  bound;
 - the size of a single message;
 - what stays in the sockets: the kernel holds hundreds of small messages, and a message that
   carries shared memory is small. Their regions are the first process's only when it reads them;
