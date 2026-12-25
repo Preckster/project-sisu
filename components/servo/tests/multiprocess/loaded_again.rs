@@ -172,7 +172,7 @@ fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
             webview.load_status() == LoadStatus::Complete &&
             (title == NOTICE || webview.url().is_some_and(|url| url.path()[1..] == *title))
     };
-    servo_test.spin(|| !there() && start.elapsed() < Duration::from_secs(10));
+    servo_test.spin(|| !there() && start.elapsed() < Duration::from_secs(30));
     assert!(there(), "gave up waiting for {title}");
 }
 

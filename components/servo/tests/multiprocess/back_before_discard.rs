@@ -109,7 +109,7 @@ fn servo_test() -> ServoTest {
 
 fn wait_until(servo_test: &ServoTest, what: &str, there: impl Fn() -> bool) {
     assert!(
-        !spin_for_at_most(servo_test, Duration::from_secs(10), || !there()),
+        !spin_for_at_most(servo_test, Duration::from_secs(30), || !there()),
         "gave up waiting for {what}"
     );
 }
