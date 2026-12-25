@@ -44,7 +44,7 @@ The names are the `name:` of each job.
 A push to a pull request takes 17 runners (Linux 7, Windows 6, `Clippy` 1, and the three others), and a change of documents only takes 8 (Linux 2, Windows 2, `Clippy` 1, and the three others);
 before issue #592, with `Clippy` in three jobs, 19 and 9.
 Do not rename a job without changing the branch protection with it.
-The parts have names of their own (`Linux part (unit tests)` and so on) that are not required: the job that waits for them is.
+The parts and the two `changed files` jobs can be required by their own names, which is to replace the two last jobs: [The required checks](#the-required-checks).
 
 None of the six has a `paths:` filter. A required check that a filter skips never reports, and a pull request that waits for it can never be merged. The six therefore run on every pull request, whatever it changes, a change to documents included. For a pull request that changes only documents, the three that build say so and pass without building ([Documents only](#documents-only)).
 A draft runs only part of the two builds, under other names ([Drafts](#drafts)).
@@ -110,7 +110,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - **The figures.** Every run prints the figures of section 2.1 of the plan, so that they can be read in the log of the `Style` check and followed over time: the files with a `use js::` statement (797), the distinct items imported (571), the share of all imports made by the 8 most imported items (51.7%; the plan's "50%" is the half that these 8 are the fewest items to reach, which the check prints on its own line), the 49 files that import from the engine's API, and the 4 that call it by path.
 - **Run it yourself**, from the root of any checkout, in about a second: `python3 etc/ci/check_engine_calls.py`. After a deliberate change, `python3 etc/ci/check_engine_calls.py --write` rewrites both lists from the source, and the difference shows in the pull request.
 
-**The tests of each crate.** The step is `python3 etc/ci/check_checks_doc.py`. It reads this page and the two build workflows, with the same `python3` and in about a second, and compares the `cargo test` commands the workflows run with the rows of the table [Tests of each crate](#tests-of-each-crate). It exits with an error, naming the command, if a workflow runs a command that has no row, if a row names a command that no workflow runs, if a row and the workflows disagree about Linux or Windows, or if the rows (or the steps in a workflow) are out of alphabetical order or hold a command twice. It also compares the list [The steps of the Style check](#the-steps-of-the-style-check) with the steps of `style.yml`, by name, and exits with an error if a step has no item, an item names no step, a name is there twice, or a step has no name. To add a step to the `Style` check, give it a name and add its item to that list. To add a test of a crate, add its step to the workflow and its row to the table; for the test, the row is the whole change to this page. It was chosen over generating the table from the workflows because the table also says what each test is for and why it is Linux only, which a script cannot know, and because a row written by hand is a line that a pull request adds and that no other pull request touches. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_checks_doc.py`.
+**The tests of each crate.** The step is `python3 etc/ci/check_checks_doc.py`. It reads this page and the two build workflows, with the same `python3` and in about a second, and compares the names of [The required checks](#the-required-checks) with the jobs, and the `cargo test` commands the workflows run with the rows of the table [Tests of each crate](#tests-of-each-crate). It exits with an error, naming the command, if a workflow runs a command that has no row, if a row names a command that no workflow runs, if a row and the workflows disagree about Linux or Windows, or if the rows (or the steps in a workflow) are out of alphabetical order or hold a command twice. It also compares the list [The steps of the Style check](#the-steps-of-the-style-check) with the steps of `style.yml`, by name, and exits with an error if a step has no item, an item names no step, a name is there twice, or a step has no name. To add a step to the `Style` check, give it a name and add its item to that list. To add a test of a crate, add its step to the workflow and its row to the table; for the test, the row is the whole change to this page. It was chosen over generating the table from the workflows because the table also says what each test is for and why it is Linux only, which a script cannot know, and because a row written by hand is a line that a pull request adds and that no other pull request touches. `--self-test` breaks the rules of the required checks in memory. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_checks_doc.py`.
 
 **Colours and sizes of the window.** The step is `python3 etc/ci/check_palette.py --self-test` and then `python3 etc/ci/check_palette.py` (issue #82). It reads `preck/shell/palette.toml`, the one file that the window's colours and sizes are built from (`preck/shell/build.rs` writes it out as Rust, so the code and the check read the same lines and cannot drift), with the `python3` of the runner and in a fraction of a second. It fails if, in any of the four palettes, their light and dark variants or high contrast, a text is under 4.5 to 1 against its background, or an outline or the ring under 3 to 1 (WCAG 2.2, success criteria 1.4.3 and 1.4.11); if a tab-group name, or a palette's text (the words of a tab in a group), is under 4.5 to 1 on a group's band, or the ring under 3 to 1 on it; if a control is under 24 logical pixels high or the ring under 2 wide; or if the file itself is wrong. The borders of the palettes are exempt from 3 to 1 and measured only in high contrast. [The palette](design/ux/palette.md), section 5, has the whole list. `--self-test` changes the file in memory in each of those ways and fails unless the check fails each time. **Run it yourself**, from the root of any checkout: `python3 etc/ci/check_palette.py`; it prints every pair with its ratio. To see it fail, make one colour in the file faint and run it again.
 
@@ -232,13 +232,13 @@ A pull request into `dev` that changes only documents that no build or test read
 
 A change **concerns Windows** when a changed file is `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` of the root, `build-linux.yml` or `build-windows.yml`, a `.ps1` file, or has `windows` in its path; when it is Rust that chooses code by the system (`cfg(windows)`, `cfg(unix)`, `target_os = "windows"` or `"linux"`, `target_family`, `windows_sys`, `winapi`), before or after the change; or when its crate is built differently by system (its `Cargo.toml` has a `[target.…]` section for one, or its `build.rs` chooses code by the system). It is a guess from the text: what it misses is found when the pull request is marked ready.
 
-The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts, the matrix of the job `parts`.
+The rule is `etc/ci/builds_needed.py`, which also holds the list of the parts.
 
-**The required checks do not pass from a short run.** In a short run the last job of each build workflow is called `Linux build and test (draft)` or `Windows build and test (draft)`. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
+**The required checks do not pass from a short run.** In a short run the first and the last job of each build workflow have other names: `Linux changed files (draft)` and `Linux build and test (draft)`, and the same for Windows. The rulesets require the names without `(draft)`, which the head of such a run does not have at all: GitHub shows them as expected and not reported.
 
 **The whole.** Marking the pull request ready runs everything on the same head (`ready_for_review`). A draft gets the whole with the label `full-checks`: adding it starts the builds again (`labeled`), and every later push runs the whole while the label is there. From a command line: `gh api repos/preck-dev/project-sisu/issues/<number>/labels -f 'labels[]=full-checks'`. GitHub cannot start a workflow for one label only, so adding any other label to a pull request starts its two build workflows again too (and cancels the runs in progress). Taking the label off starts nothing.
 
-A short run that is cancelled this way before it ended, by marking the draft ready or by a label, leaves failed or cancelled checks on the head, some under the unevaluated text of their job's `name:` (`needs.changes…`, `Windows part ${{ matrix.title }}`). None of them is a required name; the checks of the new run are the ones that count.
+A short run that is cancelled this way before it ended, by marking the draft ready or by a label, leaves failed or cancelled checks on the head, some under the unevaluated text of their job's `name:` (`needs.changes…`). None of them is a required name; the checks of the new run are the ones that count.
 
 Pushes to `dev` and `main` and pull requests into `main` run everything.
 
@@ -246,8 +246,8 @@ Pushes to `dev` and `main` and pull requests into `main` run everything.
 
 **Why (issue #477).** `Linux build and test` and `Windows build and test` used to run every step one after another in one job: on pull request #476, 39 and 40 minutes, of which the build itself was 5 and 7 (the build cache works, [below](#the-build-cache)). The rest was set-up and tests that do not depend on one another. Each workflow now has:
 
-1. **A job `parts` with a matrix**: the parts run at the same time, each on a runner of its own, each with the same set-up (checkout, tools, the build cache, the system packages or the Rust toolchain) and then the steps of its own part. Every other step is skipped there by `matrix.group` in its `if:`. A skipped step costs nothing, so the file keeps the steps in one list, in the alphabetical order of their `cargo test` commands, which `etc/ci/check_checks_doc.py` reads.
-2. **The job with the name the rulesets require** (`Linux build and test`, `Windows build and test`), which `needs: parts`, runs also when a part failed or timed out (`if: ${{ !cancelled() }}`; not when the whole run is cancelled, [Concurrency](#what-every-workflow-has-in-common)) and fails unless every part succeeded, or nothing needed building ([Documents only](#documents-only)) (on Linux it then also compares the pictures of the two builds, below). **The six names are therefore the same as before and the rulesets of `dev` and `main` need no change.** The parts' own checks are new names that nothing requires; the pull request still cannot be merged when one of them fails, because the job that waits for it fails too.
+1. **One job for each part**, with a fixed name, so that it can be required: the parts run at the same time, each on a runner of its own, each with the same set-up (checkout, tools, its store of compiled crates, the system packages or the Rust toolchain) and then the steps of its own part. The list of steps is written once, in the job `build` (the YAML anchor `part-steps`), and the other parts run the same list; every other step is skipped by `github.job`, the job's id, in its `if:`. A skipped step costs nothing, so the file keeps the steps in one list, in the alphabetical order of their `cargo test` commands, which `etc/ci/check_checks_doc.py` reads.
+2. **The job with the name the rulesets require** (`Linux build and test`, `Windows build and test`), which needs all the parts, runs also when a part failed or timed out (`if: ${{ !cancelled() }}`; not when the whole run is cancelled, [Concurrency](#what-every-workflow-has-in-common)) and fails unless every part succeeded, or nothing needed building ([Documents only](#documents-only)) (on Linux it then also compares the pictures of the two builds, below). A part that was wanted must have succeeded and every other must be skipped.
 3. **On a push to `dev` only, a job that deletes older stores** (`Linux stores, older ones deleted`, `Windows ...`; [below](#the-build-cache)).
 
 | Linux part | Runs |
@@ -256,7 +256,7 @@ Pushes to `dev` and `main` and pull requests into `main` run everything.
 | `Linux part (unit tests)` | `./mach test-scripts`; `./mach test-unit`; the `cargo test` of preck-blocker, preck-broker, preck-fonts-check, preck-headless, preck-media, preck-process, preck-shaping-check and preck-shell |
 | `Linux part (engine tests)` | The tests of the JavaScript engines with Boa (also collecting at every allocation) and with SpiderMonkey, the trial's checks, the check that no new machine code is mapped, and the tests of generated glue with each engine |
 | `Linux part (page tests)` | The `cargo test` of preck-shell's unit tests with the window; the 14 `cargo test -p preck-shell --test …` page tests that start a server on the loopback address and load pages in the engine; the tests of the search field of Settings and of the check box, which need neither |
-| `Linux part (servoshell on Boa)` | The tests of the glue of the real interfaces on Boa (issue #447); `./mach build --features boa` and the build-check page on that build (issue #443, #444); the pages of two origins and a navigation on it (`python3 tests/boa/window-proxy/run.py target/debug/servoshell`, issue #625, and `Location` on them, issue #626), a page of named access on `window` and `document` (issues #632 and #1012), a page on the prototypes of the window (issue #1011), and one on names read through them after a `delete` (issue #1040), which fail unless every line they log says PASS. The build part renders the same page with the SpiderMonkey build; both parts hand their PNGs on as one-day artefacts (`build-check-spidermonkey`, `build-check-boa`), and `Linux build and test` compares the bytes. A tab with an endless script is opened and closed through WebDriver (`python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell`, issue #855), which fails unless the script ran and the program then stopped using the processor. It has a [store of compiled crates of its own](#the-parts-own-stores-issue-592) |
+| `Linux part (servoshell on Boa)` | The tests of the glue of the real interfaces on Boa (issue #447); `./mach build --features boa` and the build-check page on that build (issue #443, #444); the pages of two origins and a navigation on it (`python3 tests/boa/window-proxy/run.py target/debug/servoshell`, issue #625, and `Location` on them, issue #626), a page of named access on `window` and `document` (issues #632 and #1012), a page on the prototypes of the window (issue #1011), and one on names read through them after a `delete` (issue #1040), which fail unless every line they log says PASS. The build part renders the same page with the SpiderMonkey build; both parts hand their PNGs on as one-day artefacts (`build-check-spidermonkey`, `build-check-boa`), and whichever of the two parts is later compares the bytes, as `Linux build and test` does again. A tab with an endless script is opened and closed through WebDriver (`python3 tests/boa/tab-close/run.py --one-tab target/debug/servoshell`, issue #855), which fails unless the script ran and the program then stopped using the processor. It has a [store of compiled crates of its own](#the-parts-own-stores-issue-592) |
 
 | Windows part | Runs |
 | --- | --- |
@@ -275,7 +275,7 @@ Every test step that ran before still runs, on the same system and in the same o
 
 **The part of the window on Windows has no `servoshell.exe`.** `.\mach build` looks for `target\debug\servoshell.exe` after any build, to copy the ANGLE and Visual C++ DLLs next to it, and stops with "No Servo binary found" if it is not there. The part that builds `preck-shell` alone has no servoshell, so it first makes an empty file of that name; nothing in the part runs it.
 
-**Not changed: when the Windows download is offered.** It is offered only when every step of the workflow passed, the unit tests and the window checks (`uia-dump` among them) included. The window checks do not run on the offered file itself: the window part builds a `preck-shell.exe` of its own, from the same commit with the same command. The offered one, built by the build part, is only run with `--check`, beside servoshell's page load and the media probe. The unit tests and the window checks are other parts now, so the work is split in two: the build part collects the programs, runs them from the collected copy and runs the media probe, as before, and hands the collected folder on as an internal artefact that lives one day (`windows-programs-staged`, which nothing points to); a job of its own, `Windows download` (`needs: parts`, `if: success()`, a push to `dev` only), then uploads it as `windows-test-build-<commit>` and says where it is. When any part fails, that job does not run and nothing is offered ([The Windows download](#the-windows-download), "When").
+**Not changed: when the Windows download is offered.** It is offered only when every step of the workflow passed, the unit tests and the window checks (`uia-dump` among them) included. The window checks do not run on the offered file itself: the window part builds a `preck-shell.exe` of its own, from the same commit with the same command. The offered one, built by the build part, is only run with `--check`, beside servoshell's page load and the media probe. The unit tests and the window checks are other parts now, so the work is split in two: the build part collects the programs, runs them from the collected copy and runs the media probe, as before, and hands the collected folder on as an internal artefact that lives one day (`windows-programs-staged`, which nothing points to); a job of its own, `Windows download` (it needs all the parts, `if: success()`, a push to `dev` only), then uploads it as `windows-test-build-<commit>` and says where it is. When any part fails, that job does not run and nothing is offered ([The Windows download](#the-windows-download), "When").
 
 **Tried before the merge: the path of a push to `dev` (issue #477).** A pull request skips the hand-on steps and the jobs `Linux build cache`, `Windows build cache` and `Windows download`, so they were run once on a branch of the pull request (`hampus/477-trial`; its commits differed from the pull request by temporary lines, removed again: the branch added to `push:` and to every test for `refs/heads/dev`, and the step `Save the build cache` replaced by an `echo`, so that the repository's 10 GB of caches and `dev`'s own were not touched). Run 50638499568 (Linux) and run 50638499611 (Windows), commit `1856a28`, 20 December 2026, all jobs green:
 
@@ -293,9 +293,62 @@ The names of the files that were only read again are 150 to 240 KB of text for a
 
 The download appears only after all the parts passed. In run 50638499611 the build part had handed the folder on at 14:52:41 UTC (`windows-programs-staged`, 552,441,312 bytes, 43 files); the last part, the unit tests, ended at 15:01:05; `Windows download` ran from 15:01:08 to 15:02:05 and made `windows-test-build-<commit>`, 170,458,731 bytes to download (552,434,738 bytes in 43 files once unpacked: the same layout as before, `preck-shell.exe`, `servoshell.exe`, five DLLs, `resources`, `licences`, `LICENSE`, `README.txt`, `SOURCE.txt`). In a second run on the same branch with a step that fails on purpose in the window part (run 50641675850, commit `7ab7bff`), the build part and the unit tests passed, the window part failed, `Windows download` was **skipped**, no `windows-test-build-<commit>` was made (only `windows-programs-staged`, which nothing points to and which GitHub deletes after a day) and `Windows build and test` failed. What this does not show: the run for a push to `dev` itself (the condition `github.ref == 'refs/heads/dev'`) and the actual saving of the cache; the first push to `dev` after the merge is the proof of those.
 
-**Adding a test step.** Write it in the place its command takes in the alphabetical order, with `if: ${{ !cancelled() && matrix.group == '<part>' }}` where `<part>` is `build`, `unit`, `engines`, `pages` or `boa` on Linux and `build`, `window` or `unit` on Windows; put it in the part whose time it adds the least to, and add its row to [Tests of each crate](#tests-of-each-crate) as before. A step that needs the build of its part (the checks after `./mach build`) keeps `steps.<id>.conclusion == 'success'` in its condition, as before. A new part is a new row of the matrix and a new name in the gate job's `needs`, which is `parts` already: the gate needs no change.
+**Adding a test step.** Write it in the place its command takes in the alphabetical order, with `if: ${{ !cancelled() && github.job == '<part>' }}` where `<part>` is `build`, `unit`, `engines`, `pages` or `boa` on Linux and `build`, `window` or `unit` on Windows; put it in the part whose time it adds the least to, and add its row to [Tests of each crate](#tests-of-each-crate) as before. A step that needs the build of its part (the checks after `./mach build`) keeps `steps.<id>.conclusion == 'success'` in its condition, as before. A new part is a row of `PARTS` in `etc/ci/builds_needed.py`, a job like the others, its id in the `needs` of the last job and of the job that deletes older stores, its name in [The required checks](#the-required-checks) (`etc/ci/check_checks_doc.py` fails until all of that is done) and, by the owner or the orchestrator, in the two rulesets.
 
 **Times.** Before and after on three runs each: [Before and after issue #477](checks/history/times.md#before-and-after-issue-477).
+
+### The required checks
+
+**Why (issue #592).** `Linux build and test` and `Windows build and test` run for some seconds after the last part, and stood at the end of the queue for a runner for 10 to 40 minutes. With the parts required by their own names, GitHub works out the result itself and no job waits for another. A commit status reported by the last part was not taken: it needs a right to write statuses in a job that runs the pull request's code.
+
+These are the names that the rulesets of `dev` and `main` are to require. `etc/ci/check_checks_doc.py`, a step of `Style`, fails if this list and the names in the workflows differ.
+
+- `Clippy`
+- `Dependencies`
+- `Sign-off`
+- `Style`
+- `Linux changed files`
+- `Linux part (build, smoke tests, window)`
+- `Linux part (engine tests)`
+- `Linux part (page tests)`
+- `Linux part (servoshell on Boa)`
+- `Linux part (unit tests)`
+- `Windows changed files`
+- `Windows part (browser window, UI Automation)`
+- `Windows part (build, smoke tests, crates)`
+- `Windows part (servoshell on Boa)`
+- `Windows part (unit tests)`
+
+**How they hold.**
+
+- A job that GitHub skips counts as passed. So a part that the run does not want (documents only) passes under its own name, and the two `changed files` jobs must be required: without them, a first job that failed would skip every part and all of them would pass.
+- A failed or cancelled job does not pass.
+- In a draft the two `changed files` jobs have the names `... (draft)`, so the required name is missing until the whole run is there, although the parts that a short run leaves out show as skipped. For a moment after a pull request is marked ready, the new `changed files` job can have passed while GitHub has not yet made the checks of the parts and the skipped ones of the short run still stand. `Clippy`, which runs again too and takes minutes, is not green in that moment.
+- Each of the two Linux parts that renders the build-check page hands on its pictures and then looks for the other's, so the later one compares them.
+
+**Changing the rulesets**, for the owner or the orchestrator, once this list has been on `dev` with the jobs of these names. The last jobs stay in the workflows until a later pull request. A pull request whose last run is older than these jobs can lack a required name (a change of documents only, or a draft): close it and open it again. Run from the root of an up-to-date checkout of `dev`; the first block writes nothing to GitHub.
+
+```sh
+sed -n '/^### The required checks$/,/^### Linux build and test$/p' docs/checks.md | sed -n 's/^- `\([^`]*\)`$/\1/p' |
+  jq -R '{context: ., integration_id: 15368}' | jq -s . > checks.json
+test "$(jq length checks.json)" = 15 || echo 'STOP: the list is not whole'
+for id in 29120974 29118210; do
+  gh api repos/preck-dev/project-sisu/rulesets/$id |
+    jq '{name, target, enforcement, bypass_actors, conditions, rules}' > before-$id.json
+  jq --slurpfile checks checks.json '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) = $checks[0]' before-$id.json > after-$id.json
+  diff before-$id.json after-$id.json
+done
+```
+
+Read the two differences: only the list of names may differ. Then, in the same folder (running the block above again after this would overwrite the way back):
+
+```sh
+for id in 29120974 29118210; do
+  gh api --method PUT repos/preck-dev/project-sisu/rulesets/$id --input after-$id.json
+done
+```
+
+**The way back**, to the six checks: `gh api --method PUT repos/preck-dev/project-sisu/rulesets/<id> --input before-<id>.json`, for both ids.
 
 ### Linux build and test
 
@@ -354,7 +407,7 @@ The download appears only after all the parts passed. In run 50638499611 the bui
    - **The system's service is a choice, and nothing leaves the computer (issue #376, test LT2 and LT6 of [`design/location.md`](design/location.md)).** The step "The system's service is a choice and nothing leaves the computer (preck-shell --check-system-location, strace)" runs `preck-shell --check-system-location` under `strace -f -e trace=network`. The program starts the engine with no window, gives it a stand-in for the system's service, and serves pages from a small server of its own on the loopback address (`127.0.0.1`, and `127.0.0.2`, which is another host). A page that asks for the position is allowed under the place, the person then chooses the system's service, and the program checks that nothing was asked of the stand-in by the choice or before a site was allowed under the new source; that the site is asked again, with the second line of the question in the words of the system (rule LS2); that "Allow this time" gives the page what the stand-in answers and not the place that is also set (LO4); that a refusal and a service that finds nothing each give the page the answer that no position is available and that the window can tell which (LS4); that an answer holds only for the source it was given under, is kept with it in the profile, and holds again when the setting is changed back (LO5); that a page that watches is told what the service says and nothing more once the setting is changed back; that a page that watches and is left for another page of the tab keeps no watch and the stand-in is not asked again for it after a wait longer than the interval of the watch; and that with the usual value a page that watches does not reach the stand-in either. Last, on Linux, it puts the engine's own source back, armed with the engine's test position so that GeoClue is not asked, and checks what a page is told through the window's delegate. The trace is read as for `--check-location`: the loopback address only, and no connection to a unix socket whose path holds `dbus`.
    - **The place in Settings, in the window, issue #373 ([`design/location.md`](design/location.md), rules LP2 and LP3, and the table of its section 5.4).** The step "The place is chosen in Settings and a page that watches is told (preck-shell --check-place)" runs `preck-shell --check-place --profile FOLDER` with a new folder, in a virtual display. The window starts a small server of its own on the loopback address (a port that the system chooses), loads a page from it that watches the position (`watchPosition`) and writes every answer into its title, and allows every request for the location itself (the location is not offered to the person yet, rule LQ4, so the test is the person). Then it does what a person does: the page must have been told that no position is available; Settings is opened at the place in the tab of the page (the way the button beside the site button will open it, rule LQ3), with the keyboard on the place; Enter opens the field, `91, 0` is typed and Enter refuses it with the line that says where the numbers lie, keeping nothing (not in the profile, not in its file `settings.json`, and not in the engine); Escape leaves the field; Enter opens it again, `61.4978, 23.7610` is typed and Enter keeps it as `61.498, 23.761` in the profile, in its file and in the engine, while the page, which Settings is in front of, is told nothing for the next 90 redraws of the window; Enter opens the field again (a place is kept already), `Tampere` is typed, which lists exactly one town of the list that is in the build, `Tampere, Finland`, and chooses nothing (what is typed and not picked is no place: the profile, its file and the engine still have `61.498, 23.761`), Down puts the arrow keys on the town, and Enter picks it: `Tampere, Finland` is kept in the profile, in its file and in the engine, and the page, which Settings is still in front of, is told nothing for another 90 redraws; and Alt+Left (Back) shows the page again, which is then told the point that the list has for Tampere, accurate to 10 km, and no height, direction or speed. A picture of the window at the end is made with `--screenshot`. This step is not put under `strace`, because the server is a connection to the loopback address; the next bullet is (issue #374). The unit tests of `settings/place.rs` (the table of section 5.4 and a sweep of 173,056 typed places against a second way of working them out) and of `check_place.rs` run with the others. **Run it yourself** after `./mach build -p preck-shell`: `xvfb-run -a target/debug/preck-shell --check-place --profile "$(mktemp -d)"`. Three faults put in one at a time were each caught: the place not given to the engine when the profile changes, the engine told that nothing is in front of the page, and a latitude beyond 90 that is kept. The check also failed, at its last step, on the window as it was before this issue, where Back did not leave Settings for a tab that had no earlier page.
    - **Stopping a load, issue #826.** The step "A load is stopped with the button and with Escape (preck-shell --check-stop)" runs `preck-shell --check-stop` in a virtual display. The window starts on its new tab page and a small server of its own on the loopback address, one of whose addresses is accepted and never answered. That address is typed in a new tab and stopped with the button; a page is loaded to see that the tab still works; then the address is typed again over that page and stopped with the button, with Escape in the address field, with Space on the button reached by Shift+Tab, and with Escape with the keyboard on the page. A page that prevents Escape keeps loading; a page that waits for a picture is stopped, after Back to the page before it, where nothing loads, and Forward to it, where it still loads and the button is "Stop" again (issue #1245). A page busy in a script is given Escape and another address is typed before it answers: the new load goes on. An answer with no content (204) ends the load without "Page loaded". An address that fails once is reloaded from its page for a failure, has the Stop button, and is stopped. Over the page for a failure (an address where nothing listens), the load is stopped and that page is shown again. The button's name, what a screen reader is told, the address field and the page are looked at after each. About 40 seconds. With `--screenshot FILE` it also saves the window while a page loads (`…-loading.png`) and after the stop (`…-stopped.png`); `--size` and `--colours` give the other pictures.
-   - **A page is not told which palette is on, issue #550.** The step "A page is not told which palette is on (check_pages_not_told_palette.py)" starts `preck-shell` eight times, with each of the four palettes in light and in dark as `settings.json` of a profile keeps them, on a page of a server on the loopback address that sends back what a page can learn about colours (the media queries and the colours of the system). All eight answers must be the same, and each window's picture must hold the colour of its own tab band, so that the run is known to have changed the window. It takes about a minute. Run it yourself after `./mach build -p preck-shell`: `xvfb-run -a python3 etc/ci/check_pages_not_told_palette.py target/debug/preck-shell`.
+   - **A page is not told which palette is on, issue #550.** The step "A page is not told which palette is on (check_pages_not_told_palette.py)" starts `preck-shell` eight times, with each of the four palettes in light and in dark as `settings.json` of a profile keeps them, on a page of a server on the loopback address that sends back what a page can learn about colours (the media queries and the colours of the system). The page asks three seconds after it begins to load, when the window has been laid out, so that a theme that changed the size of the page is seen (issue #1310); the engine's first page already has that size (`chrome_height` in `preck/shell/palette.toml`, held by a test in `preck/shell/src/app/startup.rs`). All eight answers must be the same, and each window's picture must hold the colour of its own tab band, so that the run is known to have changed the window. It takes about a minute and a half. Run it yourself after `./mach build -p preck-shell`: `xvfb-run -a python3 etc/ci/check_pages_not_told_palette.py target/debug/preck-shell`.
    - **Choosing a town sends nothing (issue #374, test LT2 of [`design/location.md`](design/location.md)).** The step "Choosing a town sends nothing (preck-shell --check-place, strace)" is the run of the step before it (`preck-shell --check-place --profile FOLDER`, with the beginning of a town's name typed into the field of Settings and the town picked from the list that is in the build) put under `strace -f -e trace=network`, from the start of the program to its end, so that the first key typed in the field and every key after it are in the trace. The trace is then read as that of the location step above is: it must hold a connection to `127.0.0.1` (the page itself, so that the run is known to have looked), every internet address in it must be `127.0.0.1` or, for IPv6, `::1`, and no connection may be made to a unix socket whose path holds `dbus`. Finding a town in the list therefore asks no host.
 5. **Script tests: `./mach test-scripts`.** The tests of `mach`'s own Python code (the tidy rules, the try-job parser, the build scripts, what is handed to Cargo for `--features`). Seconds.
 6. **Unit tests: `./mach test-unit --nextest-profile ci`**, with `NEXTEST_RETRIES=2` and `LANG=en-US`, as in Servo's workflow. 1,117 tests in 66 test programs, run by `cargo nextest`.
@@ -711,99 +764,7 @@ A test behind both a system and a feature (for example `cfg(windows)` in a modul
 
 #### `cargo test -p preck-process`
 
-- `src/`: A unit test of the launcher's own two channels (issue #271): a program of Windows that ends at once is started in a child's place with the three handles inherited, and once it has ended the launcher can no longer write to the channel on which a child is told things, and the channel on which a child reports has closed, each within 5 seconds;
-  so the launcher holds neither of the child's ends.
-  Another (issue #772): what the launcher sends a child on the first channel is on that child's account, so that shared memory which the child does not take is refused beyond the bound of the `ipc-channel` fork.
-- `tests/descriptors.rs`: a content process cannot use up the descriptors in flight that the first process needs (F37, issue #511).
-- `tests/first_process_limit.rs`: the first process raises its own limit on open descriptors to what its bounds assume (F37, issue #511).
-- `tests/launch.rs`: It starts a real child, a small program of its own, and tests: that a lockdown's hooks run before the child receives its channels, in a fixed order (the log of the two processes is compared line by line);
-  that a lockdown that fails in the child stops the start before any data is sent;
-  that `--sandbox` on a system with no lockdown is an error and starts nothing;
-  that the program the embedder names is the one that runs;
-  and, from issue #89, that a child that cannot be run, ends without connecting, or ends before it has started is an error and not a wait for ever.
-- `tests/linux_lockdown.rs`: On Linux it also runs the test lockdown of issue #92 ([`design/process-lockdown-linux.md`](design/process-lockdown-linux.md)) in a real child: a file that opens elsewhere fails with `PermissionDenied`, in any thread, and the log names the path (a path with a line break stays on one line);
-  a socket of any family and a started program fail and the log names the family and the program (the program started four ways: Rust's `Command`, `fork` and `exec`, `posix_spawn` and `execv`, and none is ended by a signal);
-  a call that sets the action for `SIGSYS` does not remove the handler;
-  `socketpair` still works;
-  the child is not killed and ends with exit code 0;
-  the log can also carry the stack of each refusal (`PRECK_LOCKDOWN_STACKS`);
-  a call that a process is refused again is in the log once, and every time with the stacks (issue #456);
-  and memory that is writable and executable at once is refused, while writable memory can be made executable only when the engine makes machine code (skipped, with a message, on a kernel older than 6.3);
-  since issue #94, that the few files which describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and the others of `MACHINE_INFORMATION`) can be read and nothing next to them (`/proc/self/status`, a path with `..`, an open to write), and that a read which is allowed leaves no line in the log;
-  that the child's first line in the log is `preck-lockdown: content process <number>: open, socket and exec are refused ...`, which the smoke test with `--sandbox` requires of every content process;
-  since issue #621, that the child finds nothing of the process that started it in `/proc` (a made-up secret in its `environ`, `maps`, `cmdline`, `fd` and `cwd`), also through the lockdown's own descriptor of `/`, under a mount namespace and under Landlock, while the same child with no lockdown finds all five, that what is next to the listed files (`cgroup.procs`, `cpuidle`, `vulnerabilities`) cannot be opened, that every call that changes a file's mode, owner, size, times or attributes is refused and logged and leaves the file as it was, and that the files which describe the machine are read under either rule;
-  since issue #937, that what is not on the allow list is refused and named (among them `kill`, `tgkill` of another process, `clone` with each namespace flag, `setns`, `fallocate`, an `ioctl` off the short list, `bind`, `connect`, mapping a file as code with `mmap`, memory made writable and executable, `memfd_create` without `MFD_NOEXEC_SEAL` (a unit test has the rules of a kernel without the flag), setting another limit than that on descriptors, each call that sends or receives with `MSG_OOB`, a `getsockopt` for anything but `SO_SNDBUF`, attaching a socket filter with `setsockopt`, on x86-64 `arch_prctl`), each of which a child with no lockdown is not refused with `EPERM`, that what the list gives works, that a call newer than the list gets `ENOSYS`, that the limit on addresses is set, and the one on threads in a mount namespace and not under Landlock.
-- `tests/lockdown_log.rs`: Since issue #935, on Linux, the mode that logs what an allow list would refuse ([`design/process-lockdown-linux.md`](design/process-lockdown-linux.md), 2.8) in a real child:
-  a call that is not listed is written once and runs, also with every signal blocked (without the setting the same calls are refused);
-  a new process is written and a new thread is not;
-  what the lockdown refuses stays refused;
-  with `all` listed calls are written too, and no `clone3`, which the lockdown answers before the mode sees it;
-  a child that has a second thread is not started;
-  without the variable nothing is.
-- `tests/media_lockdown.rs`: Since issue #1236 the launcher keeps the limit on threads that the lockdown names, for the first process to count against. Since issue #460, on Linux, the lockdown of the media process ([`design/process-broker/454-media-process.md`](design/process-broker/454-media-process.md), section 8.3) in a real child, under a mount namespace and under Landlock: that the threads of another program of the user do not count against the limit on threads (set in a mount namespace, none under Landlock), that under Landlock threads with the default stack end with `EAGAIN` before there are as many as the limit on addresses holds stacks (issue #1236), and that on a kernel without `MFD_NOEXEC_SEAL` (stood for by a filter) shared memory is made and sent without it (issue #1154); the listed files can be read, also through a link, and no other;
-  the writing end of the sound's pipe is kept, and the pipe ends with the child;
-  nothing can be written, created, renamed or removed, with the system call filter and without it;
-  no program and no new process can be started;
-  no socket can be made or connected;
-  no capability is left in the namespace;
-  no device and no display's name;
-  no writable and executable memory, and nothing written into a file in memory can be mapped as code;
-  the handler of refused calls stays;
-  the limits on address space and threads;
-  system calls that are not listed;
-  a descriptor held from before is useless;
-  a refused namespace leaves Landlock, and without Landlock nothing starts;
-  and a media child is not started without its lockdown.
-  A machine that has only one of the two rules skips the other with a message;
-  in CI the job first runs with the runner's refusal of a user namespace and then lifts it and requires both (`PRECK_MEDIA_TESTS_NEED_BOTH`), of this and of the test of issue #621.
-- `tests/output.rs`: Since issue #936, what a child writes to, with real children:
-  its standard streams are pipes of its own and never the first process's terminal or log, nor another child's pipe, and on Linux nothing else of the first process stays open in it;
-  each line it writes is passed on with the mark of its process;
-  a child that stops halfway or floods holds up nobody;
-  and it is collected only when its output has been passed on.
-- `tests/windows_inherit.rs`: On Windows (issue #1066), a socket of the first process that may be inherited is in no content process, started with no lockdown, with a lockdown that leaves the start as it is, with the test token or with the lockdown of `--sandbox`;
-  and a program that `start_program` starts while the ends of a content process's channels may be inherited holds none of them, where one that Rust starts at that moment holds all three.
-  These tests run in the workflow `Windows lockdown` too.
-- `tests/windows_lockdown.rs`: Since issue #96 also, on Windows: the probe of the pieces of the Windows lockdown ([`design/process-lockdown-windows.md`](design/process-lockdown-windows.md)), which are a test tool;
-  since issue #270 the ones that are turned on are what `--sandbox` uses, since issue #945 those of the shape.
-  For each of 23 descriptions of pieces it starts a real child under them, once through the hook alone and once by the launcher;
-  the last of the 23 names no pieces, and is the lockdown that the crate chooses when nobody names one, which is what `--sandbox` gets.
-  The child tries what a lockdown is to refuse (other processes, the user's files and registry, the network, a new program, new machine code, pipes, libraries, a library with a low label, a font from memory, the clipboard) and the step prints what Windows answered to each, on lines that begin `probe|`.
-  Of the child that is started as `--sandbox` starts it, it requires what it requires of the shape of the design, each policy as Windows reports it, that the window system cannot be loaded, and that the same child under the plainest piece answers otherwise;
-  a child of its own that asks about a handle that is not one, or waits for it, is ended by Windows;
-  and handles pass both ways and the child hears on a channel that it made.
-  A requirement that is not met is printed on a line that begins `probe-requirement|`, with the piece's name.
-  Since issue #271 also, of the start (section 5.11 of that note): the launcher makes the channel on which a child is told things and the child inherits it, so that a child makes no channel in order to start.
-  Two children show it: the launcher starts the child under `restricted`, and it starts a child under `lockdown` that takes the starting token off its thread before step 2 of the start, says that the thread had none when the step was done (Windows' error 1008), and puts it back for the lockdown to give up.
-  Each is required to say that it had made no channel and had asked the first process for none when step 2 was done (since issue #272 a child can ask for one, so that it is the count that says that the start needs none).
-  What is not as required of these is printed on a line that begins `probe-requirement|the start|`.
-  Since issue #272 also, of a child's channels (section 5.12 of that note): a child that the launcher started asks the first process for every channel that it makes.
-  Under each of seven descriptions whose token refuses a pipe that is made and opened by name (`restricted`, `lockdown` and `low,untrusted` among them, and the two shapes of the design), the test requires that the same child, started alone, is refused a channel, and that the child that the launcher started makes one, sends the first process the sending end of one with shared memory and with bytes that need a channel of their own, hears on it, and by its own count made no channel itself and asked for some;
-  the count is required under the plainest token and of the child that is started as `--sandbox` starts it as well, where the token allows the name and only the count shows the change.
-  Each child that the launcher started asks for a hundred channels more, and the step prints what one cost on a line that begins `probe-time|`, beside what one costs the first process;
-  nothing is required of the figures.
-  What is not as required is printed on a line that begins `probe-requirement|channels|`.
-  The older requirements of the plainest piece, of the job and of the two shapes, which follow, are printed in the same way since then (`the plainest piece`, `the job by itself`, `the shapes`), and the test fails at the end if there is one such line;
-  that a name that is no piece starts nothing is a test of its own, with plain assertions.
-  It also requires that the plainest piece does what the test token does, that a job of the child's own shows in what the child reads of the innermost job that it is in (one process at most, and with `job-ui` every limit on the window system) and in what it is refused (a new program, a desktop), because "in a job" is true of every child of the launcher;
-  and of the two shapes of the design that Windows reports a restricted token at untrusted integrity, that the child reads those limits, that the child can open no other process, no file of the user and no part of the registry, that handles still reach it from the first process, and that new machine code is refused in the shape that bans it;
-  and that a name that is no piece starts nothing.
-  On a runner it puts a word into the clipboard;
-  elsewhere it leaves the clipboard alone.
-  Since issue #944 also (section 5.13 of that note): under the piece `desktop` the child is on a desktop that is not the first process's, and a message to a window of the first process is refused;
-  a child that finds itself on another desktop than the one it was told does not enter;
-  no token that the lockdown makes holds a privilege, the starting token included;
-  a child inherits an event that is on the list of handles and not one that is left off it;
-  and every handle that the probe's child holds after `enter` and `start`, under three descriptions (`--sandbox` and the two shapes of section 6 of that note), is on a list written in the test, with no more than two files that cannot be named (standard output and standard error).
-  These tests run in the workflow `Windows lockdown` too, on Windows 11 and Windows Server 2025.
-- `tests/windows_token.rs`: On Windows it also runs the tests of the test token of issue #91 ([decision record 0004](decisions/0004-windows-transport.md)) in a real child, which is started at low integrity: the child reports its integrity level and that `OpenProcess` on the process that started it is refused with "access denied" for `PROCESS_DUP_HANDLE` and for each of fifteen other rights, `PROCESS_TERMINATE` and `SYNCHRONIZE` among them, so that it cannot open that process at all (the same child without the token opens it with every one of them, so the refusals are the token's;
-  the step prints both lists);
-  its first channel is a handle that it inherited;
-  a channel, shared memory and a message too large for one write pass from the child to the first process and back, and between two such children;
-  and 500 messages with a handle each arrive in order (the step prints what one costs the child).
-  Since issue #243 also: the first process sends a large message to a child under the token that keeps the receiving end, reads nothing and is then killed;
-  `send` returns an error within 5 seconds of the kill (the step prints how long it took), a receiving end inside the message is closed, and the launcher has set the limit for a receiver that is there and takes nothing (`LARGE_SEND_LIMIT`, 30 seconds).
-  Since issue #272 also, for a small message, which a pipe takes without a reader: the first process holds the sending ends of two channels whose receiving ends are in such a child, one that it made itself and one that the child asked it for, and after the child is killed a `send` on each returns an error within 5 seconds, which it does only if no other process holds the receiving end (the step prints how long each took).
+One item for each test file: [Tests of `preck-process`](checks/tests/preck-process.md).
 
 #### `cargo test -p preck-shell --test less_motion_page`
 
@@ -890,15 +851,7 @@ Seconds each.
 
 ## The servers that a check starts
 
-A check that starts a small server of its own does not guess how long the server takes to start (issue [#833](https://github.com/preck-dev/project-sisu/issues/833)). After each start, `python3 etc/ci/wait_for_server.py URL` asks for a page until the answer has status 200, for at most 30 seconds, and otherwise ends with status 1, the address and the last error. The Style check runs its `--self-test`: a server that starts late is waited for, and no server is an error. It is used in:
-
-- `build-windows.yml`, the step "Read the window through UI Automation (uia-dump)": the servers on ports 8733, 8732 and 8731;
-- `build-linux.yml`, the step "No network call but the page's own while a notification is shown (strace)": port 8731;
-- `docs/design/boa-swap/pictures/check-page.sh`, for a page given as `http:`, on a free port (both workflows).
-
-`etc/ci/performance/test_all.sh`, which came from Servo and which no workflow runs, starts a server and does not wait; it is not changed.
-
-The first two steps print what their server wrote (`http.server` writes a line for each request) when they end, passed or not. They also set `PRECK_PRINT_LOAD_ERRORS`, with which `preck-shell` writes `preck-shell: a page could not be loaded: REASON` on standard error, `REASON` being the engine's own words. Without it the window writes nothing of the kind, because those words may name what a person tried to open. On Windows the case `failed` shows the line in every run.
+A check does not guess how long a server of its own takes to start: it waits until it answers. How, and which steps: [The servers that a check starts](checks/servers.md).
 
 ## What every workflow has in common
 
@@ -930,6 +883,7 @@ Neither uses a third-party action.
   On 23 December 2026 the closing jobs of superseded runs stood in a queue of over 100 jobs, and 8 such runs were cancelled by hand.
   A closing job has `if: ${{ !cancelled() }}`: it still runs when a job before it failed, and in a cancelled run GitHub marks it cancelled, not skipped, so it does not pass for the check.
   The step `python3 etc/ci/builds_needed.py check` of `Style` fails for a job with `always()`.
+  **Seen on `dev`** (24 December 2026, UTC): merges at 18:14:05, 18:17:24 and 18:19:25 and one more at 18:23:06. In each of `Clippy`, Linux and Windows the run of 18:11:15 went on, the runs of the first three merges were cancelled while they waited, and the newest one waited (Linux runs 51641237155 and 51643098650).
   A push to `main` is never cancelled and never replaced, and neither is a push to `dev` of `Sign-off`, `Style` or `Dependencies`: the group of such a run is its own number (`style-<run id>`).
   **For pushes to `dev`, `Clippy`, `Linux build and test` and `Windows build and test` have one group each** (`clippy-dev`, and so on;
   issue #592): the run in progress finishes (`cancel-in-progress` is off for pushes), one newer run waits, and when a still newer push arrives GitHub cancels the one that was waiting.
@@ -1034,9 +988,10 @@ What the other checks and workflows do:
 - [The build cache](checks/build-cache.md)
 - [Clippy](checks/clippy.md)
 - [Documents only](checks/documents-only.md)
+- [The servers that a check starts](checks/servers.md)
 - [Branch protection](checks/branch-protection.md)
 - [How we know that nothing runs for `servo-upstream`](checks/servo-upstream.md)
-- Tests of a crate: [ipc-channel-fork](checks/tests/ipc-channel-fork.md), [preck-fonts-check](checks/tests/preck-fonts-check.md), [preck-js](checks/tests/preck-js.md), [preck-shell](checks/tests/preck-shell.md), [script_tests](checks/tests/script_tests.md), [servo-script-bindings](checks/tests/servo-script-bindings.md)
+- Tests of a crate: [ipc-channel-fork](checks/tests/ipc-channel-fork.md), [preck-fonts-check](checks/tests/preck-fonts-check.md), [preck-js](checks/tests/preck-js.md), [preck-process](checks/tests/preck-process.md), [preck-shell](checks/tests/preck-shell.md), [script_tests](checks/tests/script_tests.md), [servo-script-bindings](checks/tests/servo-script-bindings.md)
 
 What only tells the past:
 
@@ -1062,5 +1017,4 @@ Pull requests that are all reviewed and change the same lines can run their chec
 ## Sources
 
 - [1] Servo's lint workflow, kept on `servo-upstream`: `git show origin/servo-upstream:.github/workflows/lint.yml`
-- GitHub's REST API description (the schema the bodies were compared with): https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.2022-11-28.json
 - cargo-deny 0.20.2: https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2

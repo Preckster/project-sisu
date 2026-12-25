@@ -31,8 +31,8 @@ use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
 use preck_broker::embedder::Timing;
 use preck_broker::{
-    Allowed, MOST_OPEN_QUESTIONS, PASTE_WINDOW, ProcessRecord, READ_WINDOW, RELEASED_GRACE,
-    UserInput, WRITE_WINDOW, embedder,
+    Allowed, MOST_OPEN_QUESTIONS, MOST_REFUSALS_IN_WINDOW, PASTE_WINDOW, ProcessRecord,
+    READ_WINDOW, RELEASED_GRACE, UserInput, WRITE_WINDOW, embedder,
 };
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSender, GenericSharedMemory, channel};
@@ -68,6 +68,77 @@ fn check_50_a_page_that_asks_the_window_too_much_does_not_end_its_process() {
         .collect();
     refused_for_ever("RequestPermission");
     drop(open);
+}
+
+/// Check 50: what names a page that the process had and that was closed longer ago than the grace
+/// is refused and does not end the process. What names a page that was put into another process
+/// does.
+#[test]
+fn check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_process() {
+    // `control_held`, `watch_held`, `document_that_asks`, `not_counted_if_closed`.
+    let world = world();
+    let record = &world.record;
+    let given_away = PipelineId::new();
+    record.give_away_pipeline(given_away);
+    // A window that still holds a page of the process, but one that was left for another site's.
+    let left_webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (left_page, closed_there) = (pipeline(1, 4), pipeline(1, 5));
+    let own = url("http://www.own.example/page.html");
+    record.hold_pipeline(left_page, left_webview, &own);
+    record.hold_pipeline(closed_there, left_webview, &own);
+    let long_ago = Instant::now() - RELEASED_GRACE * 2;
+    record.leave_tab_at(left_page, long_ago);
+    // The page closed in a window that shows another page of the process, in one that has no other,
+    // and in the one that was left.
+    let closed = [
+        (world.webview, world.frame),
+        (world.second_webview, world.second_page),
+        (left_webview, closed_there),
+    ];
+    for (_, page) in closed {
+        record.release_pipeline_at(page, long_ago);
+    }
+
+    let read = |webview, page| {
+        let reader = ClipboardReader::Page(source(page, false));
+        EmbedderMsg::GetClipboardText(webview, reader, callback())
+    };
+    let named = |webview, page| {
+        [
+            "HideEmbedderControl",
+            "MiddleClickedLink",
+            "RequestPermission",
+            "ShowEmbedderControl",
+            "ShowSimpleDialog",
+            "StartGeolocationWatch",
+            "StopGeolocationWatch",
+        ]
+        .map(|name| message(name, webview, page))
+        .into_iter()
+        .chain([read(webview, page)])
+    };
+    let counts = |asked: &EmbedderMsg| {
+        let refused = embedder::check(record, asked);
+        refused.expect_err(asked.into()).counts
+    };
+    for (webview, page) in closed {
+        for asked in named(webview, page) {
+            assert!(!counts(&asked), "{asked:?} of a closed page");
+        }
+        for asked in named(webview, given_away) {
+            assert!(counts(&asked), "{asked:?} of another process's page");
+        }
+    }
+
+    let refused = |page| {
+        let asked = EmbedderMsg::StopGeolocationWatch(watch(world.webview, page));
+        assert!(embedder::rule(record, asked).is_none());
+    };
+    never_ends::never_ends(record, || refused(world.frame));
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        refused(given_away);
+    }
+    assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
 
 /// How long a test waits for an answer that must come.
