@@ -826,7 +826,7 @@ impl Window {
         self.bluetooth_thread
             .as_ref()
             .and_then(|thread| thread.send(request).ok())
-            .ok_or(Error::NotFound(None))
+            .ok_or_else(|| Error::NotFound(Some("Bluetooth is not available".into())))
     }
 
     #[cfg(feature = "bluetooth")]
