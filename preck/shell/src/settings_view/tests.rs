@@ -56,9 +56,14 @@ fn cards(items: &[Item], at: Option<Point>) -> (Vec<Act>, Places) {
             // What the page draws of an item, as far as a press is concerned: a switch, or a
             // box of the item's size under its id.
             let widget: Element<'_, Act> = match entry.kind {
-                Kind::Switch { on } => {
-                    switch(paint, on, entry.value.clone(), false, entry.act.clone())
-                },
+                Kind::Switch { on } => switch(
+                    paint,
+                    on,
+                    entry.value.clone(),
+                    false,
+                    entry.act.clone(),
+                    &entry.name,
+                ),
                 Kind::Button => button(text(entry.label.clone()))
                     .on_press(entry.act.clone())
                     .into(),

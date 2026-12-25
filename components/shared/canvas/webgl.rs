@@ -528,8 +528,6 @@ pub enum WebGLCommand {
         format: u32,
         data: TruncatedDebug<GenericSharedMemory>,
     },
-    DrawingBufferWidth(GenericSender<i32>),
-    DrawingBufferHeight(GenericSender<i32>),
     Finish(GenericSender<()>),
     Flush,
     GenerateMipmap(u32),
