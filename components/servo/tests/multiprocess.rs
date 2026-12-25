@@ -42,14 +42,17 @@ mod multiprocess {
     pub(crate) mod blob_policy;
     pub(crate) mod blob_slices;
     pub(crate) mod blob_slices_collected;
+    pub(crate) mod bluetooth_channel;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
     pub(crate) mod escaped_windows;
     pub(crate) mod file_bodies;
     pub(crate) mod file_dates;
+    pub(crate) mod font_record;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
+    pub(crate) mod frame_navigations;
     pub(crate) mod frame_src_without_page;
     pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
@@ -81,8 +84,11 @@ mod multiprocess {
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
+    pub(crate) mod redirect_to_another_site;
     pub(crate) mod reload_after_crash;
+    pub(crate) mod reload_on_crash_news;
     pub(crate) mod sandboxing_flags;
+    pub(crate) mod script_at_a_lost_process;
     pub(crate) mod scroll_after_back;
     pub(crate) mod shown_in_tab;
     pub(crate) mod stalled_uploads;
@@ -191,6 +197,11 @@ fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) ->
 
 /// The bytes that WebRender holds of `kind`: `fonts` or `images`.
 fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
+    reported_bytes(servo_test, ["webrender", kind])
+}
+
+/// The bytes that the memory reports name under `path`.
+fn reported_bytes(servo_test: &ServoTest, path: [&str; 2]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -208,7 +219,7 @@ fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", kind])
+        .filter(|report| report.path == path)
         .map(|report| report.size)
         .sum()
 }

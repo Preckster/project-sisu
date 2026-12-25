@@ -1308,7 +1308,22 @@ impl FetchThread {
                     let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids.clone()));
                     self.end_turns(&request_ids);
                 },
-                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => {
+                    self.hand_on_keep_alive();
+                    break;
+                },
+            }
+        }
+    }
+
+    /// Send the `keepalive` requests that still wait for a turn, as this thread ends and its
+    /// process with it: they outlive their page (issue #1509). They go without a turn, for
+    /// there is no later one. The first process holds them to the 64 KiB of the standard and
+    /// to its budgets, as it does any request.
+    fn hand_on_keep_alive(&mut self) {
+        for waiting in self.turns.take_waiting() {
+            if matches!(&waiting, Waiting::Fetch(fetch) if fetch.request_builder.keep_alive) {
+                self.start(waiting);
             }
         }
     }

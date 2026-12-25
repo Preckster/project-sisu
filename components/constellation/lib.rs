@@ -38,6 +38,8 @@ mod port_backlog;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+#[cfg(feature = "multiprocess")]
+mod redirect;
 mod resubmission;
 mod sandbox_limits;
 #[cfg(feature = "multiprocess")]

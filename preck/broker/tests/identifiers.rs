@@ -232,7 +232,10 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
     let followed = builder.id;
     let answer = net_traits::response::ResponseInit {
         url: from,
-        headers: http::HeaderMap::new(),
+        headers: http::HeaderMap::from_iter([(
+            http::header::LOCATION,
+            http::HeaderValue::from_str(to.as_str()).expect("a header"),
+        )]),
         status_code: 302,
         referrer: None,
         location_url: Some(Ok(to)),
@@ -481,7 +484,10 @@ fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
         builder.preload_id = Some(keep.clone());
         let answer = net_traits::response::ResponseInit {
             url: own(),
-            headers: http::HeaderMap::new(),
+            headers: http::HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(to.as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(to.clone())),
