@@ -34,7 +34,7 @@ use pixels::{Multiply, PixelFormat, SharedRasterImage, transform_inplace};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use servo_base::Epoch;
 use servo_base::generic_channel::{
-    GenericCallback, GenericSender, GenericSharedMemory, SendResult,
+    GenericCallback, GenericSender, GenericSharedMemory, SendError, SendResult,
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
@@ -551,8 +551,9 @@ pub enum EmbedderMsg {
     /// of the link, and what the link's load says of that document.
     MiddleClickedLink(WebViewId, PipelineId, Url, Url, LinkLoad),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
-    /// that there is no favicon, `None` is sent.
-    SetFavicon(WebViewId, Option<Image>),
+    /// that there is no favicon, `None` is sent. A favicon comes with the address of the
+    /// document that it was read for, which the embedder may not have been told of yet.
+    SetFavicon(WebViewId, Option<(Url, Image)>),
     /// Clears the cursors from the embedder registry
     ClearCursors(WebViewId, Vec<CursorId>),
     /// Get the device independent window rectangle.
@@ -1263,7 +1264,7 @@ impl Display for FocusSequenceNumber {
 
 /// An identifier for a particular JavaScript evaluation that is used to track the
 /// evaluation from the embedding layer to the script layer and then back.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct JavaScriptEvaluationId(pub usize);
 
 /// A JavaScript value produced by evaluation of a script.
@@ -1387,7 +1388,7 @@ impl ScriptToEmbedderChan {
         waker: Box<dyn EventLoopWaker>,
         scope: std::sync::Arc<dyn servo_base::generic_channel::AnswerScope>,
         mut rule: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
-    ) -> ScriptToEmbedderChan {
+    ) -> Result<ScriptToEmbedderChan, SendError> {
         let embedder_callback = GenericCallback::new_read_on_thread(
             "Gate:embedder".to_owned(),
             scope,
@@ -1405,9 +1406,13 @@ impl ScriptToEmbedderChan {
                 let _ = embedder_chan.send(msg);
                 waker.wake();
             },
-        )
-        .expect("Failed to create channel");
-        ScriptToEmbedderChan(embedder_callback)
+        )?;
+        Ok(ScriptToEmbedderChan(embedder_callback))
+    }
+
+    /// A channel that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> ScriptToEmbedderChan {
+        ScriptToEmbedderChan(GenericCallback::dead())
     }
 
     /// Send a message to and wake the Embedder
@@ -1418,15 +1423,22 @@ impl ScriptToEmbedderChan {
 
 /// What the load of a link says of the page that has it, for an embedder that opens the link in a
 /// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says
-/// nothing of the page.
+/// nothing of the page. A private window's page only says which requests are upgraded. The engine
+/// takes it only for a `WebView` of the same kind, private or not, as that page's.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct LinkLoad {
+    /// Whether the page is in a private `WebView`.
+    pub private: bool,
     /// The origin of the page: `Sec-Fetch-Site` and `Origin` are by it.
     pub origin: Option<OriginSnapshot>,
     /// The address that `Referer` is made from, if the link may send one.
     pub referrer: Option<ServoUrl>,
     /// The `Referrer-Policy` of that request, as the header writes it.
     pub referrer_policy: String,
+    /// Whether the page has `upgrade-insecure-requests`, by its own policy or an inherited one.
+    pub upgrade_insecure_requests: bool,
+    /// The hosts and ports that a navigation is upgraded for, by the same directive.
+    pub upgrade_insecure_hosts: Vec<(String, u16)>,
 }
 
 /// Used for communicating the details of a new `WebView` created by the embedder

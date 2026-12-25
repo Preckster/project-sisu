@@ -114,7 +114,9 @@ pub(crate) struct WebGL2RenderingContext {
     bound_uniform_buffer: MutNullableDom<WebGLBuffer>,
     indexed_uniform_buffer_bindings: Box<[IndexedBinding]>,
     indexed_transform_feedback_buffer_bindings: Box<[IndexedBinding]>,
+    /// `None` while the default one is bound.
     current_transform_feedback: MutNullableDom<WebGLTransformFeedback>,
+    default_transform_feedback: Dom<WebGLTransformFeedback>,
     texture_pack_row_length: Cell<usize>,
     texture_pack_skip_pixels: Cell<usize>,
     texture_pack_skip_rows: Cell<usize>,
@@ -135,7 +137,10 @@ struct ReadPixelsSizes {
 }
 
 impl WebGL2RenderingContext {
-    fn new_inherited(base: &WebGLRenderingContext) -> WebGL2RenderingContext {
+    fn new_inherited(
+        base: &WebGLRenderingContext,
+        default_transform_feedback: &WebGLTransformFeedback,
+    ) -> WebGL2RenderingContext {
         let samplers = (0..base.limits().max_combined_texture_image_units)
             .map(|_| Default::default())
             .collect::<Vec<_>>()
@@ -165,6 +170,7 @@ impl WebGL2RenderingContext {
             indexed_uniform_buffer_bindings,
             indexed_transform_feedback_buffer_bindings,
             current_transform_feedback: MutNullableDom::new(None),
+            default_transform_feedback: Dom::from_ref(default_transform_feedback),
             texture_pack_row_length: Cell::new(0),
             texture_pack_skip_pixels: Cell::new(0),
             texture_pack_skip_rows: Cell::new(0),
@@ -183,11 +189,31 @@ impl WebGL2RenderingContext {
     ) -> Option<DomRoot<WebGL2RenderingContext>> {
         let base =
             WebGLRenderingContext::new(cx, global, canvas, WebGLVersion::WebGL2, size, attrs)?;
+        let default_transform_feedback = WebGLTransformFeedback::new_default(cx, &base);
         Some(reflect_dom_object(
             cx,
-            Box::new(WebGL2RenderingContext::new_inherited(&base)),
+            Box::new(WebGL2RenderingContext::new_inherited(
+                &base,
+                &default_transform_feedback,
+            )),
             global,
         ))
+    }
+
+    /// The transform feedback object that is bound.
+    fn transform_feedback(&self) -> DomRoot<WebGLTransformFeedback> {
+        self.current_transform_feedback
+            .get()
+            .unwrap_or_else(|| DomRoot::from_ref(&*self.default_transform_feedback))
+    }
+
+    /// The WebGL thread may refuse a draw of vertices while transform feedback records them: it
+    /// knows how much fits into the buffers. `getError` then has to ask it.
+    fn expect_transform_feedback_refusal(&self) {
+        let transform_feedback = self.transform_feedback();
+        if transform_feedback.is_active() && !transform_feedback.is_paused() {
+            self.base.expect_draw_refusal();
+        }
     }
 
     pub(crate) fn set_image_key(&self, image_key: ImageKey) {
@@ -381,11 +407,7 @@ impl WebGL2RenderingContext {
         };
         let indexed_binding = indexed_bindings.get(index as usize).ok_or(InvalidValue)?;
         // The buffers of transform feedback are fixed while it is active.
-        if target == constants::TRANSFORM_FEEDBACK_BUFFER &&
-            self.current_transform_feedback
-                .get()
-                .is_some_and(|transform_feedback| transform_feedback.is_active())
-        {
+        if target == constants::TRANSFORM_FEEDBACK_BUFFER && self.transform_feedback().is_active() {
             return Err(InvalidOperation);
         }
         Ok((generic_slot, indexed_binding))
@@ -2064,6 +2086,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         for binding in self.indexed_transform_feedback_buffer_bindings.iter() {
             self.unbind_from(&binding.buffer, buffer);
         }
+        self.transform_feedback().unbind_buffer(buffer.id());
 
         buffer.mark_for_deletion(Operation::Infallible);
     }
@@ -2103,6 +2126,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
+        self.expect_transform_feedback_refusal();
         self.base.DrawArrays(cx, mode, first, count)
     }
 
@@ -3184,6 +3208,11 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
     fn UseProgram(&self, program: Option<&WebGLProgram>) {
+        // The program stays while transform feedback records with it.
+        let transform_feedback = self.transform_feedback();
+        if transform_feedback.is_active() && !transform_feedback.is_paused() {
+            return self.base.webgl_error(InvalidOperation);
+        }
         self.base.UseProgram(program)
     }
 
@@ -4175,6 +4204,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
         if let Err(error) = self.validate_draw(cx) {
             return self.base.webgl_error(error);
         }
+        self.expect_transform_feedback_refusal();
         if let Err(error) = self
             .base
             .draw_arrays_instanced(cx, mode, first, count, primcount)
@@ -4632,7 +4662,13 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 return;
             }
             tf.delete(Operation::Infallible);
-            self.current_transform_feedback.set(None);
+            if self
+                .current_transform_feedback
+                .get()
+                .is_some_and(|current| std::ptr::eq(&*current, tf))
+            {
+                self.current_transform_feedback.set(None);
+            }
         }
     }
 
@@ -4672,30 +4708,27 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             self.base.webgl_error(InvalidEnum);
             return;
         }
+        if let Some(transform_feedback) = tf {
+            if let Err(error) = self.base.validate_ownership(transform_feedback) {
+                return self.base.webgl_error(error);
+            }
+            if !transform_feedback.is_valid() {
+                self.base.webgl_error(InvalidOperation);
+                return;
+            }
+        }
+        let current = self.transform_feedback();
+        if current.is_active() && !current.is_paused() {
+            self.base.webgl_error(InvalidOperation);
+            return;
+        }
         match tf {
-            Some(transform_feedback) => {
-                if let Err(error) = self.base.validate_ownership(transform_feedback) {
-                    return self.base.webgl_error(error);
-                }
-                if !transform_feedback.is_valid() {
-                    self.base.webgl_error(InvalidOperation);
-                    return;
-                }
-                if let Some(current_tf) = self.current_transform_feedback.get() &&
-                    current_tf.is_active() &&
-                    !current_tf.is_paused()
-                {
-                    self.base.webgl_error(InvalidOperation);
-                    return;
-                }
-                transform_feedback.bind(&self.base, target);
-                self.current_transform_feedback
-                    .set(Some(transform_feedback));
-            },
+            Some(transform_feedback) => transform_feedback.bind(&self.base, target),
             None => self
                 .base
                 .send_command(WebGLCommand::BindTransformFeedback(target, 0)),
         }
+        self.current_transform_feedback.set(tf);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
@@ -4708,13 +4741,7 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
                 return;
             },
         };
-        let current_tf = match self.current_transform_feedback.get() {
-            Some(current_tf) => current_tf,
-            None => {
-                self.base.webgl_error(InvalidOperation);
-                return;
-            },
-        };
+        let current_tf = self.transform_feedback();
         if current_tf.is_active() {
             self.base.webgl_error(InvalidOperation);
             return;
@@ -4730,40 +4757,45 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             self.base.webgl_error(InvalidOperation);
             return;
         };
-        current_tf.begin(&self.base, primitiveMode);
+        if current_tf.has_a_buffer_twice() {
+            self.base.webgl_error(InvalidOperation);
+            return;
+        }
+        current_tf.begin(&self.base, primitiveMode, &program);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
     fn EndTransformFeedback(&self) {
-        if let Some(current_tf) = self.current_transform_feedback.get() {
-            if !current_tf.is_active() {
-                self.base.webgl_error(InvalidOperation);
-                return;
-            }
-            current_tf.end(&self.base);
+        let current_tf = self.transform_feedback();
+        if !current_tf.is_active() {
+            self.base.webgl_error(InvalidOperation);
+            return;
         }
+        current_tf.end(&self.base);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
     fn ResumeTransformFeedback(&self) {
-        if let Some(current_tf) = self.current_transform_feedback.get() {
-            if !current_tf.is_active() || !current_tf.is_paused() {
-                self.base.webgl_error(InvalidOperation);
-                return;
-            }
-            current_tf.resume(&self.base);
+        let current_tf = self.transform_feedback();
+        if !current_tf.is_active() || !current_tf.is_paused() {
+            self.base.webgl_error(InvalidOperation);
+            return;
         }
+        if !current_tf.was_begun_with(self.base.current_program().as_deref()) {
+            self.base.webgl_error(InvalidOperation);
+            return;
+        }
+        current_tf.resume(&self.base);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
     fn PauseTransformFeedback(&self) {
-        if let Some(current_tf) = self.current_transform_feedback.get() {
-            if !current_tf.is_active() || current_tf.is_paused() {
-                self.base.webgl_error(InvalidOperation);
-                return;
-            }
-            current_tf.pause(&self.base);
+        let current_tf = self.transform_feedback();
+        if !current_tf.is_active() || current_tf.is_paused() {
+            self.base.webgl_error(InvalidOperation);
+            return;
         }
+        current_tf.pause(&self.base);
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
@@ -4885,6 +4917,11 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             buffer.map(|b| b.id()),
         ));
 
+        if target == constants::TRANSFORM_FEEDBACK_BUFFER {
+            self.transform_feedback()
+                .set_buffer(index, buffer.map(|b| b.id()));
+        }
+
         for slot in &[generic_slot, &indexed_binding.buffer] {
             if let Some(old) = slot.get() {
                 old.decrement_attached_counter(Operation::Infallible);
@@ -4954,6 +4991,11 @@ impl WebGL2RenderingContextMethods<crate::DomTypeHolder> for WebGL2RenderingCont
             offset,
             size,
         ));
+
+        if target == constants::TRANSFORM_FEEDBACK_BUFFER {
+            self.transform_feedback()
+                .set_buffer(index, buffer.map(|b| b.id()));
+        }
 
         for slot in &[generic_slot, &indexed_binding.buffer] {
             if let Some(old) = slot.get() {

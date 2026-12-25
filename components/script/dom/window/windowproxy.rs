@@ -123,7 +123,8 @@ use crate::dom::window::Window;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::navigation::{
-    SourceSnapshotParams, navigate, snapshot_source_snapshot_params, stated_sandboxing_flags,
+    SourceSnapshotParams, may_open, navigate, refuse_the_file, snapshot_source_snapshot_params,
+    stated_sandboxing_flags,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -811,6 +812,14 @@ impl WindowProxy {
             return Ok(None);
         };
 
+        // Before a target is chosen: a refusal opens no tab.
+        if let Some(url) = &url_record &&
+            !may_open(url, &source_document)
+        {
+            refuse_the_file(cx, source_document.window(), url);
+            return Ok(None);
+        }
+
         let (chosen, window_type) = match self.choose_a_navigable(
             cx,
             &source_browsing_context,
@@ -1048,28 +1057,28 @@ impl WindowProxy {
             // Substep 8.1. Set chosen to the result of creating a new top-level traversable given
             // currentNavigable's active browsing context, targetName, and currentNavigable.
             // TODO: instead of the boolean, pass the browsing context here
-            let chosen = current_navigable.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 false,
                 target_name,
                 &current_document,
                 new_sandboxing_flag_set,
-            );
-
-            // Substep 8.2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set,
-            // then set chosen's active browsing context's one permitted sandboxed navigator
-            // to currentNavigable's active browsing context.
-            if sandboxing_flag_set
-                .contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG) &&
-                let Some(ref chosen) = chosen
-            {
-                chosen
-                    .permitted_sandbox_navigator
-                    .set(Some(current_navigable));
-            }
-
-            chosen
+            )
         };
+
+        // Substep 8.2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set,
+        // then set chosen's active browsing context's one permitted sandboxed navigator
+        // to currentNavigable's active browsing context.
+        // Also without an opener, as for a `target=_blank` link: the sandboxed page could not
+        // load anything into the new window otherwise.
+        if sandboxing_flag_set
+            .contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG) &&
+            let Some(ref chosen) = chosen
+        {
+            chosen
+                .permitted_sandbox_navigator
+                .set(Some(current_navigable));
+        }
 
         // Substep 10. Set chosen's is created by web content to true.
         if let Some(window_proxy) = chosen.as_ref() {

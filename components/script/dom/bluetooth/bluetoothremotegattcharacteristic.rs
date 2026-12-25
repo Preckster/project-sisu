@@ -8,7 +8,6 @@ use js::realm::CurrentRealm;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_dom_object;
-use servo_base::generic_channel::GenericSender;
 use servo_bluetooth_traits::blocklist::{Blocklist, uuid_is_blocklisted};
 use servo_bluetooth_traits::{BluetoothRequest, BluetoothResponse, GATTType};
 
@@ -83,10 +82,6 @@ impl BluetoothRemoteGATTCharacteristic {
             )),
             global,
         )
-    }
-
-    fn get_bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.global().as_window().bluetooth_thread()
     }
 
     fn get_instance_id(&self) -> String {
@@ -182,9 +177,13 @@ impl BluetoothRemoteGATTCharacteristicMethods<crate::DomTypeHolder>
         // Note: Steps 3 - 4 and the remaining substeps of Step 5 are implemented in components/bluetooth/lib.rs
         // in readValue function and in handle_response function.
         let sender = response_async(&p, self);
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::ReadValue(self.get_instance_id(), sender))
-            .unwrap();
+        if let Err(error) = self
+            .global()
+            .as_window()
+            .send_to_bluetooth(BluetoothRequest::ReadValue(self.get_instance_id(), sender))
+        {
+            p.reject_error(cx, error);
+        }
         p
     }
 
@@ -230,13 +229,17 @@ impl BluetoothRemoteGATTCharacteristicMethods<crate::DomTypeHolder>
         // Note: Steps 5 - 6 and the remaining substeps of Step 7 are implemented in components/bluetooth/lib.rs
         // in writeValue function and in handle_response function.
         let sender = response_async(&p, self);
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::WriteValue(
-                self.get_instance_id(),
-                vec,
-                sender,
-            ))
-            .unwrap();
+        if let Err(error) =
+            self.global()
+                .as_window()
+                .send_to_bluetooth(BluetoothRequest::WriteValue(
+                    self.get_instance_id(),
+                    vec,
+                    sender,
+                ))
+        {
+            p.reject_error(cx, error);
+        }
         p
     }
 
@@ -267,13 +270,17 @@ impl BluetoothRemoteGATTCharacteristicMethods<crate::DomTypeHolder>
         // Note: Steps 3 - 4, 7 - 11 are implemented in components/bluetooth/lib.rs in enable_notification function
         // and in handle_response function.
         let sender = response_async(&p, self);
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::EnableNotification(
-                self.get_instance_id(),
-                true,
-                sender,
-            ))
-            .unwrap();
+        if let Err(error) =
+            self.global()
+                .as_window()
+                .send_to_bluetooth(BluetoothRequest::EnableNotification(
+                    self.get_instance_id(),
+                    true,
+                    sender,
+                ))
+        {
+            p.reject_error(cx, error);
+        }
         p
     }
 
@@ -286,13 +293,17 @@ impl BluetoothRemoteGATTCharacteristicMethods<crate::DomTypeHolder>
 
         // Note: Steps 1 - 2, and part of Step 4 and Step 5 are implemented in components/bluetooth/lib.rs
         // in enable_notification function and in handle_response function.
-        self.get_bluetooth_thread()
-            .send(BluetoothRequest::EnableNotification(
-                self.get_instance_id(),
-                false,
-                sender,
-            ))
-            .unwrap();
+        if let Err(error) =
+            self.global()
+                .as_window()
+                .send_to_bluetooth(BluetoothRequest::EnableNotification(
+                    self.get_instance_id(),
+                    false,
+                    sender,
+                ))
+        {
+            p.reject_error(cx, error);
+        }
         p
     }
 

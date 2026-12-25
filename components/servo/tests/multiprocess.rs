@@ -41,46 +41,63 @@ mod multiprocess {
     pub(crate) mod bitmaprenderer;
     pub(crate) mod blob_slices;
     pub(crate) mod blob_slices_collected;
+    pub(crate) mod bluetooth_channel;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
+    pub(crate) mod escaped_windows;
     pub(crate) mod file_bodies;
     pub(crate) mod file_dates;
+    pub(crate) mod font_record;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
+    pub(crate) mod frame_navigations;
+    pub(crate) mod frame_src_without_page;
+    pub(crate) mod frame_stop_reload;
     pub(crate) mod history_fragment_state;
+    pub(crate) mod history_of_replaced_page;
+    pub(crate) mod history_replace_fragment;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
+    pub(crate) mod indexeddb_stored_values;
     pub(crate) mod large_glyphs;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;
     pub(crate) mod left_page_frames;
     pub(crate) mod link_headers;
     pub(crate) mod link_in_new_tab;
+    pub(crate) mod link_upgrade;
     pub(crate) mod load_without_page;
     pub(crate) mod loaded_again;
+    pub(crate) mod lost_pages;
     pub(crate) mod many_workers;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
     pub(crate) mod opened_documents;
+    pub(crate) mod opened_local_files;
     pub(crate) mod page_zoom;
     pub(crate) mod port_messages;
     pub(crate) mod port_messages_kept;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
+    pub(crate) mod redirect_to_another_site;
     pub(crate) mod reload_after_crash;
+    pub(crate) mod reload_on_crash_news;
     pub(crate) mod sandboxing_flags;
+    pub(crate) mod script_at_a_lost_process;
     pub(crate) mod scroll_after_back;
     pub(crate) mod shown_in_tab;
     pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
     pub(crate) mod unanswered_script;
+    pub(crate) mod unbuilt_gates;
     pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
+    pub(crate) mod webdriver_file_upload;
     pub(crate) mod webrtc_proxy;
 }
 
@@ -179,6 +196,11 @@ fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) ->
 
 /// The bytes that WebRender holds of `kind`: `fonts` or `images`.
 fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
+    reported_bytes(servo_test, ["webrender", kind])
+}
+
+/// The bytes that the memory reports name under `path`.
+fn reported_bytes(servo_test: &ServoTest, path: [&str; 2]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -196,7 +218,7 @@ fn webrender_bytes(servo_test: &ServoTest, kind: &str) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", kind])
+        .filter(|report| report.path == path)
         .map(|report| report.size)
         .sum()
 }

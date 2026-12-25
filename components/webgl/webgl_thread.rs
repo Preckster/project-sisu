@@ -40,11 +40,12 @@ use servo_canvas_traits::webgl::WebXRCommand;
 use servo_canvas_traits::webgl::{
     ActiveAttribInfo, ActiveUniformBlockInfo, ActiveUniformInfo, AlphaTreatment,
     GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, MAX_CLIENT_WAIT_TIMEOUT_WEBGL,
-    ProgramLinkInfo, TexDataType, TexFormat, WebGLChan, WebGLCommand, WebGLCommandBacktrace,
-    WebGLContextId, WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId,
-    WebGLMsg, WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
-    WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
-    YAxisTreatment, bytes_per_pixel, tex_upload_len,
+    ProgramLinkInfo, ShaderExtensions, TexDataType, TexFormat, WebGLChan, WebGLCommand,
+    WebGLCommandBacktrace, WebGLContextId, WebGLCreateContextResult,
+    WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg, WebGLMsgSender, WebGLProgramId,
+    WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion, WebGLSamplerId, WebGLShaderId, WebGLSyncId,
+    WebGLTextureId, WebGLVersion, WebGLVertexArrayId, YAxisTreatment, bytes_per_pixel,
+    tex_upload_len,
 };
 use surfman::chains::{PreserveBuffer, SwapChains, SwapChainsAPI};
 use surfman::{
@@ -57,8 +58,9 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
-use crate::draws::{DrawState, SetRestartIndex, Vertices};
-use crate::shaders::is_webgl_source;
+use crate::draws::{DrawState, SetRestartIndex, Vertices, succeeds};
+use crate::preserved_drawing::{HeldDrawing, with_surface_color};
+use crate::shaders::Shaders;
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
 use crate::webxr::{WebXRBridge, WebXRBridgeInit};
@@ -81,6 +83,8 @@ pub(crate) struct GLContextData {
     device: Rc<Device>,
     state: GLState,
     attributes: GLContextAttributes,
+    /// Where the drawing is over a swap, if `preserveDrawingBuffer` was asked for.
+    held_drawing: Option<HeldDrawing>,
     /// The context should be removed, but the [`WebGLThread`] is currently waiting on
     /// WebRender to finish rendering to the context in order to delete it.
     marked_for_deletion: bool,
@@ -115,6 +119,11 @@ impl Syncs {
         self.fences.remove(&id)
     }
 }
+
+/// The stack of the WebGL thread. ANGLE calls itself for the parts of a shader, and the script's
+/// thread, with the same stack (`SCRIPT_STACK_SIZE`), translates each shader first: one that is
+/// too deep for it must not get as far as this thread, which every page shares.
+const STACK_SIZE: usize = 8 * 1024 * 1024;
 
 /// How long the thread fills new textures of one context with zeros, at most, before the context
 /// has to wait ([`FillingBudget`]). The thread is every page's, and draws for none of them
@@ -240,6 +249,8 @@ pub struct GLState {
     syncs: Syncs,
     /// What a draw reads, to check it before GL sees it.
     draws: DrawState,
+    /// The shaders, and what the thread translates them for.
+    shaders: Shaders,
     /// The framebuffers of the page that have been bound, so that they can have attachments.
     framebuffers: FxHashSet<NativeFramebuffer>,
     /// Textures that could not be filled with zeros ([`WebGLImpl::withdraw_texture`]).
@@ -365,6 +376,7 @@ impl Default for GLState {
             depth_clear_value: 1.,
             syncs: Syncs::default(),
             draws: DrawState::default(),
+            shaders: Shaders::default(),
             framebuffers: Default::default(),
             withdrawn_textures: Default::default(),
             filling: FillingBudget::new(Instant::now()),
@@ -468,6 +480,7 @@ impl WebGLThread {
     pub(crate) fn run_on_own_thread(init: WebGLThreadInit) -> JoinHandle<()> {
         thread::Builder::new()
             .name("WebGL".to_owned())
+            .stack_size(STACK_SIZE)
             .spawn(move || {
                 let mut data = WebGLThread::new(init);
                 data.process();
@@ -864,6 +877,12 @@ impl WebGLThread {
                 default_vao,
                 set_restart_index(&device, &ctx),
             ),
+            shaders: Shaders::new(
+                webgl_version,
+                api_type,
+                Self::get_glsl_version(&gl),
+                limits.clone(),
+            ),
             ..Default::default()
         };
         debug!("Created state {:?}", state);
@@ -879,6 +898,7 @@ impl WebGLThread {
                 gl,
                 state,
                 attributes,
+                held_drawing: None,
                 marked_for_deletion: false,
             },
         );
@@ -1061,36 +1081,67 @@ impl WebGLThread {
                 .get(context_id)
                 .expect("Where's the swap chain?");
 
+            // The page's renderbuffer, which is put back below: making a surface and making the
+            // buffers that keep a drawing both bind others.
+            let page_renderbuffer =
+                NonZeroU32::new(
+                    unsafe { data.gl.get_parameter_i32(gl::RENDERBUFFER_BINDING) } as u32,
+                )
+                .map(glow::NativeRenderbuffer);
+
+            // Not surfman's `PreserveBuffer::Yes`: see `preserved_drawing`.
+            if data.attributes.preserve_drawing_buffer {
+                let surface = data
+                    .device
+                    .context_surface_info(&data.ctx)
+                    .unwrap()
+                    .unwrap();
+                HeldDrawing::hold(
+                    &mut data.held_drawing,
+                    &data.gl,
+                    surface.framebuffer_object,
+                    surface.size,
+                );
+            }
+
             debug!("Swapping {:?}", context_id);
             swap_chain
-                .swap_buffers(
-                    &data.device,
-                    &mut data.ctx,
-                    if data.attributes.preserve_drawing_buffer {
-                        PreserveBuffer::Yes(&data.gl)
-                    } else {
-                        PreserveBuffer::No
-                    },
-                )
+                .swap_buffers(&data.device, &mut data.ctx, PreserveBuffer::No)
                 .unwrap();
             debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
 
-            if !data.attributes.preserve_drawing_buffer {
-                debug!("Clearing {:?}", context_id);
-                let alpha = data
-                    .state
-                    .requested_flags
-                    .contains(ContextAttributeFlags::ALPHA);
-                let clear_color = [0.0, 0.0, 0.0, !alpha as i32 as f32];
-                swap_chain
-                    .clear_surface(&data.device, &mut data.ctx, &data.gl, clear_color)
-                    .unwrap();
-                debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
+            // Also for a drawing that is put back: the copy may fail. A surface that was used
+            // before may have a `drawBuffers` of `NONE`, with which its colours are not cleared.
+            debug!("Clearing {:?}", context_id);
+            let alpha = data
+                .state
+                .requested_flags
+                .contains(ContextAttributeFlags::ALPHA);
+            let clear_color = [0.0, 0.0, 0.0, !alpha as i32 as f32];
+            let surface = data
+                .device
+                .context_surface_info(&data.ctx)
+                .unwrap()
+                .unwrap()
+                .framebuffer_object;
+            with_surface_color(&data.gl, gl::DRAW_FRAMEBUFFER, surface, None, || {
+                swap_chain.clear_surface(&data.device, &mut data.ctx, &data.gl, clear_color)
+            })
+            .0
+            .unwrap();
+            debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
+
+            if let Some(drawing) = &data.held_drawing {
+                drawing.put_back(&data.gl, surface);
             }
 
             // Rebind framebuffers as appropriate.
             debug!("Rebinding {:?}", context_id);
             framebuffer_rebinding_info.apply(&data.device, &data.ctx, &data.gl);
+            unsafe {
+                data.gl
+                    .bind_renderbuffer(gl::RENDERBUFFER, page_renderbuffer);
+            }
             debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
 
             let SurfaceInfo {
@@ -1579,9 +1630,7 @@ impl WebGLImpl {
                 sender.send_or_warn(value.map(|ntf| ntf.0.get()).unwrap_or_default())
             },
             WebGLCommand::DeleteTransformFeedback(id) => {
-                if let Some(tf) = NonZeroU32::new(id) {
-                    unsafe { gl.delete_transform_feedback(NativeTransformFeedback(tf)) };
-                }
+                state.draws.delete_transform_feedback(gl, id)
             },
             WebGLCommand::IsTransformFeedback(id, ref sender) => {
                 let value = NonZeroU32::new(id)
@@ -1590,24 +1639,25 @@ impl WebGLImpl {
                 sender.send_or_warn(value)
             },
             WebGLCommand::BindTransformFeedback(target, id) => {
-                unsafe {
-                    gl.bind_transform_feedback(
-                        target,
-                        NonZeroU32::new(id).map(NativeTransformFeedback),
-                    )
-                };
+                state.draws.bind_transform_feedback(gl, target, id)
             },
             WebGLCommand::BeginTransformFeedback(mode) => {
-                unsafe { gl.begin_transform_feedback(mode) };
+                state.draws.begin_transform_feedback(gl, mode)
             },
             WebGLCommand::EndTransformFeedback() => {
-                unsafe { gl.end_transform_feedback() };
+                state
+                    .draws
+                    .change_transform_feedback(gl, || unsafe { gl.end_transform_feedback() });
             },
             WebGLCommand::PauseTransformFeedback() => {
-                unsafe { gl.pause_transform_feedback() };
+                state
+                    .draws
+                    .change_transform_feedback(gl, || unsafe { gl.pause_transform_feedback() });
             },
             WebGLCommand::ResumeTransformFeedback() => {
-                unsafe { gl.resume_transform_feedback() };
+                state
+                    .draws
+                    .change_transform_feedback(gl, || unsafe { gl.resume_transform_feedback() });
             },
             WebGLCommand::GetTransformFeedbackVarying(program, index, ref sender) => {
                 let ActiveTransformFeedback { size, tftype, name } =
@@ -1655,8 +1705,8 @@ impl WebGLImpl {
             WebGLCommand::GetProgramInfoLog(program_id, ref chan) => {
                 Self::program_info_log(gl, program_id, chan)
             },
-            WebGLCommand::CompileShader(shader_id, ref source) => {
-                Self::compile_shader(gl, state.webgl_version, shader_id, source)
+            WebGLCommand::CompileShader(shader_id, ref source, extensions) => {
+                Self::compile_shader(gl, &state.shaders, shader_id, source, extensions)
             },
             WebGLCommand::CreateBuffer(ref chan) => {
                 chan.send_or_warn(state.draws.create_buffer(gl))
@@ -1666,7 +1716,7 @@ impl WebGLImpl {
             WebGLCommand::CreateTexture(ref chan) => Self::create_texture(gl, chan),
             WebGLCommand::CreateProgram(ref chan) => Self::create_program(gl, state, chan),
             WebGLCommand::CreateShader(shader_type, ref chan) => {
-                Self::create_shader(gl, shader_type, chan)
+                Self::create_shader(gl, state, shader_type, chan)
             },
             WebGLCommand::DeleteBuffer(id) => state.draws.delete_buffer(gl, id),
             WebGLCommand::DeleteFramebuffer(id) => {
@@ -2398,13 +2448,17 @@ impl WebGLImpl {
                 gl.tex_parameter_f32(target, param, value)
             },
             WebGLCommand::LinkProgram(program_id, ref sender) => {
-                let info = Self::link_program(gl, program_id);
-                state.draws.program_linked(program_id, &info);
+                let native = program_id.glow();
+                let is_taken = unsafe { succeeds(gl, "LinkProgram", || gl.link_program(native)) };
+                let info = Self::program_link_info(gl, program_id);
+                if is_taken {
+                    state.draws.program_linked(gl, program_id, &info);
+                }
                 sender.send_or_warn(info)
             },
             WebGLCommand::UseProgram(program_id) => state.draws.use_program(gl, program_id),
             WebGLCommand::DrawArrays { mode, first, count } => {
-                let vertices = Vertices::Range { first, count };
+                let vertices = Vertices::Range { mode, first, count };
                 if !state.draws.allows(gl, vertices, 1) {
                     return;
                 }
@@ -2416,7 +2470,7 @@ impl WebGLImpl {
                 count,
                 primcount,
             } => {
-                let vertices = Vertices::Range { first, count };
+                let vertices = Vertices::Range { mode, first, count };
                 if !state.draws.allows(gl, vertices, primcount) {
                     return;
                 }
@@ -3427,8 +3481,7 @@ impl WebGLImpl {
         true
     }
 
-    fn link_program(gl: &Gl, program: WebGLProgramId) -> ProgramLinkInfo {
-        unsafe { gl.link_program(program.glow()) };
+    fn program_link_info(gl: &Gl, program: WebGLProgramId) -> ProgramLinkInfo {
         let linked = unsafe { gl.get_program_link_status(program.glow()) };
         if !linked {
             return ProgramLinkInfo {
@@ -3643,11 +3696,20 @@ impl WebGLImpl {
 
     /// WebGL has vertex and fragment shaders only (#1158). Desktop GL has more kinds, and the
     /// script never asks for one of them.
-    fn create_shader(gl: &Gl, shader_type: u32, chan: &GenericSender<Option<WebGLShaderId>>) {
+    fn create_shader(
+        gl: &Gl,
+        state: &mut GLState,
+        shader_type: u32,
+        chan: &GenericSender<Option<WebGLShaderId>>,
+    ) {
         let shader = if matches!(shader_type, gl::VERTEX_SHADER | gl::FRAGMENT_SHADER) {
-            unsafe { gl.create_shader(shader_type) }
-                .ok()
-                .map(WebGLShaderId::from_glow)
+            let shader = unsafe { gl.create_shader(shader_type) }.ok();
+            if let Some(shader) = shader {
+                state.shaders.created(shader, shader_type, |shader| unsafe {
+                    gl.is_shader(shader)
+                });
+            }
+            shader.map(WebGLShaderId::from_glow)
         } else {
             warn!("CreateShader: {shader_type:#x} is no kind of shader that WebGL has");
             None
@@ -3716,19 +3778,22 @@ impl WebGLImpl {
         }
     }
 
-    #[inline]
+    /// Translate the page's `source`, and compile what comes out of it. The script has found the
+    /// same source valid before it sent it, so it is not told of a refusal.
     fn compile_shader(
         gl: &Gl,
-        webgl_version: WebGLVersion,
+        shaders: &Shaders,
         shader_id: WebGLShaderId,
         source: &str,
+        extensions: ShaderExtensions,
     ) {
-        if !is_webgl_source(source, webgl_version, gl.version().is_embedded) {
+        let Some(translated) = shaders.translate(shader_id.glow(), source, extensions) else {
             warn!("CompileShader: the source is in no shader language of WebGL");
             return;
-        }
+        };
+        debug!("Shader translated: {translated}");
         unsafe {
-            gl.shader_source(shader_id.glow(), source);
+            gl.shader_source(shader_id.glow(), &translated);
             gl.compile_shader(shader_id.glow());
         }
     }
@@ -5320,6 +5385,12 @@ mod tests {
                     default_vao,
                     set_restart_index(&device, &context),
                 );
+                let shaders = Shaders::new(
+                    webgl_version,
+                    api_type,
+                    WebGLThread::get_glsl_version(&gl),
+                    limits,
+                );
                 SoftwareContext {
                     device,
                     context,
@@ -5328,6 +5399,7 @@ mod tests {
                         webgl_version,
                         requested_flags,
                         draws,
+                        shaders,
                         ..Default::default()
                     },
                     attributes,
@@ -5422,6 +5494,19 @@ mod tests {
                 id
             }
 
+            /// A shader made by the thread, and compiled by it from what a page would send.
+            fn shader(&mut self, kind: u32, source: &str) -> WebGLShaderId {
+                let (sender, receiver) = channel().expect("a channel");
+                self.apply(WebGLCommand::CreateShader(kind, sender));
+                let id = receiver.recv().expect("an answer").expect("a shader");
+                self.apply(WebGLCommand::CompileShader(
+                    id,
+                    source.to_owned(),
+                    ShaderExtensions::default(),
+                ));
+                id
+            }
+
             fn link(&mut self, id: WebGLProgramId) -> bool {
                 let (sender, receiver) = channel().expect("a channel");
                 self.apply(WebGLCommand::LinkProgram(id, sender));
@@ -5441,7 +5526,11 @@ mod tests {
 
             /// Whether a draw of the first three vertices is let through to GL.
             fn allows_a_draw(&mut self) -> bool {
-                let vertices = Vertices::Range { first: 0, count: 3 };
+                let vertices = Vertices::Range {
+                    mode: gl::TRIANGLES,
+                    first: 0,
+                    count: 3,
+                };
                 self.state.draws.allows(&self.gl, vertices, 1)
             }
 
@@ -6015,6 +6104,337 @@ mod tests {
             context
         }
 
+        /// A program that captures a `vec2` and a `float` of each vertex, in use.
+        fn use_a_capturing_program(context: &mut SoftwareContext, mode: u32) -> WebGLProgramId {
+            let id = context.program(
+                "#version 150\nin vec2 p; out vec2 a; out float b; \
+                 void main() { a = p; b = p.x; gl_Position = vec4(p, 0.0, 1.0); }",
+                "#version 150\nout vec4 c; void main() { c = vec4(1.0); }",
+                &["p"],
+            );
+            unsafe {
+                context
+                    .gl
+                    .transform_feedback_varyings(id.glow(), &["a", "b"], mode);
+            }
+            assert!(context.link(id));
+            context.apply(WebGLCommand::UseProgram(Some(id)));
+            id
+        }
+
+        /// A new buffer of `len` bytes, bound to the binding `index` of transform feedback.
+        fn feedback_buffer(context: &mut SoftwareContext, index: u32, len: usize) -> WebGLBufferId {
+            let id = create_buffer(context);
+            let target = gl::TRANSFORM_FEEDBACK_BUFFER;
+            context.apply(WebGLCommand::BindBuffer(target, Some(id)));
+            buffer_data(context, target, &vec![0; len]);
+            context.apply(WebGLCommand::BindBufferBase(target, index, Some(id)));
+            id
+        }
+
+        /// Give the buffer `id` another length.
+        fn resize(context: &mut SoftwareContext, id: WebGLBufferId, len: usize) {
+            let target = gl::TRANSFORM_FEEDBACK_BUFFER;
+            context.apply(WebGLCommand::BindBuffer(target, Some(id)));
+            buffer_data(context, target, &vec![0; len]);
+        }
+
+        fn points(count: i32) -> WebGLCommand {
+            WebGLCommand::DrawArrays {
+                mode: gl::POINTS,
+                first: 0,
+                count,
+            }
+        }
+
+        fn new_transform_feedback(context: &mut SoftwareContext) -> u32 {
+            let (sender, receiver) = channel().expect("a channel");
+            context.apply(WebGLCommand::CreateTransformFeedback(sender));
+            receiver.recv().expect("an object")
+        }
+
+        fn bind_transform_feedback(context: &mut SoftwareContext, id: u32) {
+            context.apply(WebGLCommand::BindTransformFeedback(
+                gl::TRANSFORM_FEEDBACK,
+                id,
+            ));
+        }
+
+        fn begin(context: &mut SoftwareContext, mode: u32) {
+            context.apply(WebGLCommand::BeginTransformFeedback(mode));
+        }
+
+        fn end(context: &mut SoftwareContext) {
+            context.apply(WebGLCommand::EndTransformFeedback());
+        }
+
+        #[test]
+        fn check_34_transform_feedback_writes_only_what_fits_into_its_buffers() {
+            let mut context = with_a_triangle(WebGLVersion::WebGL2);
+            context.buffer(gl::ELEMENT_ARRAY_BUFFER, &[0, 1, 2]);
+            let elements = || draw_elements(3, gl::UNSIGNED_BYTE, 0);
+            let instanced = |count, primcount| WebGLCommand::DrawArraysInstanced {
+                mode: gl::POINTS,
+                first: 0,
+                count,
+                primcount,
+            };
+
+            // Separate buffers: 8 bytes of a vertex in one, 4 in the other.
+            use_a_capturing_program(&mut context, gl::SEPARATE_ATTRIBS);
+            let first = feedback_buffer(&mut context, 0, 3 * 8);
+            let second = feedback_buffer(&mut context, 1, 3 * 4);
+            begin(&mut context, gl::POINTS);
+            assert!(draws(&mut context, points(3)), "the control");
+            assert!(!draws(&mut context, points(1)), "they are full");
+            end(&mut context);
+            assert!(draws(&mut context, elements()), "nothing is written");
+
+            for (id, len) in [(first, 3 * 8), (second, 3 * 4)] {
+                resize(&mut context, id, len - 1);
+                begin(&mut context, gl::POINTS);
+                assert!(!draws(&mut context, points(3)), "a byte short");
+                assert!(!draws(&mut context, instanced(1, 3)), "instances");
+                assert!(draws(&mut context, instanced(1, 2)));
+                assert!(!draws(&mut context, points(1)), "after the draws before");
+                end(&mut context);
+                resize(&mut context, id, len);
+            }
+
+            // The number of vertices does not overflow.
+            begin(&mut context, gl::POINTS);
+            assert!(!draws(&mut context, instanced(1 << 16, 1 << 16)));
+            // No index and no other primitive.
+            assert!(!draws(&mut context, elements()));
+            assert!(!draws(
+                &mut context,
+                WebGLCommand::DrawElementsInstanced {
+                    mode: gl::POINTS,
+                    count: 3,
+                    type_: gl::UNSIGNED_BYTE,
+                    offset: 0,
+                    primcount: 1,
+                }
+            ));
+            assert!(!draws(
+                &mut context,
+                WebGLCommand::DrawArrays {
+                    mode: gl::TRIANGLES,
+                    first: 0,
+                    count: 3,
+                }
+            ));
+
+            // A buffer that gets shorter or longer while it is written to.
+            resize(&mut context, first, 8);
+            assert!(!draws(&mut context, points(2)), "shorter");
+            resize(&mut context, first, 100 * 8);
+            resize(&mut context, second, 100 * 4);
+            assert!(!draws(&mut context, points(4)), "longer than at the begin");
+
+            // While it is paused, nothing is written and every draw is made.
+            context.apply(WebGLCommand::PauseTransformFeedback());
+            assert!(draws(&mut context, elements()));
+            assert!(draws(&mut context, points(3)));
+            context.apply(WebGLCommand::ResumeTransformFeedback());
+            assert!(!draws(&mut context, elements()), "resumed");
+            assert!(draws(&mut context, points(3)), "the pause is not counted");
+            end(&mut context);
+
+            // A range of a buffer.
+            context.apply(WebGLCommand::BindBufferRange(
+                gl::TRANSFORM_FEEDBACK_BUFFER,
+                1,
+                Some(second),
+                4,
+                8,
+            ));
+            begin(&mut context, gl::POINTS);
+            assert!(!draws(&mut context, points(3)), "the range holds two");
+            assert!(draws(&mut context, points(2)));
+            end(&mut context);
+
+            // A buffer that is gone.
+            begin(&mut context, gl::POINTS);
+            context.apply(WebGLCommand::DeleteBuffer(second));
+            assert!(!draws(&mut context, points(1)));
+            end(&mut context);
+
+            // One buffer for both: 12 bytes of a vertex. Whole primitives only.
+            use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+            feedback_buffer(&mut context, 0, 3 * 12);
+            let triangles = |count| WebGLCommand::DrawArrays {
+                mode: gl::TRIANGLES,
+                first: 0,
+                count,
+            };
+            begin(&mut context, gl::TRIANGLES);
+            assert!(draws(&mut context, triangles(2)), "no triangle");
+            assert!(draws(&mut context, triangles(3)), "one");
+            assert!(!draws(&mut context, triangles(3)), "two");
+            end(&mut context);
+        }
+
+        /// Each transform feedback object has its own buffers, and its own count of what it has
+        /// written.
+        #[test]
+        fn check_34_each_transform_feedback_object_is_held_to_its_own_buffers() {
+            let mut context = with_a_triangle(WebGLVersion::WebGL2);
+            // Both now: GL does not set varyings while transform feedback is active.
+            let other = use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+            let program = use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+            let bind = bind_transform_feedback;
+            let object = new_transform_feedback(&mut context);
+
+            feedback_buffer(&mut context, 0, 2 * 12);
+            begin(&mut context, gl::POINTS);
+            assert!(draws(&mut context, points(1)));
+            // It cannot be left while it is active.
+            bind(&mut context, object);
+            assert!(!draws(&mut context, points(2)), "still the default one");
+            context.apply(WebGLCommand::PauseTransformFeedback());
+
+            bind(&mut context, object);
+            feedback_buffer(&mut context, 0, 3 * 12);
+            begin(&mut context, gl::POINTS);
+            assert!(draws(&mut context, points(3)));
+            assert!(!draws(&mut context, points(1)));
+            // GL does not delete it now.
+            context.apply(WebGLCommand::DeleteTransformFeedback(object));
+            assert!(!draws(&mut context, points(1)), "still full");
+            end(&mut context);
+
+            bind(&mut context, 0);
+            context.apply(WebGLCommand::ResumeTransformFeedback());
+            assert!(!draws(&mut context, points(2)), "one is written already");
+            assert!(draws(&mut context, points(1)));
+
+            // Another program than it was begun with.
+            context.apply(WebGLCommand::PauseTransformFeedback());
+            context.apply(WebGLCommand::UseProgram(Some(other)));
+            context.apply(WebGLCommand::ResumeTransformFeedback());
+            assert!(draws(&mut context, points(3)), "GL has not resumed");
+            context.apply(WebGLCommand::UseProgram(Some(program)));
+            context.apply(WebGLCommand::ResumeTransformFeedback());
+            assert!(!draws(&mut context, points(1)), "full");
+            end(&mut context);
+
+            // What a deleted object had bound is forgotten.
+            bind(&mut context, object);
+            context.apply(WebGLCommand::DeleteTransformFeedback(object));
+            assert!(context.state.draws.transform_feedback_is_default());
+        }
+
+        /// GL does not link a program that a paused transform feedback uses.
+        #[test]
+        fn check_34_a_link_that_gl_refuses_changes_nothing() {
+            // Two vertices fit by the mode that is linked, and more by the one that is asked for.
+            for (linked, asked, first, second) in [
+                (
+                    gl::SEPARATE_ATTRIBS,
+                    gl::INTERLEAVED_ATTRIBS,
+                    100 * 12,
+                    2 * 4,
+                ),
+                (
+                    gl::INTERLEAVED_ATTRIBS,
+                    gl::SEPARATE_ATTRIBS,
+                    2 * 12,
+                    100 * 4,
+                ),
+            ] {
+                let mut context = with_a_triangle(WebGLVersion::WebGL2);
+                let program = use_a_capturing_program(&mut context, linked);
+                feedback_buffer(&mut context, 0, 3 * 12);
+                feedback_buffer(&mut context, 1, 3 * 4);
+                begin(&mut context, gl::POINTS);
+                context.apply(WebGLCommand::PauseTransformFeedback());
+
+                let object = new_transform_feedback(&mut context);
+                bind_transform_feedback(&mut context, object);
+                feedback_buffer(&mut context, 0, first);
+                feedback_buffer(&mut context, 1, second);
+                unsafe {
+                    context
+                        .gl
+                        .transform_feedback_varyings(program.glow(), &["a", "b"], asked);
+                }
+                context.link(program);
+                context.apply(WebGLCommand::UseProgram(Some(program)));
+                begin(&mut context, gl::POINTS);
+                assert!(!draws(&mut context, points(3)), "{linked:#x}: as linked");
+                assert!(draws(&mut context, points(2)), "{linked:#x}: the control");
+                end(&mut context);
+
+                // The link of a new program counts, also if GL gives it the name of the old one.
+                context.apply(WebGLCommand::UseProgram(None));
+                context.apply(WebGLCommand::DeleteProgram(program));
+                use_a_capturing_program(&mut context, asked);
+                begin(&mut context, gl::POINTS);
+                assert!(draws(&mut context, points(3)), "{asked:#x}: a new program");
+                end(&mut context);
+            }
+        }
+
+        /// The state is told of a link, or of a new program, that has the name of the program of a
+        /// paused transform feedback, as if GL had not refused the link or had given the name out
+        /// again.
+        #[test]
+        fn check_34_transform_feedback_does_not_go_on_with_another_program_of_the_same_name() {
+            let nothing: fn(&mut SoftwareContext, WebGLProgramId) = |_, _| {};
+            let linked: fn(&mut SoftwareContext, WebGLProgramId) = |context, id| {
+                let info = WebGLImpl::program_link_info(&context.gl, id);
+                assert!(info.linked);
+                context.state.draws.program_linked(&context.gl, id, &info);
+            };
+            let created: fn(&mut SoftwareContext, WebGLProgramId) =
+                |context, id| context.state.draws.program_created(id);
+
+            for (name, change, goes_on) in [
+                ("the control", nothing, true),
+                ("a link", linked, false),
+                ("a new program", created, false),
+            ] {
+                let mut context = with_a_triangle(WebGLVersion::WebGL2);
+                let program = use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+                feedback_buffer(&mut context, 0, 3 * 12);
+                begin(&mut context, gl::POINTS);
+                assert!(draws(&mut context, points(1)), "{name}: before");
+                context.apply(WebGLCommand::PauseTransformFeedback());
+                change(&mut context, program);
+                assert!(draws(&mut context, points(1)), "{name}: while paused");
+                context.apply(WebGLCommand::ResumeTransformFeedback());
+                assert_eq!(draws(&mut context, points(1)), goes_on, "{name}: resumed");
+                end(&mut context);
+
+                // A new begin after a real link counts from the start.
+                assert!(context.link(program));
+                context.apply(WebGLCommand::UseProgram(Some(program)));
+                begin(&mut context, gl::POINTS);
+                assert!(draws(&mut context, points(3)), "{name}: begun again");
+                assert!(!draws(&mut context, points(1)), "{name}: full");
+                end(&mut context);
+            }
+        }
+
+        #[test]
+        fn check_34_transform_feedback_is_not_begun_if_gl_does_not_say_that_it_is_active() {
+            let mut context = with_a_triangle(WebGLVersion::WebGL2);
+            use_a_capturing_program(&mut context, gl::INTERLEAVED_ATTRIBS);
+            feedback_buffer(&mut context, 0, 3 * 12);
+            let is_active = |context: &SoftwareContext| unsafe {
+                context.gl.get_parameter_bool(gl::TRANSFORM_FEEDBACK_ACTIVE)
+            };
+            begin(&mut context, gl::POINTS);
+            assert!(is_active(&context), "the control");
+            end(&mut context);
+
+            context.state.draws.forget_active_feedback();
+            begin(&mut context, gl::POINTS);
+            assert!(!is_active(&context));
+            assert!(draws(&mut context, points(3)), "nothing is written");
+        }
+
         #[test]
         fn check_34_an_indexed_draw_reads_only_vertices_that_are_in_the_buffer() {
             let mut context = with_a_triangle(WebGLVersion::WebGL1);
@@ -6371,16 +6791,13 @@ mod tests {
             assert!(!unsafe { context.gl.is_enabled(gl::PRIMITIVE_RESTART) });
         }
 
-        /// The driver has GLSL 4.30, but the thread hands it no such source. A shader that was
-        /// refused is not compiled.
+        /// The driver has GLSL 4.30, and words in 3.30 that GLSL ES does not have, but the thread
+        /// hands it no such source, whoever sends one. A shader that was refused is not compiled.
         #[test]
         fn check_34_only_the_shader_languages_of_webgl_reach_gl() {
             let compiles = |webgl_version, source: &str| {
                 let mut context = SoftwareContext::new(webgl_version);
-                let (sender, receiver) = channel().expect("a channel");
-                context.apply(WebGLCommand::CreateShader(gl::VERTEX_SHADER, sender));
-                let id = receiver.recv().expect("an answer").expect("a shader");
-                context.apply(WebGLCommand::CompileShader(id, source.to_owned()));
+                let id = context.shader(gl::VERTEX_SHADER, source);
                 let by_the_thread = unsafe { context.gl.get_shader_compile_status(id.glow()) };
                 let by_gl = unsafe {
                     context.gl.shader_source(id.glow(), source);
@@ -6390,20 +6807,56 @@ mod tests {
                 (by_the_thread, by_gl)
             };
             let body = "void main() { gl_Position = vec4(1.0); }\n";
-            let of_version = |version: u32| format!("#version {version}\n{body}");
             assert_eq!(compiles(WebGLVersion::WebGL1, body), (true, true));
-            for (version, expected) in [(150, true), (330, true), (430, false)] {
+            assert!(compiles(WebGLVersion::WebGL2, &format!("#version 300 es\n{body}")).0);
+            for before in [
+                "#version 150\n",
+                "#version 330\n",
+                "#version 330\nnoperspective out float v;\n",
+                "#version 430\n",
+            ] {
                 assert_eq!(
-                    compiles(WebGLVersion::WebGL2, &of_version(version)),
-                    (expected, true),
-                    "{version}"
+                    compiles(WebGLVersion::WebGL2, &format!("{before}{body}")),
+                    (false, true),
+                    "{before}"
                 );
             }
-            // Only the lines with a `#` are looked at: GLSL ES has no `noperspective`, and the
-            // source is compiled all the same. If this changes, "What is not checked" in
-            // `docs/design/process-broker/1158-shader-languages.md` has to change too.
-            let not_embedded = format!("#version 330\nnoperspective out float v;\n{body}");
-            assert_eq!(compiles(WebGLVersion::WebGL2, &not_embedded), (true, true));
+        }
+
+        /// The driver gets what the thread makes of a source, not the source: ANGLE renames what
+        /// a shader declares, and what it does to make a shader safe comes with that.
+        #[test]
+        fn check_34_the_driver_gets_the_translation_of_the_thread() {
+            for (webgl_version, vertex) in [
+                (
+                    WebGLVersion::WebGL1,
+                    "uniform vec4 moved; void main() { gl_Position = moved; }",
+                ),
+                (
+                    WebGLVersion::WebGL2,
+                    "#version 300 es\nuniform vec4 moved; void main() { gl_Position = moved; }",
+                ),
+            ] {
+                let mut context = SoftwareContext::new(webgl_version);
+                let fragment = match webgl_version {
+                    WebGLVersion::WebGL1 => "void main() { gl_FragColor = vec4(1.0); }",
+                    WebGLVersion::WebGL2 => {
+                        "#version 300 es\nprecision mediump float; out vec4 c; \
+                         void main() { c = vec4(1.0); }"
+                    },
+                };
+                let (sender, receiver) = channel().expect("a channel");
+                context.apply(WebGLCommand::CreateProgram(sender));
+                let program = receiver.recv().expect("an answer").expect("a program");
+                for (kind, source) in [(gl::VERTEX_SHADER, vertex), (gl::FRAGMENT_SHADER, fragment)]
+                {
+                    let shader = context.shader(kind, source);
+                    context.apply(WebGLCommand::AttachShader(program, shader));
+                }
+                assert!(context.link(program), "{webgl_version:?}");
+                let uniform = unsafe { context.gl.get_active_uniform(program.glow(), 0) };
+                assert_eq!(uniform.expect("a uniform").name, "_umoved");
+            }
         }
 
         /// The driver has geometry shaders in the versions that a WebGL 2 shader is translated to.
@@ -8344,6 +8797,86 @@ mod tests {
                 read_pixels_len(gl::RGBA, gl::FLOAT, Size2D::new(8192, 8193)),
                 None
             );
+            assert_eq!(context.error(), gl::NO_ERROR);
+        }
+
+        /// A framebuffer like that of a surface, cleared to a red, a depth and a stencil.
+        fn surface(
+            gl: &Gl,
+            depth_format: u32,
+            depth_attachment: u32,
+            (red, depth, stencil): (f32, f64, i32),
+        ) -> Option<NativeFramebuffer> {
+            unsafe {
+                let framebuffer = Some(gl.create_framebuffer().expect("a framebuffer"));
+                gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
+                for (format, attachment) in [
+                    (gl::RGBA8, gl::COLOR_ATTACHMENT0),
+                    (depth_format, depth_attachment),
+                ] {
+                    let made = Some(gl.create_renderbuffer().expect("a renderbuffer"));
+                    gl.bind_renderbuffer(gl::RENDERBUFFER, made);
+                    gl.renderbuffer_storage(gl::RENDERBUFFER, format, 4, 4);
+                    gl.framebuffer_renderbuffer(
+                        gl::FRAMEBUFFER,
+                        attachment,
+                        gl::RENDERBUFFER,
+                        made,
+                    );
+                }
+                gl.clear_color(red, 0., 0., 1.);
+                gl.clear_depth(depth);
+                gl.clear_stencil(stencil);
+                gl.clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT | gl::STENCIL_BUFFER_BIT);
+                framebuffer
+            }
+        }
+
+        /// The red, the depth and the stencil of a pixel of `surface`.
+        fn values_of(gl: &Gl, surface: Option<NativeFramebuffer>) -> (u8, f32, u8) {
+            let (mut color, mut depth, mut stencil) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+            unsafe {
+                gl.bind_framebuffer(gl::FRAMEBUFFER, surface);
+                for (format, data_type, bytes) in [
+                    (gl::RGBA, gl::UNSIGNED_BYTE, &mut color),
+                    (gl::DEPTH_COMPONENT, gl::FLOAT, &mut depth),
+                    (gl::STENCIL_INDEX, gl::UNSIGNED_BYTE, &mut stencil),
+                ] {
+                    let bytes = glow::PixelPackData::Slice(Some(bytes));
+                    gl.read_pixels(2, 2, 1, 1, format, data_type, bytes);
+                }
+            }
+            (color[0], f32::from_ne_bytes(depth), stencil[0])
+        }
+
+        /// GL refuses to copy a depth buffer into one of another format. What was not held is not
+        /// put back: the buffers that keep a drawing have an older one there (#1549).
+        #[test]
+        fn a_buffer_that_was_not_held_is_not_put_back() {
+            let mut context = SoftwareContext::new(WebGLVersion::WebGL2);
+            let gl = &context.gl;
+            let size = Size2D::new(4, 4);
+            let like_ours = |values| {
+                surface(
+                    gl,
+                    gl::DEPTH24_STENCIL8,
+                    gl::DEPTH_STENCIL_ATTACHMENT,
+                    values,
+                )
+            };
+            let cleared = (0., 1., 0);
+            let mut held = None;
+
+            HeldDrawing::hold(&mut held, gl, like_ours((1., 0., 7)), size);
+            let next = like_ours(cleared);
+            held.as_ref().expect("the buffers").put_back(gl, next);
+            assert_eq!(values_of(gl, next), (255, 0., 7), "the control");
+
+            let other = surface(gl, gl::DEPTH_COMPONENT16, gl::DEPTH_ATTACHMENT, (1., 0., 0));
+            HeldDrawing::hold(&mut held, gl, other, size);
+            let next = like_ours(cleared);
+            held.as_ref().expect("the buffers").put_back(gl, next);
+            assert_eq!(values_of(gl, next), (255, 1., 0), "only the colours");
             assert_eq!(context.error(), gl::NO_ERROR);
         }
     }

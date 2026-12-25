@@ -17,10 +17,10 @@ use http::{Method, header};
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
+    CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer,
     RequestBuilder, RequestClient, RequestMode,
 };
-use net_traits::response::ResponseInit;
+use net_traits::response::{PendingRedirect, ResponseInit};
 use net_traits::{
     BoxedFetchCallback, CoreResourceThread, DOCUMENT_ACCEPT_HEADER_VALUE, FetchResponseMsg,
     Metadata, ReferrerPolicy, fetch_async, set_default_accept_language,
@@ -41,6 +41,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFram
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
+use crate::dom::console::Console;
 use crate::dom::document::{AbortReason, Document};
 use crate::dom::element::Element;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
@@ -181,6 +182,10 @@ pub(crate) struct InProgressLoad {
     pub(crate) target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub(crate) frame_name: Option<String>,
+    /// A redirect to another site that another process's navigation was answered with, to follow
+    /// in place of fetching the address (issue #941).
+    #[no_trace]
+    pub(crate) redirect: Option<Box<PendingRedirect>>,
     /// Whether a redirect turned the `POST` of this load into a `GET`.
     pub(crate) post_became_get: bool,
 }
@@ -209,6 +214,7 @@ impl InProgressLoad {
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
+            redirect: new_pipeline_info.redirect,
             post_became_get: false,
         }
     }
@@ -289,6 +295,25 @@ impl InProgressLoad {
     }
 }
 
+/// What a navigation request takes from the redirect that it follows: the referrer and its policy.
+/// It is still made for the initiator's origin.
+pub(crate) fn set_up_redirected_request(
+    request_builder: &mut RequestBuilder,
+    referrer: Option<ServoUrl>,
+    referrer_policy: ReferrerPolicy,
+) {
+    request_builder.referrer = referrer
+        .map(Referrer::ReferrerUrl)
+        .unwrap_or(Referrer::NoReferrer);
+    request_builder.referrer_policy = referrer_policy;
+    request_builder.origin = request_builder
+        .client
+        .as_ref()
+        .expect("Must have a client during redirect")
+        .origin
+        .clone();
+}
+
 /// <https://html.spec.whatwg.org/multipage/#determining-the-origin>
 pub(crate) fn determine_the_origin(
     url: Option<&ServoUrl>,
@@ -308,16 +333,12 @@ pub(crate) fn determine_the_origin(
     };
 
     // Step 3. If url is about:srcdoc, then:
-    if url.as_str() == "about:srcdoc" {
-        // Step 3.1 Assert: sourceOrigin is non-null.
-        let source_origin =
-            source_origin.expect("Can't have a null source origin for about:srcdoc");
-        // Step 3.2 Return sourceOrigin
-        return source_origin;
-    }
-
+    // Step 3.1 Assert: sourceOrigin is non-null.
+    // Step 3.2 Return sourceOrigin
     // Step 4. If url matches about:blank and sourceOrigin is non-null, then return sourceOrigin.
-    if url.as_str() == "about:blank" &&
+    // Note: an about:srcdoc with no sourceOrigin is the error page of a navigation that did not
+    // come from a `srcdoc` attribute, and gets the opaque origin of step 5.
+    if (url.as_str() == "about:srcdoc" || url.as_str() == "about:blank") &&
         let Some(source_origin) = source_origin
     {
         return source_origin;
@@ -325,6 +346,42 @@ pub(crate) fn determine_the_origin(
 
     // Step 5. Return url's origin.
     MutableOrigin::new(url.origin())
+}
+
+/// Whether the page of `source` may open `url`: every address but a `file:` one, which only a
+/// local file may ask for, as in Chrome and Firefox. A web page's link, frame, form or script
+/// does not open a file. The origin of a `file:` page goes on to its `about:blank` and
+/// `about:srcdoc` pages; a sandboxed one has another, and is known by its address.
+///
+/// Asked before a target is chosen for a link, a form or `window.open`, so that a refusal
+/// leaves no empty tab.
+pub(crate) fn may_open(url: &ServoUrl, source: &Document) -> bool {
+    url.scheme() != "file" ||
+        source.url().scheme() == "file" ||
+        source.origin().immutable().is_file_origin()
+}
+
+/// Whether the page of `source` may make the load ([`may_open`]). The load's own origin counts
+/// too: "open in a new tab" marks it for a local file, and its `source` is the new tab's empty
+/// page. A load that no page made is the constellation's own or WebDriver's.
+///
+/// With the process split, the first process also refuses such a load from a process that holds no
+/// `file:` page (`preck-broker`).
+pub(crate) fn may_load_a_file(load_data: &LoadData, source: &Document) -> bool {
+    may_open(&load_data.url, source) ||
+        match &load_data.load_origin {
+            LoadOrigin::Script(initiator) => initiator.immutable().is_file_origin(),
+            LoadOrigin::Constellation | LoadOrigin::WebDriver => true,
+        }
+}
+
+/// Says in the console of `window` why nothing happened.
+pub(crate) fn refuse_the_file(cx: &mut JSContext, window: &Window, url: &ServoUrl) {
+    Console::internal_warn(
+        cx,
+        window.upcast(),
+        format!("Not allowed to load local resource: {url}"),
+    );
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigate-fragid>
@@ -360,6 +417,7 @@ fn navigate_to_fragment(
     window.send_to_constellation(ScriptToConstellationMessage::NavigatedToFragment(
         url.clone(),
         history_handling,
+        doc.url(),
     ));
     // Step 12. Set navigable's active document's URL to url.
     let old_url = doc.url();
@@ -405,6 +463,13 @@ pub(crate) fn navigate(
     // setting up the LoadData, so reuse the flags from that instead.
     // <https://github.com/whatwg/html/issues/13334>
     source_snapshot_params.sandboxing_flags = load_data.creation_sandboxing_flag_set;
+    // The new page of a window that a page opened has the window's flags, not those of the page
+    // that sends it there: with `allow-popups-to-escape-sandbox` the window has none of them,
+    // and without it the window has them all already.
+    // <https://html.spec.whatwg.org/multipage/#determining-the-creation-sandboxing-flags>
+    if window.window_proxy().is_created_by_web_content() {
+        load_data.creation_sandboxing_flag_set = document.creation_sandboxing_flag_set();
+    }
     load_data.has_transient_activation = source_snapshot_params.has_transient_activation;
 
     // Step 3. Let initiatorOriginSnapshot be sourceDocument's origin.
@@ -427,6 +492,11 @@ pub(crate) fn navigate(
                 "Navigation prevented by sandbox".into(),
             )));
         }
+    }
+
+    if !may_load_a_file(&load_data, source_document.unwrap_or(&document)) {
+        refuse_the_file(cx, window, &load_data.url);
+        return Ok(());
     }
 
     // Step 10. If navigable's active document's unload counter is greater than 0, then invoke

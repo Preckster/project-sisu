@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// The variable by which the launcher says whether the child bans new machine code: `1` or `0`.
 pub const FORBID_VARIABLE: &str = "PRECK_PROCESS_TEST_FORBID_MACHINE_CODE";
 
+/// Before a value of [`RULE_VARIABLE`]: the child is refused Landlock, as on a kernel without it.
+pub const NO_LANDLOCK: &str = "no-landlock-";
+
 /// Set to have the child start a thread before it enters the lockdown.
 pub const THREAD_VARIABLE: &str = "PRECK_PROCESS_TEST_SECOND_THREAD";
 
@@ -39,6 +42,17 @@ pub struct Tries {
     /// Make the calls that the allow list of issue #937 refuses, and some that it gives,
     /// instead of the other tries.
     pub allow_list: bool,
+    /// Signal the first process and connect to its abstract socket (issue #939), instead of the
+    /// other tries.
+    pub reach: Option<Reach>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Reach {
+    /// The first process.
+    pub first: u32,
+    /// The name of an abstract socket that it listens on.
+    pub socket: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -47,7 +61,7 @@ pub struct Look {
     pub first: u32,
     /// The made-up secret that it has, for the child to look for in `/proc`.
     pub secret: String,
-    /// Paths next to the listed files, from `/`, for the child to open through the held root.
+    /// Paths next to the listed files, from `/`, for the child to open.
     pub beside: Vec<String>,
     /// A file that is not on the list, whose mode, owner, size, times and attributes the child
     /// is to change.
@@ -61,18 +75,9 @@ pub fn group_of_this_process() -> Option<std::path::PathBuf> {
     Some(std::path::Path::new("sys/fs/cgroup").join(group))
 }
 
-/// The `cpu.max` of this process's control group, or of the nearest group above it that has one.
-/// The child and the test that starts it are in the same group.
-pub fn processor_limit_of_this_group() -> Option<std::path::PathBuf> {
-    // Not `/proc/self/status` or the like: the child may read only what is on the list.
-    let groups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
-    std::path::Path::new("/sys/fs/cgroup")
-        .join(group)
-        .ancestors()
-        .map(|directory| directory.join("cpu.max"))
-        .find(|limit| limit.exists())
-}
-
-/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown.
+/// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown. With
+/// [`WITHOUT_FILTER`] before it the child enters the lockdown's kernel rules only.
 pub const RULE_VARIABLE: &str = "PRECK_LOCKDOWN_TEST_RULE";
+
+/// See [`RULE_VARIABLE`].
+pub const WITHOUT_FILTER: &str = "without-filter:";

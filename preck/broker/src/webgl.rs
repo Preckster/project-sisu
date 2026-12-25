@@ -47,7 +47,7 @@ use webxr_api::Error as WebXRError;
 
 use crate::Refused;
 use crate::canvas::{image_key_held, image_key_refused};
-use crate::gate::gate_direct_inner;
+use crate::gate::{failed, gate_direct_inner};
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
 use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
@@ -564,7 +564,7 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         Some(Box::new(|record, message| check(record, message).is_ok())),
         None,
     )
-    .expect("the content process's own gate");
+    .unwrap_or_else(|why| failed(record, why));
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

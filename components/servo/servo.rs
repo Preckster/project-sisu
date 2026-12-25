@@ -100,6 +100,7 @@ use crate::proxies::{ConstellationProxy, ProxyPreferences};
 use crate::responders::{AutomaticResponder, ServoErrorChannel};
 use crate::servo_delegate::{DefaultServoDelegate, ServoDelegate, ServoError};
 use crate::site_data_manager::{CookieOperationResponse, SiteDataManager};
+use crate::unbuilt_gates;
 use crate::webview::{MINIMUM_WEBVIEW_SIZE, WebView, WebViewInner};
 use crate::webview_delegate::{
     AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, EmbedderControl,
@@ -813,9 +814,9 @@ impl ServoInner {
                         .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
-            EmbedderMsg::SetFavicon(webview_id, image) => {
+            EmbedderMsg::SetFavicon(webview_id, favicon) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_favicon(image);
+                    webview.set_favicon(favicon);
                 }
             },
             EmbedderMsg::ClearCursors(webview_id, cursor_ids) => {
@@ -1225,6 +1226,8 @@ impl Servo {
                 "--sandbox: these are off in content processes: {}",
                 off.join(", ")
             );
+            // Features whose checks are not built (issue #1403).
+            unbuilt_gates::say(&prefs::get());
         }
 
         // Reserving a namespace to create WebViewId.
@@ -1364,6 +1367,10 @@ impl Servo {
         // Also with one process: there the event loops share the preferences, but their
         // documents still have to be told of a change.
         prefs::add_observer(Box::new(constellation_proxy.clone()));
+
+        if opts::get().multiprocess && opts::get().sandbox {
+            prefs::add_observer(Box::new(unbuilt_gates::SayWhenTurnedOn));
+        }
 
         Servo(Rc::new(ServoInner {
             delegate: RefCell::new(Rc::new(DefaultServoDelegate)),
