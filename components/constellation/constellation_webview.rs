@@ -398,11 +398,11 @@ impl ConstellationWebView {
             .map(|change| change.history_distance.unsigned_abs())
     }
 
-    /// The document of `pipeline_id` replaced the state of the entry it is on.
+    /// The document of `pipeline_id` replaced the state or the address of the entry it is on.
     pub(crate) fn replace_history_entry(
         &mut self,
         pipeline_id: PipelineId,
-        history_state_id: HistoryStateId,
+        history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
     ) {
         // Only a document that is held was not told that the history went back: its entry is
@@ -412,12 +412,8 @@ impl ConstellationWebView {
         } else {
             0
         };
-        self.session_history.replace_history_state(
-            pipeline_id,
-            Some(history_state_id),
-            url,
-            behind,
-        );
+        self.session_history
+            .replace_history_state(pipeline_id, history_state_id, url, behind);
     }
 
     /// True once the new page of the frame that the queued traversals wait for has arrived, or
