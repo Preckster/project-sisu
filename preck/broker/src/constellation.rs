@@ -41,7 +41,7 @@ use servo_constellation_traits::{
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::record::{ProcessRecord, Shown, WRITE_WINDOW};
-use crate::{Refused, canvas};
+use crate::{Refused, canvas, resource};
 
 /// The channel's name in the log.
 pub const CHANNEL: &str = "script-to-constellation";
@@ -486,7 +486,7 @@ fn its_own_port_numbers(
         M::NewMessagePortRouter(router, _) |
         M::RemoveMessagePortRouter(router) |
         M::CompleteMessagePortTransfer(router, _) |
-        M::MessagePortTransferResult(Some(router), ..) => (router.namespace_id, None),
+        M::MessagePortTransferResult(router, ..) => (router.namespace_id, None),
         M::NewMessagePort(router, port) => (router.namespace_id, Some(port.namespace_id)),
         M::NewBroadcastChannelRouter(router, ..) |
         M::RemoveBroadcastChannelRouter(router, _) |
@@ -713,8 +713,12 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
                 ),
             ))
         },
-        M::PushHistoryState(_, url, _) => history_address(record, "PushHistoryState", pipeline, url),
-        M::ReplaceHistoryState(_, url) => {
+        M::PushHistoryState(state, url, _) => {
+            resource::history_state_that_is_free(record, "PushHistoryState", state)?;
+            history_address(record, "PushHistoryState", pipeline, url)
+        },
+        M::ReplaceHistoryState(state, url) => {
+            resource::history_state_that_is_free(record, "ReplaceHistoryState", state)?;
             history_address(record, "ReplaceHistoryState", pipeline, url)
         },
         M::BroadcastStorageEvent(_, url, ..) => {

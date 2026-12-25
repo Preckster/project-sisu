@@ -55,6 +55,12 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(test_sandboxed_page_with_many_workers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# Makes some thousand IndexedDB requests and a thousand transactions (issue #1628): with 2000,
+# one run took more than 20 s.
+[[profile.default.overrides]]
+filter = 'test(test_indexeddb_many_requests_at_once)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 # Four workers, 300 pictures and 16,484 messages through ports (issue #728).
 [[profile.default.overrides]]
 filter = 'test(test_messages_for_a_port_on_its_way)'

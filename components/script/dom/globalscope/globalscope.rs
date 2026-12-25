@@ -43,7 +43,7 @@ use net_traits::filemanager_thread::{
     FileManagerResult, FileManagerThreadMsg, ReadFileProgress, RelativePos,
 };
 use net_traits::image_cache::ImageCache;
-use net_traits::policy_container::PolicyContainer;
+use net_traits::policy_container::{BlobUrlPolicy, PolicyContainer};
 use net_traits::request::{
     InsecureRequestsPolicy, Origin as RequestOrigin, Referrer, RequestBuilder, RequestClient,
     UpgradeInsecureNavigations,
@@ -146,6 +146,8 @@ use crate::dom::transformstream::CrossRealmTransform;
 #[cfg(feature = "devtools")]
 use crate::dom::types::DebuggerGlobalScope;
 use crate::dom::types::{AbortSignal, MessageEvent};
+#[cfg(feature = "webgl")]
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::gpudevice::GPUDevice;
 #[cfg(feature = "webgpu")]
@@ -201,6 +203,13 @@ pub(crate) struct GlobalScope {
 
     /// The blobs managed by this global, if any.
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
+
+    /// What the objects of this global's WebGL contexts send their commands with, for as long as
+    /// a context or one of its objects is there.
+    #[cfg(feature = "webgl")]
+    #[no_trace]
+    #[ignore_malloc_size_of = "A list of the contexts"]
+    webgl_object_senders: DomRefCell<Vec<Weak<WebGLObjectSender>>>,
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-registration-object-map>
     registration_map: DomRefCell<
@@ -474,6 +483,8 @@ impl GlobalScope {
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
+            #[cfg(feature = "webgl")]
+            webgl_object_senders: Default::default(),
             eventtarget: EventTarget::new_inherited(),
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             indexeddb: Default::default(),
@@ -811,6 +822,27 @@ impl GlobalScope {
         self.perform_a_blob_garbage_collection_checkpoint();
         self.perform_a_broadcast_channel_garbage_collection_checkpoint();
         self.perform_an_abort_signal_garbage_collection_checkpoint();
+        #[cfg(feature = "webgl")]
+        self.perform_a_webgl_garbage_collection_checkpoint();
+    }
+
+    #[cfg(feature = "webgl")]
+    pub(crate) fn track_webgl_object_sender(&self, sender: &Rc<WebGLObjectSender>) {
+        self.webgl_object_senders
+            .borrow_mut()
+            .push(Rc::downgrade(sender));
+    }
+
+    /// Delete what the WebGL objects held that the collector has freed (issue #1671).
+    #[cfg(feature = "webgl")]
+    fn perform_a_webgl_garbage_collection_checkpoint(&self) {
+        self.webgl_object_senders.borrow_mut().retain(|sender| {
+            let Some(sender) = sender.upgrade() else {
+                return false;
+            };
+            sender.send_waiting();
+            true
+        });
     }
 
     /// Remove the routers for ports and broadcast-channels.
@@ -1571,9 +1603,11 @@ impl GlobalScope {
         if let MessagePortState::UnManaged = &*current_state {
             // Setup a route for IPC, for messages from the constellation to our ports.
             let context = Trusted::new(self);
+            let router_id = MessagePortRouterId::new();
             let listener = MessageListener {
                 task_source: self.task_manager().port_message_queue().into(),
                 context,
+                router_id,
             };
 
             let port_control_callback = GenericCallback::new(move |message| match message {
@@ -1581,7 +1615,6 @@ impl GlobalScope {
                 Err(err) => warn!("Error receiving a MessagePortMsg: {:?}", err),
             })
             .expect("Could not create callback");
-            let router_id = MessagePortRouterId::new();
             *current_state = MessagePortState::Managed(router_id, HashMapTracedValues::new_fx());
             let _ = self.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::NewMessagePortRouter(
@@ -1952,6 +1985,21 @@ impl GlobalScope {
                 Uuid::new_v4()
             },
         }
+    }
+
+    /// Give the blob URL entry `id` the policies that `maker` has now. A `blob:` page takes them
+    /// over, however the policies of its maker change later.
+    pub(crate) fn set_blob_url_policy(&self, id: Uuid, maker: &GlobalScope) {
+        let policy = BlobUrlPolicy {
+            policy_container: (*maker.policy_container()).clone(),
+            insecure_requests_policy: maker.insecure_requests_policy(),
+            upgrade_insecure_navigations_set: maker.upgrade_insecure_navigations_set().clone(),
+        };
+        self.send_to_file_manager(FileManagerThreadMsg::SetBlobURLPolicy(
+            id,
+            Box::new(policy),
+            self.origin().immutable().clone(),
+        ));
     }
 
     /// Send a PromoteMemory message to register a new blob URL entry
