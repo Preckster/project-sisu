@@ -596,6 +596,9 @@ const DRAW_WHAT_IS_KEPT: &str = r#"
   const canvas = document.querySelector("canvas");
   const gl = canvas.getContext("CONTEXT", { preserveDrawingBuffer: true, stencil: true });
   window.gl = gl;
+  // The page's own renderbuffer stays bound while the first swap makes buffers of its own.
+  gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer());
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 7, 7);
   gl.clearColor(1, 0, 0, 1);
   gl.clearDepth(0);
   gl.clearStencil(1);
@@ -628,6 +631,8 @@ const READ_WHAT_WAS_KEPT: &str = r#"
     gl.drawBuffers([gl.BACK]);
     gl.readBuffer(gl.BACK);
   }
+  const width = gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_WIDTH);
+  if (width !== 7) wrong.push("another renderbuffer");
   gl.disable(gl.SCISSOR_TEST);
   check("the colour", 50, 50, "255,0,0,255");
 
