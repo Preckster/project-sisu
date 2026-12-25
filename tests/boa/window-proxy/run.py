@@ -23,7 +23,7 @@ from pathlib import Path
 # The page, the tag of its lines and how many of them say PASS.
 PAGES = [
     ("index.html", "W625", 81),
-    ("named.html", "W632", 34),
+    ("named.html", "W632", 42),
     ("prototypes.html", "W1011", 18),
     ("caches.html", "W1040", 7),
 ]

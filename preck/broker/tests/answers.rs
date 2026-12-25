@@ -488,7 +488,10 @@ fn a_kept_body_is_passed_on_for_a_process_that_has_ended() {
         builder.keep_alive = keep_alive;
         let ruled = resource::rule(
             &record,
-            CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch),
+            CoreResourceMsg::Fetch(
+                builder,
+                FetchChannels::ResponseMsg(GenericCallback::new(|_| {}).expect("a callback")),
+            ),
         );
         assert_eq!(
             ruled.is_some(),
