@@ -1,0 +1,114 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+     The incumbent and the entry settings object of the HTML Standard (issue #854), as `TestBinding` tells them
+     (run.py sets `dom_testbinding_enabled`), written "incumbent/entry". The same lines must say PASS on the
+     build with SpiderMonkey. -->
+<meta charset="utf-8">
+<title>settings</title>
+<body>
+<iframe id="other" src="settings-frame.html"></iframe>
+<iframe id="written"></iframe>
+<iframe id="writtenLater"></iframe>
+<script>
+window.who = "top";
+function say(name, ok) { console.log("W854 " + (ok ? "PASS " : "FAIL ") + name); }
+async function expect(name, expected, f) {
+  try {
+    const got = await f();
+    say(name + (got === expected ? "" : " gave " + got + ", not " + expected), got === expected);
+  } catch (e) { say(name + " threw " + e, false); }
+}
+function both() { return new TestBinding().incumbentGlobal().who + "/" + new TestBinding().entryGlobal().who; }
+const later = callee => new Promise(callee);
+
+addEventListener("load", async () => {
+  const f = document.getElementById("other").contentWindow;
+  const mine = new TestBinding();
+  // Native functions of this window and of the frame, which give one of the two.
+  const incumbentOfTop = TestBinding.prototype.incumbentGlobal.bind(mine);
+  const entryOfFrame = f.TestBinding.prototype.entryGlobal.bind(mine);
+
+  await expect("a script", "top/top", both);
+  await expect("a function of another realm", "frame/top", () => f.both());
+  await expect("a native function of another realm", "top", () =>
+    f.TestBinding.prototype.incumbentGlobal.call(mine).who);
+  await expect("eval of another realm", "frame/top", () =>
+    f.eval("new TestBinding().incumbentGlobal().who + '/' + new TestBinding().entryGlobal().who"));
+  await expect("Function of another realm", "frame/top", () =>
+    f.Function("return new TestBinding().incumbentGlobal().who + '/' + new TestBinding().entryGlobal().who")());
+  await expect("through a built-in function of another realm", "top/top", () => f.Reflect.apply(both, null, []));
+  // What a function of the frame says, when the browser or the engine is who calls it.
+  const reported = call => later(done => { window.record = done; call(); });
+  await expect("an event listener of another realm", "frame/frame", () => reported(() => {
+    const target = new EventTarget();
+    target.addEventListener("x", f.report);
+    target.dispatchEvent(new Event("x"));
+  }));
+  await expect("queueMicrotask with a function of another realm", "frame/frame", () =>
+    reported(() => queueMicrotask(f.report)));
+  await expect("a timer with a function of another realm", "frame/frame", () =>
+    reported(() => setTimeout(f.report, 0)));
+  await expect("a thenable's job", "frame/frame", () => Promise.resolve({ then: f.thenJob }));
+  await expect("a promise job", "top/top", () => Promise.resolve().then(both));
+  await expect("a promise job of a function of another realm", "frame/frame", () => Promise.resolve().then(f.both));
+  await expect("a promise job after the script has ended", "top/top", () =>
+    later(done => setTimeout(done, 0)).then(both));
+  await expect("an await in this realm", "top/top", async () => { await 0; return both(); });
+  await expect("an await in another realm", "frame/frame", () => f.afterAwait());
+  await expect("a native job, added by this realm", "top", () =>
+    Promise.resolve().then(incumbentOfTop).then(global => global.who));
+  await expect("a native job, added by another realm", "frame", () =>
+    f.thenNative(Promise.resolve(), incumbentOfTop).then(global => global.who));
+  await expect("the entry of a native job is its function's realm", "frame", () =>
+    Promise.resolve().then(entryOfFrame).then(global => global.who));
+  // A callback keeps the incumbent of the time it was handed over, also when a script has it called: the filter
+  // gives a window, whose `valueOf` here says whether it accepts (1) or rejects (2).
+  await expect("a native callback keeps the incumbent of the call that took it", true, () => {
+    window.valueOf = () => 2;
+    f.valueOf = () => 1;
+    const walker = f.walker(document, incumbentOfTop);
+    const accepted = walker.nextNode() !== null;
+    delete window.valueOf;
+    delete f.valueOf;
+    return accepted;
+  });
+  await expect("a timer", "top/top", () => later(done => setTimeout(() => done(both()), 0)));
+  await expect("a timer with a string", "top/top", () => later(done => {
+    window.done = done;
+    setTimeout("done(both())", 0);
+  }));
+  await expect("after all of these, a script again", "top/top", () => later(done => setTimeout(done, 0)).then(both));
+
+  // `document.write` takes the entry settings object: the written document gets its address.
+  for (const [name, id, wait] of [
+    ["document.write in a promise job", "written", () => Promise.resolve()],
+    ["document.write after an await and a timer", "writtenLater", () => later(done => setTimeout(done, 0))],
+  ]) {
+    await expect(name, "written " + document.URL, () => wait().then(() => {
+      const other = document.getElementById(id).contentDocument;
+      other.write("<p>written</p>");
+      other.close();
+      return other.body.textContent + " " + other.URL;
+    }));
+  }
+
+  // Structured cloning is not written on Boa (issue #916): an exception there, a message on the other build.
+  // Either way the process goes on.
+  for (const [name, post] of [
+    ["postMessage in a promise job ends no process", () => Promise.resolve().then(() => postMessage("m", "*"))],
+    ["postMessage as a job ends no process", () => Promise.resolve().then(postMessage.bind(window, "m", "*"))],
+  ]) {
+    try { await post(); say(name, true); }
+    catch (e) { say(name + " (" + e.name + ")", e.name === "DataCloneError" || e.name === "NotSupportedError"); }
+  }
+  setTimeout(postMessage, 0, "m", "*");
+  await later(done => setTimeout(done, 100));
+  say("postMessage from a timer ends no process", true);
+  console.log("W854 DONE");
+});
+</script>

@@ -331,6 +331,21 @@ fn the_page_moves_by_the_clock_until_it_is_stopped() {
     assert_eq!(page.number("scrollY"), at);
 }
 
+/// A million pixels down, the offset goes in steps of a sixteenth of a pixel, and one frame of
+/// a slow speed can be less than half of that: it moves nothing, and yet the next one has to
+/// come.
+#[test]
+fn a_slow_speed_far_down_a_long_page_gets_on() {
+    let page =
+        Page::open_document("<!DOCTYPE html><style>body { margin: 0; height: 1100000px; }</style>");
+    page.run("scrollTo(0, 1000000)");
+    wait_for_webview_scene_to_be_up_to_date(&page.servo_test, &page.webview);
+    assert_eq!(page.number("scrollY"), 1_000_000.);
+    page.start(ON_PAGE).expect("the page can scroll");
+    page.speed(0., 2.);
+    page.wait_for("scrollY >= 1000001");
+}
+
 #[test]
 fn it_goes_on_while_the_script_of_the_page_is_busy() {
     let page = Page::open();

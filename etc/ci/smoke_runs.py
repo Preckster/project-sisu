@@ -17,7 +17,11 @@ The output of a run is kept and printed as one block when the run ends, so the l
 are never mixed. All runs are run to their end, also when one has failed, and the step fails if
 any of them failed or had not ended in time.
 
-  smoke_runs.py PROGRAM RUN...        RUN is `default`, `sandbox` or `single-process`
+Another check that mostly waits can run beside them: `--beside NAME COMMAND`, a command of
+`bash`, with the same handling of its output, its failure and the time limit.
+
+  smoke_runs.py PROGRAM RUN... [--beside NAME COMMAND]...
+                                      RUN is `default`, `sandbox` or `single-process`
   smoke_runs.py --self-test
 """
 
@@ -77,7 +81,7 @@ def run_together(commands, limit=LIMIT, out=None):
                 text = output.read()
                 output.close()
                 del running[name]
-                out.write(f"===== smoke run `{name}` {result}\n".encode())
+                out.write(f"===== run `{name}` {result}\n".encode())
                 out.write(text if text.endswith(b"\n") or not text else text + b"\n")
                 out.flush()
     finally:
@@ -143,20 +147,40 @@ def self_test():
             with open("smoke", "w") as program:
                 program.write("print('passed')\n")
             assert main([sys.executable, "default"], out) == 0, "a run that passed fails the step"
+            if os.name != "nt":
+                out = io.BytesIO()
+                beside = [sys.executable, "default", "--beside", "one", "echo beside-ran"]
+                assert main(beside, out) == 0, "a command beside that passed fails the step"
+                assert b"beside-ran" in out.getvalue(), "the command beside did not run"
+                beside += ["--beside", "two", "exit 1"]
+                out = io.BytesIO()
+                assert main(beside, out) == 1, "a failed command beside does not fail the step"
+                assert b"failed: two" in out.getvalue(), "the failed command beside is not named"
         finally:
             os.chdir(here)
     print("smoke_runs.py: self-test passed")
+
+
+def commands_of(arguments):
+    """The (name, command) pairs that the arguments ask for, or None when they are wrong."""
+    beside = []
+    while len(arguments) >= 3 and arguments[-3] == "--beside":
+        beside.insert(0, (arguments[-2], ["bash", "-c", arguments[-1]]))
+        arguments = arguments[:-3]
+    if len(arguments) < 2 or any(run not in RUNS for run in arguments[1:]):
+        return None
+    program = os.path.abspath(arguments[0])
+    return [(run, [program, "smoke", *RUNS[run]]) for run in arguments[1:]] + beside
 
 
 def main(arguments, out=None):
     if arguments == ["--self-test"]:
         self_test()
         return 0
-    if len(arguments) < 2 or any(run not in RUNS for run in arguments[1:]):
+    commands = commands_of(arguments)
+    if commands is None:
         print(__doc__, file=sys.stderr)
         return 2
-    program = os.path.abspath(arguments[0])
-    commands = [(run, [program, "smoke", *RUNS[run]]) for run in arguments[1:]]
     return 1 if run_together(commands, out=out) else 0
 
 

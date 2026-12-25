@@ -240,7 +240,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.1",
  "once_cell",
  "serde",
@@ -3522,7 +3521,6 @@ dependencies = [
  "cc",
  "glob",
  "libc",
- "libz-sys",
  "wuff-capi",
 ]
 
@@ -5660,7 +5658,7 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "git+https://github.com/Preckster/ipc-channel?rev=5151c1764e2ddc45051d67ee819e06040468d52f#5151c1764e2ddc45051d67ee819e06040468d52f"
+source = "git+https://github.com/Preckster/ipc-channel?rev=fa5531985eccc0d1f09f5270458f056abbaefd61#fa5531985eccc0d1f09f5270458f056abbaefd61"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -6128,6 +6126,15 @@ checksum = "3c8469b4a23b962c1396b9b451dda50ef5b283e8dd309d69033475fa9b334324"
 dependencies = [
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "libz-rs-sys"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae1ae09f984d016f5437f7520c3b3f74347b5999396fd4aac1f6a64924b4eaea"
+dependencies = [
+ "zlib-rs",
 ]
 
 [[package]]
@@ -6618,7 +6625,7 @@ dependencies = [
  "flate2",
  "icu_capi",
  "libc",
- "libz-sys",
+ "libz-rs-sys",
  "mozjs_collator_glue",
  "mozjs_locale_glue",
  "mozjs_normalizer_glue",
@@ -8246,6 +8253,7 @@ dependencies = [
  "accesskit",
  "app_units",
  "bytes",
+ "content-security-policy",
  "cookie 0.18.4",
  "crossbeam-channel",
  "dpi",
@@ -8432,6 +8440,7 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -10246,6 +10255,7 @@ dependencies = [
  "dwrote",
  "fontsan",
  "harfrust 0.15.0",
+ "libz-rs-sys",
  "log",
  "malloc_size_of_derive",
  "memmap2",
@@ -15426,6 +15436,12 @@ dependencies = [
  "quote",
  "syn 3.0.4",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"
