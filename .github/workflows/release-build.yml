@@ -210,7 +210,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $bytes = [System.IO.File]::ReadAllText((Resolve-Path 'target\release\preck-shell.exe'), [System.Text.Encoding]::Latin1)
           $found = [regex]::Match($bytes, 'inflate 1\.[0-9.]+ Copyright')
-          if ($found.Success) { throw "preck-shell.exe holds the C zlib ('$($found.Value)'), not zlib-rs (docs/licences-native.md, zlib)" }
+          if ($found.Success) { throw "preck-shell.exe holds the C zlib ('$($found.Value)'), not zlib-rs (issue #1251)" }
           "preck-shell.exe holds no copyright text of the C zlib"
 
       - name: Collect the program and what it needs to run
@@ -475,5 +475,5 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $bytes = [System.IO.File]::ReadAllText((Resolve-Path 'target\release\servoshell.exe'), [System.Text.Encoding]::Latin1)
           $found = [regex]::Match($bytes, 'inflate 1\.[0-9.]+ Copyright')
-          if ($found.Success) { throw "servoshell.exe holds the C zlib ('$($found.Value)'), not zlib-rs (docs/licences-native.md, zlib)" }
+          if ($found.Success) { throw "servoshell.exe holds the C zlib ('$($found.Value)'), not zlib-rs (issue #1251)" }
           "servoshell.exe holds no copyright text of the C zlib"
