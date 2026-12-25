@@ -9,6 +9,13 @@
 
 use super::*;
 
+/// Whether a page of ours that has appeared takes the keyboard from where it is. A crash comes
+/// unasked, so its page takes it only from the page: a person who types in the address field
+/// goes on typing, and their Space presses no button.
+fn takes_keyboard(screen: &notice::Screen, focus: Focus) -> bool {
+    !screen.is_crash() || matches!(focus, Focus::Page | Focus::Stop(_))
+}
+
 impl App {
     /// When a page of ours has appeared, the keyboard goes to its first button (rule NK2): "Try
     /// again" on a page for a load that failed, "Go back" on a warning, and the page itself on the
@@ -32,10 +39,12 @@ impl App {
         }
         self.notice_shown.clone_from(&key);
         match (key, screen) {
-            (Some(_), Some(screen)) => self.set_focus(match screen.first_stop() {
-                Some(index) => Focus::Stop(index),
-                None => Focus::Page,
-            }),
+            (Some(_), Some(screen)) if takes_keyboard(&screen, self.focus) => {
+                self.set_focus(match screen.first_stop() {
+                    Some(index) => Focus::Stop(index),
+                    None => Focus::Page,
+                })
+            },
             _ => Task::none(),
         }
     }
@@ -257,6 +266,30 @@ impl App {
                 Some(Task::none())
             },
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::PageState;
+
+    #[test]
+    fn a_crash_takes_the_keyboard_only_from_the_page() {
+        let page = PageState {
+            url: Some("https://example.org/".to_owned()),
+            crashed: Some("gone".to_owned()),
+            ..PageState::default()
+        };
+        let crash = notice::State::default()
+            .screen(&page)
+            .expect("a page of ours");
+        for focus in [Focus::Page, Focus::Stop(1)] {
+            assert!(takes_keyboard(&crash, focus), "{focus:?}");
+        }
+        for focus in [Focus::Address, Focus::Find, Focus::Tab(0), Focus::Line(0)] {
+            assert!(!takes_keyboard(&crash, focus), "{focus:?}");
         }
     }
 }
