@@ -160,6 +160,9 @@ pub(crate) struct Painter {
     /// call into WebRender any more.
     pub(crate) drawing: DrawingWatch,
 
+    /// Drawing has ended because the graphics device is lost.
+    device_lost: Cell<bool>,
+
     /// Whether the end of drawing has been acted on.
     drawing_end_noticed: bool,
 }
@@ -334,6 +337,7 @@ impl Painter {
             },
             fonts: Default::default(),
             drawing,
+            device_lost: Cell::default(),
             drawing_end_noticed: false,
             animation_image_cache: FxHashMap::default(),
             web_content_animator: WebContentAnimator::new(
@@ -391,16 +395,38 @@ impl Painter {
         }
     }
 
+    /// Whether the graphics device is lost, by what making the context current said or by
+    /// `error`, the answer of `glGetError`. If it is, drawing has ended (#1416). Ask before
+    /// anything is asserted of the answer: reading it clears it.
+    pub(crate) fn device_is_lost(&self, error: gleam::gl::GLenum) -> bool {
+        if !is_loss(error) && !self.rendering_context.is_device_lost() {
+            return false;
+        }
+        self.device_lost.set(true);
+        self.drawing.end();
+        true
+    }
+
+    /// Returns whether the device is lost, which is not a GL error to assert on.
     #[track_caller]
-    fn assert_no_gl_error(&self) {
-        debug_assert_eq!(self.webrender_gl.get_error(), gleam::gl::NO_ERROR);
+    fn check_gl_error(&self) -> bool {
+        let error = self.webrender_gl.get_error();
+        if self.device_is_lost(error) {
+            return true;
+        }
+        debug_assert_eq!(error, gleam::gl::NO_ERROR);
+        false
     }
 
     #[track_caller]
     fn assert_gl_framebuffer_complete(&self) {
+        let error = self.webrender_gl.get_error();
+        if self.device_is_lost(error) {
+            return;
+        }
         debug_assert_eq!(
             (
-                self.webrender_gl.get_error(),
+                error,
                 self.webrender_gl
                     .check_frame_buffer_status(gleam::gl::FRAMEBUFFER)
             ),
@@ -481,7 +507,9 @@ impl Painter {
         if let Err(error) = self.rendering_context.make_current() {
             error!("Failed to make the rendering context current: {error:?}");
         }
-        self.assert_no_gl_error();
+        if self.check_gl_error() {
+            return;
+        }
 
         self.rendering_context.prepare_for_rendering();
 
@@ -490,8 +518,9 @@ impl Painter {
             None,
             time_profiler_channel.clone(),
             || {
+                // A renderer that panics, as it may on a lost device, ends the drawing.
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
-                    renderer.update();
+                    self.drawing.guard(|| renderer.update());
                 }
 
                 // Paint the scene.
@@ -499,10 +528,16 @@ impl Painter {
                 self.clear_background();
                 if let Some(renderer) = self.webrender_renderer.as_mut() {
                     let size = self.rendering_context.size2d().to_i32();
-                    renderer.render(size, 0 /* buffer_age */).ok();
+                    self.drawing
+                        .guard(|| renderer.render(size, 0 /* buffer_age */).ok());
                 }
             }
         );
+
+        // The device may have gone while the frame was drawn: then there is no picture of it.
+        if self.device_is_lost(self.webrender_gl.get_error()) || self.drawing.has_ended() {
+            return;
+        }
 
         // We've painted the default target, which means that from the embedder's perspective,
         // the scene no longer needs to be repainted.
@@ -727,9 +762,13 @@ impl Painter {
             return false;
         }
         self.drawing_end_noticed = true;
+        let what = if self.device_lost.get() {
+            "The graphics device is lost"
+        } else {
+            "WebRender's drawing has ended"
+        };
         error!(
-            "WebRender's drawing thread has ended. {} cannot draw any more: \
-             the browser has to be started again.",
+            "{what}. {} cannot draw any more: the browser has to be started again.",
             self.painter_id
         );
         self.screenshot_taker.fail_all_requests();
@@ -2064,6 +2103,12 @@ pub(crate) enum PaintMetricState {
     ),
     /// The metric has been sent to the constellation and no more work needs to be done.
     Sent,
+}
+
+/// Whether `glGetError` says that the context is lost: `GL_CONTEXT_LOST`, which `gleam` does not
+/// name.
+fn is_loss(error: gleam::gl::GLenum) -> bool {
+    error == 0x0507
 }
 
 /// Hook implementation to boost webrender thread priority.

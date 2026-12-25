@@ -10,7 +10,8 @@
 //! says so. Both end unexpectedly only by a panic, which drops what the thread owns: the render
 //! backend its notifier, the scene builder its hooks. Each of the two looks, when it is dropped,
 //! whether its thread is panicking, and wakes the embedder's event loop. A call of painting that
-//! runs into a closed channel before that says it too ([`DrawingWatch::guard`]).
+//! runs into a closed channel before that says it too ([`DrawingWatch::guard`]). A lost graphics
+//! device ends the drawing in the same way (#1416).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -50,7 +51,7 @@ impl DrawingWatch {
         self.waker.wake();
     }
 
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         if !self.ended.swap(true, Ordering::SeqCst) {
             self.waker.wake();
         }
