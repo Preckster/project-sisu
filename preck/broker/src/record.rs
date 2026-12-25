@@ -1755,12 +1755,11 @@ impl ProcessRecord {
     }
 
     /// Whether a refusal of a message that names `pipeline` and `webview` is left out of the
-    /// count (check 50): the page [has gone](ProcessRecord::has_gone), and the process holds
-    /// or once held a page of that web view. What an honest process says late of a page names
-    /// the web view that the page was in, which is known for as long as the page is.
+    /// count (check 50): the page [has gone](ProcessRecord::has_gone), and it was in that web
+    /// view, which is known for as long as the page is. An honest process names no other one
+    /// with it, so another one counts, also if the process holds a page of it.
     pub(crate) fn has_gone_from(&self, pipeline: PipelineId, webview: WebViewId) -> bool {
-        self.has_gone(pipeline) &&
-            (self.has_held_webview(webview) || self.held().gone.contains(&(pipeline, webview)))
+        self.has_gone(pipeline) && self.held().gone.contains(&(pipeline, webview))
     }
 
     /// The constellation's gate passed on the registration of a service worker by `pipeline`,

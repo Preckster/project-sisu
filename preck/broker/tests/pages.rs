@@ -693,8 +693,9 @@ fn check_50_a_closed_frame_with_a_number_of_the_process_does_not_end_it() {
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }
 
-/// Issue #1489: what names a page that has closed is left out of the count only for a window that
-/// the process once held a page of. An honest process names the window that the page was in.
+/// Issue #1489: what names a page that has closed is left out of the count only for the window
+/// that the page was in, which is the one that an honest process names. Another window counts,
+/// whether it was never the process's or still holds a page of it.
 #[test]
 fn check_50_a_closed_page_with_a_window_that_was_never_the_processs_counts() {
     // `ProcessRecord::has_gone_from`, `has_gone_numbered_from`.
@@ -735,6 +736,9 @@ fn check_50_a_closed_page_with_a_window_that_was_never_the_processs_counts() {
     record.hold_pipeline(first, first_window, &own());
     record.release_pipeline_at(first, long_ago);
     assert_eq!(counts_at_both_gates(first_window, first), [false; 3]);
+    // A window that holds another page of the process is not the one that this page was in.
+    assert!(record.holds_webview(world.webview));
+    assert_eq!(counts_at_both_gates(world.webview, first), [true; 3]);
     for index in 1001..2100 {
         let page = pipeline(1, index);
         record.hold_pipeline(page, window(), &own());

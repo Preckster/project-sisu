@@ -141,10 +141,9 @@ fn window_held(
 }
 
 /// **Check 50, a page that has closed.** For a refusal of a message that names `page` and
-/// `webview`: it does not count towards ending the process if the process had that page, the
-/// constellation has closed it, and the process once held a page of that window. The closed page
-/// may have been the window's last one of the process, so this is asked of [`window_held`]'s
-/// refusals too.
+/// `webview`: it does not count towards ending the process if the process had that page in that
+/// window and the constellation has closed it. The closed page may have been the window's last
+/// one of the process, so this is asked of [`window_held`]'s refusals too.
 fn not_counted_if_closed(
     record: &ProcessRecord,
     page: PipelineId,
