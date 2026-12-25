@@ -9,8 +9,7 @@
 //!
 //! **Nothing here has been audited.** `--sandbox` uses the shape that the design proposes
 //! ([`WindowsLockdown::TURNED_ON`], issue #945; section 5.15 says what it holds and what it does
-//! not); the environment variable [`WindowsLockdown::VARIABLE`] names other pieces, so that
-//! each can be tried on a child, alone and together.
+//! not). The probe puts other pieces on a child of its own, alone and together.
 //!
 //! A [`WindowsLockdown`] is one token and any of the other pieces:
 //!
@@ -83,8 +82,8 @@
 
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Once};
 use std::{io, mem, ptr, slice};
 
 use windows_sys::Win32::Foundation::{
@@ -338,15 +337,15 @@ pub struct WindowsLockdown {
 }
 
 impl WindowsLockdown {
-    /// The environment variable that names the pieces: a token and any of the other pieces,
-    /// with commas between them, as in `lockdown,job,policies,no-new-code`. servoshell reads it
-    /// when `--sandbox` is given; without it `--sandbox` is the pieces of
-    /// [`TURNED_ON`](WindowsLockdown::TURNED_ON). The first process passes it on to each child,
-    /// so that the child knows what to find itself under.
+    /// The environment variable in which `prepare` tells a child the pieces that it was made
+    /// under: a token and any of the other pieces, with commas between them. **`--sandbox` does
+    /// not read it** (issue #945): it is always the pieces of
+    /// [`TURNED_ON`](WindowsLockdown::TURNED_ON), whatever the environment of the first
+    /// process says. The probe's child reads it, to know what to find itself under.
     pub const VARIABLE: &'static str = "PRECK_WINDOWS_LOCKDOWN";
 
-    /// The pieces that are turned on: what `--sandbox` puts on a content process when the
-    /// environment names nothing else. Since issue #945 this is the lockdown that the design
+    /// The pieces that are turned on: what `--sandbox` puts on a content process. Since issue
+    /// #945 this is the lockdown that the design
     /// proposes (`docs/design/process-lockdown-windows.md`, section 5.15): the token that can
     /// open nothing, untrusted integrity, a job of the child's own with its limits on the
     /// window system, the general policies, no calls into the window system's kernel half,
@@ -438,19 +437,8 @@ impl WindowsLockdown {
             .join(",")
     }
 
-    /// The names in [`TURNED_ON`](WindowsLockdown::TURNED_ON) that this lockdown does not have,
-    /// its token included.
-    fn lacking_of_turned_on(&self) -> Vec<&'static str> {
-        let description = self.description();
-        let own: Vec<&str> = description.split(',').collect();
-        WindowsLockdown::TURNED_ON
-            .split(',')
-            .filter(|name| !own.contains(name))
-            .collect()
-    }
-
     /// The lockdown that the environment variable [`VARIABLE`](WindowsLockdown::VARIABLE)
-    /// names, if it is set.
+    /// names, if it is set: in a child, what the first process told it.
     pub fn from_environment() -> Option<io::Result<WindowsLockdown>> {
         let description = std::env::var_os(WindowsLockdown::VARIABLE)?;
         Some(match description.to_str() {
@@ -646,20 +634,6 @@ impl Lockdown for WindowsLockdown {
             )));
         }
         refuse_lower_levels(level)?;
-        // This process has the variable only if a person, or a program of theirs, set it.
-        if std::env::var_os(WindowsLockdown::VARIABLE).is_some() {
-            let lacking = self.lacking_of_turned_on();
-            if !lacking.is_empty() {
-                static SAID: Once = Once::new();
-                SAID.call_once(|| {
-                    eprintln!(
-                        "warning: {} lowers the lockdown of the content processes; it lacks {}",
-                        WindowsLockdown::VARIABLE,
-                        lacking.join(", ")
-                    );
-                });
-            }
-        }
         command.env(WindowsLockdown::VARIABLE, self.description());
         if self.has(Piece::Desktop) {
             let desktop = step(
@@ -818,38 +792,15 @@ impl Lockdown for WindowsLockdown {
     }
 }
 
-/// What `--sandbox` gets on Windows: the pieces that the environment names, or, with the
-/// variable unset, the pieces that are turned on ([`WindowsLockdown::TURNED_ON`]; until issue
-/// #270 it was the test token of issue #91). A value that cannot be read gives a lockdown that
-/// refuses every start with the reason, so that a mistyped name cannot end in a child that is
-/// confined less than was asked for.
+/// What `--sandbox` gets on Windows: the pieces that are turned on
+/// ([`WindowsLockdown::TURNED_ON`]; until issue #270 it was the test token of issue #91). Nothing
+/// in the environment changes them: a program that could write a variable of the user's could
+/// otherwise ask for less, without a word (issue #945).
 pub(crate) fn for_this_process() -> Arc<dyn Lockdown> {
-    match WindowsLockdown::from_environment() {
-        None => match WindowsLockdown::from_description(WindowsLockdown::TURNED_ON) {
-            Ok(lockdown) => Arc::new(lockdown),
-            Err(error) => Arc::new(Unusable(format!(
-                "the pieces that are turned on cannot be used: {error}"
-            ))),
-        },
-        Some(Ok(lockdown)) => Arc::new(lockdown),
-        Some(Err(error)) => Arc::new(Unusable(format!(
-            "the environment variable {} cannot be used: {error}",
-            WindowsLockdown::VARIABLE
-        ))),
-    }
-}
-
-/// A lockdown that was asked for in words that mean nothing. It starts nothing.
-struct Unusable(String);
-
-impl Lockdown for Unusable {
-    fn prepare(&self, _kind: ChildKind, _command: &mut Command) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0.clone()))
-    }
-
-    fn enter(&self, _kind: ChildKind) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0.clone()))
-    }
+    Arc::new(
+        WindowsLockdown::from_description(WindowsLockdown::TURNED_ON)
+            .expect("a unit test reads the pieces that are turned on"),
+    )
 }
 
 /// Say which step failed.
@@ -1685,16 +1636,6 @@ mod tests {
                 "{description}"
             );
         }
-    }
-
-    #[test]
-    fn what_a_lowered_shape_lacks_is_named() {
-        let turned_on = WindowsLockdown::from_description(WindowsLockdown::TURNED_ON).unwrap();
-        assert!(turned_on.lacking_of_turned_on().is_empty());
-        let low = WindowsLockdown::from_description("low").unwrap();
-        let lacking = low.lacking_of_turned_on();
-        assert!(lacking.contains(&"lockdown"), "{lacking:?}");
-        assert!(lacking.contains(&"no-win32k"), "{lacking:?}");
     }
 
     #[test]
