@@ -325,7 +325,13 @@ mod tests {
         let expected = FxHashMap::from_iter([(page, Epoch(2)), (frame, Epoch(5))]);
         let left = FxHashSet::default();
         let with_frame_at = |frame_epoch: Option<Epoch>| {
-            let epoch_of = |id| if id == page { Some(Epoch(2)) } else { frame_epoch };
+            let epoch_of = |id| {
+                if id == page {
+                    Some(Epoch(2))
+                } else {
+                    frame_epoch
+                }
+            };
             display_lists(&expected, &left, epoch_of)
         };
         assert_eq!(with_frame_at(None), DisplayLists::Awaited);
