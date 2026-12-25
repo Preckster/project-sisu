@@ -8,7 +8,8 @@
 //! moment every gate drops what it sends or has sent, and counts nothing more for it. One test
 //! for each gate: the one loop behind `gate` and all the gates made from it, the channel to the
 //! network through the real gate, painting (as a message arrives, and while it waits), the
-//! namespace gate (likewise), the embedder, and the constellation's second look. The last check
+//! namespace gate (likewise), the embedder, the routes without rules, and the constellation's
+//! second look. The last check
 //! of the thread of painting is in `tests/display_list.rs`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,8 +28,9 @@ use paint_api::{ImageUpdate, PaintMessage, SerializableImageData};
 use preck_broker::constellation::{self, Pages};
 use preck_broker::profilers::namespace_gate_at;
 use preck_broker::{
-    MOST_REFUSALS_IN_WINDOW, NamespaceRate, ProcessRecord, admit, admit_namespace_requests,
-    admit_paint, admit_resource_threads, gate,
+    MOST_REFUSALS_IN_WINDOW, NamespaceRate, ProcessRecord, admit, admit_callback,
+    admit_namespace_requests, admit_paint, admit_paint_relay, admit_relay, admit_resource_threads,
+    gate,
 };
 use preck_media::MediaProcessRequest;
 use profile_traits::mem;
@@ -460,6 +462,37 @@ fn the_embedder_drops_what_a_rule_breaker_sends() {
         .send(log())
         .expect("sending");
     assert!(port.recv_timeout(SHORT).is_err());
+}
+
+/// The routes that apply no rules: the developer tools', and a service worker manager's to the
+/// namespaces and to painting.
+#[test]
+fn a_route_without_rules_drops_what_a_rule_breaker_sends() {
+    let (record, page, webview) = process();
+    let (target, port) = channel::<u32>().expect("a channel");
+    let relay = admit_relay(&record, target);
+    let (said, heard) = unbounded();
+    let callback = admit_callback(&record, move |message: Result<u32, _>| {
+        let _ = said.send(message.ok());
+    })
+    .expect("a callback");
+    let (painting, painted) = unbounded();
+    let api = admit_paint_relay(&record, painting, Box::new(NoWaker)).expect("a channel");
+
+    relay.send(1).expect("sending");
+    assert_eq!(port.try_recv_timeout(LONG).ok(), Some(1));
+    callback.send(1).expect("sending");
+    assert_eq!(heard.recv_timeout(LONG), Ok(Some(1)));
+    api.update_epoch(webview, page, Epoch(1));
+    assert!(painted.recv_timeout(LONG).is_ok());
+
+    break_the_rules(&record);
+    relay.send(2).expect("sending");
+    callback.send(2).expect("sending");
+    api.update_epoch(webview, page, Epoch(2));
+    assert!(port.try_recv_timeout(SHORT).is_err());
+    assert!(heard.recv_timeout(SHORT).is_err());
+    assert!(painted.recv_timeout(SHORT).is_err());
 }
 
 /// A constellation that knows every page and holds nothing against any.

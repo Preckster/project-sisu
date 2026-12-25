@@ -766,9 +766,12 @@ fn with_its_data(
 
 /// The refusal of a display list for `what` is wrong with a `part` of it. A page's script can nest
 /// as deeply as it likes, so a list that is too deep is not one that ends the process (check 50).
+/// Nor is one whose scene is too large, although layout keeps to that bound.
 fn not_whole(part: &str, what: &'static str) -> Refused {
-    Refused::new("SendDisplayList", format!("{part} {what}"))
-        .asked_by_a_page_if(what == display_list::TOO_DEEP)
+    Refused::new("SendDisplayList", format!("{part} {what}")).asked_by_a_page_if(matches!(
+        what,
+        display_list::TOO_DEEP | display_list::TOO_LARGE
+    ))
 }
 
 /// What [`read_list`] found in a display list.

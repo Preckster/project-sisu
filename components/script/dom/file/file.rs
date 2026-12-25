@@ -182,11 +182,12 @@ impl Serializable<crate::DomTypeHolder> for File {
         owner: &GlobalScope,
         serialized: SerializableFile,
     ) -> Result<DomRoot<Self>, ()> {
+        let blob_impl = serialized.blob_impl.with_new_id().ok_or(())?;
         Ok(File::new_with_proto(
             cx,
             owner,
             None,
-            serialized.blob_impl,
+            blob_impl,
             serialized.name.into(),
             Some(serialized.modified),
             USVString::from(serialized.webkit_relative_path),

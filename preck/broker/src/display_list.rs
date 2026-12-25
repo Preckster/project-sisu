@@ -19,6 +19,7 @@ use paint_api::display_list::{
     DisplayListDepth, MOST_GRADIENT_STOPS, MOST_NESTED, Nesting, PaintDisplayListInfo, ScrollTree,
     SpatialTreeNodeInfo,
 };
+use paint_api::scene_work::SceneWork;
 use webrender_api::units::{LayoutRect, LayoutSize};
 use webrender_api::{
     BorderDetails, BuiltDisplayList, ClipChainId, ClipId, CommonItemProperties, DisplayItem,
@@ -40,8 +41,10 @@ const OUTSIDE: &str = "has something outside the reference frame of what it is i
 const CLIP_OUTSIDE: &str = "has a clip in another reference frame than what it clips";
 const MASK_IN_3D: &str = "has a mask or an embedded page directly in a 3D context";
 const NOT_ITS_IMAGE: &str = "names an image that its process was not given";
-/// The one fault here that a page's script can bring about.
+/// This fault and the next are the ones here that a page's script can bring about, or nearly.
 pub(crate) const TOO_DEEP: &str = "nests more deeply than painting can follow";
+/// Layout stops before this, so that the rest of its page is painted.
+pub(crate) const TOO_LARGE: &str = "makes a scene that is too large";
 
 type Checked<T = ()> = Result<T, &'static str>;
 
@@ -67,6 +70,9 @@ pub(crate) fn read(
     let mut items = list.iter();
     while let Some(item) = items.next_raw() {
         reader.item(&item)?;
+        if reader.work.is_too_much() {
+            return Err(TOO_LARGE);
+        }
         each(&item);
     }
     reader.end()
@@ -158,6 +164,11 @@ fn reference_frame_kind(kind: ReferenceFrameKind, page: PipelineId) -> Checked {
 fn is_own_key<T>(key: PropertyBindingKey<T>, page: PipelineId) -> bool {
     let key: u64 = key.into();
     key == (u64::from(page.0) << 32) + u64::from(page.1)
+}
+
+/// The number of a clip chain in its list, or none for "no clip".
+fn number_of_chain(id: ClipChainId) -> Option<usize> {
+    (id != ClipChainId::INVALID).then_some(id.0 as usize)
 }
 
 /// The number of entries of an array that belongs to an item. All of them are read, so that they are
@@ -332,6 +343,7 @@ struct Reader<'a> {
     stops: usize,
     filters: usize,
     embedded: Vec<(PipelineId, Nesting)>,
+    work: SceneWork,
 }
 
 impl<'a> Reader<'a> {
@@ -361,6 +373,7 @@ impl<'a> Reader<'a> {
             stops: 0,
             filters: 0,
             embedded: Vec::new(),
+            work: SceneWork::default(),
         }
     }
 
@@ -517,7 +530,9 @@ impl<'a> Reader<'a> {
         }
         // A chain without a clip is a step too.
         chain.clips = deeper(chain.clips, 1)?;
+        let mut count = 0;
         for (index, clip) in clips.enumerate() {
+            count += 1;
             if clip.1 != self.page || !(FIRST_CLIP..self.clips.len()).contains(&clip.0) {
                 return Err("names a clip that it has not defined");
             }
@@ -531,12 +546,15 @@ impl<'a> Reader<'a> {
         if id != ClipChainId(self.clip_chains.len() as u64, self.page) {
             return Err("defines a clip chain out of turn");
         }
+        self.work
+            .define_clip_chain(parent.and_then(number_of_chain), count.max(1));
         self.clip_chains.push(chain);
         Ok(())
     }
 
-    fn common(&self, common: &CommonItemProperties) -> Checked {
+    fn common(&mut self, common: &CommonItemProperties) -> Checked {
         self.place(common.spatial_id, common.clip_chain_id)?;
+        self.work.draw_item(number_of_chain(common.clip_chain_id));
         primitive_flags(common.flags)
     }
 
@@ -584,13 +602,16 @@ impl<'a> Reader<'a> {
             DisplayItem::HitTest(area) => {
                 self.space(area.spatial_id)?;
                 self.clip_chain_or_none(area.clip_chain_id)?;
+                self.work.add_hit_test(number_of_chain(area.clip_chain_id));
                 primitive_flags(area.flags)?;
             },
             DisplayItem::Text(text) => {
                 self.common(&text.common)?;
-                if entries(item.glyphs().iter()) > MAX_TEXT_RUN_LENGTH {
+                let glyphs = entries(item.glyphs().iter());
+                if glyphs > MAX_TEXT_RUN_LENGTH {
                     return Err("has too many glyphs in one piece");
                 }
+                self.work.draw_glyphs(glyphs);
             },
             DisplayItem::Line(line) => self.common(&line.common)?,
             DisplayItem::Border(border) => {
@@ -662,6 +683,7 @@ impl<'a> Reader<'a> {
                 let around = Nesting {
                     stacking_contexts: self.contexts.depth,
                     spatial_nodes: self.spatial_nodes[place.spatial_id.0].depth,
+                    clips: self.work.embed_page(number_of_chain(place.clip_chain_id)),
                 };
                 self.embedded.push((frame.pipeline_id, around));
             },
@@ -696,6 +718,11 @@ impl<'a> Reader<'a> {
                 }
                 let one_more = is_3d || context.mix_blend_mode != MixBlendMode::Normal;
                 let depth = self.deeper_context(1 + self.filters + usize::from(one_more))?;
+                let has_effect = self.filters > 0 || context.mix_blend_mode != MixBlendMode::Normal;
+                self.work.push_stacking_context(
+                    context.clip_chain_id.and_then(number_of_chain),
+                    has_effect,
+                );
                 self.open.push(Open::StackingContext(self.contexts));
                 self.contexts = Contexts {
                     depth,
@@ -715,16 +742,19 @@ impl<'a> Reader<'a> {
                     return Err("pops a stacking context that it did not push last");
                 };
                 self.contexts = outside;
+                self.work.pop_stacking_context();
             },
             DisplayItem::PushShadow(shadow) => {
                 let place = shadow.space_and_clip;
                 self.place(place.spatial_id, place.clip_chain_id)?;
                 self.shadow_frame = Some(self.spatial_nodes[place.spatial_id.0].frame);
+                self.work.push_shadow(number_of_chain(place.clip_chain_id));
             },
             DisplayItem::PopAllShadows => {
                 if self.shadow_frame.take().is_none() {
                     return Err("pops a shadow that it did not push");
                 }
+                self.work.pop_all_shadows();
             },
             DisplayItem::YuvImage(_) | DisplayItem::DebugMarker(_) => return Err(NOT_LAYOUTS),
         }
@@ -748,8 +778,11 @@ impl<'a> Reader<'a> {
                     .map(|node| node.depth)
                     .max()
                     .unwrap_or_default(),
+                clips: 0,
             },
             embedded: self.embedded,
+            walks: self.work.walks(),
+            work: self.work.total(),
         })
     }
 }

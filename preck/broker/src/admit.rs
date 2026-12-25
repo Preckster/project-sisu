@@ -14,10 +14,12 @@ use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use ipc_channel::router::ROUTER;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
-use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, GenericCallback, GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::{
     ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerManagerMsg,
@@ -57,8 +59,9 @@ pub fn admit(
     waker: Box<dyn EventLoopWaker>,
 ) -> Admitted {
     let record = ProcessRecord::new(label);
-    // A test or WebDriver session lets a page's file input select the files at the paths that it
-    // names (check 25); WebDriver turns this preference on in the first process.
+    // With this preference, which WebDriver turns on, a page's script may ask for files by their
+    // paths. It is given none that WebDriver did not name, and the asking is not held against the
+    // process (check 25).
     record.allow_file_selection_for_testing(servo_config::pref!(
         dom_testing_html_input_element_select_files_enabled
     ));
@@ -388,4 +391,72 @@ pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> 
             false
         },
     }
+}
+
+/// A callback of the first process that the content process of `record` alone sends its messages
+/// to, run by the router in that process's group (#1450): what the router keeps of an unfinished
+/// message of the process counts against it, and against nobody else. For a channel that needs no
+/// gate of its own. A channel that all processes shared would be in a group that they all share.
+/// As at a gate, nothing of a process that has broken the rules is passed on (#1334).
+pub fn admit_callback<T, F>(
+    record: &Arc<ProcessRecord>,
+    mut callback: F,
+) -> Result<GenericCallback<T>, SendError>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    F: FnMut(Result<T, SendError>) + Send + 'static,
+{
+    let checked = Arc::clone(record);
+    GenericCallback::new_in_group(record.router_group(), move |message| {
+        if !checked.broke_the_rules() {
+            callback(message);
+        }
+    })
+}
+
+/// The process's own sender in place of `target`, a sender of the first process that has no rules
+/// of its own here: what the process writes is passed on as it is, by a route in the process's
+/// group (see [`admit_callback`]). Only when the engine runs in several processes.
+pub fn admit_relay<T>(record: &Arc<ProcessRecord>, target: GenericSender<T>) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel::<T>().expect("a channel for the content process");
+    let receiver = receiver.into_ipc().expect("several processes");
+    let checked = Arc::clone(record);
+    ROUTER.add_typed_route_in_group(
+        receiver,
+        record.router_group(),
+        Box::new(move |message| match message {
+            // An error of the send means that the first process is shutting down.
+            Ok(message) => {
+                // As in `gate.rs` (#1334).
+                if !checked.broke_the_rules() {
+                    let _ = target.send(message);
+                }
+            },
+            Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+        }),
+    );
+    sender
+}
+
+/// As [`admit_relay`], for the channel to painting of a process that gets no rules there (F21):
+/// a service worker manager.
+pub fn admit_paint_relay(
+    record: &Arc<ProcessRecord>,
+    sender: Sender<Result<PaintMessage, SendError>>,
+    waker: Box<dyn EventLoopWaker>,
+) -> Result<CrossProcessPaintApi, SendError> {
+    let checked = Arc::clone(record);
+    CrossProcessPaintApi::new_checked(sender, waker, record.router_group(), move |message| {
+        match message {
+            Ok(message) => (!checked.broke_the_rules()).then_some(message),
+            Err(error) => {
+                log::warn!("A message of a content process cannot be read: {error}");
+                None
+            },
+        }
+    })
 }
