@@ -193,6 +193,7 @@ use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::speech::speechsynthesis::SpeechSynthesis;
 use crate::dom::storage::Storage;
+use crate::dom::svg::used_copies::UsedCopies;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
@@ -689,7 +690,8 @@ impl Window {
     }
 
     /// The origin and the internal ancestor origin objects list of the container document of
-    /// this window's frame, asked of the script thread that has that document.
+    /// this window's frame, answered by the constellation from what that document's script thread
+    /// told it.
     ///
     /// <https://html.spec.whatwg.org/multipage/#nav-container-document>
     ///
@@ -4317,8 +4319,10 @@ impl Window {
             }
         }
 
+        // What `<use>` elements show is the same for many icons, so the updates share it.
+        let used_copies = UsedCopies::default();
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
-            if svg.update_serialized_subtree(cx) {
+            if svg.update_serialized_subtree(cx, &used_copies) {
                 svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };

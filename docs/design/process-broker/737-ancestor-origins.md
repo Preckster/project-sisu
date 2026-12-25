@@ -8,7 +8,7 @@
 
 Part of [The first process checks what a content process asks for](../process-broker.md), which has the rule itself in its table of checks.
 
-`GetDocumentOriginDetails` was answered for every page of the browsing context group, so a process that was taken over could learn which sites the frames beside its own show, and the windows that were opened from the same page. A frame needs the pages above it, for `location.ancestorOrigins` and `frame-ancestors`, and nothing else asks. `GetDocumentOrigin` tells the same and has the same rule; no code of the engine sends it.
+`GetDocumentOriginDetails` was answered for every page of the browsing context group, so a process that was taken over could learn which sites the frames beside its own show, and the windows that were opened from the same page. A frame needs the pages above it, for `location.ancestorOrigins` and `frame-ancestors`, and nothing else asks. The constellation answers both messages from its own records since #1260 ([no script thread waits for another one](1260-waits-between-script-threads.md)). `GetDocumentOrigin` tells the same and has the same rule; no code of the engine sends it.
 
 The rule looks at every page of the sender's process and not only at the page that asks, because the engine sends some questions for a number that the constellation does not know (a frame that it has not heard of yet, the stand-in for a window of another process). A process gains nothing by it: it may speak for each of its pages.
 

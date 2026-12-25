@@ -329,7 +329,7 @@ fn check_50_a_forgotten_initiator_of_a_navigation_does_not_end_a_process() {
     forgotten_does_not_end(
         |record| {
             for page in 0..2000 {
-                record.name_initiator(pipeline(100 + page), &origin(&own()));
+                record.name_initiator(pipeline(100 + page), &own(), &origin(&own()));
             }
         },
         || {
@@ -1763,7 +1763,7 @@ fn check_7_a_frame_of_another_site_is_fetched_for_the_origin_that_the_constellat
     );
 
     // The constellation names the origin of the page that framed this one, for this page.
-    record.name_initiator(PAGE, &origin(&parent));
+    record.name_initiator(PAGE, &own(), &origin(&parent));
     assert!(resource::check(&record, &request(&parent, PAGE, RequestMode::Navigate)).is_ok());
     // The origin of the request's client is held to the same rule, and is passed the same way.
     assert!(
@@ -1898,7 +1898,7 @@ fn check_7_the_redirect_of_a_frame_of_another_site_is_followed_for_the_same_orig
     );
 
     // Named, it is followed (the helper makes the request for `own()`, the page that framed).
-    record.name_initiator(PAGE, &origin(&own()));
+    record.name_initiator(PAGE, &own(), &origin(&own()));
     assert!(resource::check(&record, &redirect(PAGE)).is_ok());
     // ... for that page's answer only (check 8), and once.
     assert!(resource::check(&record, &redirect(pipeline(2))).is_err());
