@@ -605,6 +605,23 @@ mod tests {
         }
     }
 
+    /// Both frames are over their shares. One gives way after the other, also from further inside.
+    #[test]
+    fn frames_give_way_until_the_others_have_room() {
+        for (frames, left_out) in [([2, 3], [4, 3]), ([3, 2], [3, 4])] {
+            let mut pages = EmbeddedPages::default();
+            assert_eq!(install_work(&mut pages, 1, 0, &frames), Ok(vec![]));
+            assert_eq!(install_work(&mut pages, 2, 1, &[4]), Ok(vec![]));
+            assert_eq!(install_work(&mut pages, 4, HALF - 1, &[]), Ok(vec![]));
+            assert_eq!(install_work(&mut pages, 3, HALF - 1, &[]), Ok(vec![]));
+            let left_out = left_out.map(page).to_vec();
+            assert_eq!(
+                install_work(&mut pages, 1, HALF + HALF / 2, &frames),
+                Ok(left_out)
+            );
+        }
+    }
+
     /// Frames in frames in frames, five in each and each as large as the largest list that was
     /// measured on a site, beside one that takes all the rest of the window and then more.
     #[test]
