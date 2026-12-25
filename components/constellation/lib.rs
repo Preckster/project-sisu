@@ -26,6 +26,7 @@ mod embedder;
 mod event_loop;
 mod frame_load;
 mod frame_request;
+mod kept_history_states;
 mod left_page;
 mod load_checks;
 mod logging;
