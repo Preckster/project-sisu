@@ -1174,8 +1174,15 @@ impl FetchThread {
 
         let sender_clone = sender.clone();
         let to_fetch_sender = GenericCallback::new(move |message| {
-            let message: FetchResponseMsg = message.unwrap();
-            let _ = sender_clone.send(ToFetchThreadMessage::FetchResponse(message));
+            // A message that does not read was given up by its sender (the first process, on
+            // Windows: a large answer that was not taken in time), which then says so in a
+            // message of its own (issue #1617).
+            match message {
+                Ok(message) => {
+                    let _ = sender_clone.send(ToFetchThreadMessage::FetchResponse(message));
+                },
+                Err(error) => log::warn!("An answer to a fetch does not read: {error:?}"),
+            }
         })
         .expect("Couldn't create fetch callback");
         let join_handle = thread::Builder::new()
@@ -1308,7 +1315,22 @@ impl FetchThread {
                     let _ = core_resource_thread.send(CoreResourceMsg::Cancel(request_ids.clone()));
                     self.end_turns(&request_ids);
                 },
-                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(ToFetchThreadMessage::Exit) | Err(RecvTimeoutError::Disconnected) => {
+                    self.hand_on_keep_alive();
+                    break;
+                },
+            }
+        }
+    }
+
+    /// Send the `keepalive` requests that still wait for a turn, as this thread ends and its
+    /// process with it: they outlive their page (issue #1509). They go without a turn, for
+    /// there is no later one. The first process holds them to the 64 KiB of the standard and
+    /// to its budgets, as it does any request.
+    fn hand_on_keep_alive(&mut self) {
+        for waiting in self.turns.take_waiting() {
+            if matches!(&waiting, Waiting::Fetch(fetch) if fetch.request_builder.keep_alive) {
+                self.start(waiting);
             }
         }
     }

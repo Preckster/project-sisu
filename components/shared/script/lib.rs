@@ -30,6 +30,7 @@ use malloc_size_of::malloc_size_of_is_0;
 use malloc_size_of_derive::MallocSizeOf;
 use media::WindowGLContext;
 use net_traits::ResourceThreads;
+use net_traits::response::PendingRedirect;
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos};
 use pixels::PixelFormat;
 use profile_traits::mem;
@@ -107,15 +108,22 @@ pub struct NewPipelineInfo {
     pub frame_name: Option<String>,
     /// The state of the history entry, for a page that history loads again.
     pub history_state: Option<RestoredHistoryState>,
+    /// A redirect to another site, which the document follows in place of fetching
+    /// `load_data.url`: the network answered the navigation of another process with it (issue
+    /// #941).
+    pub redirect: Option<Box<PendingRedirect>>,
 }
 
-/// The history state of the entry that a document is loaded again for.
+/// The history state of the entry that a document is shown for, sent to a document that may
+/// not read it itself.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct RestoredHistoryState {
     /// The number that the entry names the state by.
     pub id: HistoryStateId,
     /// The structured data, as `pushState` or `replaceState` stored it.
     pub data: Vec<u8>,
+    /// The origin of the document that stored it. No document of another origin is given it.
+    pub origin: ImmutableOrigin,
 }
 
 /// When a pipeline is closed, should its browsing context be discarded too?
@@ -300,13 +308,13 @@ pub enum ScriptThreadMessage {
         UpdatePipelineIdReason,
     ),
     /// Updates the history state and url of a given pipeline.
-    /// The last field is the state's data, for a document that cannot read it itself: one that
-    /// history loaded again did not store it.
+    /// The last field is the state, for a document that cannot read it itself: one that history
+    /// loaded again did not store it.
     UpdateHistoryState(
         PipelineId,
         Option<HistoryStateId>,
         ServoUrl,
-        Option<Vec<u8>>,
+        Option<RestoredHistoryState>,
     ),
     /// Removes inaccesible history states.
     RemoveHistoryStates(PipelineId, Vec<HistoryStateId>),
@@ -559,9 +567,10 @@ pub struct InitialScriptState {
     pub resource_threads: ResourceThreads,
     /// A channel to the storage manager thread.
     pub storage_threads: StorageThreads,
-    /// A channel to the bluetooth thread.
+    /// A channel to the bluetooth thread, only if `dom_bluetooth_enabled` was on when the script
+    /// thread was started.
     #[cfg(feature = "bluetooth")]
-    pub bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
     /// A channel to the time profiler thread.
     pub time_profiler_sender: profile_traits::time::ProfilerChan,
     /// A channel to the memory profiler thread.

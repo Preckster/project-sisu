@@ -12,6 +12,8 @@ A page that was let go is loaded again when history comes back to it, perhaps in
 
 A state goes only to a document that can have its address rewritten to the entry's (`ServoUrl::can_be_rewritten_to`, the rule of #1570): a server can redirect the page that is loaded again to another origin. For another entry the constellation sends no `UpdateHistoryState`, and the script does not ask for the state. The data in `NewPipelineInfo` is sent before a redirect is known, to the process chosen for the entry's address; a redirected document is not given it.
 
+The address is not enough: sandboxing, by the frame's attribute or a `Content-Security-Policy` header, gives a document at the same address another origin. A state goes only to a document of the same origin as the one that stored it. The constellation keeps that origin with each state (`kept_history_states.rs`), sends nothing that a sandboxed document stored and nothing to a sandboxed one, and the script compares the origin with its document's, which alone knows of the header. What is kept goes when no entry of the history leads to it.
+
 The constellation reads states that the history entries name, and a page names them with `PushHistoryState` and `ReplaceHistoryState`. Both are therefore held to the rule of `SetHistoryState`: the number is in the process's own namespace, and no other process has set it. Without this a process could name the number of another's state in an entry of its own and be sent its data.
 
 The new document cannot replace or remove a state that the one before it stored: `replaceState` there stores under a new number.

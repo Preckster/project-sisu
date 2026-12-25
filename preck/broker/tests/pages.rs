@@ -34,7 +34,7 @@ use servo_base::Epoch;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory, channel};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PainterId, PipelineId, PipelineNamespace,
-    PipelineNamespaceId, WebViewId,
+    PipelineNamespaceId, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{
     HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData, IFrameVisiblePart,
@@ -449,6 +449,47 @@ fn page_in_a_frame(world: &World, page: PipelineId, frame: BrowsingContextId) ->
 /// Whether the gate passes `message` on.
 fn passes(world: &World, message: M) -> bool {
     constellation::rule(&world.record, (world.webview, world.page, message)).is_some()
+}
+
+#[test]
+fn check_14_a_log_line_or_a_crash_names_only_the_senders_own_event_loop() {
+    // `constellation::own_event_loop`, through the gate's `rule`.
+    use servo_constellation_traits::LogEntry;
+    let world = world();
+    let own = ScriptEventLoopId::new();
+    let another = ScriptEventLoopId::new();
+    world.record.set_event_loop(own);
+    let entries = || {
+        [
+            LogEntry::Panic("a".into(), "b".into()),
+            LogEntry::Error("a".into()),
+            LogEntry::Warn("a".into()),
+        ]
+    };
+    let logs = |named, entry| {
+        let message = M::LogEntry(named, None, entry);
+        constellation::rule(
+            &world.record,
+            (
+                servo_base::id::TEST_WEBVIEW_ID,
+                servo_base::id::TEST_PIPELINE_ID,
+                message,
+            ),
+        )
+        .is_some()
+    };
+
+    for entry in entries() {
+        assert!(logs(Some(own), entry), "its own event loop");
+    }
+    for entry in entries() {
+        assert!(logs(None, entry), "a thread with no number");
+    }
+    assert_eq!(world.record.refused(), 0);
+    for entry in entries() {
+        assert!(!logs(Some(another), entry), "another event loop");
+    }
+    assert_eq!(world.record.refused(), 3);
 }
 
 #[test]
@@ -1289,10 +1330,10 @@ fn check_16_only_a_navigation_that_the_constellation_named_for_the_page_is_answe
 
 #[test]
 fn check_16_an_address_that_the_network_gave_one_page_is_not_another_pages() {
-    // A page that a redirect leads to another site is that site's, for that page and no other
-    // (F17 says that the constellation does not yet move it to the other site's process).
+    // A page that a redirect leads to another address of its site is at that address, for that
+    // page and no other. (A redirect to another site is another process's page, #941.)
     let world = world();
-    let bank = url("https://shop.other.example/login");
+    let bank = url("https://login.own.example/login");
     let attacker = url("http://www.own.example/redirect.html");
     let second = pipeline(1, 2);
     world.record.hold_pipeline(second, world.webview, &own());

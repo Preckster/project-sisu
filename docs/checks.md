@@ -249,6 +249,11 @@ What only tells the past:
 - [The build cache: figures and measurements](checks/history/build-cache.md) (issues #403 and #592).
 - [How long the checks took](checks/history/times.md), with the memory and disk they used.
 - [How the Sign-off exceptions were tried](checks/history/sign-off.md).
+- [The parts of the build workflows: how they were tried](checks/history/parts.md).
+- [The Windows tree of the window: times and trials](checks/history/windows-tree.md).
+- [Releases: times and trials](checks/history/releases.md).
+- [The Windows download: sizes and trials](checks/history/windows-download.md).
+- [Earlier figures, trials and faults](checks/history/tries.md).
 
 ## Branch protection
 

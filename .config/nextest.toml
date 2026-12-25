@@ -23,15 +23,20 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(test_link_headers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# Up to 26 cases, some with two pages: more than 60 s on Windows.
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(test_link_upgrade)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # Each starts several processes and plays a clip at the clock's pace (issue #460): one run of
 # `test_media_process` took 17 s.
 [[profile.default.overrides]]
-filter = 'test(test_media_process)'
+filter = 'test(test_media_process) | test(test_media_in_a_content_process)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
 # Runs itself twice, each time with Servo and several content processes (#1114).
 [[profile.default.overrides]]
-filter = 'package(servo) & binary(=multiprocess) & test(=test_a_process_cannot_state_fewer_sandboxing_flags)'
+filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_process_cannot_state_fewer_sandboxing_flags) | test(=test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it))'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Each quits a browser that a page holds up, and waits out the time that a quit allows (issue #1140).
@@ -59,12 +64,25 @@ slow-timeout = { period = "20s", terminate-after = 4 }
 filter = 'test(late_keepalive_fetches_are_cancelled)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# They send addresses and bodies of up to 100 MiB through debug builds (issue #1617).
+[[profile.default.overrides]]
+filter = 'test(check_1617_) | test(test_a_large_data_address)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 [profile.ci.junit]
 path = "junit.xml"
 
 # On Windows a test is ended after 60 seconds here, not 20, so that the call stacks of one that
 # stands still can be read before (etc/ci/hang_stacks.ps1, issue #879): reading a test program
 # takes longer than the 8 seconds that were left.
+# A `data:` address of 33 MiB, read again by each process it passes, took more than 60 seconds in a
+# debug build on Windows (issue #1617). The first override that matches counts, so this one stands
+# above the next.
+[[profile.ci.overrides]]
+platform = 'cfg(windows)'
+filter = 'test(test_a_large_data_address)'
+slow-timeout = { period = "20s", terminate-after = 12 }
+
 [[profile.ci.overrides]]
 platform = 'cfg(windows)'
 slow-timeout = { period = "5s", terminate-after = 12 }

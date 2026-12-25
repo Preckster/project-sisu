@@ -12,7 +12,7 @@
 
 use super::fixed::{ChecksView, Updates, checks_view};
 use super::keys::Keymap;
-use super::profile::{Context, Profile, change, choose_mode};
+use super::profile::{Context, Lists, Profile, change, choose_mode};
 use super::reset::plan;
 use super::search::{self, Found};
 use super::tree::{Back, Cat, Control, Kind, MODE_SETTINGS, Mode, Thing, shown_things, thing};
@@ -61,6 +61,7 @@ pub enum Stop {
 pub enum ServerField {
     Host,
     Port,
+    User,
 }
 
 /// A key, as the page takes it (section 10.1).
@@ -509,6 +510,7 @@ impl Page {
         match field {
             ServerField::Host => server.host,
             ServerField::Port => server.port,
+            ServerField::User => server.user,
         }
     }
 
@@ -520,6 +522,7 @@ impl Page {
         let text = match field {
             ServerField::Host => proxy::typed_host(text),
             ServerField::Port => proxy::typed_port(text),
+            ServerField::User => proxy::typed_user(text),
         };
         self.said.clear();
         self.draft = Some((field, text));
@@ -543,6 +546,7 @@ impl Page {
                 None => server.host = text,
             },
             ServerField::Port => server.port = text,
+            ServerField::User => server.user = text,
         }
         if server == before {
             return;
@@ -671,6 +675,7 @@ impl Page {
                 stops.extend([
                     Stop::Field(ServerField::Host),
                     Stop::Field(ServerField::Port),
+                    Stop::Field(ServerField::User),
                 ]);
             }
             if thing.is_setting() && self.is_changed(thing) {
@@ -1364,6 +1369,43 @@ impl Page {
         if count > 0 && self.inside >= count {
             self.inside = count - 1;
         }
+    }
+
+    /// The window changed a list of the profile itself: the switch of the site button, or what
+    /// sites may do. The page takes these lists from `from`, also into the profiles that "Undo"
+    /// and an open question would put in place. Says whether what the page shows changed.
+    pub fn take_window_lists(&mut self, from: &Lists) -> bool {
+        let shown = &self.profile.lists;
+        if shown.off_sites == from.off_sites &&
+            shown.answers == from.answers &&
+            shown.taken_back == from.taken_back
+        {
+            return false;
+        }
+        let asked = match &mut self.question {
+            Some(Question {
+                what: Answer::Apply(after, _),
+                ..
+            }) => Some(after.as_mut()),
+            _ => None,
+        };
+        for profile in std::iter::once(&mut self.profile)
+            .chain(self.undo.as_mut())
+            .chain(asked)
+        {
+            profile.lists.off_sites.clone_from(&from.off_sites);
+            profile.lists.answers.clone_from(&from.answers);
+            profile.lists.taken_back.clone_from(&from.taken_back);
+        }
+        self.revision += 1;
+        // A list may be shorter now than where the keyboard was in it.
+        if let Stop::Thing(id) = self.focus {
+            let count = self.buttons_of(id).len();
+            if count > 0 && self.inside >= count {
+                self.inside = count - 1;
+            }
+        }
+        true
     }
 
     fn set_profile(&mut self, next: Profile) {

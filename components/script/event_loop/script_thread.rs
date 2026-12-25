@@ -75,7 +75,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
 use net_traits::pub_domains::is_same_site;
-use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
+use net_traits::request::{RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
@@ -92,7 +92,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_traits::{
     ConstellationInputEvent, DiscardBrowsingContext, DocumentActivity, InitialScriptState,
-    LeftPage, NewPipelineInfo, Painter, ScriptThreadMessage, UpdatePipelineIdReason, WebViewState,
+    LeftPage, NewPipelineInfo, Painter, RestoredHistoryState, ScriptThreadMessage,
+    UpdatePipelineIdReason, WebViewState,
 };
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -185,7 +186,7 @@ use crate::messaging::{
     ScriptThreadReceivers, ScriptThreadSenders,
 };
 use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
-use crate::navigation::{InProgressLoad, NavigationListener};
+use crate::navigation::{InProgressLoad, NavigationListener, set_up_redirected_request};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
@@ -606,6 +607,9 @@ impl ScriptThreadFactory for ScriptThread {
             .name(format!("Script#{script_thread_id}"))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 profile_traits::debug_event!(
                     "ScriptThread::spawned",
                     script_thread_id = script_thread_id.to_string()
@@ -2352,8 +2356,8 @@ impl ScriptThread {
                 new_pipeline_id,
                 reason,
             ),
-            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, data) => {
-                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url, data)
+            ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url, sent) => {
+                self.handle_update_history_state_msg(cx, pipeline_id, history_state_id, url, sent)
             },
             ScriptThreadMessage::RemoveHistoryStates(pipeline_id, history_states) => {
                 self.handle_remove_history_states(cx, pipeline_id, history_states)
@@ -3728,14 +3732,14 @@ impl ScriptThread {
         pipeline_id: PipelineId,
         history_state_id: Option<HistoryStateId>,
         url: ServoUrl,
-        data: Option<Vec<u8>>,
+        sent: Option<RestoredHistoryState>,
     ) {
         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
             return warn!("update history state after pipeline {pipeline_id} closed.",);
         };
         window
             .History(cx)
-            .activate_state(cx, history_state_id, url, data);
+            .activate_state(cx, history_state_id, url, sent);
     }
 
     fn handle_remove_history_states(
@@ -4414,7 +4418,13 @@ impl ScriptThread {
             Some(metadata.status.raw_code()),
             incomplete.load_data.is_initial_about_blank,
             true,
-            incomplete.load_data.inherited_insecure_requests_policy,
+            // Only a nested document takes the policy over. A tab's page decides for itself,
+            // whatever the page that led to it upgrades.
+            // <https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting>
+            incomplete
+                .load_data
+                .inherited_insecure_requests_policy
+                .filter(|_| incomplete.parent_info.is_some()),
             incomplete.load_data.has_trustworthy_ancestor_origin,
             self.custom_element_reaction_stack.clone(),
             incomplete.load_data.creation_sandboxing_flag_set,
@@ -4857,14 +4867,27 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if !is_crash_page && url_str == "about:srcdoc" {
+        // Only the `srcdoc` attribute makes an `about:srcdoc` page, which may then be loaded
+        // again. A navigation by `location`, a link or a form is fetched: a network error.
+        let is_srcdoc = url_str == "about:srcdoc";
+        if !is_crash_page &&
+            is_srcdoc &&
+            incomplete.parent_info.is_some() &&
+            (incomplete.load_data.destination == net_traits::request::Destination::IFrame ||
+                incomplete.load_data.reload_navigation)
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
             return;
         }
 
-        let source_origin = origin_from_snapshot();
+        // The error page for `about:srcdoc` has an origin of its own.
+        let source_origin = if is_srcdoc {
+            None
+        } else {
+            origin_from_snapshot()
+        };
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
@@ -4879,7 +4902,25 @@ impl ScriptThread {
             .borrow_mut()
             .push((incomplete.pipeline_id, context));
 
-        let request_builder = incomplete.request_builder();
+        // The navigation of another process was redirected here: the redirect is followed, with
+        // the address list that the request had come to.
+        let redirect = incomplete.redirect.take();
+        if let Some(redirect) = &redirect {
+            incomplete.url_list = redirect
+                .url_list
+                .iter()
+                .map(|url| UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()))
+                .collect();
+        }
+        let mut request_builder = incomplete.request_builder();
+        let response_init = redirect.map(|redirect| {
+            set_up_redirected_request(
+                &mut request_builder,
+                redirect.response.referrer.clone(),
+                redirect.referrer_policy,
+            );
+            redirect.response
+        });
         self.navigation_fetches.borrow_mut().insert(
             incomplete.pipeline_id,
             FetchController::new(
@@ -4889,7 +4930,7 @@ impl ScriptThread {
             ),
         );
         NavigationListener::new(request_builder, self.senders.self_sender.clone())
-            .initiate_fetch(&self.resource_threads.core_thread, None);
+            .initiate_fetch(&self.resource_threads.core_thread, response_init);
         self.incomplete_loads.borrow_mut().push(incomplete);
     }
 
@@ -5075,18 +5116,11 @@ impl ScriptThread {
             ));
 
         let mut request_builder = incomplete_load.request_builder();
-        request_builder.referrer = metadata
-            .referrer
-            .clone()
-            .map(Referrer::ReferrerUrl)
-            .unwrap_or(Referrer::NoReferrer);
-        request_builder.referrer_policy = metadata.referrer_policy;
-        request_builder.origin = request_builder
-            .client
-            .as_ref()
-            .expect("Must have a client during redirect")
-            .origin
-            .clone();
+        set_up_redirected_request(
+            &mut request_builder,
+            metadata.referrer.clone(),
+            metadata.referrer_policy,
+        );
 
         let headers = metadata
             .headers

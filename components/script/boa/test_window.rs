@@ -206,7 +206,7 @@ fn initial_script_state() -> (InitialScriptState, Others) {
             cache_storage_thread,
         ),
         #[cfg(feature = "bluetooth")]
-        bluetooth_sender: channel().0,
+        bluetooth_sender: None,
         time_profiler_sender: profile_traits::time::ProfilerChan(None),
         memory_profiler_sender: profile_traits::mem::ProfilerChan(memory_profiler),
         #[cfg(feature = "devtools")]
@@ -540,6 +540,7 @@ impl Thread<'_> {
                     target_snapshot_params: TargetSnapshotParams::default(),
                     frame_name: None,
                     history_state: None,
+                    redirect: None,
                 },
             );
             Page(pipeline_id)

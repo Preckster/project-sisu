@@ -326,12 +326,19 @@ pub trait RefreshDriver {
 }
 
 /// Credentials to use in an HTTP authentication challenge.
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Default, Deserialize, PartialEq, Serialize)]
 pub struct AuthenticationResponse {
     /// Username for HTTP request authentication
     pub username: String,
     /// Password for HTTP request authentication
     pub password: String,
+}
+
+/// The password is not printed.
+impl std::fmt::Debug for AuthenticationResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AuthenticationResponse(..)")
+    }
 }
 
 /// A response to a request to allow or deny an action.
@@ -551,8 +558,9 @@ pub enum EmbedderMsg {
     /// of the link, and what the link's load says of that document.
     MiddleClickedLink(WebViewId, PipelineId, Url, Url, LinkLoad),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
-    /// that there is no favicon, `None` is sent.
-    SetFavicon(WebViewId, Option<Image>),
+    /// that there is no favicon, `None` is sent. A favicon comes with the address of the
+    /// document that it was read for, which the embedder may not have been told of yet.
+    SetFavicon(WebViewId, Option<(Url, Image)>),
     /// Clears the cursors from the embedder registry
     ClearCursors(WebViewId, Vec<CursorId>),
     /// Get the device independent window rectangle.
@@ -1422,15 +1430,22 @@ impl ScriptToEmbedderChan {
 
 /// What the load of a link says of the page that has it, for an embedder that opens the link in a
 /// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says
-/// nothing of the page.
+/// nothing of the page. A private window's page only says which requests are upgraded. The engine
+/// takes it only for a `WebView` of the same kind, private or not, as that page's.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct LinkLoad {
+    /// Whether the page is in a private `WebView`.
+    pub private: bool,
     /// The origin of the page: `Sec-Fetch-Site` and `Origin` are by it.
     pub origin: Option<OriginSnapshot>,
     /// The address that `Referer` is made from, if the link may send one.
     pub referrer: Option<ServoUrl>,
     /// The `Referrer-Policy` of that request, as the header writes it.
     pub referrer_policy: String,
+    /// Whether the page has `upgrade-insecure-requests`, by its own policy or an inherited one.
+    pub upgrade_insecure_requests: bool,
+    /// The hosts and ports that a navigation is upgraded for, by the same directive.
+    pub upgrade_insecure_hosts: Vec<(String, u16)>,
 }
 
 /// Used for communicating the details of a new `WebView` created by the embedder

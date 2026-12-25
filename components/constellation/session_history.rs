@@ -95,6 +95,46 @@ impl JointSessionHistory {
         }
     }
 
+    /// The discarded pages that the entries load again, and the history states that they name.
+    pub(crate) fn names(&self) -> (FxHashSet<PipelineId>, FxHashSet<HistoryStateId>) {
+        let mut discarded = FxHashSet::default();
+        let mut states = FxHashSet::default();
+        let mut note = |reloader: &NeedsToReload| {
+            if let NeedsToReload::Yes(pipeline_id, _) = reloader {
+                discarded.insert(*pipeline_id);
+            }
+        };
+        for diff in self.past.iter().chain(&self.future) {
+            match diff {
+                SessionHistoryDiff::BrowsingContext {
+                    old_reloader,
+                    new_reloader,
+                    ..
+                } => {
+                    note(old_reloader);
+                    note(new_reloader);
+                },
+                SessionHistoryDiff::Pipeline {
+                    pipeline_reloader,
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } |
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader,
+                    old_history_state_id,
+                    new_history_state_id,
+                    ..
+                } => {
+                    note(pipeline_reloader);
+                    states.extend(*old_history_state_id);
+                    states.extend(*new_history_state_id);
+                },
+            }
+        }
+        (discarded, states)
+    }
+
     /// The history states of the entries of the discarded page `pipeline_id`.
     pub(crate) fn states_of_discarded(&self, pipeline_id: PipelineId) -> FxHashSet<HistoryStateId> {
         self.past
@@ -193,6 +233,89 @@ impl JointSessionHistory {
                 }
             }
         }
+    }
+
+    /// The process of the document of `pipeline_id` in `browsing_context_id` is gone: every
+    /// entry that the document made loads it again. The entries that it added with `pushState`
+    /// or by fragment navigation become documents of their own, each with its own address, so
+    /// that a traversal between them loads too. `load_data` is how the document is loaded.
+    /// Returns what stands for the entry that the history is at, if that one was the document's.
+    pub fn split_lost_document(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+        pipeline_id: PipelineId,
+        load_data: LoadData,
+        mut new_id: impl FnMut() -> PipelineId,
+    ) -> NeedsToReload {
+        let lost = NeedsToReload::No(pipeline_id);
+        let first_url =
+            self.past
+                .iter()
+                .chain(self.future.iter().rev())
+                .find_map(|diff| match diff {
+                    SessionHistoryDiff::Pipeline {
+                        pipeline_reloader,
+                        old_url,
+                        ..
+                    } |
+                    SessionHistoryDiff::Hash {
+                        pipeline_reloader,
+                        old_url,
+                        ..
+                    } if *pipeline_reloader == lost => Some(old_url.clone()),
+                    _ => None,
+                });
+        let load = |url: Option<&ServoUrl>| {
+            let mut load_data = load_data.clone();
+            if let Some(url) = url {
+                load_data.url = url.clone();
+            }
+            load_data
+        };
+
+        let mut current = NeedsToReload::Yes(pipeline_id, load(first_url.as_ref()));
+        let mut at_present = current.clone();
+        let present = self.past.len();
+        // The future is stored with the next entry last.
+        let in_order = self.past.iter_mut().chain(self.future.iter_mut().rev());
+        for (place, diff) in in_order.enumerate() {
+            match diff {
+                SessionHistoryDiff::BrowsingContext {
+                    old_reloader,
+                    new_reloader,
+                    ..
+                } => {
+                    if *old_reloader == lost {
+                        *old_reloader = current.clone();
+                    }
+                    if *new_reloader == lost {
+                        *new_reloader = current.clone();
+                    }
+                },
+                SessionHistoryDiff::Pipeline {
+                    pipeline_reloader,
+                    new_url,
+                    ..
+                } |
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader,
+                    new_url,
+                    ..
+                } if *pipeline_reloader == lost => {
+                    let next = NeedsToReload::Yes(new_id(), load(Some(new_url)));
+                    *diff = SessionHistoryDiff::BrowsingContext {
+                        browsing_context_id,
+                        old_reloader: std::mem::replace(&mut current, next.clone()),
+                        new_reloader: next,
+                    };
+                },
+                _ => {},
+            }
+            if place < present {
+                at_present = current.clone();
+            }
+        }
+        at_present
     }
 
     /// Whether an entry holds the document of this pipeline, alive.
@@ -346,6 +469,10 @@ pub struct SessionHistoryChange {
 
     /// Who asked for this change, which says what may replace it while it is pending.
     pub asked_by: LoadAskedBy,
+
+    /// The new document is the crash page for a page that is gone. Stop and Reload do not end
+    /// it: there is no page to stay on.
+    pub in_place_of_lost_page: bool,
 
     /// Set if the person sent the tab to another site: the pages that the tab had a hold on, and
     /// those with a hold on it, lose it when the new page is there.
@@ -646,7 +773,7 @@ pub(crate) fn address_before(told: ServoUrl, said: ServoUrl, new_url: &ServoUrl)
 
 #[cfg(test)]
 mod tests {
-    use servo_base::id::{Index, PipelineNamespaceId, TEST_PIPELINE_ID};
+    use servo_base::id::{Index, PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID};
 
     use super::*;
 
@@ -655,6 +782,94 @@ mod tests {
             namespace_id: PipelineNamespaceId(1),
             index: Index::new(index).expect("an index"),
         }
+    }
+
+    /// The entries of a lost document load it again, each at its own address, and the one the
+    /// history is at is given back.
+    #[test]
+    fn test_split_lost_document() {
+        let url = |name: &str| ServoUrl::parse(&format!("https://example.org/{name}")).unwrap();
+        let id = |index| PipelineId {
+            namespace_id: PipelineNamespaceId(2),
+            index: Index::new(index).expect("an index"),
+        };
+        let lost = NeedsToReload::No(id(1));
+        let pushed = |old: &str, new: &str| SessionHistoryDiff::Pipeline {
+            pipeline_reloader: lost.clone(),
+            old_history_state_id: None,
+            old_url: url(old),
+            new_history_state_id: Some(HistoryStateId::new()),
+            new_url: url(new),
+        };
+        PipelineNamespace::install(PipelineNamespaceId(3));
+        // a, b and c are one document; the history is at b.
+        let mut history = JointSessionHistory {
+            past: vec![
+                SessionHistoryDiff::BrowsingContext {
+                    browsing_context_id: frame(1),
+                    old_reloader: NeedsToReload::No(id(9)),
+                    new_reloader: lost.clone(),
+                },
+                pushed("a", "b"),
+            ],
+            future: vec![
+                SessionHistoryDiff::BrowsingContext {
+                    browsing_context_id: frame(1),
+                    old_reloader: lost.clone(),
+                    new_reloader: NeedsToReload::No(id(8)),
+                },
+                SessionHistoryDiff::Hash {
+                    pipeline_reloader: lost.clone(),
+                    old_history_state_id: None,
+                    old_url: url("b"),
+                    new_history_state_id: None,
+                    new_url: url("c"),
+                },
+            ],
+        };
+        let mut next = 1;
+        let present = history.split_lost_document(
+            frame(1),
+            id(1),
+            LoadData::new_for_new_unrelated_webview(url("b")),
+            || {
+                next += 1;
+                id(next)
+            },
+        );
+
+        let loads = |reloader: &NeedsToReload| match reloader {
+            NeedsToReload::No(pipeline_id) => (*pipeline_id, None),
+            NeedsToReload::Yes(pipeline_id, load_data) => {
+                (*pipeline_id, Some(load_data.url.clone()))
+            },
+        };
+        let entries: Vec<_> = history
+            .past
+            .iter()
+            .chain(history.future.iter().rev())
+            .map(|diff| match diff {
+                SessionHistoryDiff::BrowsingContext {
+                    old_reloader,
+                    new_reloader,
+                    ..
+                } => (loads(old_reloader), loads(new_reloader)),
+                diff => panic!("an entry that loads nothing: {diff:?}"),
+            })
+            .collect();
+        let a = (id(1), Some(url("a")));
+        let b = (id(2), Some(url("b")));
+        let c = (id(3), Some(url("c")));
+        assert_eq!(
+            entries,
+            vec![
+                ((id(9), None), a.clone()),
+                (a, b.clone()),
+                (b.clone(), c.clone()),
+                (c, (id(8), None)),
+            ]
+        );
+        assert_eq!(loads(&present), b);
     }
 
     fn entry_of(index: u32) -> SessionHistoryDiff {

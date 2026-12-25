@@ -104,7 +104,7 @@ impl History {
         cx: &mut JSContext,
         state_id: Option<HistoryStateId>,
         url: ServoUrl,
-        sent_data: Option<Vec<u8>>,
+        sent: Option<RestoredHistoryState>,
     ) {
         // Steps 5
         let document = self.window.Document();
@@ -128,8 +128,11 @@ impl History {
         // Step 11
         self.state_id.set(state_id);
         let serialized_data = match state_id {
-            Some(_) if sent_data.is_some() => sent_data,
-            Some(state_id) => {
+            Some(state_id) if sent.is_some() => sent
+                .filter(|state| state.id == state_id && self.may_have(state))
+                .map(|state| state.data),
+            // Another document's state, also one of the same process, comes only as sent.
+            Some(state_id) if self.own_states.borrow().contains(&state_id) => {
                 let (tx, rx) =
                     generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
                 let _ = self
@@ -140,7 +143,7 @@ impl History {
                 // The first process drops the request of a process that may not read it.
                 rx.recv().ok().flatten()
             },
-            None => None,
+            _ => None,
         };
 
         self.restore_state(
@@ -170,8 +173,19 @@ impl History {
         }
     }
 
+    /// Whether the document has the origin of the one that stored `state`. A sandboxed
+    /// document has an origin of its own, also at the same address.
+    fn may_have(&self, state: &RestoredHistoryState) -> bool {
+        let document = self.window.Document();
+        let origin = document.origin();
+        origin.immutable().is_tuple() && *origin.immutable() == state.origin
+    }
+
     /// Give a document that history loaded again the state of its entry. No event tells of it.
     pub(crate) fn restore_loaded_state(&self, cx: &mut JSContext, state: RestoredHistoryState) {
+        if !self.may_have(&state) {
+            return;
+        }
         self.state_id.set(Some(state.id));
         self.restore_state(cx, Self::decode_state(&state.data));
     }

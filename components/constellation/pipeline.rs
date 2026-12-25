@@ -15,6 +15,8 @@ use script_traits::{
 };
 use servo_base::generic_channel::SendError;
 use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
+#[cfg(feature = "multiprocess")]
+use servo_constellation_traits::TargetSnapshotParams;
 use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
 use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
 
@@ -146,6 +148,11 @@ pub struct Pipeline {
     /// no active document, the [`Pipeline`] will never be unthrottled. Throttled pipelines do
     /// not update animations and their timers are slowed.
     has_active_document: bool,
+
+    /// What the page was made with, for the process that takes its load over after a redirect to
+    /// another site (issue #941).
+    #[cfg(feature = "multiprocess")]
+    pub(crate) target_snapshot_params: TargetSnapshotParams,
 }
 
 impl Drop for Pipeline {
@@ -187,7 +194,8 @@ impl Pipeline {
             return Err(error);
         }
 
-        Ok(Self::new_already_spawned(
+        #[cfg_attr(not(feature = "multiprocess"), expect(unused_mut))]
+        let mut pipeline = Self::new_already_spawned(
             new_pipeline_info.new_pipeline_id,
             new_pipeline_info.browsing_context_id,
             new_pipeline_info.webview_state.id,
@@ -199,7 +207,12 @@ impl Pipeline {
             new_pipeline_info.parent_info.is_some(),
             is_in_its_tab,
             tab_page,
-        ))
+        );
+        #[cfg(feature = "multiprocess")]
+        {
+            pipeline.target_snapshot_params = new_pipeline_info.target_snapshot_params;
+        }
+        Ok(pipeline)
     }
 
     /// Creates a new `Pipeline`, after it has been spawned in its [`EventLoop`].
@@ -255,6 +268,9 @@ impl Pipeline {
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
             has_active_document: true,
+            // A page that was not sent by `spawn` is an `about:blank`, which is not fetched.
+            #[cfg(feature = "multiprocess")]
+            target_snapshot_params: Default::default(),
         };
 
         if webview_hidden {

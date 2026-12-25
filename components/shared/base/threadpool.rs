@@ -64,8 +64,10 @@ impl ThreadPool {
     /// Get the global thread pool for the process.
     pub fn global() -> Arc<Self> {
         let pool = GLOBAL_THREAD_POOL.get_or_init(|| {
-            let paralellism = thread::available_parallelism()
-                .map(|parallelism| parallelism.get())
+            // The first process's count in a content process, which may not read the limit
+            // of its control group.
+            let paralellism = servo_config::opts::get()
+                .parallelism()
                 .unwrap_or(pref!(thread_pool_fallback_workers) as usize)
                 .min(pref!(thread_pool_workers_max) as usize);
             let pool = rayon::ThreadPoolBuilder::new()

@@ -17,10 +17,10 @@ use http::{Method, header};
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
-    CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode,
+    CredentialsMode, InsecureRequestsPolicy, Origin, PreloadedResources, RedirectMode, Referrer,
     RequestBuilder, RequestClient, RequestMode,
 };
-use net_traits::response::ResponseInit;
+use net_traits::response::{PendingRedirect, ResponseInit};
 use net_traits::{
     BoxedFetchCallback, CoreResourceThread, DOCUMENT_ACCEPT_HEADER_VALUE, FetchResponseMsg,
     Metadata, ReferrerPolicy, fetch_async, set_default_accept_language,
@@ -185,6 +185,10 @@ pub(crate) struct InProgressLoad {
     /// The state of the history entry, for a page that history loads again.
     #[no_trace]
     pub(crate) history_state: Option<RestoredHistoryState>,
+    /// A redirect to another site that another process's navigation was answered with, to follow
+    /// in place of fetching the address (issue #941).
+    #[no_trace]
+    pub(crate) redirect: Option<Box<PendingRedirect>>,
     /// Whether a redirect turned the `POST` of this load into a `GET`.
     pub(crate) post_became_get: bool,
 }
@@ -214,6 +218,7 @@ impl InProgressLoad {
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
             history_state: new_pipeline_info.history_state,
+            redirect: new_pipeline_info.redirect,
             post_became_get: false,
         }
     }
@@ -294,6 +299,25 @@ impl InProgressLoad {
     }
 }
 
+/// What a navigation request takes from the redirect that it follows: the referrer and its policy.
+/// It is still made for the initiator's origin.
+pub(crate) fn set_up_redirected_request(
+    request_builder: &mut RequestBuilder,
+    referrer: Option<ServoUrl>,
+    referrer_policy: ReferrerPolicy,
+) {
+    request_builder.referrer = referrer
+        .map(Referrer::ReferrerUrl)
+        .unwrap_or(Referrer::NoReferrer);
+    request_builder.referrer_policy = referrer_policy;
+    request_builder.origin = request_builder
+        .client
+        .as_ref()
+        .expect("Must have a client during redirect")
+        .origin
+        .clone();
+}
+
 /// <https://html.spec.whatwg.org/multipage/#determining-the-origin>
 pub(crate) fn determine_the_origin(
     url: Option<&ServoUrl>,
@@ -313,16 +337,12 @@ pub(crate) fn determine_the_origin(
     };
 
     // Step 3. If url is about:srcdoc, then:
-    if url.as_str() == "about:srcdoc" {
-        // Step 3.1 Assert: sourceOrigin is non-null.
-        let source_origin =
-            source_origin.expect("Can't have a null source origin for about:srcdoc");
-        // Step 3.2 Return sourceOrigin
-        return source_origin;
-    }
-
+    // Step 3.1 Assert: sourceOrigin is non-null.
+    // Step 3.2 Return sourceOrigin
     // Step 4. If url matches about:blank and sourceOrigin is non-null, then return sourceOrigin.
-    if url.as_str() == "about:blank" &&
+    // Note: an about:srcdoc with no sourceOrigin is the error page of a navigation that did not
+    // come from a `srcdoc` attribute, and gets the opaque origin of step 5.
+    if (url.as_str() == "about:srcdoc" || url.as_str() == "about:blank") &&
         let Some(source_origin) = source_origin
     {
         return source_origin;
@@ -447,6 +467,13 @@ pub(crate) fn navigate(
     // setting up the LoadData, so reuse the flags from that instead.
     // <https://github.com/whatwg/html/issues/13334>
     source_snapshot_params.sandboxing_flags = load_data.creation_sandboxing_flag_set;
+    // The new page of a window that a page opened has the window's flags, not those of the page
+    // that sends it there: with `allow-popups-to-escape-sandbox` the window has none of them,
+    // and without it the window has them all already.
+    // <https://html.spec.whatwg.org/multipage/#determining-the-creation-sandboxing-flags>
+    if window.window_proxy().is_created_by_web_content() {
+        load_data.creation_sandboxing_flag_set = document.creation_sandboxing_flag_set();
+    }
     load_data.has_transient_activation = source_snapshot_params.has_transient_activation;
 
     // Step 3. Let initiatorOriginSnapshot be sourceDocument's origin.

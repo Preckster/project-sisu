@@ -21,10 +21,12 @@ mod broadcastchannel;
 mod browsingcontext;
 mod constellation;
 mod constellation_webview;
+mod crash;
 mod embedder;
 mod event_loop;
 mod frame_load;
 mod frame_request;
+mod kept_history_states;
 mod left_page;
 mod load_checks;
 mod logging;
@@ -37,6 +39,8 @@ mod port_backlog;
 mod private_session;
 #[cfg(feature = "multiprocess")]
 mod process_manager;
+#[cfg(feature = "multiprocess")]
+mod redirect;
 mod resubmission;
 mod sandbox_limits;
 #[cfg(feature = "multiprocess")]
