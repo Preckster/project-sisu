@@ -22,6 +22,7 @@ use embedder_traits::{
     FilePickerRequest, InputEvent, InputEventAndId, InputEventId, MediaMetadata, MediaSessionEvent,
     PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
     ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TooltipRequest,
+    WakeLockType,
 };
 use net_traits::CoreResourceMsg;
 use net_traits::filemanager_thread::FileManagerThreadMsg;
@@ -287,6 +288,7 @@ fn all_that_show(
                 page,
                 url(OWN).into_url(),
                 url(OWN).into_url(),
+                Default::default(),
             )),
         ),
         (
@@ -495,6 +497,14 @@ fn all_that_show(
             of_page(ScriptToConstellationMessage::MediaSessionEvent(
                 page,
                 MediaSessionEvent::SetMetadata(MediaMetadata::new("a song".to_owned())),
+            )),
+        ),
+        (
+            "AcquireWakeLock",
+            AnyPage,
+            false,
+            of_page(ScriptToConstellationMessage::AcquireWakeLock(
+                WakeLockType::Screen,
             )),
         ),
         // These two name the page that is scrolled or gets the focus, which is another one; the
