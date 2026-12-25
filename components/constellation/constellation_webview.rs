@@ -149,6 +149,8 @@ pub(crate) struct ConstellationWebView {
 pub(crate) struct LostPage {
     /// Its pipeline, which is gone.
     pub pipeline_id: PipelineId,
+    /// What had opened it, which an address of the same site keeps.
+    pub opener: Option<BrowsingContextId>,
     /// What loads it again.
     pub load_data: LoadData,
     /// What stands for it in the history entry that is shown. If the page had added entries of

@@ -93,6 +93,7 @@ mod multiprocess {
     pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
+    pub(crate) mod typed_address_crashed;
     pub(crate) mod unanswered_script;
     pub(crate) mod unbuilt_gates;
     pub(crate) mod unopenable_link;
