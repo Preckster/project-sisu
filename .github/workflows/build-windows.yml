@@ -170,7 +170,9 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTC_WRAPPER=sccache'
           Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_DIR=$env:RUNNER_TEMP\sccache"
-          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev') && '3500M' || github.job == 'build' && '2G' || '1800M' }}"
+          # The server would end after 10 minutes without a compile, and the report with it.
+          Add-Content -Path $env:GITHUB_ENV -Value 'SCCACHE_IDLE_TIMEOUT=0'
+          Add-Content -Path $env:GITHUB_ENV -Value "SCCACHE_CACHE_SIZE=${{ (github.event_name != 'push' || github.ref != 'refs/heads/dev' || github.job == 'build') && '3500M' || '1800M' }}"
           & "$bin\sccache.exe" --version
 
       # The part's own store (issue #592): the folder of sccache as the last push to dev left it, from an

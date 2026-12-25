@@ -353,6 +353,24 @@ The same on a GitHub Windows runner (4 cores, no graphics card: Microsoft Basic 
 
 Here too the window's own drawing cost most at every size. The copy came second and was not small: 35 ms at 3840x2160.
 
+The same runner with the window drawn by `wgpu`, built from a2546ed84dc (before a lost graphics card was handled, #1380). The runner has no graphics card, so `wgpu` used the system's stand-in for one, which runs on the processor: these figures say nothing about a computer with a graphics card ([run](https://github.com/preck-dev/project-sisu/actions/runs/51672103676)).
+
+| Windows with `wgpu`, scrolling for 10 s | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| pictures shown a second | 16.0 | 9.5 | 2.8 |
+| between two pictures | 47.8 / 142.6 | 119.7 / 159.2 | 357.0 / 691.6 |
+| input to picture | 144.2 / 237.1 | 234.3 / 282.9 | 773.1 / 1610.4 |
+| engine's drawing (median) | 1.4 | 2.5 | 2.7 |
+| copy (median) | 27.7 | 53.9 | 157.4 |
+| window's drawing (median) | 48.0 | 79.1 | 271.9 |
+
+| Windows with `wgpu`, pictures a second / input to picture (median) | 1100x800 | 1920x1080 | 3840x2160 |
+|---|---|---|---|
+| opening and closing a tab | 24.4 / 83.0 | 16.3 / 156.4 | 5.8 / 419.1 |
+| opening and closing the menu | 26.4 / 64.3 | 13.3 / 112.0 | 4.0 / 358.6 |
+
+The window's drawing cost most at every size, and the copy came second. Scrolling showed fewer pictures than in the figures before `wgpu`. The two runs were built from different commits, so the whole difference cannot be put down to the renderer.
+
 With `wgpu`, "the window's drawing" is the time until the picture is handed over: it can include waiting for the screen (Iced asks for `AutoVsync`), and is not the card's own work. A step of the wheel that no picture of the page has answered when the wheel turns is not timed, and the report says if the page stood still at its end. `--software` can be given, to compare the two renderers.
 
 ### The content blocker (issue #248)
