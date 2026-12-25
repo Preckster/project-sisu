@@ -13,7 +13,8 @@ use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
     EventLoopWaker, InputEvent, InputEventAndId, InputEventId, InputEventResult,
-    PaintHitTestResult, ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
+    PaintHitTestResult, ScreenshotCaptureError, Scroll, TouchAction, ViewportDetails, WebViewPoint,
+    WebViewRect,
 };
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
@@ -48,8 +49,8 @@ use webrender::{
     ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
-    DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
-    WorldPoint,
+    DevicePixel, DevicePoint, DeviceVector2D, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform,
+    LayoutVector2D, WorldPoint,
 };
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
@@ -700,6 +701,7 @@ impl Painter {
                     pipeline_id,
                     point_in_viewport: Point2D::from_untyped(item.point_in_viewport.to_untyped()),
                     external_scroll_id,
+                    touch_action: TouchAction::decode(item.tag.1),
                 }
             })
             .collect()
@@ -1129,8 +1131,35 @@ impl Painter {
         };
         let scroll_results = webview_renderer.advance_scroll_glides(Instant::now());
         let keep_observing = webview_renderer.keep_observing_scroll_glides();
-        self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+        // A driven node gets its next frame also when this one moved nothing.
+        let driving = webview_renderer.autoscroll_driving();
+        self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, scroll_results);
         keep_observing
+    }
+
+    pub(crate) fn start_autoscroll(
+        &mut self,
+        webview_id: WebViewId,
+        point: DevicePoint,
+    ) -> Option<(bool, bool)> {
+        self.webview_renderers
+            .get_mut(&webview_id)?
+            .start_autoscroll(&self.webrender_api, point)
+    }
+
+    pub(crate) fn set_autoscroll_speed(&mut self, webview_id: WebViewId, speed: DeviceVector2D) {
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer.set_autoscroll_speed(speed);
+            // The first frame: a speed moves nothing until one is painted.
+            let driving = webview_renderer.autoscroll_driving();
+            self.maybe_send_scroll_and_dynamic_property_updates_transaction(driving, Vec::new());
+        }
+    }
+
+    pub(crate) fn stop_autoscroll(&mut self, webview_id: WebViewId) {
+        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
+            webview_renderer.stop_autoscroll();
+        }
     }
 
     pub(crate) fn scroll_viewport_by_delta(

@@ -73,23 +73,6 @@ impl DroppableWebGLTexture {
         if !self.is_deleted.get() {
             self.is_deleted.set(true);
 
-            /*
-            If a texture object is deleted while its image is attached to one or more attachment
-            points in a currently bound framebuffer, then it is as if FramebufferTexture had been
-            called, with a texture of zero, for each attachment point to which this im-age was
-            attached in that framebuffer. In other words, this texture image is firstdetached from
-            all attachment points in a currently bound framebuffer.
-            - GLES 3.0, 4.4.2.3, "Attaching Texture Images to a Framebuffer"
-            */
-            if let Some(context) = self.context.root() {
-                if let Some(fb) = context.get_draw_framebuffer_slot().get() {
-                    let _ = fb.detach_texture(self.id);
-                }
-                if let Some(fb) = context.get_read_framebuffer_slot().get() {
-                    let _ = fb.detach_texture(self.id);
-                }
-            }
-
             // We don't delete textures owned by WebXR
             #[cfg(feature = "webxr")]
             if let WebGLTextureOwner::WebXR(_) = self.owner {
@@ -305,7 +288,30 @@ impl WebGLTexture {
     }
 
     pub(crate) fn delete(&self, operation_fallibility: Operation) {
+        /*
+        If a texture object is deleted while its image is attached to one or more attachment
+        points in a currently bound framebuffer, then it is as if FramebufferTexture had been
+        called, with a texture of zero, for each attachment point to which this im-age was
+        attached in that framebuffer. In other words, this texture image is firstdetached from
+        all attachment points in a currently bound framebuffer.
+        - GLES 3.0, 4.4.2.3, "Attaching Texture Images to a Framebuffer"
+        */
+        // One that is collected has no such framebuffer, which would keep it alive.
+        if !self.droppable.is_deleted.get() &&
+            let Some(context) = self.upcast().context()
+        {
+            if let Some(fb) = context.get_draw_framebuffer_slot().get() {
+                let _ = fb.detach_texture(self);
+            }
+            if let Some(fb) = context.get_read_framebuffer_slot().get() {
+                let _ = fb.detach_texture(self);
+            }
+        }
         self.droppable.delete(operation_fallibility);
+    }
+
+    pub(crate) fn is_deleted(&self) -> bool {
+        self.droppable.is_deleted.get()
     }
 
     pub(crate) fn is_invalid(&self) -> bool {

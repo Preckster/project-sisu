@@ -128,6 +128,9 @@ fn webview(
     ))
 }
 
+/// The page must be the process's. A message for a page that the process had and the constellation
+/// closed may come late: it is not ordered with what the process says to the constellation. It is
+/// refused, and not held against the process (check 50).
 fn pipeline(
     record: &ProcessRecord,
     message: &'static str,
@@ -142,7 +145,8 @@ fn pipeline(
         format!(
             "it named {pipeline:?} of {webview:?}, a page that the first process did not put in it"
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_gone(pipeline)))
 }
 
 /// The same for a pipeline that painting names as WebRender does: a namespace and an index. A
@@ -163,7 +167,8 @@ fn numbered_pipeline(
         format!(
             "it named the pipeline {namespace}:{index} of {webview:?}, a page that the first process did not put in it"
         ),
-    ))
+    )
+    .asked_by_a_page_if(record.has_gone_numbered(namespace, index)))
 }
 
 fn painter(
