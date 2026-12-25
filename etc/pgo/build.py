@@ -233,7 +233,7 @@ def check(tool: pathlib.Path, merged: pathlib.Path) -> None:
 
     The compiler takes for rare what is far below the largest counts. For the remainder of two BigInts the counting
     build once wrote a random number of 15 digits, more than 99.99% of all counts, and with that profile next to
-    nothing became faster. In sound profiles the largest count was 2 to 3% of the sum for Boa, and 20% for the
+    nothing became faster. In sound profiles the largest count was 2 to 11% of the sum for Boa, and 20% for the
     window, where the processor filled rectangles pixel by pixel.
     """
     text = subprocess.run([str(tool), "show", str(merged)], capture_output=True, text=True, check=True).stdout
