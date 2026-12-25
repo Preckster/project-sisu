@@ -1798,6 +1798,8 @@ where
                             .event_loop
                             .send(ScriptThreadMessage::UpdateServiceWorkerState {
                                 pipeline_id: pipeline.id,
+                                webview_id: pipeline.webview_id,
+                                origin: origin.clone(),
                                 worker_id,
                                 state: state.clone(),
                             })
