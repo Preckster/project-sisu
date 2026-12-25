@@ -79,7 +79,6 @@ ERROR /dom/events/click-on-absolute-pseudo.html
 ERROR /dom/events/event-global.worker.html
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Adopting the target into a removed iframe's document during dispatch"
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Node created in this realm and adopted into an iframe's document, iframe removed"
-ERROR /dom/events/event-listener-not-fully-active-callback.html
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a document that its iframe has navigated away from"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a nested iframe whose parent document is no longer fully active"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a nested iframe whose parent iframe was removed"
