@@ -374,6 +374,19 @@ With nothing removed: default 15 passed, `--single-process` 7 passed, `--sandbox
 
 What a content process can send to the first process is what it holds the sending ends of (`InitialScriptState` in `components/shared/script/lib.rs`). **Checked** means that a rule above looks at the message and refuses it in some case; **by address** or **by origin** says what it looks at. **No** means that the message is passed on as it was before, which is the gap that is left.
 
+### 5.0 The gates that answer a message that they turn away
+
+A gate turns a message away when a sender in it is over a bound (check 39). These gates answer it,
+all by one rule ([what waits for such a request](process-broker/1731-turned-away-requests.md)):
+
+| Gate | What says the answer |
+| --- | --- |
+| `resource` (the network, and the file manager through it) | `resource::turned_away` |
+| `indexed-db` | `storage::answer_indexed_db_turned_away` |
+
+The other gates drop it, and the reply channel in it closes. A message that a **rule** refuses is
+answered into a sender that was admitted, which is already counted.
+
 ### 5.1 The network: `CoreResourceMsg` (36 messages), through the gate of `resource`
 
 | Message | Checked | By |

@@ -73,7 +73,7 @@ pub use crate::budget::{
     GUARANTEED_DESCRIPTORS, HeldDescriptors, LEAST_DESCRIPTORS, MOST_PREFETCHES, MOST_WEBSOCKETS,
 };
 pub use crate::gate::{
-    TurnedAway, gate, gate_answering, gate_direct, gate_direct_notify, gate_direct_then,
+    Owed, TurnedAway, gate, gate_answering, gate_direct, gate_direct_notify, gate_direct_then,
 };
 pub use crate::gpu::{
     MOST_CANVAS_AREA, MOST_CANVAS_PIXELS, MOST_CANVAS_SIDE, MOST_CANVASES, MOST_IMAGE_KEYS,

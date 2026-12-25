@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::Refused;
 use crate::budget::DESCRIPTORS_OF_A_CHANNEL;
-use crate::gate::try_gate_direct_then;
+use crate::gate::{Owed, try_gate_direct_then};
 use crate::record::{ProcessRecord, Shown, TokenGates};
 
 /// The channel's name in the log, for the two that carry the revoking and the refreshing of file
@@ -259,29 +259,31 @@ pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -
     }
 }
 
-/// Answer a message of the file manager that was not passed on, so that what waits for the answer
-/// does not wait for ever (or panic: some of the senders `expect` a reply).
-pub fn answer_refusal(message: FileManagerThreadMsg) {
+/// What a message of the file manager that is not passed on is answered, so that what waits for
+/// the answer does not wait for ever (or panic: some of the senders `expect` a reply).
+pub(crate) fn refusal(message: FileManagerThreadMsg) -> Option<Owed> {
     let refused = || BlobURLStoreError::InvalidOrigin;
     match message {
-        FileManagerThreadMsg::SelectFiles(_, _, callback) => {
-            let _ = callback.send(EmbedderControlResponse::FilePicker(None));
-        },
-        FileManagerThreadMsg::ReadFile(callback, ..) => {
-            let _ = callback.send(Err(FileManagerThreadError::BlobURLStoreError(refused())));
-        },
+        FileManagerThreadMsg::SelectFiles(_, _, callback) => Some(Owed::new(
+            callback,
+            [EmbedderControlResponse::FilePicker(None)],
+        )),
+        FileManagerThreadMsg::ReadFile(callback, ..) => Some(Owed::new(
+            callback,
+            [Err(FileManagerThreadError::BlobURLStoreError(refused()))],
+        )),
         FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, reply, _) => {
-            let _ = reply.send(Err(refused()));
+            Some(Owed::new(reply, [Err(refused())]))
         },
         FileManagerThreadMsg::DecRef(_, _, reply) |
         FileManagerThreadMsg::ActivateBlobURL(_, reply, _) |
         FileManagerThreadMsg::RevokeBlobURL(_, _, reply) => {
-            let _ = reply.send(Err(refused()));
+            Some(Owed::new(reply, [Err(refused())]))
         },
         // Dropped: the reply channel closes, and the one that waits for the token sees that.
         FileManagerThreadMsg::GetTokenForFile(..) |
         FileManagerThreadMsg::PromoteMemory(..) |
-        FileManagerThreadMsg::RevokeTokenForFile(..) => {},
+        FileManagerThreadMsg::RevokeTokenForFile(..) => None,
     }
 }
 
