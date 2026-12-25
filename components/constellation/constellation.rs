@@ -184,7 +184,7 @@ use servo_constellation_traits::{
     SharedWorkerManagerSenders, StructuredSerializedData, TargetSnapshotParams, TraversalDirection,
     UserContentManagerAction, WindowSizeType, WorkerAnimationFrameTick,
 };
-use servo_url::{Host, ImmutableOrigin, ServoUrl};
+use servo_url::{Host, ImmutableOrigin, OriginSnapshot, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::cache_storage::CacheStorageThreadMessage;
 use storage_traits::client_storage::connection::ToClient;
@@ -197,6 +197,7 @@ use webgpu::canvas_context::WebGpuExternalImageMap;
 use webgpu_traits::{WebGPU, WebGPURequest};
 
 use super::embedder::ConstellationToEmbedderMsg;
+use crate::ancestors::{OriginDetails, details_to_tell, list_fits, pages_above};
 use crate::broadcastchannel::BroadcastChannels;
 use crate::browsingcontext::{
     BrowsingContext, FullyActiveBrowsingContextsIterator, NewBrowsingContextInfo,
@@ -2515,22 +2516,34 @@ where
                     warn!("Sending reply to get document activity failed ({error:?}).");
                 }
             },
-            ScriptToConstellationMessage::GetDocumentOrigin(pipeline_id, response_sender) => {
-                self.send_message_to_pipeline(
-                    pipeline_id,
-                    ScriptThreadMessage::GetDocumentOrigin(pipeline_id, response_sender),
-                    "Document origin retrieval after closure",
+            ScriptToConstellationMessage::SetDocumentOriginDetails(origin, ancestor_origins) => {
+                self.handle_set_document_origin_details(
+                    source_pipeline_id,
+                    origin,
+                    ancestor_origins,
                 );
+            },
+            // The two questions about a page's origin are answered from the constellation's own
+            // records. Asked of the script thread that has the page, two script threads that ask
+            // each other wait for good (#1260).
+            ScriptToConstellationMessage::GetDocumentOrigin(pipeline_id, response_sender) => {
+                let origin = self
+                    .origin_details_of(pipeline_id)
+                    .map(|(origin, _)| origin);
+                if let Err(error) = response_sender.send(origin) {
+                    warn!("Sending reply to get the origin of a document failed ({error:?}).");
+                }
             },
             ScriptToConstellationMessage::GetDocumentOriginDetails(
                 pipeline_id,
                 response_sender,
             ) => {
-                self.send_message_to_pipeline(
-                    pipeline_id,
-                    ScriptThreadMessage::GetDocumentOriginDetails(pipeline_id, response_sender),
-                    "Document ancestor origin details retrieval after closure",
-                );
+                let details = self.origin_details_of(pipeline_id);
+                if let Err(error) = response_sender.send(details) {
+                    warn!(
+                        "Sending reply to get the origin details of a document failed ({error:?})."
+                    );
+                }
             },
             ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(worker_id, pipeline_id) => {
                 self.handle_service_worker_state_update_done(worker_id, pipeline_id);
@@ -5207,6 +5220,61 @@ where
         let activity = self.get_activity(new_pipeline_id);
         if activity != DocumentActivity::FullyActive {
             self.set_activity(new_pipeline_id, activity);
+        }
+    }
+
+    /// What a page is told of the page `pipeline_id` above it.
+    fn origin_details_of(&self, pipeline_id: PipelineId) -> Option<OriginDetails> {
+        details_to_tell(
+            self.pipelines
+                .get(&pipeline_id)
+                .map(|pipeline| pipeline.document_origin_details.as_ref()),
+        )
+    }
+
+    /// Keep what a page says of its document. Its list of the origins above is kept only as far
+    /// as it is one of the pages that the constellation knows to be above it (check 15).
+    fn handle_set_document_origin_details(
+        &mut self,
+        source: PipelineId,
+        origin: OriginSnapshot,
+        mut ancestor_origins: Vec<ImmutableOrigin>,
+    ) {
+        if !ancestor_origins.is_empty() {
+            let above = pages_above(source, |page| {
+                let context = self.pipelines.get(&page)?.browsing_context_id;
+                self.browsing_contexts.get(&context)?.parent_pipeline_id
+            });
+            // A part of the tree that is being closed cannot be read, and says nothing against
+            // the process.
+            let readable = std::iter::once(&source).chain(&above).all(|page| {
+                self.pipelines.get(page).is_some_and(|page| {
+                    self.browsing_contexts
+                        .contains_key(&page.browsing_context_id)
+                })
+            });
+            let recorded: Vec<_> = above
+                .iter()
+                .map(|page| {
+                    let said = self.pipelines.get(page)?.document_origin_details.as_ref()?;
+                    Some(said.0.immutable().clone())
+                })
+                .collect();
+            if !readable {
+                ancestor_origins.clear();
+            } else if !list_fits(&ancestor_origins, &recorded) {
+                ancestor_origins.clear();
+                if let Some(pipeline) = self.pipelines.get(&source) {
+                    pipeline.event_loop.refuse(
+                        "SetDocumentOriginDetails",
+                        "the list of the origins above is not one of the pages above".to_owned(),
+                    );
+                }
+            }
+        }
+        // A page that has been closed meanwhile is gone, and has nothing below it.
+        if let Some(pipeline) = self.pipelines.get_mut(&source) {
+            pipeline.document_origin_details = Some((origin, ancestor_origins));
         }
     }
 
