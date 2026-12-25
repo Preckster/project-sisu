@@ -319,10 +319,10 @@ impl Operation<Surveyed> for Survey {
         translation: iced::Vector,
         _state: &mut dyn Scrollable,
     ) {
-        if id == Some(&widget::Id::new(settings_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(bookmarks_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(history_view::MAIN_ID)) ||
-            id == Some(&widget::Id::new(download_view::MAIN_ID))
+        if id == Some(&widget::Id::new(settings_view::MAIN_ID))
+            || id == Some(&widget::Id::new(bookmarks_view::MAIN_ID))
+            || id == Some(&widget::Id::new(history_view::MAIN_ID))
+            || id == Some(&widget::Id::new(download_view::MAIN_ID))
         {
             self.scroll = translation.y;
         }
@@ -348,8 +348,8 @@ impl Operation<Surveyed> for Survey {
 
     /// The caret, which `watch.rs` offers after the address field has answered.
     fn custom(&mut self, id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
-        if id == Some(&widget::Id::new(ADDRESS_ID)) &&
-            let Some(caret) = state.downcast_ref::<Caret>()
+        if id == Some(&widget::Id::new(ADDRESS_ID))
+            && let Some(caret) = state.downcast_ref::<Caret>()
         {
             self.found.caret = Some(*caret);
         }
@@ -440,8 +440,8 @@ static WAKE_RECEIVER: Mutex<Option<UnboundedReceiver<()>>> = Mutex::new(None);
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn wake() {
-    if !WAKE_PENDING.swap(true, Ordering::SeqCst) &&
-        let Some(sender) = WAKE_SENDER.get()
+    if !WAKE_PENDING.swap(true, Ordering::SeqCst)
+        && let Some(sender) = WAKE_SENDER.get()
     {
         let _ = sender.unbounded_send(());
     }
@@ -990,9 +990,9 @@ impl App {
             self.menu.on = None;
         }
         // So is the menu of a tab, also when its tab is gone.
-        if self.tab_menu.is_some() &&
-            self.tab_menu_data().is_none() &&
-            self.group_menu_data().is_none()
+        if self.tab_menu.is_some()
+            && self.tab_menu_data().is_none()
+            && self.group_menu_data().is_none()
         {
             self.tab_menu = None;
         }
@@ -1109,8 +1109,8 @@ impl App {
                 Task::batch([second, pumped, self.pump_middle()])
             },
             Message::LoadStep => {
-                if matches!(self.load, Load::Loaded | Load::Stopped) &&
-                    self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
+                if matches!(self.load, Load::Loaded | Load::Stopped)
+                    && self.loaded_at.is_some_and(|at| at.elapsed() > LOADED_SHOWN)
                 {
                     self.load = Load::Idle;
                     self.loaded_at = None;
@@ -1253,9 +1253,9 @@ impl App {
                 self.tabs_said = None;
                 // A click takes the keyboard from a stop of the window's own page, as it does
                 // from a button.
-                if matches!(self.focus, Focus::Stop(_)) &&
-                    self.ours().is_none() &&
-                    self.tabs.active().content != Content::Report
+                if matches!(self.focus, Focus::Stop(_))
+                    && self.ours().is_none()
+                    && self.tabs.active().content != Content::Report
                 {
                     self.focus = Focus::Page;
                 }
@@ -1347,8 +1347,8 @@ impl App {
                 // The report can be read and selected, and not written in (NR5): a change is
                 // dropped, and the text is what the page says it is.
                 if !action.is_edit() {
-                    if matches!(action, text_editor::Action::Click(_)) &&
-                        let Some(index) = self.report_stop_index(ReportStop::Text)
+                    if matches!(action, text_editor::Action::Click(_))
+                        && let Some(index) = self.report_stop_index(ReportStop::Text)
                     {
                         self.focus = Focus::Stop(index);
                     }
@@ -1367,8 +1367,8 @@ impl App {
                     if let Some(index) = describe {
                         self.focus = Focus::Stop(index);
                     }
-                } else if let Some(index) = describe &&
-                    self.focus == Focus::Stop(index)
+                } else if let Some(index) = describe
+                    && self.focus == Focus::Stop(index)
                 {
                     self.focus = Focus::Page;
                 }
@@ -1539,8 +1539,8 @@ impl App {
     fn deletes_site_data_on_close(&self) -> bool {
         self.loaded
             .profile
-            .in_force(&self.context, "site_data.clear_on_close") ==
-            "on"
+            .in_force(&self.context, "site_data.clear_on_close")
+            == "on"
     }
 }
 
@@ -1584,7 +1584,7 @@ fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
     Ok((directory, url))
 }
 
-fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
+pub(crate) fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
     let (width, height) = (screenshot.size.width, screenshot.size.height);
     let pixels = image::RgbaImage::from_raw(width, height, screenshot.rgba.to_vec())
         .ok_or_else(|| "the screenshot has the wrong number of bytes".to_string())?;

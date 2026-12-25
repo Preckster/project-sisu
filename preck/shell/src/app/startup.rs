@@ -53,8 +53,8 @@ impl App {
             .map(|folder| folder.join(data_folder::WEBSITES));
         // "Delete cookies and site data on close": also here, before the first page, for what a
         // window that was killed has left.
-        if let Some(folder) = &storage &&
-            app.deletes_site_data_on_close()
+        if let Some(folder) = &storage
+            && app.deletes_site_data_on_close()
         {
             forget_websites(folder);
         }
@@ -74,8 +74,8 @@ impl App {
                 app.apply_source();
                 app.apply_place();
                 app.restore_tabs();
-                if app.options.takes_second_starts &&
-                    let Some(folder) = app.options.profile.clone()
+                if app.options.takes_second_starts
+                    && let Some(folder) = app.options.profile.clone()
                 {
                     watch_for_second_starts(folder);
                 }
@@ -101,9 +101,14 @@ impl App {
             Content::Downloads => app.set_focus(Focus::Page),
             _ => Task::none(),
         };
+        // The address that waited for the first-run screen opens in front of the welcome page.
+        let given = match app.options.then_open.take() {
+            Some(address) if app.engine.is_some() => app.open_in_front(address),
+            _ => Task::none(),
+        };
         (
             app,
-            Task::batch([focus, system::theme().map(Message::SystemMode)]),
+            Task::batch([focus, given, system::theme().map(Message::SystemMode)]),
         )
     }
 
@@ -113,11 +118,17 @@ impl App {
         limit::step("reading the profile");
         let (hook, site, blocker_failed) = start_blocker(&options);
         let context = settings_window::context();
-        let loaded = settings_window::load(
+        let mut loaded = settings_window::load(
             options.profile.as_deref(),
             settings_window::fixed_file_beside_the_program().as_deref(),
             site.off_sites(),
         );
+        // A run that keeps nothing has the mode of the first-run screen for itself alone.
+        if options.profile.is_none()
+            && let Some(mode) = options.mode
+        {
+            loaded.profile = loaded.profile.in_mode(mode);
+        }
         let text_scale = settings_window::text_scale(&loaded.profile, &context);
         let downloads_folder = options
             .downloads_folder
@@ -250,8 +261,8 @@ impl App {
         } else {
             None
         };
-        if let Some(run) = tabs_run &&
-            let Err(error) = self.start_tabs_check(run)
+        if let Some(run) = tabs_run
+            && let Err(error) = self.start_tabs_check(run)
         {
             self.problem = Some(error);
             eprintln!(
@@ -261,8 +272,8 @@ impl App {
             EXIT_CODE.store(1, Ordering::Relaxed);
         }
         // The page test of typing in the address field (`check_typing.rs`).
-        if self.options.check_typing &&
-            let Err(error) = self.start_typing_check()
+        if self.options.check_typing
+            && let Err(error) = self.start_typing_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -272,8 +283,8 @@ impl App {
             EXIT_CODE.store(1, Ordering::Relaxed);
         }
         // The page test of downloads (`check_downloads.rs`).
-        if self.options.check_downloads &&
-            let Err(error) = self.start_downloads_check()
+        if self.options.check_downloads
+            && let Err(error) = self.start_downloads_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -283,8 +294,8 @@ impl App {
             EXIT_CODE.store(1, Ordering::Relaxed);
         }
         // The page test of stopping a load (`check_stop.rs`).
-        if self.options.check_stop &&
-            let Err(error) = self.start_stop_check()
+        if self.options.check_stop
+            && let Err(error) = self.start_stop_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -294,8 +305,8 @@ impl App {
             EXIT_CODE.store(1, Ordering::Relaxed);
         }
         // The page test of the place in Settings (`check_place.rs`).
-        if self.options.check_place &&
-            let Err(error) = self.start_place_check()
+        if self.options.check_place
+            && let Err(error) = self.start_place_check()
         {
             self.problem = Some(error);
             eprintln!(
@@ -355,8 +366,8 @@ impl App {
                 .eq_ignore_ascii_case(strings::settings::ADDRESS)
         }) {
             self.show_settings(OpenAt::Menu);
-            if let Some(path) = self.options.screenshot.clone() &&
-                self.script.is_none()
+            if let Some(path) = self.options.screenshot.clone()
+                && self.script.is_none()
             {
                 self.script = Some(Script::screenshot_only(path));
             }
@@ -373,8 +384,8 @@ impl App {
             tab.return_to = Content::Start(StartPage::NewTab);
             tab.content = Content::Downloads;
             tab.address = strings::downloads::ADDRESS.to_string();
-            if let Some(path) = self.options.screenshot.clone() &&
-                self.script.is_none()
+            if let Some(path) = self.options.screenshot.clone()
+                && self.script.is_none()
             {
                 self.script = Some(Script::screenshot_only(path));
             }
@@ -407,12 +418,12 @@ impl App {
         // of them is this window's first tab, and the others are opened round it (rules TB11 and
         // GR11). Not after a restart that the window asked for: then the tabs that were open are
         // opened beside the first tab, unloaded (`restore_tabs`).
-        if self.options.address.is_none() &&
-            !self.options.welcome &&
-            !self.options.check_start_pages &&
-            !self.loaded.restarts_with_tabs() &&
-            settings_window::opens_last_tabs(&self.loaded.profile, &self.context) &&
-            let Some(store) = &self.loaded.store
+        if self.options.address.is_none()
+            && !self.options.welcome
+            && !self.options.check_start_pages
+            && !self.loaded.restarts_with_tabs()
+            && settings_window::opens_last_tabs(&self.loaded.profile, &self.context)
+            && let Some(store) = &self.loaded.store
         {
             let mut last = store.last_tabs();
             last.retain(|address| parse_address(address).is_ok());
@@ -434,8 +445,8 @@ impl App {
             tab.address = opened.address;
             if self.options.check_start_pages {
                 self.script = Some(Script::start_pages(self.options.screenshot.clone()));
-            } else if let Some(path) = self.options.screenshot.clone() &&
-                self.script.is_none()
+            } else if let Some(path) = self.options.screenshot.clone()
+                && self.script.is_none()
             {
                 self.script = Some(Script::screenshot_only(path));
             }
@@ -451,8 +462,8 @@ impl App {
             tab.report = Some(ReportPage::new(facts));
             tab.address = REPORT_ADDRESS.to_owned();
             self.refresh_report_text();
-            if let Some(path) = self.options.screenshot.clone() &&
-                self.script.is_none()
+            if let Some(path) = self.options.screenshot.clone()
+                && self.script.is_none()
             {
                 self.script = Some(Script::screenshot_only(path));
             }
@@ -463,8 +474,8 @@ impl App {
                 let tab = self.tabs.active_mut();
                 tab.content = Content::Web;
                 tab.address = url.to_string();
-                if let Some(path) = self.options.screenshot.clone() &&
-                    self.script.is_none()
+                if let Some(path) = self.options.screenshot.clone()
+                    && self.script.is_none()
                 {
                     let script = Script::screenshot_only(path);
                     self.script = Some(if self.options.after_notification {
@@ -485,8 +496,8 @@ impl App {
                     tab.content = Content::Start(StartPage::NewTab);
                     tab.address = opened.address;
                     self.notice.sent_to(typed);
-                    if let Some(path) = self.options.screenshot.clone() &&
-                        self.script.is_none()
+                    if let Some(path) = self.options.screenshot.clone()
+                        && self.script.is_none()
                     {
                         self.script = Some(Script::screenshot_only(path));
                     }
@@ -504,8 +515,8 @@ impl App {
     /// of the page too, which it does not do until now, and the window's tree is made again with
     /// the node the page's hangs from. Nothing of the page is handed over before that node is.
     pub(super) fn start_page_tree(&mut self) {
-        if self.access.page_tree.is_none() &&
-            let Some(engine) = &self.engine
+        if self.access.page_tree.is_none()
+            && let Some(engine) = &self.engine
         {
             self.access.page_tree = engine.start_page_tree();
             match self.access.page_tree {

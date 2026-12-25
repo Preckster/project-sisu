@@ -295,6 +295,34 @@ list_menu_width = 220.0
 list_menu_gap = 10.0
 list_bar_pad = 8.0
 
+# The first-run screen (issue #553): the window as it is drawn, the room round its column, the
+# space between its parts, within a part and between a heading and the line over it; the height
+# of a line of its words, as a share of their size.
+first_run_width = 470.0
+first_run_height = 560.0
+first_run_top = 22.0
+first_run_side = 26.0
+first_run_bottom = 20.0
+first_run_gap = 14.0
+first_run_part_gap = 8.0
+first_run_heading_gap = 2.0
+first_run_line = 1.45
+# Its buttons: the small ones inside the column and the ones under it, with the room at their
+# sides.
+first_run_small_button = 30.0
+first_run_small_side = 12.0
+first_run_button = 36.0
+first_run_button_side = 16.0
+# A dashed box: the room inside it, a dash and the space after it.
+first_run_box_pad = 12.0
+first_run_box_side = 14.0
+first_run_dash = 4.0
+first_run_dash_gap = 3.0
+# A mode: the space between its circle and its words, the circle's edge and the dot in it.
+first_run_mode_gap = 12.0
+first_run_radio_edge = 2.0
+first_run_dot = 8.0
+
 # Two colours that say nothing and that no text or line is read against, so nothing measures
 # them: the white that a page is shown on until it has painted, and the shadow under the tab that
 # is shown (not drawn in high contrast). The check refuses any other name here.

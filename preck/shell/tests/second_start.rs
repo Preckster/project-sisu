@@ -20,6 +20,12 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
     let Opened::Use(_first) = data_folder::open(&folder, None, Duration::ZERO) else {
         panic!("the folder is free");
     };
+    // The window that has the folder has finished the first-run screen.
+    std::fs::write(
+        folder.join("first-run.json"),
+        include_str!("data/first-run.json"),
+    )
+    .expect("written");
     for (typed, handed) in [
         (Some("example.org/page"), "https://example.org/page"),
         (None, ""),
@@ -45,6 +51,28 @@ fn a_second_start_gives_its_address_to_the_window_that_has_the_folder_and_ends()
     }
 }
 
+/// A start on a folder with no record of the first-run screen writes nothing before the screen
+/// is finished, not even the folder (rules FR2 and FR5). There is no display here, so the screen
+/// cannot open. Linux only, as below.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_before_the_first_run_screen_is_finished_writes_nothing() {
+    let home = tempfile::tempdir().expect("a folder");
+    let folder = home.path().join("data");
+    let status = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
+        .arg("--profile")
+        .arg(&folder)
+        .arg("http://127.0.0.1:9/")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("started");
+    assert!(!status.success(), "there is no display to open a window on");
+    assert!(!folder.exists());
+}
+
 /// The account's folder is used by a start that names none, and by no run that ends by itself
 /// (rule DF2). Neither run has a display, so each ends where the window would open: the folder
 /// has been taken, or not, before that. Linux only: elsewhere a window needs no such variable
@@ -57,6 +85,14 @@ fn a_start_takes_the_folder_of_the_account_and_a_run_for_a_picture_takes_none() 
         (&[][..], true),
     ] {
         let home = tempfile::tempdir().expect("a folder");
+        // The first-run screen is finished: until it is, nothing is written.
+        let folder = home.path().join(data_folder::NAME);
+        std::fs::create_dir_all(&folder).expect("made");
+        std::fs::write(
+            folder.join("first-run.json"),
+            include_str!("data/first-run.json"),
+        )
+        .expect("written");
         let status = Command::new(env!("CARGO_BIN_EXE_preck-shell"))
             .args(arguments)
             .current_dir(home.path())

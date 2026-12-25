@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::data_folder::Nothing;
 use crate::look::{Choice, Scheme};
+use crate::settings::tree::Mode;
 
 pub const USAGE: &str = concat!(
     "\
@@ -21,10 +22,13 @@ Usage:
 ADDRESS is a web address, or the path of a file. With none, the window opens on the new tab page.
 
 Options:
-  --welcome            Open the welcome page in the first tab, as the first-run screen will when
-                       it is finished. That screen is not built yet, so this option stands in for
-                       its hand-over. It cannot be combined with an address or with --check: the
-                       window has one tab, and the welcome page is the first of two.
+  --welcome            Open the welcome page in the first tab, as the first-run screen does when
+                       it is finished. It cannot be combined with an address or with --check.
+  --check-first-run    Show the first-run screen, go through it with the keys, choose \"Privacy
+                       first\" and go on to the window. Needs --screenshot FILE: a picture of
+                       each view of the screen is saved beside FILE. Nothing of the screen is
+                       written, so the next start shows it again. A profile with no record of
+                       the screen shows it at any start that does not end by itself.
   --check              Run the self-check: load two test pages, type the address of the second,
                        go back, go forward and reload, then press Tab through every control
                        and F6 between the interface and the page, and compare what the engine
@@ -160,6 +164,16 @@ pub struct Options {
     pub check: bool,
     /// Open the welcome page in the first tab.
     pub welcome: bool,
+    /// Show the first-run screen and go through it with the keys (`first_run_window.rs`).
+    pub check_first_run: bool,
+    /// This program is the first-run screen. The program adds the option when it starts itself.
+    pub first_run_screen: bool,
+    /// The address that waits for the first-run screen (rule FR8), to be opened in a tab in
+    /// front of the welcome page. Set at the start.
+    pub then_open: Option<String>,
+    /// The mode that the first-run screen ended with, for a run that keeps nothing. Set at the
+    /// start.
+    pub mode: Option<Mode>,
     /// Run the check that opening the window's own pages causes no network request.
     pub check_start_pages: bool,
     /// Run the page test of the tabs, or its second half, which is the start after it
@@ -230,6 +244,10 @@ impl Default for Options {
             address: None,
             check: false,
             welcome: false,
+            check_first_run: false,
+            first_run_screen: false,
+            then_open: None,
+            mode: None,
             check_start_pages: false,
             check_tabs: false,
             check_tabs_again: false,
@@ -268,17 +286,17 @@ impl Options {
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
     /// ends by itself once it has saved a picture.
     pub fn has_time_limit(&self) -> bool {
-        self.screenshot.is_some() ||
-            self.check ||
-            self.check_start_pages ||
-            self.check_tabs ||
-            self.check_tabs_again ||
-            self.check_tabs_restarted ||
-            self.check_typing ||
-            self.check_downloads ||
-            self.check_place ||
-            self.check_smooth ||
-            self.check_stop
+        self.screenshot.is_some()
+            || self.check
+            || self.check_start_pages
+            || self.check_tabs
+            || self.check_tabs_again
+            || self.check_tabs_restarted
+            || self.check_typing
+            || self.check_downloads
+            || self.check_place
+            || self.check_smooth
+            || self.check_stop
     }
 }
 
@@ -329,6 +347,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--lose-card" => options.lose_card = true,
             "--system-title-bar" => options.system_title_bar = true,
             "--stats" => options.stats = true,
+            "--check-first-run" => options.check_first_run = true,
+            crate::first_run::SCREEN_OPTION => options.first_run_screen = true,
             "--after-notification" => options.after_notification = true,
             "--lists" => {
                 let path = args
@@ -391,6 +411,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--no-profile keeps nothing and --profile names a folder: give one of them".to_string(),
         );
     }
+    if options.check_first_run && options.screenshot.is_none() {
+        return Err("--check-first-run ends by itself: give --screenshot".to_string());
+    }
     if options.check && options.address.is_some() {
         return Err("--check uses its own pages; leave the address out".to_string());
     }
@@ -425,12 +448,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     .filter(|asked| **asked)
     .count();
     if tab_runs > 0 {
-        let others = options.address.is_some() ||
-            options.check ||
-            options.welcome ||
-            options.check_start_pages ||
-            options.licences ||
-            tab_runs > 1;
+        let others = options.address.is_some()
+            || options.check
+            || options.welcome
+            || options.check_start_pages
+            || options.licences
+            || tab_runs > 1;
         if others {
             return Err(
                 "--check-tabs, --check-tabs-again and --check-tabs-restarted open their own \
@@ -448,18 +471,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
     }
     if options.check_stop {
-        let others = options.address.is_some() ||
-            options.check ||
-            options.welcome ||
-            options.check_start_pages ||
-            options.check_tabs ||
-            options.check_tabs_again ||
-            options.check_typing ||
-            options.check_downloads ||
-            options.check_place ||
-            options.check_location ||
-            options.check_system_location ||
-            options.licences;
+        let others = options.address.is_some()
+            || options.check
+            || options.welcome
+            || options.check_start_pages
+            || options.check_tabs
+            || options.check_tabs_again
+            || options.check_typing
+            || options.check_downloads
+            || options.check_place
+            || options.check_location
+            || options.check_system_location
+            || options.licences;
         if others {
             return Err(
                 "--check-stop opens its own pages, and runs alone: leave the address and the \
@@ -472,18 +495,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Err("--check-typing-enter is a part of --check-typing".to_string());
     }
     if options.check_typing {
-        let others = options.address.is_some() ||
-            options.check ||
-            options.welcome ||
-            options.check_start_pages ||
-            options.check_tabs ||
-            options.check_tabs_again ||
-            options.check_tabs_restarted ||
-            options.check_downloads ||
-            options.check_place ||
-            options.check_location ||
-            options.check_system_location ||
-            options.licences;
+        let others = options.address.is_some()
+            || options.check
+            || options.welcome
+            || options.check_start_pages
+            || options.check_tabs
+            || options.check_tabs_again
+            || options.check_tabs_restarted
+            || options.check_downloads
+            || options.check_place
+            || options.check_location
+            || options.check_system_location
+            || options.licences;
         if others {
             return Err(
                 "--check-typing opens its own pages, and runs alone: leave the address and the \
@@ -498,14 +521,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
     }
     if options.check_downloads {
-        let others = options.address.is_some() ||
-            options.check ||
-            options.welcome ||
-            options.check_start_pages ||
-            options.check_tabs ||
-            options.check_tabs_again ||
-            options.check_tabs_restarted ||
-            options.licences;
+        let others = options.address.is_some()
+            || options.check
+            || options.welcome
+            || options.check_start_pages
+            || options.check_tabs
+            || options.check_tabs_again
+            || options.check_tabs_restarted
+            || options.licences;
         if others {
             return Err(
                 "--check-downloads opens its own pages, and runs alone: leave the address, \
@@ -522,17 +545,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
     }
     if options.check_place {
-        let others = options.address.is_some() ||
-            options.check ||
-            options.welcome ||
-            options.check_start_pages ||
-            options.check_tabs ||
-            options.check_tabs_again ||
-            options.check_tabs_restarted ||
-            options.check_downloads ||
-            options.check_location ||
-            options.check_system_location ||
-            options.licences;
+        let others = options.address.is_some()
+            || options.check
+            || options.welcome
+            || options.check_start_pages
+            || options.check_tabs
+            || options.check_tabs_again
+            || options.check_tabs_restarted
+            || options.check_downloads
+            || options.check_location
+            || options.check_system_location
+            || options.licences;
         if others {
             return Err(
                 "--check-place opens its own page, and runs alone: leave the address, --check, \
@@ -596,11 +619,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             );
         }
     }
-    if options.licences &&
-        (options.address.is_some() ||
-            options.check ||
-            options.welcome ||
-            options.check_start_pages)
+    if options.licences
+        && (options.address.is_some()
+            || options.check
+            || options.welcome
+            || options.check_start_pages)
     {
         return Err(
             "--licences opens the page of licences itself: leave the address, --check, --welcome \

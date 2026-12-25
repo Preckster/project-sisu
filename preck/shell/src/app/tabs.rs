@@ -70,8 +70,8 @@ impl App {
     pub(super) fn group_labels(&self) -> Vec<group_view::Label> {
         let mut labels: Vec<group_view::Label> = Vec::new();
         for id in self.tabs.iter().filter_map(|tab| tab.group) {
-            if labels.iter().all(|label| label.group != id) &&
-                let Some(group) = self.tabs.group(id)
+            if labels.iter().all(|label| label.group != id)
+                && let Some(group) = self.tabs.group(id)
             {
                 labels.push(group_view::Label::new(group, self.tabs.tabs_of(id).len()));
             }
@@ -192,9 +192,9 @@ impl App {
     /// What has to be looked at again when another tab is on screen.
     fn tab_shown(&mut self) -> Task<Message> {
         // The person has gone to a tab that was not loaded: it is loaded now (issue #1032).
-        if let Some(address) = self.tabs.active_mut().unloaded.take() &&
-            let Ok(url) = parse_address(&address) &&
-            let Some(engine) = &self.engine
+        if let Some(address) = self.tabs.active_mut().unloaded.take()
+            && let Ok(url) = parse_address(&address)
+            && let Some(engine) = &self.engine
         {
             engine.load(url);
         }
@@ -204,8 +204,8 @@ impl App {
         self.close_panel_of_field();
         self.hand.release();
         // An assistive tool that has asked for the page's tree is given the tree of this page.
-        if self.access.page_tree.is_some() &&
-            let Some(engine) = &self.engine
+        if self.access.page_tree.is_some()
+            && let Some(engine) = &self.engine
         {
             self.access.page_tree = engine.start_page_tree();
             self.access.page_sent = false;
@@ -333,35 +333,44 @@ impl App {
         }
         let mut tasks = Vec::new();
         for address in addresses {
-            tasks.push(self.open_tab(None, true));
-            if address.is_empty() {
-                tasks.push(self.set_focus(Focus::Address));
-            } else {
-                // What the command line would refuse is refused here too, and not searched for
-                // as words typed in the field are.
-                match parse_address(&address) {
-                    Ok(_) => {
-                        self.tabs.active_mut().address = address;
-                        tasks.push(self.submit_address());
-                    },
-                    Err(error @ AddressError::CannotOpen(_)) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        self.notice.sent_to(address);
-                    },
-                    Err(error) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        let tab = self.tabs.active_mut();
-                        tab.address = address;
-                        tab.refuse_address(&error);
-                    },
-                }
-            }
+            tasks.push(self.open_in_front(address));
         }
         tasks.push(
             window::oldest()
                 .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
         );
         Task::batch(tasks)
+    }
+
+    /// Opens a tab in front on an address that was given from outside the window; with an empty
+    /// one, the new tab page with the cursor in the address field.
+    pub(super) fn open_in_front(&mut self, address: String) -> Task<Message> {
+        let opened = self.open_tab(None, true);
+        let given = if address.is_empty() {
+            self.set_focus(Focus::Address)
+        } else {
+            // What the command line would refuse is refused here too, and not searched for as
+            // words typed in the field are.
+            match parse_address(&address) {
+                Ok(_) => {
+                    self.tabs.active_mut().address = address;
+                    self.submit_address()
+                },
+                Err(error @ AddressError::CannotOpen(_)) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    self.notice.sent_to(address);
+                    Task::none()
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    let tab = self.tabs.active_mut();
+                    tab.address = address;
+                    tab.refuse_address(&error);
+                    Task::none()
+                },
+            }
+        };
+        Task::batch([opened, given])
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
@@ -401,8 +410,8 @@ impl App {
         if had_settings {
             self.refresh_settings();
         }
-        if let Focus::Tab(at) = self.focus &&
-            at > index
+        if let Focus::Tab(at) = self.focus
+            && at > index
         {
             self.focus = Focus::Tab(at - 1);
         }
@@ -731,8 +740,9 @@ impl App {
     /// whatever the setting says (issue #1032).
     pub(super) fn remember_tabs(&mut self) {
         let tabs = SavedTabs::of(&self.tabs);
-        if self.engine.as_ref().is_some_and(Engine::drawing_stopped) &&
-            self.after_restart
+        if self.engine.as_ref().is_some_and(Engine::drawing_stopped)
+            && self
+                .after_restart
                 .as_ref()
                 .is_none_or(|(kept, _)| *kept != tabs)
         {
