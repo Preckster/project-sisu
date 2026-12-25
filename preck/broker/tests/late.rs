@@ -441,6 +441,13 @@ fn a_late_keepalive_fetch_is_passed_on() {
     };
     // An origin whose site the process does not hold.
     keepalive(other());
+    // A navigation to a named address, which check 8 allows, is never passed on after the close,
+    // and takes none of the places.
+    record.name_page(page(1), &own());
+    let mut navigation =
+        fetch_builder(webview, RequestMode::Navigate).redirect_mode(RedirectMode::Manual);
+    navigation.keep_alive = true;
+    send_fetch(&gate, navigation);
     let sent: Vec<_> = (0..65).map(|_| keepalive(own())).collect();
     let mut passed = Vec::new();
     while let Ok(message) = port.try_recv_timeout(Duration::from_secs(2)) {
