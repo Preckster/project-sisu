@@ -47,7 +47,7 @@ pub struct Look {
     pub first: u32,
     /// The made-up secret that it has, for the child to look for in `/proc`.
     pub secret: String,
-    /// Paths next to the listed files, from `/`, for the child to open through the held root.
+    /// Paths next to the listed files, from `/`, for the child to open.
     pub beside: Vec<String>,
     /// A file that is not on the list, whose mode, owner, size, times and attributes the child
     /// is to change.
@@ -59,19 +59,6 @@ pub fn group_of_this_process() -> Option<std::path::PathBuf> {
     let groups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
     Some(std::path::Path::new("sys/fs/cgroup").join(group))
-}
-
-/// The `cpu.max` of this process's control group, or of the nearest group above it that has one.
-/// The child and the test that starts it are in the same group.
-pub fn processor_limit_of_this_group() -> Option<std::path::PathBuf> {
-    // Not `/proc/self/status` or the like: the child may read only what is on the list.
-    let groups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let group = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
-    std::path::Path::new("/sys/fs/cgroup")
-        .join(group)
-        .ancestors()
-        .map(|directory| directory.join("cpu.max"))
-        .find(|limit| limit.exists())
 }
 
 /// Set to `landlock` to have Landlock hold the paths, and to `none` to enter no lockdown.

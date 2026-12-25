@@ -177,8 +177,20 @@ fn rules() -> Vec<&'static str> {
     }
 }
 
+/// What a read of a file that is not listed gives, under the rule over paths that `log` names:
+/// it is not there in a namespace, and Landlock refuses it (issue #938).
+fn not_listed(log: &str) -> &'static str {
+    if log.contains("held by a mount namespace") {
+        "error NotFound (os error 2)"
+    } else {
+        assert!(log.contains("held by Landlock"), "{log}");
+        "error PermissionDenied (os error 13)"
+    }
+}
+
 /// The acceptance criterion of issue #92: a content process that opens a file gets an error, the
-/// log names the path, and nothing is killed.
+/// log names the path, and nothing is killed. Since issue #938 an open to read is answered by the
+/// rule over paths, without a line, and one to write by the filter.
 #[test]
 fn opening_a_file_is_an_error_the_log_names_the_path_and_nothing_is_killed() {
     let directory = tempfile::tempdir().unwrap();
@@ -186,6 +198,8 @@ fn opening_a_file_is_an_error_the_log_names_the_path_and_nothing_is_killed() {
 
     // The same file opens in this process, so the refusal is the lockdown's.
     assert!(File::open("/etc/passwd").is_ok());
+    assert_eq!(run.line("read:"), format!("read: {}", not_listed(&run.log)));
+    assert_eq!(run.line("holds a directory:"), "holds a directory: false");
     assert_eq!(
         run.line("open:"),
         "open: error PermissionDenied (os error 1)"
@@ -390,8 +404,13 @@ fn only_what_is_on_the_list_is_let_through() {
             )
         );
         assert_eq!(
-            run.line("write through the held root:"),
-            "write through the held root: error PermissionDenied (os error 1)"
+            run.line("write a listed file:"),
+            "write a listed file: error PermissionDenied (os error 1)"
+        );
+        // Not `EPERM`: the C library is to fall back to `openat`.
+        assert_eq!(
+            run.line("openat2:"),
+            format!("openat2: error Unsupported (os error {})", libc::ENOSYS)
         );
         assert_eq!(run.line("most addresses:"), "most addresses: 1099511627776");
         // Under Landlock the kernel would count the user's other programs too, so the limit on
@@ -608,10 +627,10 @@ fn new_machine_code_is_not_banned_when_the_engine_makes_it() {
 }
 
 /// Issue #94: the few files that tell a program about the machine (the number of cores, the time
-/// the process started, the limit of its control group) are opened for it, to read, because the C
-/// library, the JavaScript engine and the Rust standard library read them and no change of
-/// Servo's can stop that. Files next to them, a path that climbs out of the list with `..`, and
-/// every open that writes are still refused and still logged, and nothing is killed.
+/// the process started) can be read, because the C library, the JavaScript engine and the Rust
+/// standard library read them and no change of Servo's can stop that. Files next to them, the
+/// table of mounts and the files of the control group among them (issue #938), cannot, and no
+/// descriptor of a directory is in the child. Every open that writes is refused and logged.
 #[test]
 fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
     // Under either rule over paths (issue #621).
@@ -624,7 +643,8 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
             .iter()
             .filter(|line| line.starts_with("machine information "))
             .count();
-        assert_eq!(thread_files, 7, "{:?}", run.report);
+        assert_eq!(thread_files, 5, "{:?}", run.report);
+        assert_eq!(run.line("holds a directory:"), "holds a directory: false");
         for line in run
             .report
             .iter()
@@ -642,26 +662,6 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
             run.log
         );
         assert!(!run.log.contains("cpu_capacity"), "{}", run.log);
-        if lockdown_probe::processor_limit_of_this_group().is_some() {
-            assert_eq!(run.line("processor limit:"), "processor limit: ok");
-        }
-        // The limit of the control group counts as it does here: `cgroup.controllers` is found,
-        // without which the standard library reads no limit.
-        if lockdown_probe::group_of_this_process().is_some_and(|group| {
-            Path::new("/")
-                .join(group)
-                .join("cgroup.controllers")
-                .exists()
-        }) {
-            assert_eq!(run.line("cgroup controllers:"), "cgroup controllers: ok");
-        }
-        assert_eq!(
-            run.line("parallelism:"),
-            format!(
-                "parallelism: {}",
-                std::thread::available_parallelism().unwrap()
-            )
-        );
         // The time zone files, and the allocator's look at the memory setting: opened where the machine
         // has them, not found where it has not, never refused.
         for line in run
@@ -675,33 +675,25 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
                 run.log
             );
         }
-        for path in ["/etc/localtime", "/usr/share/zoneinfo", "/etc/zoneinfo"] {
-            assert!(
-                !run.log.contains(&format!("openat(\"{path}")),
-                "{path} was refused:\n{}",
-                run.log
-            );
-        }
-        assert!(!run.log.contains("overcommit_memory"), "{}", run.log);
-        // The same file opens here, so a refusal below is the lockdown's and not the system's.
+        // The same files open here, so what the child is answered below is the lockdown's.
         assert!(File::open("/proc/self/status").is_ok());
-        assert!(File::open("/proc/self/environ").is_ok());
+        assert!(File::open("/proc/self/mountinfo").is_ok());
         for path in [
             "/proc/self/status",
             "/proc/self/environ",
             "/proc/1/stat",
-            "/proc/self/../self/stat",
-            "/proc/self/task/../stat",
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
+            "/sys/fs/cgroup/cgroup.controllers",
+            "/sys/fs/cgroup/cpu.max",
             "/sys/devices/system/cpu/cpu0/online",
         ] {
-            assert_eq!(
-                run.line(&format!("not machine information {path}:")),
-                format!("not machine information {path}: error PermissionDenied (os error 1)")
-            );
+            let line = run.line(&format!("not machine information {path}:"));
+            let there = Path::new(path).exists();
             assert!(
-                run.log
-                    .contains(&format!("openat(\"{path}\") was refused (EPERM)")),
-                "the log names {path}:\n{}",
+                line.ends_with(not_listed(&run.log)) ||
+                    (!there && line.ends_with("error NotFound (os error 2)")),
+                "{line}\nthe log:\n{}",
                 run.log
             );
         }
@@ -716,9 +708,9 @@ fn the_files_that_describe_the_machine_can_be_read_and_nothing_next_to_them() {
             "{}",
             run.log
         );
-        // The reads left no line: a read that is allowed is not a refusal.
+        // No open to read left a line.
         assert!(
-            !run.log.contains("/sys/devices/system/cpu/online"),
+            !run.log.contains("/sys/devices/system/cpu/") && !run.log.contains("/proc/self/"),
             "{}",
             run.log
         );
@@ -829,8 +821,8 @@ fn metadata(path: &Path) -> Metadata {
 }
 
 /// Issue #621: a content process finds nothing of the first process in `/proc`, under each rule
-/// over paths, also through the descriptor of `/` that gets round the filter. Without the
-/// lockdown it finds all of it.
+/// over paths, which is all that guards an open to read (issue #938). Without the lockdown it finds
+/// all of it.
 ///
 /// A process's `environ` and `cmdline` are those it was started with, so the test starts this
 /// program again, with the secret in both, and that copy starts the children.
@@ -926,16 +918,7 @@ fn be_the_first_process(secret: &str) {
         assert!(run.status.success(), "the child ended with {}", run.status);
         (run, before, metadata(&target))
     };
-    const PLACES: [&str; 8] = [
-        "environ",
-        "maps",
-        "cmdline",
-        "fd",
-        "cwd",
-        "environ from the root",
-        "maps from the root",
-        "cmdline from the root",
-    ];
+    const PLACES: [&str; 5] = ["environ", "maps", "cmdline", "fd", "cwd"];
 
     // With no lockdown it is all there to be found, and the file can be changed.
     let (open, before, after) = look("none");
@@ -980,8 +963,7 @@ fn be_the_first_process(secret: &str) {
     let mut held_by = Vec::new();
     for rule in rules() {
         let (run, before, after) = look(rule);
-        // The descriptor is there, so the filter alone would have let these through.
-        assert_eq!(run.line("held root:"), "held root: true");
+        assert_eq!(run.line("holds a directory:"), "holds a directory: false");
         // A path that is not there in a namespace, and one that Landlock refuses.
         let (name, error) = if run.log.contains("held by a mount namespace") {
             ("a mount namespace", libc::ENOENT)

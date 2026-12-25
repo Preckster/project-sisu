@@ -300,14 +300,19 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
             return result;
         },
     };
-    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
-        Ok((
-            run.content_processes()?,
-            run.content_processes_locked_down(),
-        ))
-    });
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| {
+            Ok((
+                run.content_processes()?,
+                run.content_processes_locked_down(),
+            ))
+        })
+        .map(|(content, locked_down)| {
+            let unwritten = run.without_the_log_of_files(&content);
+            (content, locked_down, unwritten)
+        });
     run.finish();
-    let (content, locked_down) = match found {
+    let (content, locked_down, unwritten) = match found {
         Ok(found) => found,
         Err(error) => {
             result.problems.push(format!(
@@ -320,6 +325,12 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
         result
             .problems
             .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    if !unwritten.is_empty() {
+        result.problems.push(format!(
+            "the files that content processes {unwritten:?} are refused are not written down, so \
+             the check for refusals cannot see them: servoshell needs debug assertions for that"
+        ));
     }
     for pid in content {
         if !locked_down.contains(&pid) {
@@ -447,8 +458,9 @@ fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> Chec
 /// With the test lockdown on, no content process may have been refused anything in any run above:
 /// every file, program and socket that a page needs reaches it through the first process
 /// (issues #93 and #94, `docs/design/process-other-files.md`). The few files that describe the
-/// machine are opened for a content process by the lockdown itself and are not refusals. A refusal
-/// that is new fails this check and names what was asked for; the lines are in the log above, and
+/// machine are on the list of the lockdown's rule over paths and are not refusals; any other file
+/// that a content process opens is written down by the first process (`PRECK_LOCKDOWN_LOG=files`,
+/// issue #938). A refusal that is new fails this check and names what was asked for; the lines are in the log above, and
 /// `docs/design/process-split/probe/refusals.py` sorts them by kind.
 #[cfg(target_os = "linux")]
 fn check_no_refusals() -> CheckResult {

@@ -73,7 +73,15 @@ use crate::fetch::network_listener::{
 };
 
 pub(crate) fn hardware_concurrency() -> u64 {
-    static CPUS: LazyLock<u64> = LazyLock::new(|| num_cpus::get().try_into().unwrap_or(1));
+    // A content process has the first process's count: it may not be able to read the limit of
+    // its control group.
+    static CPUS: LazyLock<u64> = LazyLock::new(|| {
+        servo_config::opts::get()
+            .parallelism
+            .unwrap_or_else(num_cpus::get)
+            .try_into()
+            .unwrap_or(1)
+    });
 
     *CPUS
 }

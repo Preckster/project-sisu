@@ -116,6 +116,9 @@ impl MediaLockdown {
             "/etc/ld.so.cache",
             "/usr/lib/charset.alias",
             "/proc/self/cmdline",
+            // Its test reads from the table that nothing is mounted to be written.
+            "/proc/self/cgroup",
+            "/proc/self/mountinfo",
             "/sys/devices/system/cpu",
         ]
         .iter()
@@ -884,18 +887,6 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
 }
 
 fn build_filters() -> io::Result<Vec<BpfProgram>> {
-    // The C library falls back to `openat`, whose flags the filter can read.
-    let without_openat2 = SeccompFilter::new(
-        BTreeMap::from([(libc::SYS_openat2, Vec::new())]),
-        SeccompAction::Allow,
-        SeccompAction::Errno(libc::ENOSYS as u32),
-        linux::ARCHITECTURE,
-    )
-    .map_err(linux::invalid)?;
-
-    let mut programs = linux::keep_the_handler_and_hide_clone3()?;
-    programs.push(allow_list::threads_only()?);
-    programs.push(without_openat2.try_into().map_err(linux::invalid)?);
     programs.push(allow_list::filter(allow_list::media_rules()?)?);
     Ok(programs)
 }
