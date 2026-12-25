@@ -566,28 +566,31 @@ fn serve(
         ),
         // A video that can be asked for in parts, as a media element does: the whole file from
         // `START` on (`Range: bytes=START-`).
-        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
-            let length = CROSS_SITE_VIDEO.len();
-            let type_ = "video/webm";
-            let caching = if path == CROSS_SITE_VIDEO_PATH {
-                ("Cache-Control", "no-store")
+        CROSS_SITE_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "no-store", part_from)
+        },
+        CROSS_SITE_CACHED_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "max-age=3600", part_from)
+        },
+        // A file that gets shorter while a page has it (issue #797): ten seconds, and two once
+        // `/shorter/now` was asked for, until `/shorter/reset` is.
+        "/shorter/clip.webm" => {
+            let video = if SHORTENED.load(Ordering::SeqCst) {
+                SHORT_VIDEO
             } else {
-                ("Cache-Control", "max-age=3600")
+                CROSS_SITE_VIDEO
             };
-            match part_from.filter(|&start| start < length) {
-                Some(start) => {
-                    let range = format!("bytes {start}-{}/{length}", length - 1);
-                    let headers = [caching, ("Content-Range", range.as_str())];
-                    respond(
-                        &mut stream,
-                        206,
-                        type_,
-                        &headers,
-                        &CROSS_SITE_VIDEO[start..],
-                    )
-                },
-                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
-            }
+            respond_video(&mut stream, video, "no-store", part_from)
+        },
+        "/shorter/now" | "/shorter/reset" => {
+            SHORTENED.store(path == "/shorter/now", Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                b"ok",
+            )
         },
         "/cross-site-answers.html" => respond(
             &mut stream,
@@ -977,6 +980,29 @@ fn serve(
 
 /// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
 const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
+
+/// Whether `/shorter/clip.webm` is the short file now, and that file.
+static SHORTENED: AtomicBool = AtomicBool::new(false);
+const SHORT_VIDEO: &[u8] = include_bytes!("../tests/pages/media-red.webm");
+
+/// A video, whole or from `part_from` on (`Range: bytes=START-`), as a media element asks for it.
+fn respond_video(
+    stream: &mut TcpStream,
+    video: &[u8],
+    caching: &str,
+    part_from: Option<usize>,
+) -> std::io::Result<()> {
+    let length = video.len();
+    let caching = ("Cache-Control", caching);
+    match part_from.filter(|&start| start < length) {
+        Some(start) => {
+            let range = format!("bytes {start}-{}/{length}", length - 1);
+            let headers = [caching, ("Content-Range", range.as_str())];
+            respond(stream, 206, "video/webm", &headers, &video[start..])
+        },
+        None => respond(stream, 200, "video/webm", &[caching], video),
+    }
+}
 
 /// The requests for `/left-refused.html`.
 static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);

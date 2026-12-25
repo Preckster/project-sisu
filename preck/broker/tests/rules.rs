@@ -2062,6 +2062,39 @@ fn check_12_a_navigation_that_names_a_kept_answer_is_refused() {
     }
 }
 
+/// Check 12, an answer that is kept for the Cache API: while service workers are off, the mark that
+/// asks for one is taken off a request, which goes on without it (`keep_nothing_for_the_cache_api`
+/// in `src/resource.rs`).
+#[test]
+fn check_12_no_answer_is_kept_for_the_cache_api_while_it_is_off() {
+    // The default, which no test of this program changes.
+    assert!(!servo_config::pref!(dom_serviceworker_enabled));
+    let next = url("http://www.own.example/next.html");
+    let (request, _received) = watched_fetch(own().as_str(), RequestMode::NoCors);
+    let (redirect, _redirect_received) = redirect_to(
+        own().as_str(),
+        Some(Ok(next.clone())),
+        RequestMode::Navigate,
+    );
+    for (name, mut message) in [("Fetch", request), ("FetchRedirect", redirect)] {
+        let record = holding_one_site();
+        record.name_page(PAGE, &own());
+        record.hold_answer(PAGE, &own(), Some(&next));
+        match &mut message {
+            CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) => {
+                builder.retain_response_for_cache = true;
+            },
+            other => panic!("not a request: {other:?}"),
+        }
+        match resource::rule(&record, message) {
+            Some(
+                CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..),
+            ) => assert!(!builder.retain_response_for_cache, "{name}"),
+            other => panic!("{name}: {other:?}, {:?}", record.refusals()),
+        }
+    }
+}
+
 /// Check 12, a video of another site seeks (issue #940): after the gate has seen the start of the
 /// file sniff as video, a part from its middle goes on. A part of an HTML or JSON answer does
 /// not, although the request says that it is a media element's.
