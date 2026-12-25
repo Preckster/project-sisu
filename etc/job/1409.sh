@@ -11,7 +11,7 @@ OUT="${JOB_RESULTS:-${OUT:-}}"
 f=components/constellation/constellation.rs
 run() {
     echo "=== $1"
-    timeout 2400 ./mach test-unit -p servo -- -E 'binary(multiprocess) & (test(redirect) | test(traversal))' >"$OUT/$1.log" 2>&1
+    timeout 5400 ./mach test-unit -p servo -- -E 'binary(multiprocess) & (test(redirect) | test(traversal))' >"$OUT/$1.log" 2>&1
     echo "exit $?"
     grep -E '^\s*(PASS|FAIL|TIMEOUT|SIGSEGV|Summary)|panicked|deadline|^error' "$OUT/$1.log" | head -60
 }
