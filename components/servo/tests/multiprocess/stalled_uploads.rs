@@ -112,11 +112,10 @@ impl Upload {
         });
         let (url, got, ended) = server();
         let delegate = Rc::new(WebViewDelegateImpl::default());
-        let webview =
-            WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-                .delegate(delegate.clone())
-                .url(url)
-                .build();
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .url(url)
+            .build();
         servo_test.spin(move || !delegate.url_changed.get());
 
         let upload = Upload {
@@ -193,7 +192,11 @@ impl Upload {
 
 fn test_an_upload_that_stalls_is_ended() {
     let upload = Upload::start(Some(2), false);
-    assert!(!Upload::ends(&upload.servo_test, &upload.got, &upload.ended));
+    assert!(!Upload::ends(
+        &upload.servo_test,
+        &upload.got,
+        &upload.ended
+    ));
     assert_eq!(upload.told(), Ok(JSValue::String("TypeError".into())));
 }
 
@@ -231,7 +234,11 @@ fn test_an_upload_ends_at_once_when_its_tab_is_closed() {
 fn test_an_upload_ends_at_once_when_its_frame_is_removed() {
     let upload = Upload::start(None, true);
     upload.run("frame.remove(); true");
-    assert!(!Upload::ends(&upload.servo_test, &upload.got, &upload.ended));
+    assert!(!Upload::ends(
+        &upload.servo_test,
+        &upload.got,
+        &upload.ended
+    ));
 }
 
 fn test_an_upload_ends_at_once_when_its_process_ends() {
@@ -243,5 +250,9 @@ fn test_an_upload_ends_at_once_when_its_process_ends() {
     let processes = content_processes(&list);
     assert!(!processes.is_empty());
     processes.into_iter().for_each(kill);
-    assert!(!Upload::ends(&upload.servo_test, &upload.got, &upload.ended));
+    assert!(!Upload::ends(
+        &upload.servo_test,
+        &upload.got,
+        &upload.ended
+    ));
 }

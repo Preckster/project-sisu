@@ -640,6 +640,7 @@ const FRAGMENT: &AsciiSet = &CONTROLS.add(b'|').add(b'{').add(b'}');
 
 #[servo_tracing::instrument(skip_all, fields(url=url.as_str()))]
 /// This sets up the callback infrastructure to send body frames to `body_sender` and fires the client request.
+#[expect(clippy::too_many_arguments)]
 async fn obtain_response(
     fetch_params: &mut FetchParams,
     road: &Road,
