@@ -474,17 +474,29 @@ Within each of the five runs fat with one unit was 1.09 to 1.15 times on a first
 
 Half of the sites gain 1.14 times or more on a first visit; the ends are 0.88 and 1.39. That profile is for comparison only: it comes from other people's scripts, so it is not in the repository and enters no release.
 
-PENDING-99: the same with our own training.
+With our own training Boa was not measured in the same way: the first such measurement is void (the trap below), and the counts of the mended one overlap with those from the sites by 61%.
 
-PENDING-WINDOWS: Boa alone on 14 packages; servoshell on Boa; today's window.
+**The window that people have today gains 1.10 times, on Windows, with SpiderMonkey.** Six pages of Rust's documentation, which the training does not have, and an empty one, each opened until it is drawn; processor time of the whole program, seven runs in turns on a runner like the release build's ([`step4-profile-window.tsv`](../measurements/boa-speed/step4-profile-window.tsv)). The sum of the pages is 1.08 to 1.14 times less in each of the seven runs:
 
-- **What is recorded:** six pages of our own in `etc/pgo/pages/` (boxes, text, painting, changes to a page, scrolling, and a script of 17 parts), and nine files of eight public libraries, which `libraries.tsv` pins by version and SHA-256. They are fetched when a profile is recorded. No script of a site is used, and nobody's library is in the repository.
-- **Where the profile is kept, and how old it may get:** it is recorded new in every release build, from the source that is built, so it has no age. It is not checked in (104.5 MB for servoshell on Boa). The release would attach it beside the zip.
-- **Repeatable only with the kept file:** two recordings of the same program did not give the same bytes. `build.py --profile FILE` builds with a kept file and records nothing. PENDING-REPEAT
-- **What the build takes longer,** on Linux with 8 jobs: Boa alone 221 s without a profile, and 282 s for the counting build and 189 s for the second with one. servoshell on Boa 1,958 s without, 2,683 s and 1,892 s with one, so 2.3 times as long. PENDING-SOUND-BUILD: the second builds and the size (162.9 MB in place of 183.4 MB) were taken with the spoiled profile; replace them.
-- **An ordinary check does not get slower:** nothing calls the tool but a person or a release build. No profile is in `Cargo.toml` or in `mach`.
+| Page | Without, processor s | With, processor s | Times less |
+| --- | ---: | ---: | ---: |
+| book/print.html | 19.44 | 17.22 | 1.13 |
+| reference/print.html | 18.19 | 16.50 | 1.10 |
+| std/simd/struct.Simd.html | 6.03 | 5.50 | 1.10 |
+| std/primitive.slice.html | 3.86 | 3.61 | 1.07 |
+| nomicon/print.html | 3.39 | 3.22 | 1.05 |
+| std/iter/trait.Iterator.html | 2.95 | 2.89 | 1.02 |
+| empty | 0.47 | 0.41 | not a result: one step of the clock is 0.016 s and the runs overlap |
 
-**A trap, which cost the first measurement.** With our first training the 99 sites gained only 1.04 to 1.07 times. The counting build had written a random number of 15 digits as the count of one place, the remainder of two BigInts. That was more than 99.99% of all counts, so the compiler took the rest of Boa for code that hardly runs. The training no longer takes such a remainder, and `build.py` stops when one place holds more than a tenth of all counts (2 to 3% in the two sound profiles). After that our profile and the one from the sites overlap by 61%, before by 0.001%.
+The program is smaller, too: 157.1 MB in place of 179.9 MB. The rule set before the measurement was: the release build gets the profile if the sum is at least 1.05 times less and is less in every run. So it does ([Releases](../checks/releases.md#releases)). Only Rust code gains: SpiderMonkey is C++ and is not counted. **Not measured:** scrolling, a window drawn by a graphics card, pages over HTTPS, and Boa on Windows. After this measurement the training was widened (scrolling, HTTP, pictures, `wgpu`), because what it does not run the compiler takes for rare.
+
+- **What is recorded:** seven pages of our own in `etc/pgo/pages/` (boxes, text, painting, pictures, changes to a page, scrolling, and a script of 17 parts), and nine files of eight public libraries, which `libraries.tsv` pins by version and SHA-256. They are fetched when a profile is recorded. Two of the pages are opened over HTTP as well. The window also scrolls a page and runs its own check, drawn once by the processor and once by `wgpu`. No script of a site is used, and nobody's library is in the repository.
+- **Where the profile is kept, and how old it may get:** it is recorded new in every release build, from the source that is built, so it has no age. It is not checked in (90.6 MB for the window). The release holds it beside the zip.
+- **Repeatable only with the kept file:** two recordings of the same program did not give the same bytes. `build.py --profile FILE` builds with a kept file and records nothing. It needs the same `--work` as the recording, because that path is one of the compiler's flags. Whether the program then comes out byte for byte the same is not checked, as it is not for a build without a profile.
+- **What the build takes longer:** for the window on Windows, on a runner like the release build's, 3,247 s without a profile, and 4,297 s for the counting build and 2,760 s for the second with one: 63 minutes more, 2.2 times as long. servoshell on Boa, on Linux with 8 jobs: 1,958 s without, and 2,683 s for the counting build alone.
+- **An ordinary check does not get slower:** nothing calls the tool but a person and the release build. No profile is in `Cargo.toml` or in `mach`.
+
+**A trap, which cost the first measurement.** With our first training the 99 sites gained only 1.04 to 1.07 times. The counting build had written a random number of 15 digits as the count of one place, the remainder of two BigInts. That was more than 99.99% of all counts, so the compiler took the rest of Boa for code that hardly runs. The training no longer takes such a remainder, and `build.py` stops when one place holds more than half of all counts. In the sound profiles that was 2 to 3% for Boa, and 20% for the window, where the processor filled rectangles pixel by pixel. After that our profile and the one from the sites overlap by 61%, before by 0.001%.
 
 ### Step 5, the collector: it starts later and grows further
 

@@ -15,7 +15,7 @@ makes. It runs twice. The first build counts how often each piece of the program
 the training pages (`pages/`, our own, and the public libraries that `libraries.tsv` pins), each in a run of its
 own. The second build is told the counts. PROGRAM is the result; the counts are DIR/merged.profdata.
 
-    --profile FILE   do not record: build once, with this file (to make the same program again)
+    --profile FILE   do not record: build once, with this file (to make the same program again, give the same --work)
 
 What the training does not run, the compiler takes for rare. So two of the pages are opened over HTTP as well,
 from a server on 127.0.0.1, and the window is drawn both by the processor and by `wgpu`.
@@ -260,7 +260,9 @@ def main() -> None:
     for folder in ("counts", "ignored"):
         (work / folder).mkdir(parents=True)
     if options.profile:
-        profile = options.profile.resolve()
+        # Under the name that a recording has: the path is one of the compiler's flags, which go into the program.
+        profile = work / "merged.profdata"
+        shutil.copy2(options.profile, profile)
     else:
         build(options.command, f"-Cprofile-generate={work / 'counts'}", work, "the counting build")
         program = str(pathlib.Path(options.program).resolve())
