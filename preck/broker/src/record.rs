@@ -3861,6 +3861,16 @@ impl ProcessRecord {
     }
 }
 
+/// The label only: nothing that the process holds goes into a log.
+impl std::fmt::Debug for ProcessRecord {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProcessRecord")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// See `ProcessRecord::close_if_a_test_says_so`.
