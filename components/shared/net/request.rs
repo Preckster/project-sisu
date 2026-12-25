@@ -1125,6 +1125,10 @@ pub struct Request {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    /// Servo internal: the names of the headers that fetch added by itself, as the page had not
+    /// set them. They are not the page's, so CORS does not judge them.
+    #[ignore_malloc_size_of = "Standard names, which own no memory"]
+    pub headers_added_by_fetch: Vec<HeaderName>,
 }
 
 impl Request {
@@ -1177,7 +1181,21 @@ impl Request {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            headers_added_by_fetch: Vec::new(),
         }
+    }
+
+    /// The [CORS-unsafe request-header names] of the headers that the page set. `Accept` and
+    /// `Accept-Language` of fetch's own do not count towards the 1,024 bytes, as the web platform
+    /// tests have it.
+    ///
+    /// [CORS-unsafe request-header names]: https://fetch.spec.whatwg.org/#cors-unsafe-request-header-names
+    pub fn cors_unsafe_header_names(&self) -> Vec<HeaderName> {
+        let mut headers = self.headers.clone();
+        for name in &self.headers_added_by_fetch {
+            headers.remove(name);
+        }
+        get_cors_unsafe_header_names(&headers)
     }
 
     /// <https://fetch.spec.whatwg.org/#concept-request-url>
