@@ -193,6 +193,7 @@ use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::speech::speechsynthesis::SpeechSynthesis;
 use crate::dom::storage::Storage;
+use crate::dom::svg::used_copies::UsedCopies;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
@@ -4318,8 +4319,10 @@ impl Window {
             }
         }
 
+        // What `<use>` elements show is the same for many icons, so the updates share it.
+        let used_copies = UsedCopies::default();
         let update = |cx: &mut JSContext, svg: &SVGSVGElement| {
-            if svg.update_serialized_subtree(cx) {
+            if svg.update_serialized_subtree(cx, &used_copies) {
                 svg.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
             }
         };
