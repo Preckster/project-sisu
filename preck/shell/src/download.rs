@@ -592,7 +592,7 @@ pub fn zone_text(address: &str) -> String {
     }
 }
 
-/// The site of an address, as `https://example.org:8443/`: scheme, host and a port that is not
+/// The site of an address, with a slash at its end: scheme, host and a port that is not
 /// the usual one. An address that names no host (`data:`, `file:`) has none; a `blob:` address
 /// has that of the page that made it.
 fn site_of(address: &str) -> Option<String> {
