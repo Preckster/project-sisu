@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""A build that the compiler makes with a recorded profile (issue #561; docs/design/boa-speed.md, "Step 4").
+
+    build.py --work DIR --program PROGRAM --as preck-shell|servoshell|preck-js-measure -- COMMAND...
+
+COMMAND is the build, for example `./mach build --release -p preck-shell`, and PROGRAM the program that it
+makes. It runs twice. The first build counts how often each piece of the program runs. That program then opens
+the training pages (`pages/`, our own, and the public libraries that `libraries.tsv` pins), each in a run of its
+own. The second build is told the counts. PROGRAM is the result; the counts are DIR/merged.profdata.
+
+    --profile FILE   do not record: build once, with this file (to make the same program again)
+
+Only Rust code is counted. DIR must be empty or not there, and its path must hold no space.
+The training needs what the program needs: preck-shell wants a desktop.
+"""
+
+import argparse
+import hashlib
+import io
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+PAGES = HERE / "pages"
+PAGE_LIMIT = 170  # seconds for one page with the counting program, which is several times slower
+SAID = re.compile(r"training script: (\d+) parts ran, (\d+) failed.*")
+
+
+def libraries() -> list[list[str]]:
+    lines = (HERE / "libraries.tsv").read_text(encoding="utf-8").splitlines()
+    return [line.split("\t") for line in lines if line and not line.startswith("#")]
+
+
+def fetch(package: str, version: str, checksum: str) -> bytes:
+    """A package of the registry, refused if it is not the one that `libraries.tsv` names."""
+    address = f"https://registry.npmjs.org/{package}/-/{package.split('/')[-1]}-{version}.tgz"
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(address, timeout=60) as answer:
+                data = answer.read()
+            break
+        except OSError as error:
+            if attempt == 3:
+                sys.exit(f"build.py: {address}: {error}")
+            time.sleep(10 * (attempt + 1))
+    found = hashlib.sha256(data).hexdigest()
+    if found != checksum:
+        sys.exit(f"build.py: {address} has the SHA-256 sum {found}, not {checksum}")
+    return data
+
+
+def prepare(folder: pathlib.Path) -> None:
+    """The pages with the libraries beside them, in `folder`."""
+    shutil.copytree(PAGES, folder)
+    (folder / "libraries").mkdir()
+    for name, package, version, checksum, path in libraries():
+        with tarfile.open(fileobj=io.BytesIO(fetch(package, version, checksum)), mode="r:gz") as archive:
+            member = archive.extractfile(path)
+            assert member is not None, f"{package} {version} has no {path}"
+            (folder / "libraries" / f"{name}.js").write_bytes(member.read())
+
+
+def runs(kind: str, program: str, folder: pathlib.Path) -> list[tuple[str, list[str]]]:
+    """The runs that make the profile: a name and a command for each."""
+    if kind == "preck-js-measure":
+        # No page: the libraries and our script, as files.
+        own = re.search(r'<script id="own">(.*?)</script>', (PAGES / "script.html").read_text(encoding="utf-8"), re.S)
+        assert own is not None
+        # Without a page `script.html` cannot say how it went, so its last value is asked for.
+        text = own[1].replace('if (typeof console === "object") console.log(said);', "globalThis.said = said;")
+        (folder / "own.js").write_text(text, encoding="utf-8")
+        (folder / "names.js").write_text("var self = this, console = { log() {}, warn() {}, error() {} };\n")
+        # jQuery ends with an error, because there is no document; our script then leaves it out.
+        files = [str(folder / "libraries" / f"{row[0]}.js") for row in libraries()]
+        prelude = ["--prelude", str(folder / "names.js")]
+        return [("script", [program, *prelude, "--after", "said", *files, str(folder / "own.js")])] * 2
+    pages = sorted(folder.glob("*.html"))
+    if kind == "servoshell":
+        return [
+            (page.stem, [program, "--headless", "--exit", "--output", str(folder / f"{page.stem}.png"), page.as_uri()])
+            for page in pages
+        ]
+    # The window: each page until it is drawn, then a page that is scrolled for ten seconds, and the self-check.
+    common = [program, "--no-profile"]
+    return [
+        *((p.stem, [*common, "--screenshot", str(folder / f"{p.stem}.png"), p.as_uri()]) for p in pages),
+        ("smooth", [*common, "--check-smooth", (folder / "boxes.html").as_uri()]),
+        ("check", [*common, "--check"]),
+    ]
+
+
+def train(kind: str, program: str, work: pathlib.Path) -> None:
+    folder = work / "training"
+    prepare(folder)
+    # %m: one file for each program, which runs add to; %p: a process of its own does not wait for another.
+    env = dict(os.environ, LLVM_PROFILE_FILE=str(work / "counts" / "%m-%p.profraw"))
+    for name, command in runs(kind, program, folder):
+        started = time.monotonic()
+        try:
+            done = subprocess.run(
+                command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=PAGE_LIMIT, cwd=folder
+            )
+        except subprocess.TimeoutExpired as late:
+            sys.exit(f"build.py: training {name} did not end in {PAGE_LIMIT} s\n{(late.stdout or b'')[-3000:]!r}")
+        text = done.stdout.decode(errors="replace")
+        said = SAID.search(text)
+        print(f"training {name}: {time.monotonic() - started:.0f} s, exit code {done.returncode}", flush=True)
+        if said:
+            print(f"  {said[0]}", flush=True)
+        if done.returncode != 0 or (said and said[2] != "0"):
+            sys.exit(f"build.py: training {name} failed\n{text[-3000:]}")
+        # A window prints nothing of a page, so only the other two can be asked for the line.
+        if name == "script" and kind != "preck-shell" and not said:
+            sys.exit(f"build.py: the training script did not say how it went\n{text[-3000:]}")
+
+
+def merge(work: pathlib.Path) -> pathlib.Path:
+    """The counts of all runs in one file, made by the LLVM tools of the pinned toolchain."""
+    root = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True).stdout.strip()
+    version = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
+    host = next(line.split()[1] for line in version.splitlines() if line.startswith("host:"))
+    tool = pathlib.Path(root, "lib/rustlib", host, "bin", "llvm-profdata" + (".exe" if os.name == "nt" else ""))
+    counts = sorted((work / "counts").glob("*.profraw"))
+    if not counts:
+        sys.exit("build.py: the training left no counts")
+    merged = work / "merged.profdata"
+    subprocess.run([str(tool), "merge", "-o", str(merged), *map(str, counts)], check=True)
+    digest = hashlib.sha256(merged.read_bytes()).hexdigest()
+    print(f"profile: {len(counts)} files, merged {merged.stat().st_size / 1e6:.1f} MB, SHA-256 {digest}", flush=True)
+    check(tool, merged)
+    return merged
+
+
+def check(tool: pathlib.Path, merged: pathlib.Path) -> None:
+    """Stop if one place holds most of the counts.
+
+    The compiler takes for rare what is far below the largest counts. For the remainder of two BigInts the counting
+    build once wrote a random number of 15 digits, and with that profile next to nothing became faster.
+    In a sound profile the largest count is about 3% of the sum.
+    """
+    text = subprocess.run([str(tool), "show", str(merged)], capture_output=True, text=True, check=True).stdout
+    found = {name: int(value) for name, value in re.findall(r"^(Maximum [a-z ]+|Total count): (\d+)$", text, re.M)}
+    total = found.pop("Total count")
+    share = max(found.values()) / max(total, 1)
+    print(f"counts: {total} in the sum, the largest is {share:.1%} of it", flush=True)
+    if share > 0.1:
+        sys.exit(f"build.py: one place holds more than a tenth of all counts, so this profile is of no use\n{text}")
+
+
+def build(command: list[str], flag: str, work: pathlib.Path, name: str) -> None:
+    env = dict(os.environ)
+    env["RUSTFLAGS"] = f"{env.get('RUSTFLAGS', '')} {flag}".strip()
+    # Build scripts and macros count too while they run in the build. Their counts are not wanted.
+    env["LLVM_PROFILE_FILE"] = str(work / "ignored" / "%m.profraw")
+    if os.name == "nt" and command[0].startswith((".\\mach", "./mach")):
+        # What `mach.bat` does; a list of arguments does not start a file of commands safely.
+        command = ["uv", "run", "--frozen", "python", "mach", *command[1:]]
+    print(f"build.py: {name}: RUSTFLAGS={env['RUSTFLAGS']} {' '.join(command)}", flush=True)
+    started = time.monotonic()
+    code = subprocess.run(command, env=env).returncode
+    print(f"build.py: {name} took {time.monotonic() - started:.0f} s, exit code {code}", flush=True)
+    if code != 0:
+        sys.exit(code)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--work", required=True, type=pathlib.Path)
+    parser.add_argument("--program", required=True)
+    parser.add_argument("--as", dest="kind", required=True, choices=["preck-shell", "servoshell", "preck-js-measure"])
+    parser.add_argument("--profile", type=pathlib.Path)
+    parser.add_argument("--keep-counting", help="also keep a copy of the counting program here (for measuring)")
+    parser.add_argument("command", nargs="+")
+    options = parser.parse_args()
+    work = options.work.resolve()
+    if " " in str(work):
+        sys.exit("build.py: the path of --work must hold no space (it goes into RUSTFLAGS)")
+    if work.exists() and any(work.iterdir()):
+        sys.exit(f"build.py: {work} is not empty")
+    for folder in ("counts", "ignored"):
+        (work / folder).mkdir(parents=True)
+    if options.profile:
+        profile = options.profile.resolve()
+    else:
+        build(options.command, f"-Cprofile-generate={work / 'counts'}", work, "the counting build")
+        program = str(pathlib.Path(options.program).resolve())
+        if options.keep_counting:
+            shutil.copy2(program, options.keep_counting)
+        train(options.kind, program, work)
+        profile = merge(work)
+        os.remove(program)  # or a second build that made nothing would leave the counting program there
+    build(options.command, f"-Cprofile-use={profile}", work, "the build with the profile")
+    if not os.path.exists(options.program):
+        sys.exit(f"build.py: the build made no {options.program}")
+
+
+if __name__ == "__main__":
+    main()
