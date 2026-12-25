@@ -164,6 +164,9 @@ pub enum UpdatePipelineIdReason {
     /// The pipeline id is being updated due to a history traversal that had to load the
     /// document again. The `<iframe>` gets a `load` event when that load finishes.
     Reload,
+    /// The load that the `<iframe>` was asked to make a number for is not made. The pipeline
+    /// id is that of the page the frame has.
+    NotLoaded,
 }
 
 /// The document that is left or closed, of which a frame is told.
@@ -369,7 +372,7 @@ pub enum ScriptThreadMessage {
     /// by canvas to perform uploads while the display list is being built.
     NoLongerWaitingOnAsychronousImageUpdates(PipelineId),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Request readiness for a screenshot from the given pipeline. The pipeline will
     /// respond when it is ready to take the screenshot or will not be able to take it
     /// in the future.
@@ -569,6 +572,8 @@ pub struct InitialScriptState {
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.
     pub online: bool,
+    /// Whether the event loop's pages are those of private web views.
+    pub is_private: bool,
 }
 
 /// Errors from executing a paint worklet

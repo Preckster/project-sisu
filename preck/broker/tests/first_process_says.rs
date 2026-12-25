@@ -100,7 +100,7 @@ fn headers(of: &[(&str, &str)]) -> HeaderMap {
 }
 
 fn load(with: &[(&str, &str)]) -> LoadData {
-    let mut load = LoadData::new_for_new_unrelated_webview(url(NEXT));
+    let mut load = LoadData::new_for_no_page(url(NEXT));
     load.headers = headers(with);
     load
 }

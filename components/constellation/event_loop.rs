@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use background_hang_monitor_api::{BackgroundHangMonitorControlMsg, HangAlert};
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::ScriptToEmbedderChan;
 #[cfg(feature = "multiprocess")]
 use embedder_traits::resources::ResourceBytes;
@@ -261,6 +262,7 @@ impl EventLoop {
 
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
+            is_private,
             script_to_constellation_sender,
             script_to_embedder_sender,
             namespace_request_sender,
@@ -538,6 +540,24 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (parent, page);
+    }
+
+    /// The constellation makes the page `page` with `load`, in a frame of `maker` or as a window
+    /// that `maker` opened. A blank one may take `maker`'s address by `document.open()`
+    /// (docs/design/process-broker.md, check 15). Before the pipeline is sent.
+    pub(crate) fn note_blank_page(
+        &self,
+        page: PipelineId,
+        maker: PipelineId,
+        load: &LoadData,
+        sandboxing: SandboxingFlagSet,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_blank_page(page, maker, load, sandboxing);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (page, maker, load, sandboxing);
     }
 
     /// The constellation makes a page with the number `page`: an earlier one with that number may

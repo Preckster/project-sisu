@@ -229,10 +229,7 @@ fn test_mix_blend_mode() {
 
 #[test]
 fn test_mix_blend_mode_in_a_frame() {
-    // The root element of a page is not a blend container. Without the isolated box, the page in
-    // the frame would blend with the page around it, also without `preserve-3d`.
-    let content = format!("<div style='isolation: isolate'>{TWO_BOXES}</div>");
-    check(&content, "mix-blend-mode: multiply", IN_FRAMES);
+    check(TWO_BOXES, "mix-blend-mode: multiply", IN_FRAMES);
 }
 
 #[test]

@@ -206,7 +206,7 @@ fn the_current_global_is_the_window_of_the_realm_that_is_entered_and_null_in_any
             assert!(other.in_the_realm(|realm| current_global(realm)).is_null());
         });
 
-        // No script runs on Boa until milestone 5, so there is no scripted caller: its global is null. A
+        // No call of script is running, so there is no scripted caller: its global is null. A
         // collection that is asked for when nothing has lowered the threshold leaves the windows' wrappers alone.
         // SAFETY: the thread's context is the page's, which nothing else is using; the windows are rooted by the
         // test.

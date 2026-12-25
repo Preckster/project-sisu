@@ -107,6 +107,16 @@ fn dropped<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'stat
     )
 }
 
+/// Close `record`, and take from `port` what the close itself tells the network: that the page of
+/// the unknown numbers is gone (issue #1325).
+fn close(record: &ProcessRecord, port: &GenericReceiver<CoreResourceMsg>) {
+    record.close();
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(CoreResourceMsg::ForgetPreloadsOfPage(_))
+    ));
+}
+
 /// Wait for the one refusal, of the dishonest message, and see that nothing reached `port`.
 fn only_the_last_was_counted<T>(record: &ProcessRecord, port: &GenericReceiver<T>)
 where
@@ -127,7 +137,7 @@ fn a_late_fetch_is_dropped_and_not_counted() {
     let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let threads = admit_resource_threads(&record, &ResourceThreads::new(to_network));
-    record.close();
+    close(&record, &port);
 
     let fetch = |address: ServoUrl| {
         let (callback, answers) =
@@ -400,6 +410,7 @@ fn fetch_builder(webview: WebViewId, mode: RequestMode) -> RequestBuilder {
     )
     .origin(own().origin())
     .mode(mode)
+    .pipeline_id(Some(page(1)))
 }
 
 fn send_fetch(gate: &GenericSender<CoreResourceMsg>, builder: RequestBuilder) -> RequestId {
@@ -421,7 +432,7 @@ fn a_late_keepalive_fetch_is_passed_on() {
     let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
-    record.close();
+    close(&record, &port);
 
     let keepalive = |address: ServoUrl| {
         let mut builder = fetch_builder(webview, RequestMode::NoCors).origin(address.origin());
@@ -451,7 +462,7 @@ fn a_late_request_with_a_body_is_held_to_the_bound() {
         let (record, webview) = process();
         let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
         let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
-        record.close();
+        close(&record, &port);
 
         let send = |keep_alive: bool, kept: bool, prefetch: bool| {
             let mut builder = fetch_builder(webview, RequestMode::NoCors);
@@ -503,7 +514,7 @@ fn late_keepalive_fetches_are_cancelled_after_30_seconds() {
     let (record, webview) = process();
     let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
     let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
-    record.close();
+    close(&record, &port);
     let keepalive = |webview| {
         let mut builder = fetch_builder(webview, RequestMode::NoCors);
         builder.keep_alive = true;
@@ -562,7 +573,7 @@ fn a_late_keepalive_fetch_of_a_process_that_broke_the_rules_is_dropped() {
     for _ in 0..MOST_REFUSALS_IN_WINDOW {
         record.refuse("CoreResourceMsg", "Fetch", "on purpose".to_owned());
     }
-    record.close();
+    close(&record, &port);
 
     let mut builder = fetch_builder(webview, RequestMode::NoCors).origin(own().origin());
     builder.keep_alive = true;
@@ -601,6 +612,8 @@ fn cancelled(port: &GenericReceiver<CoreResourceMsg>) -> Vec<RequestId> {
     while let Ok(message) = port.try_recv_timeout(Duration::from_millis(500)) {
         match message {
             CoreResourceMsg::Cancel(ids) => all.extend(ids),
+            // The close's own word about the page of the unknown numbers.
+            CoreResourceMsg::ForgetPreloadsOfPage(_) => {},
             _ => panic!("only cancellations are passed on"),
         }
     }

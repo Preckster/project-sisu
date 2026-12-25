@@ -11,8 +11,8 @@
 
 use std::collections::BTreeMap;
 
-use super::place;
 use super::tree::{Back, Build, Control, MODE_SETTINGS, Mode, Thing, Usual, thing};
+use super::{place, proxy};
 use crate::strings::settings as words;
 
 /// A search engine of the list of engines (section 5.3 of the address field's specification).
@@ -37,6 +37,8 @@ pub struct Context {
     /// whether each is on by default (rule UO2 of own requests). Off for both until a qualified
     /// lawyer's written answer exists.
     pub release_checks: (bool, bool),
+    /// What the system says of a proxy, in this run.
+    pub system: proxy::Environment,
 }
 
 impl Context {
@@ -51,6 +53,7 @@ impl Context {
             }],
             default_engine: Some("qwant".to_owned()),
             release_checks: (false, false),
+            system: proxy::Environment::default(),
         }
     }
 
@@ -75,6 +78,14 @@ impl Context {
         thing
             .values
             .iter()
+            // Rule EG6 and section 5: on Windows "the system's" needs a variable until Windows'
+            // own settings are read.
+            .filter(|(stored, _)| {
+                !(thing.id == proxy::CHOICE &&
+                    *stored == proxy::SYSTEM &&
+                    self.system.windows &&
+                    self.system.named.is_none())
+            })
             .map(|(stored, words)| ((*stored).to_owned(), (*words).to_owned()))
             .collect()
     }
@@ -84,6 +95,10 @@ impl Context {
     pub fn words_of(&self, thing: &Thing, value: &str) -> String {
         if thing.id == place::ID && value.is_empty() {
             return crate::strings::location::NO_PLACE_LABEL.to_owned();
+        }
+        // A choice keeps its words also where it is no longer offered.
+        if thing.id == proxy::CHOICE {
+            return thing.words_of(value).to_owned();
         }
         self.values_of(thing)
             .into_iter()
@@ -146,6 +161,8 @@ pub struct Lists {
     pub answers: Vec<Answer>,
     /// What was taken back and not answered since (rule PU6).
     pub taken_back: Vec<TakenBackNote>,
+    /// The sites that do not use the proxy (`network.proxy_bypass`).
+    pub bypass: Vec<String>,
 }
 
 /// What a profile remembers of how it was made (rule EN4).
@@ -253,8 +270,17 @@ impl Profile {
         if id == "protection.mode" {
             return self.mode.id().to_owned();
         }
+        // The one thing made of fields has one value in a list: the kind of the server.
+        if id == proxy::SERVER {
+            return proxy::Server::of(self).kind.id().to_owned();
+        }
         if let Some(own) = self.own.get(id) {
             return own.clone();
+        }
+        // A profile that holds no choice keeps using the proxy that the environment names
+        // (`docs/design/proxy.md`, section 5).
+        if id == proxy::CHOICE && context.system.named.is_some() {
+            return proxy::SYSTEM.to_owned();
         }
         self.usual(context, thing(id)).unwrap_or_default()
     }
@@ -266,6 +292,8 @@ impl Profile {
             .filter(|thing| context.build.carries(thing) && self.shown(context, thing))
             .filter(|thing| !self.fixed.contains_key(thing.id))
             .filter(|thing| match self.own.get(thing.id) {
+                // Where no value is chosen, nothing was changed.
+                Some(own) if thing.id == proxy::CHOICE && own == proxy::UNCHOSEN => false,
                 Some(own) => Some(own.clone()) != self.usual(context, thing),
                 None => false,
             })
@@ -283,6 +311,7 @@ impl Profile {
         match thing.id {
             "check now" => !(context.build.packaged || managed),
             "updates.automatic" => !context.build.packaged,
+            proxy::SERVER | proxy::BYPASS => self.in_force(context, proxy::CHOICE) == proxy::MANUAL,
             _ => true,
         }
     }
@@ -422,11 +451,20 @@ pub fn change(context: &Context, profile: &Profile, id: &str, value: &str) -> Ch
         return nothing(false, vec![crate::strings::location::PLACE_BAD.to_owned()]);
     }
     let mut after = profile.clone();
-    after.own.insert(id.to_owned(), value.to_owned());
-    if profile.usual(context, target).as_deref() == Some(value) ||
-        (id == place::ID && value.is_empty())
+    if id == proxy::SERVER {
+        let mut server = proxy::Server::of(profile);
+        server.kind = proxy::Kind::from_id(value).unwrap_or(server.kind);
+        after.own.insert(id.to_owned(), server.stored());
+    } else {
+        after.own.insert(id.to_owned(), value.to_owned());
+    }
+    // Rule EN2 keeps only what differs from the usual value. A choice of the proxy is kept
+    // whatever it is, "No proxy" too: otherwise the environment would win over it at the next
+    // start (`docs/design/proxy.md`, section 5).
+    if id != proxy::CHOICE &&
+        (profile.usual(context, target).as_deref() == Some(value) ||
+            (id == place::ID && value.is_empty()))
     {
-        // Rule EN2: only what differs from the usual value is kept.
         after.own.remove(id);
     }
     let mut said = Vec::new();
@@ -436,18 +474,37 @@ pub fn change(context: &Context, profile: &Profile, id: &str, value: &str) -> Ch
         }
         after.own.remove("search.suggestions");
     }
-    let asks =
-        id == "site_data.clear_on_close" && value == "on" && profile.in_force(context, id) != "on";
+    // Rule EP4 for deleting at close; rule EG6 for going back to "No proxy", after which sites
+    // see the internet address.
+    let question = if id == "site_data.clear_on_close" &&
+        value == "on" &&
+        profile.in_force(context, id) != "on"
+    {
+        Some((
+            words::Q_CLOSE_HEADING,
+            words::Q_CLOSE_YES,
+            words::Q_CLOSE_BODY,
+        ))
+    } else if id == proxy::CHOICE &&
+        value == proxy::NONE &&
+        profile.in_force(context, id) != proxy::NONE
+    {
+        Some((
+            words::PROXY_OFF_QUESTION,
+            words::PROXY_OFF_YES,
+            words::PROXY_OFF_SAYS,
+        ))
+    } else {
+        None
+    };
     Change {
         ok: true,
-        asks,
-        heading: asks.then_some(words::Q_CLOSE_HEADING),
-        yes: words::Q_CLOSE_YES,
-        lines: if asks {
-            vec![words::Q_CLOSE_BODY.to_owned()]
-        } else {
-            Vec::new()
-        },
+        asks: question.is_some(),
+        heading: question.map(|(heading, _, _)| heading),
+        yes: question.map_or(words::Q_CLOSE_YES, |(_, yes, _)| yes),
+        lines: question
+            .map(|(_, _, body)| vec![body.to_owned()])
+            .unwrap_or_default(),
         said,
         after,
     }

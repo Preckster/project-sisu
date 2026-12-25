@@ -33,6 +33,7 @@ use http::header;
 use servo_base::id::{BrowsingContextId, PipelineId, TEST_WEBVIEW_ID, WebViewId};
 use servo_constellation_traits::{
     IFrameLoadInfoWithData, LoadData, LoadOrigin, ScriptToConstellationMessage,
+    ServiceWorkerAlgorithm,
 };
 use servo_url::{ImmutableOrigin, ServoUrl};
 
@@ -208,11 +209,22 @@ fn the_act_is_the_persons(record: &ProcessRecord, message: &mut Message) {
 /// that runs the new page, which may make the navigation's request for it (check 7), so it is not
 /// the sender's to choose: a process that holds one site could otherwise name another, and have
 /// the new page's request made for it, with that site's `Sec-Fetch-Site` and `Origin`.
+///
+/// A load that no page made is the constellation's own or WebDriver's, and neither is in a content
+/// process: one that says so is refused. A process that means a load of no page names an opaque
+/// origin ([`LoadData::new_for_no_page`]).
 fn load_data(
     record: &ProcessRecord,
     message: &'static str,
     load: &LoadData,
 ) -> Result<(), Refused> {
+    // Only the constellation says that a person made a load (check 8).
+    if load.user_navigation {
+        return Err(Refused::new(
+            message,
+            "it sent a load as if a person had made it".to_owned(),
+        ));
+    }
     only_what_the_engine_writes(message, load)?;
     // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
     // address and in the process of that address's site. The engine writes the address of the
@@ -231,8 +243,37 @@ fn load_data(
             ));
         }
     }
-    if let LoadOrigin::Script(initiator) = &load.load_origin {
-        origin_of_a_held_site(record, message, initiator.immutable())?;
+    // No wildcard arm: a new kind of origin does not compile here until someone has said
+    // whether a content process may state it.
+    match &load.load_origin {
+        LoadOrigin::Script(initiator) => {
+            origin_of_a_held_site(record, message, initiator.immutable())?
+        },
+        LoadOrigin::Constellation => {
+            return Err(Refused::new(
+                message,
+                "it said that the first process started the load".to_owned(),
+            ));
+        },
+        LoadOrigin::WebDriver => {
+            return Err(Refused::new(
+                message,
+                "it said that WebDriver started the load".to_owned(),
+            ));
+        },
+    }
+    // The first process alone says which load to bring back after a crash.
+    if load.before_crash.is_some() {
+        return Err(Refused::new(
+            message,
+            "it gave a load to bring back after a crash".to_owned(),
+        ));
+    }
+    if load.is_initial_about_blank && load.url.as_str() != "about:blank" {
+        return Err(Refused::new(
+            message,
+            format!("it called a load of {} the initial about:blank", load.url),
+        ));
     }
     match load.creator_pipeline_id {
         Some(creator) => own_pipeline(record, message, creator),
@@ -339,6 +380,7 @@ fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Re
 /// window for it or show something with it: whether the tab shows the page that one is sent for,
 /// and how much is needed for it to go on. `None` for every other message.
 ///
+/// * `AcquireWakeLock` keeps the screen on for as long as the tab shows the page.
 /// * `LoadUrl` of a page at the top: the window is asked about it, and shows an address that it
 ///   cannot open, before the constellation finds that the page is not shown and drops the load. A
 ///   frame's load goes into the frame, wherever that is, and the window lets it be.
@@ -365,6 +407,7 @@ fn shown_and_needed(record: &ProcessRecord, message: &Message) -> Option<(Shown,
         M::MediaSessionEvent(named, _) => {
             Some((record.shown_page(*named, *webview), Shown::Lately))
         },
+        M::AcquireWakeLock(_) => Some((record.shown_page(*pipeline, *webview), Shown::Now)),
         M::ForwardKeyboardScroll(..) | M::FocusRemoteBrowsingContext(..) => {
             Some((record.shown_page(*pipeline, *webview), Shown::Now))
         },
@@ -389,7 +432,9 @@ pub fn check(record: &ProcessRecord, message: &Message) -> Result<(), Refused> {
                 "it spoke for {:?} of {:?}, which does not show the page now (it was left, and is in the session history)",
                 message.1, message.0
             ),
-        ));
+        )
+        // A service worker speaks in the name of the page that registered it (check 50).
+        .asked_by_a_page_if(record.service_worker_outlived(message.1)));
     }
     Ok(())
 }
@@ -472,6 +517,8 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::TopLevelHeadParsed |
         M::LogEntry(..) |
         M::DiscardDocument |
@@ -664,7 +711,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::PostMessage { target, .. } => vec![Named::BrowsingContext(*target)],
         M::GetBrowsingContextInfo(pipeline, _) |
         M::IsCurrentlyFullyActive(pipeline, _) |
-        M::ForwardKeyboardScroll(pipeline, _) |
+        M::ForwardKeyboardScroll(pipeline, ..) |
         M::GetDocumentOrigin(pipeline, _) |
         M::GetDocumentOriginDetails(pipeline, _) => vec![Named::OwnOrAncestor(*pipeline)],
         M::RemoveIFrame(context, _) | M::SetFrameTargetSnapshotParams(context, _) => {
@@ -725,6 +772,8 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::ActivateDocument |
         M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
@@ -996,6 +1045,8 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ActivateDocument |
         M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
+        M::PostRedirectedToGet |
+        M::ResendForm |
         M::DiscardDocument |
         M::DiscardLeftPage |
         M::FireBeforeUnloadInFrames |
@@ -1114,6 +1165,14 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
+            // The worker goes on to speak for the page after it has closed (check 50). With
+            // service workers off, no honest engine registers one.
+            if servo_config::pref!(dom_serviceworker_enabled) &&
+                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
+                    &message.2
+            {
+                record.note_service_worker_registration(message.1, message.0);
+            }
             the_act_is_the_persons(record, &mut message);
             // The page is at the address of its history entry from now on.
             if let (_, pipeline, M::PushHistoryState(_, url) | M::ReplaceHistoryState(_, url)) =
@@ -1122,10 +1181,24 @@ fn rule_as(
                 record.note_history_address(*pipeline, url);
             }
             match &message.2 {
-                M::ScriptNewIFrame(load) => record.note_frame_page(
-                    load.info.new_pipeline_id,
-                    Some(load.info.browsing_context_id),
-                ),
+                M::ScriptNewIFrame(load) => {
+                    record.note_frame_page(
+                        load.info.new_pipeline_id,
+                        Some(load.info.browsing_context_id),
+                    );
+                    // Noted here, in the order of the process's messages: the frame's script may
+                    // change its history before the constellation has heard of the frame. An
+                    // answer to the constellation's question has no load of its own.
+                    if load.info.frame_request.is_none() {
+                        record.note_blank_page(
+                            load.info.new_pipeline_id,
+                            load.info.parent_pipeline_id,
+                            &load.load_data,
+                            load.load_data.creation_sandboxing_flag_set |
+                                load.info.target_snapshot_params.sandboxing_flags,
+                        );
+                    }
+                },
                 M::ScriptLoadedURLInIFrame(load) => {
                     record.note_frame_page(load.info.new_pipeline_id, None)
                 },

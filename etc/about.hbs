@@ -1220,7 +1220,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                 <!-- end-if -->
                 <!-- if-package libz-sys -->
                 <h4>zlib</h4>
-                <p>In every build: <code>libz-sys</code> 1.1.33 compiles zlib into the program where the system has no zlib (on Windows always; on Linux the program uses the system's copy).</p>
+                <p>On Windows: <code>libz-sys</code> 1.1.33 compiles zlib into ANGLE's <code>libGLESv2.dll</code>. The programs themselves use zlib-rs, a zlib in Rust, which is listed with the crates.</p>
                 <h5>zlib</h5>
                 <pre class="license-text">Copyright notice:
 

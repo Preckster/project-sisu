@@ -36,6 +36,7 @@ pub(crate) fn follow_redirect(load: &mut LoadData, status: u16) {
     if becomes_get {
         load.method = Method::GET;
         load.data = None;
+        load.form_post = None;
         for name in [
             CONTENT_ENCODING,
             CONTENT_LANGUAGE,
@@ -73,6 +74,8 @@ mod tests {
     use net_traits::ReferrerPolicy;
     use net_traits::request::create_request_body_with_content;
     use net_traits::response::ResponseInit;
+    use servo_base::generic_channel::GenericSharedMemory;
+    use servo_constellation_traits::FormPost;
     use servo_url::ServoUrl;
 
     use super::*;
@@ -99,6 +102,10 @@ mod tests {
         let mut load = LoadData::new_for_new_unrelated_webview(address("https://first.example/"));
         load.method = method;
         load.data = Some(create_request_body_with_content("a=1".to_owned()));
+        load.form_post = Some(FormPost {
+            url: address("https://first.example/"),
+            body: GenericSharedMemory::from_bytes(b"a=1"),
+        });
         for name in [CONTENT_TYPE, AUTHORIZATION] {
             load.headers.insert(name, HeaderValue::from_static("x"));
         }
@@ -124,6 +131,12 @@ mod tests {
                 "{status} {method}"
             );
             assert_eq!(load.data.is_some(), after == method, "{status} {method}");
+            // The bytes of a form that could be sent again are a body too.
+            assert_eq!(
+                load.form_post.is_some(),
+                after == method,
+                "{status} {method}"
+            );
             assert!(!load.headers.contains_key(AUTHORIZATION));
             assert_eq!(load.url, address("https://second.example/next"));
         }

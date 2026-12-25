@@ -22,6 +22,7 @@ use embedder_traits::{
     FilePickerRequest, InputEvent, InputEventAndId, InputEventId, MediaMetadata, MediaSessionEvent,
     PermissionAnswer, PermissionFeature, PermissionSource, PipelineRect, PromptResponse,
     ProtocolHandlerUpdateRegistration, RegisterOrUnregister, SimpleDialogRequest, TooltipRequest,
+    WakeLockType,
 };
 use net_traits::CoreResourceMsg;
 use net_traits::filemanager_thread::FileManagerThreadMsg;
@@ -193,7 +194,7 @@ fn picker(
 }
 
 fn load(page: PipelineId) -> ScriptToConstellationMessage {
-    let mut load = LoadData::new_for_new_unrelated_webview(url(OWN));
+    let mut load = LoadData::new_for_no_page(url(OWN));
     load.creator_pipeline_id = Some(page);
     ScriptToConstellationMessage::LoadUrl(load, NavigationHistoryBehavior::Push, Default::default())
 }
@@ -204,7 +205,7 @@ fn open_a_window(
     answer: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
 ) -> ScriptToConstellationMessage {
     ScriptToConstellationMessage::CreateAuxiliaryWebView(AuxiliaryWebViewCreationRequest {
-        load_data: LoadData::new_for_new_unrelated_webview(url(OWN)),
+        load_data: LoadData::new_for_no_page(url(OWN)),
         opener_webview_id: tab,
         opener_pipeline_id: page,
         response_sender: answer,
@@ -287,6 +288,7 @@ fn all_that_show(
                 page,
                 url(OWN).into_url(),
                 url(OWN).into_url(),
+                Default::default(),
             )),
         ),
         (
@@ -397,10 +399,44 @@ fn all_that_show(
             )),
         ),
         (
-            "ScrollViewportByDelta",
+            "ScrollNodeByKey",
             AnyPage,
             false,
-            Paint(PaintMessage::ScrollViewportByDelta(tab, zero)),
+            Paint(PaintMessage::ScrollNodeByKey(
+                tab,
+                page,
+                ExternalScrollId(0, page.into()),
+                zero,
+                false,
+            )),
+        ),
+        (
+            "SmoothScrollNode",
+            AnyPage,
+            false,
+            Paint(PaintMessage::SmoothScrollNode(
+                tab,
+                page,
+                ExternalScrollId(0, page.into()),
+                zero,
+            )),
+        ),
+        (
+            "StopScrollGlide",
+            AnyPage,
+            false,
+            Paint(PaintMessage::StopScrollGlide(
+                tab,
+                page,
+                ExternalScrollId(0, page.into()),
+                zero,
+            )),
+        ),
+        (
+            "ScrollViewportByKey",
+            TheTop,
+            false,
+            Paint(PaintMessage::ScrollViewportByKey(tab, zero, false)),
         ),
         (
             "UpdateEpoch",
@@ -463,6 +499,14 @@ fn all_that_show(
                 MediaSessionEvent::SetMetadata(MediaMetadata::new("a song".to_owned())),
             )),
         ),
+        (
+            "AcquireWakeLock",
+            AnyPage,
+            false,
+            of_page(ScriptToConstellationMessage::AcquireWakeLock(
+                WakeLockType::Screen,
+            )),
+        ),
         // These two name the page that is scrolled or gets the focus, which is another one; the
         // sender is `page`.
         (
@@ -472,6 +516,7 @@ fn all_that_show(
             of_page(ScriptToConstellationMessage::ForwardKeyboardScroll(
                 self::page(8),
                 KeyboardScroll::Down,
+                false,
             )),
         ),
         (
@@ -568,7 +613,7 @@ fn check_44_another_page_does_not_speak_for_one_that_was_left() {
         "AllowProtocolHandlerRequest",
         "AllowUnload",
         "PlayGamepadHapticEffect",
-        "ScrollViewportByDelta",
+        "ScrollViewportByKey",
         "SendDisplayList",
         "GenerateFrame",
         "Viewport",
