@@ -65,7 +65,9 @@ fn painter_held(
     Err(Refused::new(
         message,
         format!("it asked for the fonts of {painter}, a window that it holds no page of"),
-    ))
+    )
+    // A service worker asks for the window of the page that registered it (check 50).
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// What the rule would do with `message`, with nothing used up: [`rule`] is what passes it on.
