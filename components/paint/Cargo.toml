@@ -36,6 +36,7 @@ malloc_size_of = { workspace = true }
 media = { workspace = true }
 paint_api = { workspace = true }
 profile_traits = { workspace = true }
+rand = { workspace = true }
 rayon = { workspace = true }
 rustc-hash = { workspace = true }
 servo-allocator = { workspace = true }
