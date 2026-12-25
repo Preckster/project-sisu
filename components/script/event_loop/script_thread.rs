@@ -2423,9 +2423,11 @@ impl ScriptThread {
                     document.window().refresh_reduced_motion();
                 }
             },
-            ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
+            ScriptThreadMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
-                    document.event_handler().do_keyboard_scroll(cx, scroll);
+                    document
+                        .event_handler()
+                        .do_keyboard_scroll(cx, scroll, repeat);
                 }
             },
             ScriptThreadMessage::RequestScreenshotReadiness(webview_id, pipeline_id) => {
@@ -2474,6 +2476,10 @@ impl ScriptThread {
             return;
         };
 
+        if !window.hears_scroll_report(scroll_states.scrolled_node, scroll_states.stopped) {
+            return;
+        }
+
         self.profile_event(
             ScriptThreadEventCategory::SetScrollState,
             Some(pipeline_id),
@@ -2498,7 +2504,7 @@ impl ScriptThread {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_states.scrolled_node);
+            .handle_embedder_scroll_event(scroll_states.scrolled_node, scroll_states.unfinished);
     }
 
     #[cfg(feature = "webgpu")]
@@ -5124,7 +5130,7 @@ impl ScriptThread {
                     document.webview_id(),
                     pipeline_id,
                     ScriptToConstellationMessage::LoadUrl(
-                        LoadData::new_for_new_unrelated_webview(url),
+                        LoadData::new_for_no_page(url),
                         NavigationHistoryBehavior::Push,
                         TargetSnapshotParams::default(),
                     ),

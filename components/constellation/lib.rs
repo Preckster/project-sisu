@@ -27,6 +27,7 @@ mod event_loop;
 mod frame_load;
 mod frame_request;
 mod left_page;
+mod load_checks;
 mod logging;
 #[cfg(feature = "multiprocess")]
 mod media_processes;
