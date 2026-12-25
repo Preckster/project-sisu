@@ -629,10 +629,9 @@ fn an_unforgeable_member_of_a_global_cannot_be_deleted_or_redefined() {
             page.check(
                 "const window = Object.getOwnPropertyDescriptor(globalThis, 'window');
                  return typeof window.get === 'function' && window.set === undefined
-                     && window.enumerable === true && window.configurable === true;",
+                     && window.enumerable === true && window.configurable === false;",
             );
-            // The proxy reports every property as configurable (a known difference of D3); what script tries
-            // below is refused all the same, by the global object.
+            // What script tries below is refused, by the proxy or by the global object.
             // The getter gives the global itself, which is the same object that script has.
             page.check("return window === globalThis && globalThis.window.window === globalThis;");
             assert!(page.throws(

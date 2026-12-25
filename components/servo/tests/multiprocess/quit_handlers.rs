@@ -4,11 +4,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the handlers of a page are told when the browser quits (issue #1140), and how long the
-//! last handlers of a closed tab may run (issue #1391).
+//! What the handlers of a page are told when the browser quits (issue #1140), how long the last
+//! handlers of a closed tab may run (issue #1391), and that a beacon that still waits for a turn
+//! then is not lost (issue #1509).
 
 use std::cell::RefCell;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,7 @@ use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{Server, make_body, make_server};
 use servo::{EmbedderControl, JSValue, WebView, WebViewBuilder, WebViewDelegate};
 use servo_config::opts;
+use url::Url;
 
 use crate::common::ServoTest;
 use crate::{spin_for_at_most, wait_for_title};
@@ -50,6 +53,7 @@ tests![
     test_endless_elements_of_a_closed_tab_end_in_one_process,
     test_a_closed_tab_sends_its_last_data_in_one_process,
     test_a_closed_tab_sends_its_last_data_in_several_processes,
+    test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed,
 ];
 
 /// A document that says what it is told by a synchronous request, which the server has had when
@@ -453,6 +457,111 @@ fn close_a_tab_that_sends_its_last_data(multiprocess: bool) {
     );
 
     drop(opened.tabs.take());
+}
+
+/// More `keepalive` requests than a content process has under way, none of which is ever
+/// answered, and a beacon when the page is left. Closing the page does not cancel them, so no
+/// turn gets free for the beacon. It goes to another site, `localhost`, for the connections of
+/// this one are all taken. The requests are made after the load: a page that has not finished
+/// loading has no `pagehide`.
+const BUSY_PAGE: &str = r#"<!DOCTYPE html><body><script>
+addEventListener('pagehide', () => {
+  navigator.sendBeacon(`http://localhost:${location.port}/beacon`, 'told');
+});
+addEventListener('load', () => setTimeout(() => {
+  for (let i = 0; i < 150; i++) {
+    fetch(`/never?${i}`, { keepalive: true }).catch(() => {});
+  }
+}));
+</script>"#;
+
+#[derive(Default)]
+struct Received {
+    /// The connections that are never answered, kept open.
+    never: Vec<TcpStream>,
+    beacons: Vec<String>,
+}
+
+fn answer_or_hold(mut stream: TcpStream, received: &Mutex<Received>) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') &&
+            name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    let path = request_line.split(' ').nth(1).unwrap_or_default();
+    if path.starts_with("/never") {
+        received.lock().unwrap().never.push(stream);
+        return Ok(());
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    if path == "/beacon" {
+        let body = String::from_utf8_lossy(&body).into_owned();
+        received.lock().unwrap().beacons.push(body);
+    }
+    let page = if path == "/page" { BUSY_PAGE } else { "" };
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{page}",
+        page.len()
+    )
+}
+
+/// The address of [`BUSY_PAGE`] on a server that goes on as long as the test program.
+fn holding_server() -> (Url, Arc<Mutex<Received>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("its address");
+    let received = Arc::new(Mutex::new(Received::default()));
+    let for_the_server = received.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let received = for_the_server.clone();
+            // A connection that breaks off is one that the browser gave up.
+            std::thread::spawn(move || answer_or_hold(stream, &received));
+        }
+    });
+    let url = Url::parse(&format!("http://{address}/page")).expect("a URL");
+    (url, received)
+}
+
+/// Issue #1509: a beacon that waits for a turn is sent although its page's process ends.
+fn test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = true;
+        opts.hard_fail = false;
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.opts(opts).preferences(preferences)
+    });
+    let (url, received) = holding_server();
+    let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url)
+        .build();
+    let under_way = || received.lock().unwrap().never.len();
+    // The network has at most 64 connections to one site, so no more reach the server. The page
+    // makes all its requests in one task, so by the time it is left the 100 turns are taken
+    // and the beacon has to wait.
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || under_way() < 64);
+    assert!(under_way() >= 64, "{}", under_way());
+
+    drop(tab);
+    spin_for_at_most(&servo_test, Duration::from_secs(10), || {
+        received.lock().unwrap().beacons.is_empty()
+    });
+    assert_eq!(received.lock().unwrap().beacons, ["told"]);
 }
 
 fn test_an_endless_loop_of_a_closed_tab_ends_in_one_process() {

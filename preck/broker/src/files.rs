@@ -151,7 +151,7 @@ fn picker_of_a_page_of_the_process(
                 control.pipeline_id, control.webview_id
             ),
         )
-        .asked_by_a_page_if(record.has_gone(control.pipeline_id)));
+        .asked_by_a_page_if(record.has_gone_from(control.pipeline_id, control.webview_id)));
     }
     // Check 44: the picker comes up in the window, which may show another site by now.
     if record.shown_page(control.pipeline_id, control.webview_id) == Shown::No {
@@ -217,6 +217,9 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::DecRef(_, origin, _) => {
             blob_of_a_held_origin(record, "DecRef", origin)
         },
+        FileManagerThreadMsg::SetBlobURLPolicy(_, _, origin) => {
+            blob_of_a_held_origin(record, "SetBlobURLPolicy", origin)
+        },
         FileManagerThreadMsg::ActivateBlobURL(_, _, origin) => {
             blob_of_a_held_origin(record, "ActivateBlobURL", origin)
         },
@@ -252,6 +255,7 @@ pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -
         FileManagerThreadMsg::PromoteMemory(..) |
         FileManagerThreadMsg::AddSlicedURLEntry(..) |
         FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::ActivateBlobURL(..) |
         FileManagerThreadMsg::RevokeBlobURL(..) |
         FileManagerThreadMsg::GetTokenForFile(..) |
@@ -281,6 +285,7 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
         // Dropped: the reply channel closes, and the one that waits for the token sees that.
         FileManagerThreadMsg::GetTokenForFile(..) |
         FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::RevokeTokenForFile(..) => {},
     }
 }

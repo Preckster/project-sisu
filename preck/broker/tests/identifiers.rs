@@ -28,6 +28,7 @@ use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWi
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
+use net_traits::policy_container::BlobUrlPolicy;
 use net_traits::request::{
     InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources, RedirectMode,
     Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
@@ -231,7 +232,10 @@ fn check_19_a_request_is_the_processs_when_it_was_passed_on_and_not_when_it_was_
     let followed = builder.id;
     let answer = net_traits::response::ResponseInit {
         url: from,
-        headers: http::HeaderMap::new(),
+        headers: http::HeaderMap::from_iter([(
+            http::header::LOCATION,
+            http::HeaderValue::from_str(to.as_str()).expect("a header"),
+        )]),
         status_code: 302,
         referrer: None,
         location_url: Some(Ok(to)),
@@ -480,7 +484,10 @@ fn check_12_a_redirect_does_not_use_the_number_of_a_kept_answer_again() {
         builder.preload_id = Some(keep.clone());
         let answer = net_traits::response::ResponseInit {
             url: own(),
-            headers: http::HeaderMap::new(),
+            headers: http::HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(to.as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(to.clone())),
@@ -1151,6 +1158,20 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
             "DecRef",
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::DecRef(id, o(), dec_ref)),
             answered_with_an_origin_error(dec_ref_answer),
+        ),
+        (
+            "SetBlobURLPolicy",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::SetBlobURLPolicy(
+                id,
+                Box::new(BlobUrlPolicy {
+                    policy_container: Default::default(),
+                    insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+                    upgrade_insecure_navigations_set: Default::default(),
+                }),
+                o(),
+            )),
+            // Nothing waits for it.
+            Box::new(|| true),
         ),
         (
             "ActivateBlobURL",
@@ -2139,10 +2160,13 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
 
     never_ends::never_ends(&record, || refused(page_view, closed));
     never_ends::never_ends(&record, || refused(frame_view, own_frame));
-    // Half of what ends the process for each of the two that count, so that both have to.
-    for _ in 0..MOST_REFUSALS_IN_WINDOW / 2 {
+    // A third of what ends the process for each of the three that count, so that all have to.
+    // The last is a window that the process never held a page of (#1489).
+    let never_held = webview();
+    for _ in 0..MOST_REFUSALS_IN_WINDOW.div_ceil(3) {
         refused(page_view, given_away);
         refused(frame_view, never_a_page);
+        refused(never_held, closed);
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }

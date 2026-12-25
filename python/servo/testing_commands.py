@@ -8,6 +8,7 @@
 # except according to those terms.
 
 import argparse
+import glob
 import json
 import logging
 import os
@@ -107,6 +108,15 @@ def format_python_files_with_ruff(check_only: bool = True) -> int:
 def format_with_rustfmt(check_only: bool = True) -> int:
     maybe_check_only = ["--check"] if check_only else []
     result = call(["cargo", "fmt", "--", *UNSTABLE_RUSTFMT_ARGUMENTS, *maybe_check_only])
+    if result != 0:
+        return result
+
+    # `cargo fmt` does not reach these files: `components/servo/build.rs` declares them.
+    test_files = sorted(glob.glob("components/servo/tests/multiprocess/*.rs", root_dir=PROJECT_TOPLEVEL_PATH))
+    result = call(
+        ["rustfmt", "--edition", "2024", *UNSTABLE_RUSTFMT_ARGUMENTS, *maybe_check_only, *test_files],
+        cwd=PROJECT_TOPLEVEL_PATH,
+    )
     if result != 0:
         return result
 
@@ -394,6 +404,11 @@ class MachCommands(CommandBase):
 
         print("Running command_base tests...")
         passed = servo.command_base_tests.run_tests() and passed
+
+        import python.servo.gstreamer_tests as gstreamer_tests
+
+        print("Running tests of the packaged GStreamer...")
+        passed = gstreamer_tests.run_tests() and passed
 
         print("Running WPT tests...")
         passed = wpt.run_tests() and passed

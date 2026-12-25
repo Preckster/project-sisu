@@ -241,6 +241,10 @@ mod devtools {
         }
     }
 
+    /// The most objects inside one another, prototypes among them, in the preview of a logged value.
+    #[cfg(feature = "devtools")]
+    const MOST_OBJECTS_IN_A_PREVIEW: usize = 16;
+
     pub(super) fn console_argument_from_handle_value(
         cx: &mut JSContext,
         handle_value: HandleValue,
@@ -276,6 +280,12 @@ mod devtools {
                 {
                     // FIXME: Handle this properly
                     return Ok(DebuggerValue::StringValue("[circular]".into()));
+                }
+
+                // A preview goes to the first process in a message, which is read only up to a
+                // depth (#1482): each object is about seven levels of it.
+                if seen.len() >= MOST_OBJECTS_IN_A_PREVIEW {
+                    return Ok(DebuggerValue::StringValue("[\u{2026}]".into()));
                 }
 
                 // The values in `seen` are rooted, so they stay correct if a GC moves objects.

@@ -18,6 +18,8 @@ mod held_responses;
 #[cfg(test)]
 mod htmlareaelement;
 #[cfg(test)]
+mod media_players;
+#[cfg(test)]
 mod origin;
 #[cfg(test)]
 mod service_worker;

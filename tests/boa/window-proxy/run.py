@@ -5,18 +5,20 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
-#1040, #1243 and #1392). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code
-that both engines share, and open.html, whose lines say what the Boa build is to do as SpiderMonkey does. blobs.html
-runs on SpiderMonkey too, in components/servo/tests/multiprocess/blob_slices_collected.rs.
+#1040, #1243, #1392, #1449 and #1671). The Boa build loads all of them; the SpiderMonkey build loads named.html, which
+is about code that both engines share, and open.html, whose lines say what the Boa build is to do as SpiderMonkey does.
+blobs.html runs on SpiderMonkey too, in components/servo/tests/multiprocess/blob_slices_collected.rs.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
 Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
-A page is left as soon as DONE is logged.
+A page is left as soon as DONE is logged, unless the program is told to end by itself (`--exit`).
 """
 
 import functools
 import http.server
+import os
+import re
 import subprocess
 import sys
 import threading
@@ -31,6 +33,11 @@ PAGES = [
     ("caches.html", "W1040", 7, []),
     ("open.html", "W1243", 16, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
+    ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
+    ("rejections.html", "W1449", 1, []),
+    ("leaving.html", "W1449", 1, ["--multiprocess", "--exit"]),
+    ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled"]),
+    ("freed.html", "W1671", 3, ["--pref=dom_testutils_enabled", "--pref=dom_webgl2_enabled", "--multiprocess"]),
     # 40 without the worker's 20: Boa cannot start one yet.
     (
         "blobs.html",
@@ -46,7 +53,30 @@ PAGES = [
 # The query of a page that wants one in place of the other origin: for blobs.html the path of a file that begins with
 # the ten digits, which it reads as a chosen file.
 QUERIES = {"blobs.html": urllib.parse.quote(str(Path(__file__).resolve().parent / "digits.txt"))}
+# What the WebGL thread is to be told to delete while a page runs, no more and no less. The page lets go of 100 objects
+# of each kind (two shaders for a program), of 100 vertex arrays whose buffers it has deleted before, and of 100
+# textures whose context is that of a removed frame.
+DELETED = {
+    "W1671": {
+        "Buffer": 200,
+        "Framebuffer": 100,
+        "Program": 100,
+        "Query": 100,
+        "Renderbuffer": 100,
+        "Sampler": 100,
+        "Shader": 200,
+        "Sync": 100,
+        "Texture": 200,
+        "TransformFeedback": 100,
+        "VertexArray": 200,
+    }
+}
+WEBGL_LOG = "webgl::webgl_thread=trace"
+WEBGL_COMMAND = re.compile(r"processing WebGLCommand\((WebGLContextId\(\d+\)), (\w+)")
+WEBGL_CONTEXT_GOES = re.compile(r"processing RemoveContext\((WebGLContextId\(\d+\))\)")
 TIMEOUT = 240
+# How the program's own hook writes a panic.
+PANIC = re.compile(r"\(thread .*, at ")
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -62,9 +92,33 @@ def serve() -> str:
     return f"http://127.0.0.1:{server.server_port}/"
 
 
+def deleted_as_expected(log: list[str], expected: dict[str, int]) -> bool:
+    """Whether the WebGL thread's log has the deletions expected, one context that went, and nothing for it after."""
+    deleted: dict[str, int] = {}
+    gone = set()
+    late = []
+    for line in log:
+        if match := WEBGL_CONTEXT_GOES.search(line):
+            gone.add(match[1])
+        elif match := WEBGL_COMMAND.search(line):
+            if match[1] in gone:
+                late.append(line)
+            if match[2].startswith("Delete"):
+                kind = match[2].removeprefix("Delete")
+                deleted[kind] = deleted.get(kind, 0) + 1
+    if deleted == expected and len(gone) == 1 and not late:
+        return True
+    print(f"deleted: {deleted}\nexpected: {expected}\ncontexts gone: {len(gone)}, expected 1\nsent after: {late[:5]}")
+    return False
+
+
 def load(servoshell: str, address: str, tag: str, expected: int, options: list[str]) -> bool:
     program = subprocess.Popen(
-        [servoshell, "--headless", *options, address], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        [servoshell, "--headless", *options, address],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "RUST_LOG": WEBGL_LOG} if tag in DELETED else None,
     )
     timer = threading.Timer(TIMEOUT, program.kill)
     timer.start()
@@ -76,14 +130,18 @@ def load(servoshell: str, address: str, tag: str, expected: int, options: list[s
             print(line, end="")
         if f"{tag} DONE" in line:
             done = True
-            break
+            # With `--exit` the program ends by itself, and what it says while it ends counts.
+            if "--exit" not in options:
+                break
     timer.cancel()
     program.kill()
     program.wait()
 
     lines = [line for line in log if tag in line]
     passes = sum(f"{tag} PASS" in line for line in lines)
-    failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
+    failed = any(f"{tag} FAIL" in line or "panicked" in line or PANIC.search(line) for line in log)
+    if tag in DELETED and not deleted_as_expected(log, DELETED[tag]):
+        failed = True
     if done and not failed and passes == expected:
         return True
     # A panic's message is above a backtrace that is longer than the end of the log that is printed.

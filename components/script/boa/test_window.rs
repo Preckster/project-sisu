@@ -539,6 +539,8 @@ impl Thread<'_> {
                     webview_hidden: false,
                     target_snapshot_params: TargetSnapshotParams::default(),
                     frame_name: None,
+                    history_state: None,
+                    redirect: None,
                 },
             );
             Page(pipeline_id)
