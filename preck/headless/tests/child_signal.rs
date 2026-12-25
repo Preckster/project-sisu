@@ -25,7 +25,9 @@ fn started_with_sigchld_ignored_it_learns_how_servoshell_ended() {
             Ok(())
         });
     }
-    let output = command.output().expect("preck-headless could not be started");
+    let output = command
+        .output()
+        .expect("preck-headless could not be started");
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(
         said.contains("ended before its WebDriver server was ready (exit status: 1)"),
