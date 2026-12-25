@@ -213,7 +213,7 @@ fn pipeline(
             "it named {pipeline:?} of {webview:?}, a page that the first process did not put in it"
         ),
     )
-    .asked_by_a_page_if(record.has_gone(pipeline)))
+    .asked_by_a_page_if(record.has_gone_from(pipeline, webview)))
 }
 
 /// That the scroll node which a message names is one of the page that it names. Painting moves
@@ -251,7 +251,7 @@ fn numbered_pipeline(
             "it named the pipeline {namespace}:{index} of {webview:?}, a page that the first process did not put in it"
         ),
     )
-    .asked_by_a_page_if(record.has_gone_numbered(namespace, index)))
+    .asked_by_a_page_if(record.has_gone_numbered_from(namespace, index, webview)))
 }
 
 fn painter(
@@ -438,7 +438,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &PaintMessage) -> Result
             pipeline_id,
             ..
         } => pipeline(record, "UpdateEpoch", *webview_id, *pipeline_id),
-        PaintMessage::GenerateImageKeysForPipeline(view, named) => {
+        PaintMessage::GenerateImageKeysForPipeline(view, named, _) => {
             pipeline(record, "GenerateImageKeysForPipeline", *view, *named)
         },
         PaintMessage::DelayNewFrameForCanvas(view, named, _, keys) => {
@@ -600,51 +600,58 @@ pub(crate) fn gate(
     let (hold, held) = unbounded::<HeldDescriptors>();
     // Counted up by the router thread, down by the process's own.
     let waiting = Arc::new(AtomicUsize::new(0));
-    let group = record.router_group();
+    let writer = record.unreadable_report();
     let api = {
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
-        CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
-            let message = match message {
-                Ok(message) => message,
-                Err(error) => {
-                    // As a gate does (`gate.rs`): the process that sent it is at fault.
-                    record.refuse(CHANNEL, "(unreadable)", error.to_string());
-                    return None;
-                },
-            };
-            if carries_channels(&message) &&
-                waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
-            {
-                // Dropping the message closes its channels.
-                record.refuse_asked(
+        let watch = move || writer.end_at_panic();
+        CrossProcessPaintApi::new_checked(
+            queue,
+            waker.clone_box(),
+            writer.group(),
+            watch,
+            move |message| {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(error) => {
+                        // As a gate does (`gate.rs`): the process that sent it is at fault.
+                        record.refuse(CHANNEL, "(unreadable)", error.to_string());
+                        return None;
+                    },
+                };
+                if carries_channels(&message) &&
+                    waiting.load(Ordering::Relaxed) >= MOST_WAITING_WITH_CHANNELS
+                {
+                    // Dropping the message closes its channels.
+                    record.refuse_asked(
                     CHANNEL,
                     variant_name(&message),
                     format!(
                         "{MOST_WAITING_WITH_CHANNELS} of its messages that carry a channel wait already"
                     ),
                 );
-                return None;
-            }
-            let message = rule(&record, message)?;
-            if matches!(message, PaintMessage::SendDisplayList { .. }) {
-                match record
-                    .answers()
-                    .hold_descriptors(DESCRIPTORS_OF_A_DISPLAY_LIST)
-                {
-                    // The thread has gone only if painting has.
-                    Ok(descriptors) => drop(hold.send(descriptors)),
-                    Err(reason) => {
-                        record.refuse_asked(CHANNEL, variant_name(&message), reason);
-                        return None;
-                    },
+                    return None;
                 }
-            }
-            if carries_channels(&message) {
-                waiting.fetch_add(1, Ordering::Relaxed);
-            }
-            Some(message)
-        })
+                let message = rule(&record, message)?;
+                if matches!(message, PaintMessage::SendDisplayList { .. }) {
+                    match record
+                        .answers()
+                        .hold_descriptors(DESCRIPTORS_OF_A_DISPLAY_LIST)
+                    {
+                        // The thread has gone only if painting has.
+                        Ok(descriptors) => drop(hold.send(descriptors)),
+                        Err(reason) => {
+                            record.refuse_asked(CHANNEL, variant_name(&message), reason);
+                            return None;
+                        },
+                    }
+                }
+                if carries_channels(&message) {
+                    waiting.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(message)
+            },
+        )
     };
     let api = match api {
         Ok(api) => api,
