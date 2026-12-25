@@ -11,11 +11,11 @@ Part of [The first process checks what a content process asks for](../process-br
 | Row | State | What is missing | Issue |
 | --- | --- | --- | --- |
 | F17 | Open | A redirect to another site does not start the page in that site's process (`LoadUrl`, `Fetch`) | #941 |
-| F20 | Open | An identifier that is not a page is not compared with what the sender made: message ports, their routers, broadcast routers, workers, evaluations | not filed yet |
-| F25 | Open | A blob is checked by its origin: a process may name any blob of an origin that it holds | not filed yet |
+| F20 | Open | An identifier that is not a page is not compared with what the sender made: message ports, their routers, broadcast routers, workers, evaluations | #1600 |
+| F25 | Open | A blob is checked by its origin: a process may name any blob of an origin that it holds | #1601 |
 | F27 | Open | A worker's manager has no namespace on its record, so the numbers of its history states and cookie listeners are not held to one | #512 |
 | F28 | Open | An "allow" is noted for a window and not for the site that asked, and taking it back is not told to the first process | #513 |
 | F30 | Open | The nodes of an accepted accessibility update may graft any tree | #513 |
-| F49 | Open | The `referrer` of a request is the process's word ([the rest of the row is done](1035-what-a-request-is-judged-by.md)) | not filed yet |
+| F49 | Open | The `referrer` of a request is the process's word ([the rest of the row is done](1035-what-a-request-is-judged-by.md)) | #1601 |
 
 F43 (two ways to storage round the gates) is closed for now by refusing both.
