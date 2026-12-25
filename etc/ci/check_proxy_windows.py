@@ -69,6 +69,11 @@ TRIED = [row for row in linux.ROWS if row.name not in NOT_TRIED] + [linux.Row(DO
 AUDIT = "{0CCE9226-69AE-11D9-BED3-505054503030}"
 DNS_LOG = "Microsoft-Windows-DNS-Client/Operational"
 PROGRAM = "preck-shell.exe"
+# The programs of GitHub's runner and of the machine under it, whose missed records another run may make up for.
+# Never a program that acts for others (`svchost.exe`, `system`): it would speak for the browser too.
+RUNNER_PROGRAMS = ("hosted-compute-agent", "windowsazureguestagent.exe", "waappagent.exe")
+# Its name ends in a number that differs from machine to machine.
+RUNNER_PREFIX = "provjobd.exe"
 
 
 @dataclass(frozen=True)
@@ -243,29 +248,33 @@ def unlogged(record: Record) -> list[tuple[object, str]]:
     return found
 
 
-def of_the_runner(runs: list[tuple[Record, dict[int, str]]], pages: set[str]) -> dict[object, str]:
-    """The names and (protocol, address, port) that a log of some run gives a program that is neither the browser nor
-    this test, with that program. A record of Windows can miss one there that it holds in another run. Nothing is taken
-    that is a name of the pages (`pages`, a test name, or one that the browser or the proxy asked for in any run) or an
-    address that either of them connected to."""
+def is_runner_program(program: str) -> bool:
+    return program in RUNNER_PROGRAMS or program.startswith(RUNNER_PREFIX)
+
+
+def of_the_runner(runs: list[tuple[str, Record, dict[int, str]]], pages: set[str]) -> dict[object, str]:
+    """The names and (protocol, address, port) that a log of some run gives a program of the runner, each with that
+    program and run. A record of Windows can miss one there that it holds in another run. Nothing is taken that is a
+    name of the pages (`pages`, a test name, or one that the browser or the proxy asked for in any run), an address
+    that either of them connected to, an inbound connection, file sharing or QUIC."""
     ours: set[str] = set()
     names_of_pages = set(pages)
-    for record, _ in runs:
+    for _, record, _ in runs:
         pids = record.program_pids | {record.proxy_pid} | {c.pid for c in record.connections if c.program == PROGRAM}
         ours |= {plain_address(c.address) for c in record.connections if c.pid in pids}
         names_of_pages |= {q.name for q in record.queries if q.pid in pids}
     found: dict[object, str] = {}
-    for record, names in runs:
+    for case, record, names in runs:
         for q in record.queries:
-            # A process that was never seen by its name could be one of the browser's.
             program = names.get(q.pid, "")
             of_a_page = is_test_name(q.name) or any(linux.asked_name({q.name}, host) for host in names_of_pages)
-            if program and not of_a_page:
-                found[q.name] = program
+            if is_runner_program(program) and not of_a_page:
+                found.setdefault(q.name, f"{program} in {case}")
         for c in record.connections:
             address = plain_address(c.address)
-            if address not in ours:
-                found[(c.protocol, address, c.port)] = c.program
+            never = c.port in SHARING_PORTS or (c.protocol, c.port) == (17, 443)
+            if is_runner_program(c.program) and c.outbound and not never and address not in ours:
+                found.setdefault((c.protocol, address, c.port), f"{c.program} in {case}")
     return found
 
 
@@ -275,9 +284,7 @@ def unnamed(record: Record, runner: dict[object, str]) -> list[str]:
 
 def passed(record: Record, runner: dict[object, str]) -> list[str]:
     """What `unnamed` let through, to be read in the report."""
-    return sorted(
-        {f"{finding}; another run names it for {runner[what]}" for what, finding in unlogged(record) if what in runner}
-    )
+    return sorted({f"{finding}; named for {runner[what]}" for what, finding in unlogged(record) if what in runner})
 
 
 def leaks(record: Record, proxy: tuple[str, int], hosts: set[str], runner: dict[object, str]) -> list[str]:
@@ -537,14 +544,14 @@ def measure(binary: str, results: str) -> int:
     failed = []
     # The names that the program asks for without a proxy on the real page.
     hosts: set[str] = set()
-    runs: list[tuple[Record, dict[int, str]]] = []
+    runs: list[tuple[str, Record, dict[int, str]]] = []
     judged = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         record, names = recorded(folder, "idle", lambda names: time.sleep(45))
         say("== no browser")
         for line in described(record, names):
             say(line)
-        runs.append((record, names))
+        runs.append(("no browser", record, names))
         for kind in ("control", "http", "socks5"):
             for page in ("page", "https", "start", "file"):
                 case = f"{kind}-{page}"
@@ -568,7 +575,7 @@ def measure(binary: str, results: str) -> int:
                 record, names = recorded(folder, case, act)
                 problems = after()
                 server.close()
-                runs.append((record, names))
+                runs.append((case, record, names))
                 with open(os.path.join(folder, f"{case}.out"), errors="replace") as output:
                     judged.append((kind, page, record, proxy, server, problems, output.read()[-2000:]))
                 if kind == "control" and page == "https":
@@ -661,12 +668,17 @@ def self_test() -> int:
     looked = [Packet(17, "192.0.2.53", 53, "ws.invalid", False)]
     direct = Connection(10, PROGRAM, True, 6, "192.0.2.7", 443)
     opened = [Packet(6, "192.0.2.7", 443, "", True)]
-    agent = Connection(6, "agent.exe", True, 6, "192.0.2.7", 443)
-    seen = {6: "agent.exe", 7: "other.exe", 10: PROGRAM, 1: "python.exe"}
+    agent = Connection(6, "hosted-compute-agent", True, 6, "192.0.2.7", 443)
+    seen = {4: "system", 5: "svchost.exe", 6: "hosted-compute-agent", 7: "other.exe", 10: PROGRAM, 1: "python.exe"}
     elsewhere = with_(connections=[agent], queries=[Query(6, "agent.example")])
 
     def excused(*others: Record, pages: frozenset[str] = frozenset()) -> dict[object, str]:
-        return of_the_runner([(record, seen) for record in others], set(pages))
+        return of_the_runner([("http-page", record, seen) for record in others], set(pages))
+
+    def connecting(program: str, protocol: int = 6, port: int = 443, outbound: bool = True) -> bool:
+        """Whether a connection that another run names for `program` is let through."""
+        other = Connection(6, program, outbound, protocol, "192.0.2.7", port)
+        return (protocol, "192.0.2.7", port) in excused(with_(connections=[other]))
 
     def asking(pid: int, name: str) -> Record:
         return with_(queries=[Query(pid, name)])
@@ -768,7 +780,30 @@ def self_test() -> int:
             "what another run names for a program of the runner passes",
             leaks(with_(packets=agents), proxy, set(), excused(elsewhere)) == [],
         ),
-        ("and is shown", len(passed(with_(packets=agents), excused(elsewhere))) == 2),
+        (
+            "and is shown with the program and the run",
+            [line.split("; ")[1] for line in passed(with_(packets=agents), excused(elsewhere))]
+            == ["named for hosted-compute-agent in http-page"] * 2,
+        ),
+        (
+            "each program of the runner counts",
+            all(
+                connecting(name)
+                for name in ("hosted-compute-agent", "windowsazureguestagent.exe", "waappagent.exe", "provjobd.exe1234")
+            ),
+        ),
+        ("svchost does not", not connecting("svchost.exe") and "a.example" not in excused(asking(5, "a.example"))),
+        ("nor the system", not connecting("system") and "a.example" not in excused(asking(4, "a.example"))),
+        ("nor a connection without a program's name", not connecting("")),
+        ("nor another program", not connecting("other.exe") and "a.example" not in excused(asking(7, "a.example"))),
+        ("an inbound connection stays", not connecting("hosted-compute-agent", outbound=False)),
+        ("UDP to port 443 stays", not connecting("hosted-compute-agent", protocol=17)),
+        ("port 445 stays", not connecting("hosted-compute-agent", port=445)),
+        ("port 139 stays", not connecting("hosted-compute-agent", port=139)),
+        (
+            "another port of the same address stays",
+            len(unnamed(with_(packets=[Packet(6, "192.0.2.7", 8443, "", True)]), excused(elsewhere))) == 1,
+        ),
         (
             "what a run gives the browser only stays",
             len(
