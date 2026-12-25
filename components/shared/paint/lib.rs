@@ -29,7 +29,7 @@ pub mod viewport_description;
 use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
-use display_list::PaintDisplayListInfo;
+use display_list::{DisplayListDepth, PaintDisplayListInfo};
 use embedder_traits::ScreenGeometry;
 use euclid::default::Size2D as UntypedSize2D;
 use profile_traits::mem::{OpaqueSender, ReportsChan};
@@ -164,6 +164,8 @@ pub enum PaintMessage {
         display_list_info: Box<PaintDisplayListInfo>,
         /// The serialized `DisplayListPayload`.
         display_list_data: SerializableDisplayListPayload,
+        /// How deep the display list goes, and where in it the embedded pages are.
+        display_list_depth: DisplayListDepth,
     },
     /// Ask the renderer to generate a frame for the current set of display lists
     /// from the given `PainterId`s that have been sent to the renderer.
@@ -828,6 +830,29 @@ pub enum ImageUpdate {
     /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
     /// to modify the data offset for image animations.
     UpdateImageForAnimation(ImageKey, ImageDescriptor),
+}
+
+impl ImageUpdate {
+    /// The same update without shared memory: see [`GenericSharedMemory::to_heap`].
+    pub fn into_heap(self) -> Self {
+        let heap = |data| match data {
+            SerializableImageData::Raw(memory) => SerializableImageData::Raw(memory.to_heap()),
+            external => external,
+        };
+        match self {
+            Self::AddImage(key, descriptor, data, is_animated) => {
+                Self::AddImage(key, descriptor, heap(data), is_animated)
+            },
+            Self::UpdateImage(key, descriptor, data, epoch) => {
+                Self::UpdateImage(key, descriptor, heap(data), epoch)
+            },
+            Self::AddImages(mut bundle) => {
+                bundle.bytes = bundle.bytes.to_heap();
+                Self::AddImages(bundle)
+            },
+            other => other,
+        }
+    }
 }
 
 impl Debug for ImageUpdate {

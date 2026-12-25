@@ -1616,6 +1616,7 @@ impl ImageCache for ImageCacheImpl {
                     pending_load.bytes.set_capacity(size);
                 }
             },
+            (FetchResponseMsg::Accepted(..), _) => {},
         }
     }
 
