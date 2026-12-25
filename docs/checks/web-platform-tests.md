@@ -12,4 +12,4 @@ A test that ends in `CRASH` or `TIMEOUT` has one line, for itself: how many of i
 
 **Run it yourself**, on Linux: `./mach build --features boa`, then `python3 etc/ci/boa_wpt.py run`. To write the list again, give `python3 etc/ci/boa_wpt.py update` the raw logs (`./mach test-wpt --log-raw`) of complete runs of all four directories, or the files of the artefact `boa-wpt-logs` that every run of the part keeps for 7 days; it keeps the `FLAKY` lines that the list has and marks as `FLAKY` what the logs do not agree on. `python3 etc/ci/boa_wpt.py --self-test` tries the comparison, and the step runs it first.
 
-**Minutes.** On the hosted runner the four directories (749 tests) took 442, 445 and 514 seconds in three runs of one debug build, so 7 to 9 minutes on top of the build; no result differed between the three. In the first run of the part with the step, the tests took 460 seconds and the whole part 16 minutes, under the limit of 30, so `dom/nodes/` stays in every run.
+**Minutes.** The four directories (749 tests) add 7 to 9 minutes to the part, which has a limit of 30, so `dom/nodes/` stays in every run.
