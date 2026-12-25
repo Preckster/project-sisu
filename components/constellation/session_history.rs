@@ -94,6 +94,49 @@ impl JointSessionHistory {
         }
     }
 
+    /// Another document takes the place of `replaced`, a page of `context_id`, on the current
+    /// entry alone. The entries before and after it that `replaced` made stay its own: they
+    /// load it again from `load_data`. The two sides get a page of their own each, `ids`,
+    /// which lie one behind and one ahead of the new document.
+    pub(crate) fn leave_other_entries(
+        &mut self,
+        context_id: BrowsingContextId,
+        replaced: &NeedsToReload,
+        load_data: &LoadData,
+        ids: (PipelineId, PipelineId),
+    ) {
+        // Both lists end next to the current entry, so the last difference of the document in
+        // each is the one between that entry and its neighbour.
+        for (diffs, id, is_past) in [
+            (&mut self.past, ids.0, true),
+            (&mut self.future, ids.1, false),
+        ] {
+            let Some((index, url)) = diffs.iter().enumerate().rev().find_map(|(index, diff)| {
+                let (old_url, new_url) = diff.urls_of(replaced)?;
+                Some((index, if is_past { old_url } else { new_url }.clone()))
+            }) else {
+                continue;
+            };
+            let mut load_data = load_data.clone();
+            load_data.url = url;
+            let left = NeedsToReload::Yes(id, load_data);
+            for diff in &mut diffs[..=index] {
+                diff.replace_reloader(replaced, &left);
+            }
+            // Between the neighbour and the current entry, the document changes now.
+            let (old_reloader, new_reloader) = if is_past {
+                (left, replaced.clone())
+            } else {
+                (replaced.clone(), left)
+            };
+            diffs[index] = SessionHistoryDiff::BrowsingContext {
+                browsing_context_id: context_id,
+                old_reloader,
+                new_reloader,
+            };
+        }
+    }
+
     /// Change what the discarded pages of `browsing_context_id` are loaded again from.
     pub(crate) fn change_discarded_load_data(
         &mut self,
@@ -504,6 +547,25 @@ impl SessionHistoryDiff {
         }
     }
 
+    /// The old and the new address, if this is a change within the document `reloader`.
+    fn urls_of(&self, reloader: &NeedsToReload) -> Option<(&ServoUrl, &ServoUrl)> {
+        match self {
+            SessionHistoryDiff::Pipeline {
+                pipeline_reloader,
+                old_url,
+                new_url,
+                ..
+            } |
+            SessionHistoryDiff::Hash {
+                pipeline_reloader,
+                old_url,
+                new_url,
+                ..
+            } if pipeline_reloader == reloader => Some((old_url, new_url)),
+            _ => None,
+        }
+    }
+
     /// Whether this is a change within the document of `pipeline_id`, which is alive.
     fn changes_document(&self, pipeline_id: PipelineId) -> bool {
         match self {
@@ -610,6 +672,18 @@ impl SessionHistoryDiff {
                 }
             },
         }
+    }
+}
+
+/// The address of the entry that a document leaves for `new_url`. `told` is the one that is
+/// known here, `said` the one that the document's process names. `document.open()` gives a
+/// blank document another address and says nothing of it: only then, where `told` cannot be
+/// rewritten to `new_url` and `said` can, it is `said`.
+pub(crate) fn address_before(told: ServoUrl, said: ServoUrl, new_url: &ServoUrl) -> ServoUrl {
+    if !told.can_be_rewritten_to(new_url) && said.can_be_rewritten_to(new_url) {
+        said
+    } else {
+        told
     }
 }
 
@@ -781,6 +855,20 @@ mod tests {
             ],
             SessionHistoryDiff::BrowsingContext { .. } => unreachable!(),
         }
+    }
+
+    #[test]
+    fn test_address_before_is_the_known_one_unless_the_document_left_it() {
+        let url = |address: &str| ServoUrl::parse(address).unwrap();
+        let new = url("https://site.example/pushed");
+        let before = |told, said| super::address_before(url(told), url(said), &new);
+        let page = "https://site.example/page?q";
+        assert_eq!(before("https://site.example/a", page).path(), "/a");
+        assert_eq!(before("about:blank", page), url(page));
+        assert_eq!(
+            before("about:blank", "https://other.example/page"),
+            url("about:blank")
+        );
     }
 
     /// The entry shown is between `past` and `future`, whose last diffs are the ones next to it.

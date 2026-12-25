@@ -88,6 +88,7 @@ fn run(lockdown: ToFiles, written_down: bool) {
                 unlisted: true,
                 signals_blocked: written_down,
                 allow_list: false,
+                reach: None,
             },
         )
         .expect("the child starts");
@@ -233,6 +234,7 @@ fn a_child_with_a_second_thread_is_not_started() {
                 unlisted: true,
                 signals_blocked: false,
                 allow_list: false,
+                reach: None,
             },
         );
     let Err(error) = started else {
