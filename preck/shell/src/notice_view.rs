@@ -75,7 +75,7 @@ fn ringed<'a, M: 'a>(
 fn heading_icon(which: Which) -> Icon {
     match which {
         Which::Failure(_) | Which::Proxy => Icon::Failed,
-        Which::Certificate | Which::Ask => Icon::NotSecure,
+        Which::Certificate | Which::Ask | Which::NoLockdown => Icon::NotSecure,
     }
 }
 
@@ -270,6 +270,7 @@ mod tests {
         assert_eq!(heading_icon(Which::Proxy), Icon::Failed);
         assert_eq!(heading_icon(Which::Certificate), Icon::NotSecure);
         assert_eq!(heading_icon(Which::Ask), Icon::NotSecure);
+        assert_eq!(heading_icon(Which::NoLockdown), Icon::NotSecure);
     }
 
     #[test]

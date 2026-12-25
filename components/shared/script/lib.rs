@@ -30,6 +30,7 @@ use malloc_size_of::malloc_size_of_is_0;
 use malloc_size_of_derive::MallocSizeOf;
 use media::WindowGLContext;
 use net_traits::ResourceThreads;
+use net_traits::response::PendingRedirect;
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos};
 use pixels::PixelFormat;
 use profile_traits::mem;
@@ -105,6 +106,10 @@ pub struct NewPipelineInfo {
     pub target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub frame_name: Option<String>,
+    /// A redirect to another site, which the document follows in place of fetching
+    /// `load_data.url`: the network answered the navigation of another process with it (issue
+    /// #941).
+    pub redirect: Option<Box<PendingRedirect>>,
 }
 
 /// When a pipeline is closed, should its browsing context be discarded too?
@@ -541,9 +546,10 @@ pub struct InitialScriptState {
     pub resource_threads: ResourceThreads,
     /// A channel to the storage manager thread.
     pub storage_threads: StorageThreads,
-    /// A channel to the bluetooth thread.
+    /// A channel to the bluetooth thread, only if `dom_bluetooth_enabled` was on when the script
+    /// thread was started.
     #[cfg(feature = "bluetooth")]
-    pub bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
     /// A channel to the time profiler thread.
     pub time_profiler_sender: profile_traits::time::ProfilerChan,
     /// A channel to the memory profiler thread.
