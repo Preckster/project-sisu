@@ -3135,6 +3135,31 @@ mod tests {
         assert!(named_pages(&pages, &["media-reclai".to_owned()]).is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_heavy_page_that_stops_says_what_became_of_its_requests() {
+        let hit = |path: &str, query: &str, answered| Hit {
+            run: 0,
+            path: path.to_owned(),
+            query: query.to_owned(),
+            answered,
+            conditional: false,
+            part_from: None,
+        };
+        let hits = [
+            hit("/data.json", "n=0", true),
+            hit("/cross-site/pixel.png", "delay=500&n=1", true),
+            hit("/cross-site/pixel.png", "delay=500&n=2", false),
+            // Not among the page's requests: the page itself, and the same file without a number.
+            hit("/gallery.html", "n=3", true),
+            hit("/data.json", "delay=500", true),
+        ];
+        assert_eq!(
+            request_counts(&hits, 5),
+            "of 5 requests 2 were answered, 1 are open and 2 never reached the server"
+        );
+    }
+
     #[test]
     fn long_page_text_is_cut_for_the_report() {
         assert_eq!(
