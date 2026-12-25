@@ -523,15 +523,20 @@ fn cookie_listener_of_the_process(
 /// that message arrives, so a record that is closed may remove a number that nobody holds now. It
 /// still may not remove one that another process holds, and a record that is not closed may remove
 /// only its own.
+///
+/// The record can be closed on another thread between two questions. So whether the number is the
+/// process's is asked first, and whether the record is closed only before a refusal: `close` says
+/// that it is closed before it gives the listeners up.
 fn cookie_listener_of_the_process_or_left_behind(
     record: &ProcessRecord,
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+    let own = cookie_listener_of_the_process(record, message, id);
+    if own.is_err() && record.is_closed() && !record.cookie_listener_is_taken(id) {
         return Ok(());
     }
-    cookie_listener_of_the_process(record, message, id)
+    own
 }
 
 fn cookie_listener_that_is_free(

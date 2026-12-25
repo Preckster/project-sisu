@@ -3200,6 +3200,8 @@ impl ProcessRecord {
             if !held.closed {
                 held.told_to_end = Some(Instant::now());
             }
+            // Before the listeners are given up below: a rule that finds one gone asks this
+            // next.
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
@@ -3344,13 +3346,28 @@ impl ProcessRecord {
 
     /// Whether the process registered the cookie listener `id`.
     pub fn owns_cookie_listener(&self, id: &CookieStoreId) -> bool {
-        COOKIE_LISTENERS.owns(id, self.owner)
+        let owns = COOKIE_LISTENERS.owns(id, self.owner);
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        owns
     }
 
     /// Whether [`close`](ProcessRecord::close) was called. The process may still send its last
     /// messages: it ends after the constellation has let go of it.
     pub fn is_closed(&self) -> bool {
-        self.held().closed
+        let closed = self.held().closed;
+        #[cfg(test)]
+        self.close_if_a_test_says_so();
+        closed
+    }
+
+    /// Close the record just after the question that was asked, as another thread can, if a
+    /// test has set [`CLOSE_AFTER_THE_NEXT_QUESTION`].
+    #[cfg(test)]
+    fn close_if_a_test_says_so(&self) {
+        if CLOSE_AFTER_THE_NEXT_QUESTION.take() {
+            self.close();
+        }
     }
 
     /// The process removes the cookie listener `id`.
@@ -3633,6 +3650,13 @@ impl ProcessRecord {
     pub fn refusals(&self) -> Vec<Refusal> {
         self.held().refusals.clone()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// See `ProcessRecord::close_if_a_test_says_so`.
+    static CLOSE_AFTER_THE_NEXT_QUESTION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -4325,6 +4349,36 @@ mod tests {
             });
             assert_eq!(answer, expected);
         }
+    }
+
+    /// Check 20, issue #1581: the last message of a page, the removal of its cookie listener, is
+    /// honest also when the record is closed between two questions of the rule.
+    #[test]
+    fn check_20_a_record_that_closes_while_a_removal_is_checked_does_not_refuse_it() {
+        let id = |index| CookieStoreId {
+            namespace_id: servo_base::id::PipelineNamespaceId(1581),
+            index: servo_base::id::Index::new(index).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        assert!(record.claim_cookie_listener(id(1)));
+
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(record.is_closed(), "it was closed during the check");
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        // Another process's listener stays that process's.
+        let (record, another) = (
+            ProcessRecord::quiet("ending"),
+            ProcessRecord::quiet("running"),
+        );
+        assert!(another.claim_cookie_listener(id(2)));
+        CLOSE_AFTER_THE_NEXT_QUESTION.set(true);
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(record.is_closed());
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
     }
 
     #[test]
