@@ -2836,6 +2836,10 @@ impl Window {
         behavior: ScrollBehavior,
         element: Option<&Element>,
     ) {
+        // A number that is finite as `f64` may be infinite as `f32`: it means the end.
+        let x = x.clamp(f32::MIN, f32::MAX);
+        let y = y.clamp(f32::MIN, f32::MAX);
+
         // Step 1. Abort any ongoing smooth scroll for box.
         // TODO: Implement this when we have smooth scrolling.
 

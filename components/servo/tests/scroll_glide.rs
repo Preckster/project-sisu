@@ -434,6 +434,19 @@ fn a_smooth_scroll_ends_where_it_arrives() {
     assert_eq!(page.run("ended.join()"), JSValue::String("50".into()));
 }
 
+/// A number that is too large for painting means the end, for a box that has glided too.
+#[test]
+fn a_box_that_is_put_past_every_number_is_at_its_end_and_is_heard_after() {
+    let page = Page::open();
+    let top = format!("{INNER_BOX}.scrollTop");
+    page.run(&format!("{INNER_BOX}.scrollTo({{ top: 10, behavior: 'smooth' }}); 0"));
+    page.assert_at(&top, 10.);
+    page.run(&format!("{INNER_BOX}.scrollTop = Number.MAX_VALUE; 0"));
+    page.assert_at(&top, 50.);
+    page.wheel(ON_INNER, -20., false);
+    page.assert_at(&top, 30.);
+}
+
 /// Make the inner area long, and send it far down by a script. It notes where each of its
 /// scrolls ends.
 fn send_the_inner_box_far(page: &Page) {

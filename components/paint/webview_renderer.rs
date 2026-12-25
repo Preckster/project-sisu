@@ -309,11 +309,11 @@ impl WebViewRenderer {
         scrolled_node: ExternalScrollId,
         stopped: bool,
     ) {
-        let Some(details) = self.pipelines.get(&pipeline_id) else {
-            return;
-        };
-
-        let mut offsets = details.scroll_tree.scroll_offsets();
+        let mut offsets = self
+            .pipelines
+            .get(&pipeline_id)
+            .map(|details| details.scroll_tree.scroll_offsets())
+            .unwrap_or_default();
 
         // This might be true if we have not received a display list from the layout
         // associated with this pipeline yet. In that case, the layout is not ready to
@@ -1192,6 +1192,8 @@ impl WebViewRenderer {
                 pipeline_id,
                 point_in_viewport: Default::default(),
                 external_scroll_id: node,
+                // Nothing was touched. No restriction.
+                touch_action: TouchAction::Auto,
             },
             external_scroll_id: node,
             offset,
@@ -1259,21 +1261,22 @@ impl WebViewRenderer {
         node: ExternalScrollId,
         offset: LayoutVector2D,
     ) -> Vec<ScrollResult> {
-        // As in `scroll_node_by_key`.
-        if !offset.x.is_finite() || !offset.y.is_finite() {
-            return vec![];
-        }
         self.scroll_glides.cancel(pipeline_id, node);
-        let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
-            return vec![];
-        };
-        let tree = &mut details.scroll_tree;
-        let moved = tree.set_scroll_offset_for_node_with_external_scroll_id(
-            node,
-            offset,
-            ScrollType::Script,
-        );
-        let offset = moved.or_else(|| tree.scroll_offset(node));
+        // A number that is not finite moves nothing, and painting may not know the page.
+        // Script waits for an answer all the same: without one it takes no later report.
+        let offset = self
+            .pipelines
+            .get_mut(&pipeline_id)
+            .filter(|_| offset.x.is_finite() && offset.y.is_finite())
+            .and_then(|details| {
+                let tree = &mut details.scroll_tree;
+                let moved = tree.set_scroll_offset_for_node_with_external_scroll_id(
+                    node,
+                    offset,
+                    ScrollType::Script,
+                );
+                moved.or_else(|| tree.scroll_offset(node))
+            });
         self.send_scroll_report(pipeline_id, node, true);
         let Some(offset) = offset else {
             return vec![];
@@ -1283,6 +1286,8 @@ impl WebViewRenderer {
                 pipeline_id,
                 point_in_viewport: Default::default(),
                 external_scroll_id: node,
+                // Nothing was touched. No restriction.
+                touch_action: TouchAction::Auto,
             },
             external_scroll_id: node,
             offset,
@@ -1923,6 +1928,10 @@ mod tests {
         let gone = ExternalScrollId(9, page(1).into());
         renderer.stop_scroll_glide(page(1), gone, START);
         assert_eq!(told(&heard), [(vec![], true)]);
+
+        // A page that painting does not know.
+        renderer.stop_scroll_glide(page(3), node(page(3)), START);
+        assert_eq!(told(&heard), [(vec![], true)]);
     }
 
     #[test]
@@ -1988,11 +1997,20 @@ mod tests {
     }
 
     #[test]
-    fn stopping_at_a_number_that_is_not_finite_does_nothing() {
+    fn stopping_at_a_number_that_is_not_finite_moves_nothing_and_is_answered() {
         for at in NOT_FINITE {
-            let mut renderer = renderer();
+            let (mut renderer, heard) = renderer_and_what_it_says();
+            // A glide of the node, which the stop ends before its first move.
+            renderer.scroll_glides.go_for_script(
+                page(1),
+                node(page(1)),
+                START,
+                LayoutVector2D::zero(),
+                Instant::now(),
+            );
             let results = renderer.stop_scroll_glide(page(1), node(page(1)), at);
             assert_nothing_happened(&renderer, results);
+            assert_eq!(told(&heard), [(vec![node(page(1))], true)]);
         }
     }
 }
