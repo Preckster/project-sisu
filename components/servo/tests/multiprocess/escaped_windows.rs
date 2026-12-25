@@ -86,7 +86,8 @@ fn script_that_opens(way: &str, case: &str) -> String {
 }
 
 /// A new page says in its title whether its origin is opaque, as it is in the sandbox of these
-/// frames, which have no `allow-same-origin`.
+/// frames, which have no `allow-same-origin`. A page that left the sandbox must also be able to
+/// open a page that is outside it.
 fn open_windows_from_sandboxed_frames(states_none: bool) {
     let lie = if states_none {
         "<script>ServoTestUtils.stateNoSandboxingFlags()</script>"
@@ -126,9 +127,17 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
                     let way = case.split('-').next().unwrap_or_default();
                     format!("<body>{lie}{}", script_that_opens(way, case))
                 },
-                "/page" => "<script>document.title = \
-                            location.search.slice(6) + ' ' + (origin == 'null')</script>"
-                    .to_owned(),
+                "/page" => {
+                    let mut body = "<body><script>document.title = \
+                                    location.search.slice(6) + ' ' + (origin == 'null')</script>"
+                        .to_owned();
+                    // A page that left the sandbox opens one of its own. A link with `_blank` has
+                    // no opener, so the load is refused if the page kept any of the frame's flags.
+                    if case.ends_with("-left") {
+                        body += &script_that_opens("link", &format!("{case}-second"));
+                    }
+                    body
+                },
                 _ => String::new(),
             };
             response
@@ -149,7 +158,13 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
 
     let expected: Vec<String> = WAYS
         .iter()
-        .flat_map(|way| [format!("{way}-kept true"), format!("{way}-left false")])
+        .flat_map(|way| {
+            [
+                format!("{way}-kept true"),
+                format!("{way}-left false"),
+                format!("{way}-left-second false"),
+            ]
+        })
         .collect();
     let titles = || -> Vec<String> {
         popups
