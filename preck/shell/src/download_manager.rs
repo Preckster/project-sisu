@@ -114,17 +114,23 @@ impl Manager {
     /// cancelled, what was not finished leaves no `.part` file, and the rows go. A finished
     /// file stays (rule PV6).
     pub fn end_private(&mut self) {
-        let mine: Vec<u64> = self
-            .transfers
-            .keys()
-            .copied()
-            .filter(|id| *id >= PRIVATE_IDS)
-            .collect();
-        let stopping: Vec<Transfer> = mine
+        let rows: Vec<Entry> = self.private.all().cloned().collect();
+        self.delete_parts(&rows);
+        self.private = List::private();
+        self.sessions.clear();
+        self.began.retain(|id, _| *id < PRIVATE_IDS);
+        self.said.retain(|(kind, _)| !kind.is_private());
+        self.changed = true;
+    }
+
+    /// Stops what still writes for these private rows, which are going, and takes away their
+    /// `.part` files.
+    fn delete_parts(&mut self, rows: &[Entry]) {
+        let stopping: Vec<(u64, Transfer)> = rows
             .iter()
-            .filter_map(|id| self.transfers.remove(id))
+            .filter_map(|row| Some((row.id, self.transfers.remove(&row.id)?)))
             .collect();
-        for transfer in &stopping {
+        for (_, transfer) in &stopping {
             transfer.stop();
         }
         // The threads let go of their files within a moment.
@@ -132,22 +138,29 @@ impl Manager {
         while Instant::now() < deadline &&
             stopping
                 .iter()
-                .any(|transfer| transfer.progress().outcome.is_none())
+                .any(|(_, transfer)| transfer.progress().outcome.is_none())
         {
             std::thread::sleep(Duration::from_millis(10));
         }
-        for entry in self.private.all() {
+        for row in rows {
             // A finished or cancelled row holds its name no more: a file of that name may be
-            // another row's by now.
-            if !matches!(entry.state, State::Finished | State::Cancelled) {
-                let _ = std::fs::remove_file(entry.part_path());
+            // another row's by now. One whose thread was still there had not let go of it.
+            if stopping.iter().any(|(id, _)| *id == row.id) ||
+                !matches!(row.state, State::Finished | State::Cancelled)
+            {
+                let _ = std::fs::remove_file(row.part_path());
             }
         }
-        self.private = List::private();
-        self.sessions.clear();
-        self.began.retain(|id, _| *id < PRIVATE_IDS);
-        self.said.retain(|(kind, _)| !kind.is_private());
-        self.changed = true;
+    }
+
+    /// Takes rows off the list of private windows with `take`. Nothing would find their `.part`
+    /// files at the end of the session, so they go now.
+    fn take_private(&mut self, take: impl FnOnce(&mut List) -> usize) -> usize {
+        let mut rows: Vec<Entry> = self.private.all().cloned().collect();
+        let taken = take(&mut self.private);
+        rows.retain(|row| self.private.get(row.id).is_none());
+        self.delete_parts(&rows);
+        taken
     }
 
     /// The folder that the next download goes to (rule DL2).
@@ -320,17 +333,26 @@ impl Manager {
             },
             Action::Open => open_file(&entry.path()),
             Action::ShowInFolder => show_in_folder(&entry.path()),
-            Action::Remove => {
-                if let Some(transfer) = self.transfers.remove(&id) {
-                    transfer.stop();
-                    let _ = std::fs::remove_file(entry.part_path());
-                }
-                self.list_of_mut(Self::kind_of(id)).remove(id);
-                self.sessions.remove(&id);
-                self.changed = true;
-            },
+            Action::Remove => self.remove(id),
         }
         self.list.save();
+    }
+
+    /// "Remove": the row goes, and what still writes for it stops.
+    fn remove(&mut self, id: u64) {
+        if Self::kind_of(id).is_private() {
+            self.take_private(|list| usize::from(list.remove(id).is_some()));
+        } else {
+            if let Some(transfer) = self.transfers.remove(&id) {
+                transfer.stop();
+                if let Some(entry) = self.list.get(id) {
+                    let _ = std::fs::remove_file(entry.part_path());
+                }
+            }
+            self.list.remove(id);
+        }
+        self.sessions.remove(&id);
+        self.changed = true;
     }
 
     /// About how many seconds the running download `id` still takes.
@@ -354,7 +376,15 @@ impl Manager {
 
     /// "Clear the list" (rule DL13), which clears what the window shows.
     pub fn clear(&mut self, kind: WindowKind) {
-        self.list_of_mut(kind).clear();
+        match kind {
+            WindowKind::Ordinary => self.list.clear(),
+            WindowKind::Private => {
+                self.take_private(|list| {
+                    list.clear();
+                    0
+                });
+            },
+        }
         self.changed = true;
         self.list.save();
     }
@@ -363,7 +393,7 @@ impl Manager {
     /// `docs/design/ux/history.md`); the files stay, and so does a download that is running.
     pub fn clear_since(&mut self, since: Option<u64>) {
         // Clearing browsing data clears both kinds alike (rule PV6).
-        let private = self.private.clear_since(since);
+        let private = self.take_private(|list| list.clear_since(since));
         if self.list.clear_since(since) + private > 0 {
             self.changed = true;
         }
@@ -604,7 +634,60 @@ fn start(program: &Path, arguments: &[&OsStr]) {
 mod tests {
     use std::path::Path;
 
-    use super::{for_explorer, seconds_left};
+    use super::{Manager, PRIVATE_IDS, for_explorer, seconds_left};
+    use crate::download::{Head, State};
+    use crate::window_kind::WindowKind;
+
+    /// A private row in this state with a `.part` file, in `folder`.
+    fn row(manager: &mut Manager, state: State) -> (u64, std::path::PathBuf) {
+        let head = Head {
+            url: "http://example.org/a.bin".to_owned(),
+            ..Head::default()
+        };
+        let id = manager.add_row(WindowKind::Private, &head, state);
+        assert!(id >= PRIVATE_IDS);
+        let part = manager.get(id).expect("the row").part_path();
+        std::fs::write(&part, b"sesame").expect("written");
+        (id, part)
+    }
+
+    #[test]
+    fn a_private_row_that_goes_takes_its_part_file() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut manager = Manager::new(
+            None,
+            Some(folder.path().to_owned()),
+            false,
+            std::sync::Arc::new(|| {}),
+        );
+        let gone = |part: &Path| assert!(!part.exists(), "{}", part.display());
+
+        for state in [State::Paused, State::Failed("cut".to_owned())] {
+            let (_, part) = row(&mut manager, state.clone());
+            manager.clear(WindowKind::Private);
+            gone(&part);
+            let (_, part) = row(&mut manager, state);
+            manager.clear_since(None);
+            gone(&part);
+        }
+        let (id, part) = row(&mut manager, State::Paused);
+        manager.remove(id);
+        gone(&part);
+
+        // Cancelled, and the window closes before the thread was looked at.
+        let (id, part) = row(&mut manager, State::Running);
+        manager.end_transfer_of(id);
+        manager.set_state(id, State::Cancelled);
+        manager.end_private();
+        gone(&part);
+
+        // The same, cleared from the list first.
+        let (id, part) = row(&mut manager, State::Running);
+        manager.end_transfer_of(id);
+        manager.set_state(id, State::Cancelled);
+        manager.clear(WindowKind::Private);
+        gone(&part);
+    }
 
     #[test]
     fn the_time_left_is_at_the_speed_since_the_transfer_began() {

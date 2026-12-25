@@ -21,6 +21,7 @@ use crate::close_question::Stop;
 use crate::commands::{Key, Shortcut};
 use crate::data_folder;
 use crate::download::Action as DownloadAction;
+use crate::history::clear::{Data, Range, Request};
 use crate::history::store::Store as HistoryStore;
 use crate::permission::world::GUARD_MS;
 use crate::permission::{Answer, Feature, Kind, Remembered};
@@ -120,6 +121,16 @@ fn what_a_window_keeps_of_a_private_window_stays_apart() {
     assert_eq!(ordinary.permissions.remembered(Kind::Location), None);
     assert!(ordinary.loaded.borrow().profile.lists.answers.is_empty());
 
+    // PV6: clearing the answers in an ordinary window clears the private ones too.
+    ordinary.carry_out_clearing(Request {
+        range: Range::All,
+        since: None,
+        data: vec![Data::Answers],
+    });
+    let _ = private.permissions.show(Some(PAGE));
+    assert_eq!(private.permissions.remembered(Kind::Location), None);
+    let _ = block_location(&mut private);
+
     // Settings say that they are the same in every window.
     assert!(private.settings_facts().private);
     assert!(!ordinary.settings_facts().private);
@@ -176,6 +187,15 @@ async function write(value) {
     }));
     document.title = 'set ' + motion();
 }
+// Asks for a file that wants a sign-in, with a name and a password or without.
+function sign(user) {
+    const request = new XMLHttpRequest();
+    const address = '/' + location.search.slice(1) + '/auth';
+    if (user) request.open('GET', address, true, user, 'word');
+    else request.open('GET', address);
+    request.onloadend = () => { document.title = 'auth ' + request.status; };
+    request.send();
+}
 async function read() {
     let cached = '', stored = '';
     if (window.caches) { const found = await caches.match('/kept'); if (found) cached = await found.text(); }
@@ -189,7 +209,15 @@ async function read() {
 "#;
 
 fn page(path: &str) -> String {
-    let body = if path.ends_with("/set-ordinary") {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let body = if path.ends_with("/sign-in") {
+        return format!(
+            "<!doctype html><title>sesame</title><script>{SCRIPT}</script>\
+             <body><script>sign('{query}')</script>"
+        );
+    } else if path.ends_with("/ask") {
+        "<script>sign('')</script>"
+    } else if path.ends_with("/set-ordinary") {
         "<script>write('ordinary')</script>"
     } else if path.ends_with("/set-private") {
         "<script>write('private')</script>"
@@ -210,6 +238,7 @@ fn answer(mut stream: TcpStream, asked: &Asked) {
         return;
     }
     let (mut cookie, mut range) = (String::new(), String::new());
+    let mut signed_in = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
@@ -219,6 +248,7 @@ fn answer(mut stream: TcpStream, asked: &Asked) {
             match name.to_ascii_lowercase().as_str() {
                 "cookie" => cookie = value.trim().to_owned(),
                 "range" => range = value.trim().to_owned(),
+                "authorization" => signed_in = true,
                 _ => {},
             }
         }
@@ -255,7 +285,18 @@ fn answer(mut stream: TcpStream, asked: &Asked) {
         std::thread::sleep(Duration::from_secs(300));
         return;
     }
-    let (kind, cache, body) = if path.ends_with("/cached") {
+    if path.ends_with("/auth") && !signed_in {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"r\"\r\n\
+             Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    let (kind, cache, body) = if path.ends_with("/auth") {
+        // Cached, so that a shared cache would hand it to the other kind.
+        ("text/plain", "max-age=600", "signed in".to_owned())
+    } else if path.ends_with("/cached") {
         ("text/plain", "max-age=600", "kept".to_owned())
     } else if path.ends_with("/tracker.js") {
         ("text/javascript", "no-store", String::new())
@@ -393,6 +434,8 @@ fn one_run() {
     });
     // The default zoom and not the site's (rule PV2), and less motion as the settings say.
     assert_eq!(app.tabs.active().page.title.as_deref(), Some("set 1 true"));
+    // The first page was private from its first request: it was not loaded as an ordinary one.
+    assert_eq!(times(&asked, "/set-private").len(), 1);
 
     // Cookies, storage and caches: set in one kind, not found in the other, both ways round.
     let nothing = "read [|||] ";
@@ -440,6 +483,23 @@ fn one_run() {
         requests.iter().all(|(cookie, _)| cookie == "c=private"),
         "{requests:?}"
     );
+
+    // Sign-ins to a site: what one kind signed in with is not the other's, both ways. A page
+    // that names nobody is refused.
+    for (from, to, user) in [
+        (WindowKind::Private, WindowKind::Ordinary, "private"),
+        (WindowKind::Ordinary, WindowKind::Private, "ordinary"),
+    ] {
+        let found = open(
+            &mut app,
+            from,
+            &ordinary(&format!("sign-in?{user}")),
+            "auth ",
+        );
+        assert_eq!(found, "auth 200", "{user} signs in");
+        let found = open(&mut app, to, &ordinary(&format!("ask?{user}")), "auth ");
+        assert_eq!(found, "auth 401", "{user}, asked from the other kind");
+    }
 
     // Zoom set in a private window is not written.
     open(&mut app, WindowKind::Private, &private("read"), "read ");
@@ -491,7 +551,21 @@ fn one_run() {
     assert_eq!(cookie, "c=private");
     assert!(range.starts_with("bytes="), "{range}");
 
-    // Closing the last private window while it arrives asks first (rule PV5).
+    // Closing the last private window while it arrives asks first (rule PV5). The question has
+    // the keyboard, also when a field had it: nothing typed gets past it.
+    let _ = app.set_focus(Focus::Address);
+    let typed = app.tabs.active().address.clone();
+    assert!(
+        app.request_close().units() > 0,
+        "the field keeps the keyboard"
+    );
+    let _ = app.update(Message::AddressEdited("elsewhere".to_owned()));
+    let _ = app.update(Message::Command(crate::commands::Command::GoToAddress));
+    assert_eq!(app.tabs.active().address, typed);
+    assert_eq!(app.close_question, Some(Stop::Keep));
+    let _ = app.update(key(Key::Enter));
+    assert_eq!(app.close_question, None);
+    assert_eq!(app.focus, Focus::Address);
     let _ = app.run(crate::commands::Command::CloseWindow);
     assert_eq!(app.close_question, Some(Stop::Keep));
     let tree = access::build(&app.access_state(), &Layout::default());

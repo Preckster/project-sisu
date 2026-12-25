@@ -73,7 +73,9 @@ impl App {
             let shared = app.site.shared();
             hook.with_exception(Arc::new(move |page| shared.is_off_for_private(page)))
         });
-        match Engine::with_storage(
+        match Engine::with_storage_of(
+            kind,
+            private_hook,
             wake,
             size,
             app.text_scale,
@@ -85,10 +87,6 @@ impl App {
         ) {
             Ok(mut engine) => {
                 limit::step("opening the window");
-                engine.set_private_blocker(private_hook);
-                if kind.is_private() {
-                    engine.make_private();
-                }
                 engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);
                 app.apply_zoom();

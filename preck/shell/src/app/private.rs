@@ -20,7 +20,8 @@ impl App {
     pub(super) fn request_close(&mut self) -> Task<Message> {
         if self.asks_before_close() {
             self.close_question = Some(Stop::default());
-            return Task::none();
+            // A field of Iced's would go on taking letters and Enter.
+            return widget::operate(widget::operation::focusable::unfocus::<Message>());
         }
         self.window_task(window::close)
     }
@@ -37,7 +38,8 @@ impl App {
             return Task::none();
         }
         match answer {
-            Stop::Keep => Task::none(),
+            // The field that had the keyboard has it again.
+            Stop::Keep => self.set_focus(self.focus),
             // What is downloading is cancelled as the window goes (`forget_private_session`).
             Stop::Cancel => self.window_task(window::close),
         }
@@ -56,6 +58,15 @@ impl App {
                 Pressed::Answer(answer) => self.answer_close_question(answer),
             }),
             Message::Chord(_) |
+            // What a field of Iced's says, and what Enter in one asks for.
+            Message::AddressEdited(_) |
+            Message::FindEdited(_) |
+            Message::GroupNamed(_) |
+            Message::ProxyPassword(_) |
+            Message::ReportDescribe(_) |
+            Message::ReportEdit(_) |
+            Message::Command(_) |
+            Message::Pressed(_) |
             Message::SettingsInput(_) |
             Message::PageKey(_) |
             Message::PageIme(_) => Some(Task::none()),

@@ -1407,8 +1407,40 @@ impl Engine {
         less_motion: bool,
         storage: Option<PathBuf>,
     ) -> Result<Self, EngineError> {
+        Engine::with_storage_of(
+            WindowKind::Ordinary,
+            blocker.clone(),
+            wake,
+            size,
+            scale,
+            url,
+            blocker,
+            proxy,
+            less_motion,
+            storage,
+        )
+    }
+
+    /// [`Engine::with_storage`] for a window of this `kind`: the first page is of it from its
+    /// first request. `private_blocker` is the blocker as private pages have it, which lets go
+    /// what was turned off in a private window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_storage_of(
+        kind: WindowKind,
+        private_blocker: Option<Hook>,
+        wake: impl Fn() + Send + Sync + 'static,
+        size: PhysicalSize<u32>,
+        scale: f32,
+        url: Url,
+        blocker: Option<Hook>,
+        proxy: Option<&proxy::Preferences>,
+        less_motion: bool,
+        storage: Option<PathBuf>,
+    ) -> Result<Self, EngineError> {
         let keeper = keep_awake::of_this_system();
         Engine::build(
+            kind,
+            private_blocker,
             wake,
             size,
             scale,
@@ -1433,6 +1465,8 @@ impl Engine {
         keeper: Option<Box<dyn servo::WakeLockDelegate>>,
     ) -> Result<Self, EngineError> {
         Engine::build(
+            WindowKind::Ordinary,
+            blocker.clone(),
             wake,
             size,
             scale,
@@ -1447,6 +1481,8 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)]
     fn build(
+        kind: WindowKind,
+        private_blocker: Option<Hook>,
         wake: impl Fn() + Send + Sync + 'static,
         size: PhysicalSize<u32>,
         scale: f32,
@@ -1517,7 +1553,7 @@ impl Engine {
 
         let core = Rc::new(Core {
             servo,
-            private_blocker: RefCell::new(blocker.clone()),
+            private_blocker: RefCell::new(private_blocker),
             blocker,
             closed,
             drawing_stopped,
@@ -1527,7 +1563,8 @@ impl Engine {
             wake,
             websites,
         });
-        let engine = Engine::over(core, context, clock, scale, 1.0);
+        let mut engine = Engine::over(core, context, clock, scale, 1.0);
+        engine.kind = kind;
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
         Ok(engine.with_first_page(url))
@@ -1645,11 +1682,6 @@ impl Engine {
         }
     }
 
-    /// The blocker of private pages: it lets go what was turned off in a private window.
-    pub fn set_private_blocker(&self, blocker: Option<Hook>) {
-        self.private_blocker.replace(blocker);
-    }
-
     /// The last private window is going: what closed private pages left is
     /// forgotten as this window's engine goes.
     pub fn forget_private_at_close(&self) {
@@ -1660,20 +1692,6 @@ impl Engine {
     /// storage and cache of the private session (`docs/design/ux/windows.md`, PV2).
     pub fn set_window_kind(&mut self, kind: WindowKind) {
         self.kind = kind;
-    }
-
-    /// For a window that is private from its start, before it opens another tab: the page that
-    /// the engine started with is made again as a private one.
-    pub fn make_private(&mut self) {
-        self.kind = WindowKind::Private;
-        let url = self.views[0].shared.requested.borrow().first().cloned();
-        let url = url.and_then(|url| Url::parse(&url).ok());
-        let Some(url) = url else {
-            return;
-        };
-        let first = self.make_view(url, None);
-        first.webview.show();
-        self.views[0] = first;
     }
 
     /// The page that is shown.
