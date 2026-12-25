@@ -11,7 +11,8 @@ use js::context::JSContext;
 use js::conversions::ToJSValConvertible;
 use js::jsapi::Heap;
 use js::jsval::{DoubleValue, JSVal, NullValue, ObjectValue, UndefinedValue};
-use js::rust::HandleValue;
+use js::rust::wrappers2::JS_ClearPendingException;
+use js::rust::{HandleValue, MutableHandleValue};
 use profile_traits::generic_callback::GenericCallback;
 use script_bindings::reflector::{DomObject, reflect_dom_object};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,27 @@ use crate::dom::indexeddb::idbobjectstore::IDBObjectStore;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
 use crate::dom::indexeddb::key::key_type_to_jsval;
 use crate::realms::enter_auto_realm;
+
+/// Sets `value` to what a stored record holds. A record that cannot be read gives a
+/// "NotReadableError" `DOMException`.
+/// <https://w3c.github.io/IndexedDB/#object-store-retrieval-operation>
+pub(crate) fn read_record_value(
+    cx: &mut JSContext,
+    global: &GlobalScope,
+    stored: &[u8],
+    value: MutableHandleValue,
+) -> Fallible<()> {
+    let data = postcard::from_bytes(stored).map_err(|_| Error::NotReadable(None))?;
+    if structuredclone::read(cx, global, data, value).is_err() {
+        // The request gets the error, not the script that happens to run next.
+        #[expect(unsafe_code)]
+        unsafe {
+            JS_ClearPendingException(cx)
+        };
+        return Err(Error::NotReadable(None));
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 struct RequestListener {
@@ -177,11 +199,8 @@ impl RequestListener {
                     array.to_jsval(cx, answer.handle_mut());
                 },
                 IdbResult::Value(serialized_data) => {
-                    let result = postcard::from_bytes(&serialized_data)
-                        .map_err(|_| Error::Data(None))
-                        .and_then(|data| {
-                            structuredclone::read(cx, &global, data, answer.handle_mut())
-                        });
+                    let result =
+                        read_record_value(cx, &global, &serialized_data, answer.handle_mut());
                     if let Err(e) = result {
                         warn!("Error reading structuredclone data");
                         Self::handle_async_request_error(&global, cx, request, e, self.request_id);
@@ -191,11 +210,12 @@ impl RequestListener {
                 IdbResult::Values(serialized_values) => {
                     rooted!(&in(cx) let mut values = vec![JSVal::default(); serialized_values.len()]);
                     for (i, serialized_data) in serialized_values.into_iter().enumerate() {
-                        let result = postcard::from_bytes(&serialized_data)
-                            .map_err(|_| Error::Data(None))
-                            .and_then(|data| {
-                                structuredclone::read(cx, &global, data, values.handle_mut_at(i))
-                            });
+                        let result = read_record_value(
+                            cx,
+                            &global,
+                            &serialized_data,
+                            values.handle_mut_at(i),
+                        );
                         if let Err(e) = result {
                             warn!("Error reading structuredclone data");
                             Self::handle_async_request_error(

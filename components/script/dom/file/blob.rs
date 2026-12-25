@@ -121,7 +121,7 @@ impl Serializable<crate::DomTypeHolder> for Blob {
         owner: &GlobalScope,
         serialized: BlobImpl,
     ) -> Result<DomRoot<Self>, ()> {
-        Ok(Blob::new(cx, owner, serialized))
+        Ok(Blob::new(cx, owner, serialized.with_new_id()))
     }
 
     fn serialized_storage<'a>(

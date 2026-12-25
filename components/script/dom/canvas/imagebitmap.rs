@@ -645,6 +645,11 @@ impl Serializable<crate::DomTypeHolder> for ImageBitmap {
         owner: &GlobalScope,
         serialized: Self::Data,
     ) -> Result<DomRoot<Self>, ()> {
+        // Stored data need not hold the pixels that its size says.
+        if !serialized.bitmap_data.is_whole() {
+            return Err(());
+        }
+
         // Step 1. Set value's bitmap data to serialized.[[BitmapData]].
         Ok(ImageBitmap::new(
             cx,

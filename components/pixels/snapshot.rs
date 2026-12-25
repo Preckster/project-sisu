@@ -506,6 +506,53 @@ impl SharedSnapshot {
     }
 }
 
+/// For `#[serde(with)]`: a [`SharedSnapshot`] with its pixels written out. Its own form holds a
+/// handle of shared memory, which only means something in the message that carries it, so it
+/// cannot be stored.
+pub mod by_value {
+    use std::borrow::Cow;
+
+    use serde::{Deserializer, Serializer};
+
+    use super::*;
+
+    #[derive(Deserialize, Serialize)]
+    struct ByValue<'a> {
+        size: Size2D<u32>,
+        memory: Cow<'a, [u8]>,
+        byte_range: Range<usize>,
+        format: SnapshotPixelFormat,
+        alpha_mode: SnapshotAlphaMode,
+    }
+
+    pub fn serialize<S: Serializer>(
+        snapshot: &SharedSnapshot,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        ByValue {
+            size: snapshot.size,
+            memory: Cow::Borrowed(&snapshot.data[..]),
+            byte_range: snapshot.byte_range.clone(),
+            format: snapshot.format,
+            alpha_mode: snapshot.alpha_mode,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SharedSnapshot, D::Error> {
+        let stored = ByValue::deserialize(deserializer)?;
+        Ok(SharedSnapshot {
+            size: stored.size,
+            data: Arc::new(GenericSharedMemory::from_vec(stored.memory.into_owned())),
+            byte_range: stored.byte_range,
+            format: stored.format,
+            alpha_mode: stored.alpha_mode,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
