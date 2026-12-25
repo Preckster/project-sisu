@@ -1,0 +1,361 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A frame's page that is redirected to another site while the frame has asked for another load,
+//! and that load is not made either (issue #1409). Three sites of one server: the tab's page is
+//! at `localhost`, the frame's at `127.0.0.1`, and the redirected one at `127.0.0.2`.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use servo::{TraversalId, WebView, WebViewBuilder, WebViewDelegate};
+use servo_config::opts;
+use url::Url;
+
+use crate::common::{ServoTest, evaluate_javascript};
+use crate::{comes_true, spin_for_at_most, wait_for_title};
+
+tests![
+    test_a_redirect_after_the_frame_has_asked_for_another_load_leaves_nothing_pending,
+    test_a_load_asked_for_after_the_redirect_leaves_nothing_pending,
+    test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal,
+];
+
+/// How often each name was asked for, and whether it is released.
+#[derive(Default)]
+struct Names(Mutex<HashMap<String, (usize, bool)>>);
+
+impl Names {
+    fn ask(&self, name: &str) -> usize {
+        let mut names = self.0.lock().unwrap();
+        let entry = names.entry(name.to_owned()).or_default();
+        entry.0 += 1;
+        entry.0
+    }
+
+    fn asked(&self, name: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .get(name)
+            .is_some_and(|name| name.0 > 0)
+    }
+
+    fn release(&self, name: &str) {
+        self.0.lock().unwrap().entry(name.to_owned()).or_default().1 = true;
+    }
+
+    fn wait_for_release(&self, name: &str) {
+        while !self.0.lock().unwrap().get(name).is_some_and(|name| name.1) {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// The ports of the server: `port` for `localhost` and `127.0.0.1`, `third` for `127.0.0.2`.
+#[derive(Clone, Copy)]
+struct Ports {
+    port: u16,
+    third: u16,
+}
+
+/// What the server answers to `path`: a status, a header line and the body.
+fn answer(path: &str, ports: Ports, names: &Names) -> (u16, String, String) {
+    let Ports { port, third } = ports;
+    let html = |body: String| {
+        (
+            200,
+            "Content-Type: text/html\r\n".to_owned(),
+            format!("<!DOCTYPE html>{body}"),
+        )
+    };
+    let redirect = || {
+        names.ask("redirect");
+        names.wait_for_release("redirect");
+        (
+            302,
+            format!("Location: http://127.0.0.1:{port}/land\r\n"),
+            String::new(),
+        )
+    };
+    // A page of a frame says where it is when it is asked.
+    let where_it_is = "onmessage = () => parent.postMessage(location.pathname, '*');";
+    // And asks for another load when the test says so.
+    let asks_again = "fetch('/wait/ask').then(() => { location.href = '/land'; \
+                      setTimeout(() => fetch('/wait/asked'), 100); });";
+    // The page of the tab. `block` keeps its event loop from answering until the test says so.
+    let tab = |frame: String, script: String| {
+        html(format!(
+            "<title>loading</title><body onload=\"document.title = 'loaded'\">\
+             <iframe src='{frame}'></iframe><img src='/wait/gate'><script>\
+             const frame = document.querySelector('iframe'); let said;\
+             function block() {{ const request = new XMLHttpRequest(); \
+             request.open('GET', '/wait/tab', false); request.send(); }}\
+             {script}</script>"
+        ))
+    };
+    match path {
+        // The tab's page sends its frame on, and then does not answer.
+        "/tab/sends-its-frame" => tab(
+            format!("http://127.0.0.1:{port}/asks"),
+            format!(
+                "onmessage = () => {{ onmessage = (event) => said = event.data; \
+                 frame.src = 'http://127.0.0.2:{third}/held'; block(); }};"
+            ),
+        ),
+        "/asks" => html(format!(
+            "<script>{where_it_is} parent.postMessage('ready', '*'); {asks_again}</script>"
+        )),
+        // The frame goes on by itself, and asks again later.
+        "/tab/waits" => tab(
+            format!("http://127.0.0.1:{port}/goes-on"),
+            "onmessage = (event) => said = event.data;".to_owned(),
+        ),
+        "/goes-on" => html(format!(
+            "<script>{where_it_is} location.href = 'http://127.0.0.2:{third}/held'; \
+             {asks_again}</script>"
+        )),
+        // The frame shows a page that history is to load again.
+        "/tab/history" => tab(
+            format!("http://127.0.0.2:{third}/once"),
+            format!(
+                "onmessage = (event) => {{ said = event.data; if (said === 'once') \
+                 frame.src = 'http://127.0.0.1:{port}/asks'; }};"
+            ),
+        ),
+        "/once" if names.ask("once") == 1 => {
+            html("<script>parent.postMessage('once', '*');</script>".to_owned())
+        },
+        "/once" | "/held" => redirect(),
+        "/land" => html(format!("<title>land</title><script>{where_it_is}</script>")),
+        _ => match path.strip_prefix("/wait/") {
+            Some(name) => {
+                names.ask(name);
+                names.wait_for_release(name);
+                html(String::new())
+            },
+            None => (404, String::new(), String::new()),
+        },
+    }
+}
+
+fn serve(stream: TcpStream, ports: Ports, names: &Names) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let path = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned();
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header == "\r\n" {
+            break;
+        }
+    }
+    let (status, headers, body) = answer(&path, ports, names);
+    write!(
+        reader.get_mut(),
+        "HTTP/1.1 {status} x\r\n{headers}Cache-Control: no-store\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn start_server(names: &Arc<Names>) -> Ports {
+    let listeners =
+        ["127.0.0.1", "127.0.0.2"].map(|address| TcpListener::bind((address, 0)).expect("a port"));
+    let [port, third] =
+        [0, 1].map(|index: usize| listeners[index].local_addr().expect("an address").port());
+    let ports = Ports { port, third };
+    for listener in listeners {
+        let names = names.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let names = names.clone();
+                thread::spawn(move || {
+                    let _ = serve(stream, ports, &names);
+                });
+            }
+        });
+    }
+    ports
+}
+
+#[derive(Default)]
+struct Delegate {
+    traversal_complete: Cell<bool>,
+}
+
+impl WebViewDelegate for Delegate {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        webview.paint();
+    }
+
+    fn notify_traversal_complete(&self, _webview: WebView, _traversal_id: TraversalId) {
+        self.traversal_complete.set(true);
+    }
+}
+
+struct GivenUpTest {
+    servo_test: ServoTest,
+    webview: WebView,
+    delegate: Rc<Delegate>,
+    names: Arc<Names>,
+    ports: Ports,
+}
+
+impl GivenUpTest {
+    fn open(path: &str) -> Self {
+        let names: Arc<Names> = Arc::default();
+        let ports = start_server(&names);
+        let servo_test = ServoTest::new_with_builder(|builder| {
+            let mut opts = opts::Opts::default();
+            opts.multiprocess = true;
+            let mut preferences = servo::Preferences::default();
+            preferences.network_proxy_mode = "none".into();
+            // No page that was left is kept, so going back loads it again.
+            preferences.session_history_max_length = 0;
+            builder.opts(opts).preferences(preferences)
+        });
+        // `nextest` ends a test after 20 seconds, without its message.
+        servo_test.set_deadline(Duration::from_secs(16));
+        let delegate = Rc::new(Delegate::default());
+        let url = Url::parse(&format!("http://localhost:{}{path}", ports.port)).expect("a URL");
+        let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+            .delegate(delegate.clone())
+            .url(url)
+            .build();
+        Self {
+            servo_test,
+            webview,
+            delegate,
+            names,
+            ports,
+        }
+    }
+
+    fn wait_until_asked(&self, name: &str) {
+        self.servo_test.spin_for(
+            || format!("a request for {name}"),
+            || !self.names.asked(name),
+        );
+    }
+
+    /// Time for what was sent to reach the constellation, or the page's event loop.
+    fn settle(&self) {
+        spin_for_at_most(&self.servo_test, Duration::from_millis(500), || true);
+    }
+
+    /// A picture of the tab is taken only when no load is on its way in it.
+    fn assert_nothing_is_pending(&self) {
+        let taken = Rc::new(Cell::new(false));
+        self.webview.take_screenshot(None, {
+            let taken = taken.clone();
+            move |result| taken.set(result.is_ok())
+        });
+        self.servo_test
+            .spin_for(|| "a picture of the tab".to_owned(), || !taken.get());
+    }
+
+    fn assert_frame_is_at(&self, path: &str) {
+        let script = format!("frames[0].postMessage('where', '*'); said === '{path}'");
+        assert!(
+            comes_true(&self.servo_test, &self.webview, &script),
+            "the frame is not at {path}: {:?}",
+            evaluate_javascript(&self.servo_test, self.webview.clone(), "said")
+        );
+    }
+
+    /// Leave the tab's page while it has not answered, so that the frame's page is left when the
+    /// answer comes and the load that the frame asked for is dropped. Then come back.
+    fn drop_the_asked_load_and_come_back(&self) {
+        let away = format!("http://127.0.0.2:{}/land", self.ports.third);
+        self.webview.load(Url::parse(&away).expect("a URL"));
+        assert!(wait_for_title(&self.servo_test, &self.webview, "land"));
+        // The redirect, if it is still held back.
+        self.names.release("redirect");
+        self.settle();
+        self.names.release("tab");
+        self.settle();
+        self.assert_nothing_is_pending();
+
+        self.names.release("gate");
+        self.webview.go_back(1);
+        assert!(
+            wait_for_title(&self.servo_test, &self.webview, "loaded"),
+            "the page around the frame got no `load` event"
+        );
+    }
+}
+
+fn test_a_redirect_after_the_frame_has_asked_for_another_load_leaves_nothing_pending() {
+    let test = GivenUpTest::open("/tab/sends-its-frame");
+    test.wait_until_asked("redirect");
+    test.wait_until_asked("tab");
+    test.names.release("ask");
+    test.wait_until_asked("asked");
+    test.settle();
+    test.drop_the_asked_load_and_come_back();
+    test.assert_frame_is_at("/asks");
+}
+
+fn test_a_load_asked_for_after_the_redirect_leaves_nothing_pending() {
+    let test = GivenUpTest::open("/tab/waits");
+    test.wait_until_asked("redirect");
+    // The tab's page has answered for the redirected page. Now it stops answering.
+    evaluate_javascript(
+        &test.servo_test,
+        test.webview.clone(),
+        "setTimeout(block, 0); 'run'",
+    )
+    .expect("the script runs");
+    test.wait_until_asked("tab");
+    test.names.release("redirect");
+    test.settle();
+    test.names.release("ask");
+    test.wait_until_asked("asked");
+    test.settle();
+    test.drop_the_asked_load_and_come_back();
+    test.assert_frame_is_at("/goes-on");
+}
+
+fn test_a_redirect_of_a_frame_that_history_loads_again_ends_the_traversal() {
+    let test = GivenUpTest::open("/tab/history");
+    test.names.release("gate");
+    assert!(wait_for_title(&test.servo_test, &test.webview, "loaded"));
+    // The frame's second page, which the tab's page sends it to.
+    test.assert_frame_is_at("/asks");
+    test.webview.go_back(1);
+    test.wait_until_asked("redirect");
+    evaluate_javascript(
+        &test.servo_test,
+        test.webview.clone(),
+        "setTimeout(block, 0); 'run'",
+    )
+    .expect("the script runs");
+    test.wait_until_asked("tab");
+    test.names.release("ask");
+    test.wait_until_asked("asked");
+    test.settle();
+    test.names.release("redirect");
+    test.servo_test.spin_for(
+        || "the end of the traversal".to_owned(),
+        || !test.delegate.traversal_complete.get(),
+    );
+    // The load that the frame asked for is made.
+    test.names.release("tab");
+    test.assert_frame_is_at("/land");
+    test.assert_nothing_is_pending();
+}
