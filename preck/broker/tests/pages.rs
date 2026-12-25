@@ -2409,14 +2409,14 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
     assert_eq!(
         painting(
             &world,
-            PaintMessage::GenerateImageKeysForPipeline(world.webview, world.page)
+            PaintMessage::GenerateImageKeysForPipeline(world.webview, world.page, 1)
         ),
         Ok(())
     );
     assert!(
         painting(
             &world,
-            PaintMessage::GenerateImageKeysForPipeline(world.foreign_webview, world.page)
+            PaintMessage::GenerateImageKeysForPipeline(world.foreign_webview, world.page, 1)
         )
         .is_err()
     );

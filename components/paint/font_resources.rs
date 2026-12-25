@@ -10,7 +10,7 @@ use std::hash::{BuildHasher, RandomState};
 
 use log::warn;
 use paint_api::{UNUSED_KEY_NUMBER, unused_font_instance_key, unused_font_key};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::id::{PainterId, PipelineId};
 use webrender::{AddFont, ResourceUpdate, Transaction};
 use webrender_api::{
@@ -22,10 +22,11 @@ use webrender_api::{
 /// sends the transaction, that the font of a new instance is one that it knows.
 #[derive(Default)]
 pub(crate) struct KnownFonts {
-    added: FxHashSet<FontKey>,
+    /// Each with what added it, for a new WebRender after a lost device (#1416).
+    added: FxHashMap<FontKey, AddFont>,
     /// The instances that WebRender has been given. It takes a deletion of a key that it does
     /// not hold for one of its own keys of that number, which may be another page's.
-    instances: FxHashSet<FontInstanceKey>,
+    instances: FxHashMap<FontInstanceKey, Instance>,
     /// The numbers of the keys that [`new_font_keys`] has given out for this window and that
     /// have not been deleted: the only ones that a new font or instance is added under.
     /// WebRender forgets a deleted font later, in its own thread, and until then ignores an
@@ -77,7 +78,48 @@ impl KeyNumbers {
     }
 }
 
+/// What a font instance was added with.
+struct Instance {
+    font: FontKey,
+    size: f32,
+    options: FontInstanceOptions,
+    platform_options: FontInstancePlatformOptions,
+    variations: Vec<FontVariation>,
+}
+
+impl Instance {
+    fn add_to(&self, transaction: &mut Transaction, key: FontInstanceKey) {
+        transaction.add_font_instance(
+            key,
+            self.font,
+            self.size,
+            Some(self.options),
+            Some(self.platform_options),
+            self.variations.clone(),
+        );
+    }
+}
+
 impl KnownFonts {
+    /// The transactions that give a new WebRender the fonts and instances that are held, the
+    /// fonts first.
+    pub(crate) fn replay(&self) -> Vec<Transaction> {
+        let mut transactions: Vec<_> = self
+            .added
+            .values()
+            .map(|font| transaction_adding_font(font.clone()))
+            .collect();
+        let mut instances = Transaction::new();
+        for (key, instance) in &self.instances {
+            // An instance may outlive its font, and WebRender `assert!`s that it is there.
+            if self.added.contains_key(&instance.font) {
+                instance.add_to(&mut instances, *key);
+            }
+        }
+        transactions.push(instances);
+        transactions
+    }
+
     fn new_key_number(&mut self) -> u32 {
         let number = self.numbers.next();
         if number != UNUSED_KEY_NUMBER {
@@ -130,11 +172,11 @@ impl KnownFonts {
             warn!("Left out a font: {key:?} is the key of no font.");
             return None;
         }
-        if !self.added.contains(&key) && !self.open.contains(&key.1) {
+        if !self.added.contains_key(&key) && !self.open.contains(&key.1) {
             warn!("Left out a font: the key {key:?} is deleted or was never given.");
             return None;
         }
-        self.added.insert(key);
+        self.added.insert(key, font.clone());
         Some(transaction_adding_font(font))
     }
 
@@ -149,14 +191,14 @@ impl KnownFonts {
         let mut holds_any = false;
         for instance in instance_keys {
             self.open.remove(&instance.1);
-            if self.instances.remove(&instance) {
+            if self.instances.remove(&instance).is_some() {
                 transaction.delete_font_instance(instance);
                 holds_any = true;
             }
         }
         for key in keys {
             self.open.remove(&key.1);
-            if self.added.remove(&key) {
+            if self.added.remove(&key).is_some() {
                 transaction.delete_font(key);
                 holds_any = true;
             }
@@ -176,7 +218,7 @@ impl KnownFonts {
         platform_options: FontInstancePlatformOptions,
         variations: Vec<FontVariation>,
     ) -> Option<Transaction> {
-        if !self.added.contains(&font) {
+        if !self.added.contains_key(&font) {
             warn!("Left out an instance of a font: there is no font {font:?}.");
             return None;
         }
@@ -184,20 +226,20 @@ impl KnownFonts {
             warn!("Left out a font instance: {instance:?} is the key of no instance.");
             return None;
         }
-        if !self.instances.contains(&instance) && !self.open.contains(&instance.1) {
+        if !self.instances.contains_key(&instance) && !self.open.contains(&instance.1) {
             warn!("Left out a font instance: the key {instance:?} is deleted or was never given.");
             return None;
         }
-        self.instances.insert(instance);
-        let mut transaction = Transaction::new();
-        transaction.add_font_instance(
-            instance,
+        let added = Instance {
             font,
             size,
-            Some(options),
-            Some(platform_options),
+            options,
+            platform_options,
             variations,
-        );
+        };
+        let mut transaction = Transaction::new();
+        added.add_to(&mut transaction, instance);
+        self.instances.insert(instance, added);
         Some(transaction)
     }
 }

@@ -143,6 +143,10 @@ pub(crate) struct ConstellationWebView {
     /// the crash page or another page takes its place.
     pub lost_page: Option<LostPage>,
 
+    /// The crash page that is on its way for a load of the tab's page whose process is gone,
+    /// with the reason and backtrace that the embedder is told when it is there.
+    pub crash_to_report: Option<(PipelineId, String, Option<String>)>,
+
     /// What the tab was to be made with, when the load of its first page was given up (an answer
     /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
     /// The next address that the person asks for makes the page with it (issue #1508).
@@ -193,6 +197,7 @@ impl ConstellationWebView {
             has_system_focus: true,
             accessibility_active: false,
             lost_page: None,
+            crash_to_report: None,
             first_page_given_up: None,
             screenshot_readiness_requests: Default::default(),
         }
