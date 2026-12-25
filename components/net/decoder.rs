@@ -92,6 +92,8 @@ pub struct Decoder {
     inner: Inner,
 }
 
+type ZstdStream = FramedRead<ZstdReader<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>;
+
 #[derive(PartialEq)]
 enum DecoderType {
     Gzip,
@@ -110,7 +112,7 @@ enum Inner {
     /// A `Brotli` decoder will uncompress the brotli-encoded response content before returning it.
     Brotli(FramedRead<BrotliDecoder<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>),
     /// A `Zstd` decoder will uncompress the zstd-encoded response content before returning it.
-    Zstd(Box<FramedRead<ZstdReader<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>>),
+    Zstd(Box<ZstdStream>),
     /// A decoder that doesn't have a value yet.
     Pending(Pending),
 }
