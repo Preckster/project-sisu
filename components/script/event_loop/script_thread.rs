@@ -44,8 +44,8 @@ use devtools_traits::{
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
-    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, LoadStatus,
-    MediaSessionActionType, ViewportDetails, WebDriverScriptCommand,
+    InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, MediaSessionActionType,
+    ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
 use euclid::Rect;
@@ -96,7 +96,7 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, PipelineId, PipelineNamespace, ScriptEventLoopId,
-    ServiceWorkerId, WebViewId, WorkerId,
+    ServiceWorkerId, ServiceWorkerRegistrationId, WebViewId, WorkerId,
 };
 use servo_base::threadboost::{BoostAffinity, ThreadPriority};
 use servo_base::{Epoch, generic_channel};
@@ -2122,8 +2122,42 @@ impl ScriptThread {
             .queue(task);
     }
 
+    /// <https://w3c.github.io/ServiceWorker/#install>
+    fn handle_service_worker_update_found(
+        &self,
+        pipeline_id: PipelineId,
+        registration_id: ServiceWorkerRegistrationId,
+    ) {
+        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
+            log::warn!(
+                "Received update sw worker state for unknown pipeline: {:?}",
+                pipeline_id
+            );
+            return;
+        };
+
+        let trusted_global = Trusted::new(&*global);
+
+        // Step 4. For each settingsObject of settingsObjects,
+        // queue a task on settingsObject’s responsible event loop in the
+        // DOM manipulation task source to run the following steps:
+        let task = task!(fire_update_found: move |cx| {
+            trusted_global.root().fire_update_found(cx, registration_id);
+        });
+        global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue(task);
+    }
+
     fn handle_msg_from_constellation(&self, cx: &mut JSContext, msg: ScriptThreadMessage) {
         match msg {
+            ScriptThreadMessage::ServiceWorkerUpdateFound {
+                pipeline_id,
+                registration_id,
+            } => {
+                self.handle_service_worker_update_found(pipeline_id, registration_id);
+            },
             ScriptThreadMessage::UpdateServiceWorkerState {
                 pipeline_id,
                 state,
@@ -2382,11 +2416,6 @@ impl ScriptThread {
             },
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, embedder_epoch) => {
                 self.set_accessibility_active(pipeline_id, active, embedder_epoch);
-            },
-            ScriptThreadMessage::ReportLoadStatus(pipeline_id) => {
-                if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
-                    document.report_load_status_again();
-                }
             },
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
@@ -4333,13 +4362,6 @@ impl ScriptThread {
             );
         }
 
-        // The activation reports the new address to the embedder, which may still hold
-        // "complete" for the page before. The document is only initialized once enough of the
-        // body has come, so say here already that a load is under way (issue #1112).
-        if window.is_top_level() && !incomplete.load_data.is_initial_about_blank {
-            document.report_load_status(LoadStatus::Started);
-        }
-
         self.senders
             .pipeline_to_constellation_sender
             .send((
@@ -4649,7 +4671,9 @@ impl ScriptThread {
                 LoadOrigin::Script(ref snapshot) => {
                     Some(MutableOrigin::from_snapshot(snapshot.clone()))
                 },
-                _ => None,
+                // Step 3 of <https://html.spec.whatwg.org/multipage/#navigate>.
+                // Step 6.3 doesn't apply, as no document started this load.
+                _ => Some(MutableOrigin::new(ImmutableOrigin::new_opaque())),
             }
         };
 
@@ -5109,16 +5133,11 @@ impl ScriptThread {
             return;
         };
         window.stop_loading(cx);
-        // A page that was to take this one's place may have said that it loads just before it
-        // was told to exit, after the embedder asked to stop. So this page says its own status
-        // once more, or the tab would load for good (issue #1245).
-        window.Document().report_load_status_again();
         window.send_to_constellation(ScriptToConstellationMessage::Stopped);
     }
 
     fn handle_reload(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
-        let window = self.documents.borrow().find_window(pipeline_id);
-        if let Some(window) = window {
+        if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
             window.Location(cx).reload_without_origin_check(cx, &window);
         }
     }

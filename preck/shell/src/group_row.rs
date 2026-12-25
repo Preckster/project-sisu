@@ -178,6 +178,11 @@ impl Strip {
         }
     }
 
+    /// The width that the row has.
+    pub fn room(&self) -> f32 {
+        self.room
+    }
+
     /// How wide all of it is.
     pub fn content_width(&self) -> f32 {
         self.content

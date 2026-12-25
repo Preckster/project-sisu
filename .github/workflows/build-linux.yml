@@ -108,6 +108,9 @@ jobs:
       # each start unless the seed is fixed.
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
+      # The runners have no graphics card. Asked for by name, wgpu draws with the system's
+      # stand-in for one, so that the window checks go on trying it (issue #1221).
+      ICED_BACKEND: wgpu
     steps: &part-steps
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -351,19 +354,24 @@ jobs:
           grep -q 'the window is drawn with wgpu' "$RUNNER_TEMP/preck-shell-check.log"
 
       # Issue #1221: the graphics card draws the window, and the processor where it cannot.
-      # No adapter of Metal exists on Linux, so the GPU renderer cannot start.
+      # Without a card and unasked, the window takes the processor. No adapter of Metal exists on
+      # Linux, so with it the GPU renderer cannot start.
       - name: The window falls back to the processor, and --software chooses it
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
         timeout-minutes: 10
         run: |
           log="$RUNNER_TEMP/preck-shell-drawer.log"
           check() { xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check "$@" > "$log" 2>&1 || { cat "$log"; return 1; }; cat "$log"; }
+          unset ICED_BACKEND
+          check
+          grep -q 'the window is drawn by the processor' "$log"
+          grep -q 'the only adapter is the system' "$log"
           WGPU_BACKEND=metal check
           grep -q 'the window is drawn by the processor' "$log"
           check --software
           grep -q 'the window is drawn by the processor' "$log"
           # The device is taken away under the window, which must go on with a new one.
-          check --lose-card
+          ICED_BACKEND=wgpu check --lose-card
           grep -q 'a new one draws the window' "$log"
 
       # The test of issue #78 that opening the new tab page and the welcome page causes no
