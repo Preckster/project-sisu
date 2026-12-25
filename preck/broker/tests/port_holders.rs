@@ -8,18 +8,28 @@
 
 use std::sync::Arc;
 
+use embedder_traits::{EventLoopWaker, ScriptToEmbedderChan};
+use net_traits::ResourceThreads;
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::policy_container::PolicyContainer;
+use net_traits::request::{CredentialsMode, InsecureRequestsPolicy, Referrer};
 use preck_broker::{ProcessRecord, constellation};
+use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
     BrowsingContextId, Index, MessagePortId, MessagePortRouterId, PipelineId, PipelineNamespace,
-    PipelineNamespaceId, WebViewId,
+    PipelineNamespaceId, WebViewId, WorkerId,
 };
 use servo_constellation_traits::{
     DOMMessage, MessagePortImpl, PortMessageTask, PortTransferInfo,
-    ScriptToConstellationMessage as M, StructuredSerializedData,
+    ScriptToConstellationMessage as M, SharedWorkerConnect, SharedWorkerCreationData,
+    SharedWorkerOptions, SharedWorkerType, StructuredSerializedData, TransformStreamData,
+    WorkerGlobalScopeInit,
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
+use storage_traits::StorageThreads;
+use uuid::Uuid;
 
 /// The namespace that the process was started with.
 const OWN: u32 = 1;
@@ -82,6 +92,123 @@ fn carrying(port: MessagePortId) -> StructuredSerializedData {
     }
 }
 
+/// Data with a transform stream of the sender's own, one side of which goes through `port`.
+fn streaming(port: MessagePortId, readable: bool) -> StructuredSerializedData {
+    let (_, stream) = numbers_of(OWN);
+    let (_, other) = numbers_of(OWN);
+    let side = |id| (id, MessagePortImpl::new(id));
+    let (first, second) = if readable {
+        (port, other)
+    } else {
+        (other, port)
+    };
+    let data = TransformStreamData {
+        readable: side(first),
+        writable: side(second),
+    };
+    StructuredSerializedData {
+        transform_streams: Some([(stream, data)].into_iter().collect()),
+        ..Default::default()
+    }
+}
+
+fn post(data: StructuredSerializedData) -> M {
+    M::PostMessage {
+        target: BrowsingContextId {
+            namespace_id: PipelineNamespaceId(OWN),
+            index: Index::new(1).expect("an index"),
+        },
+        source: page().1,
+        source_origin: address().origin(),
+        target_origin: None,
+        data,
+    }
+}
+
+#[derive(Clone)]
+struct NoWaker;
+
+impl EventLoopWaker for NoWaker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+
+    fn wake(&self) {}
+}
+
+/// A channel that nobody reads: the gate only looks at the message.
+fn unread<T>() -> GenericSender<T>
+where
+    T: for<'de> serde::Deserialize<'de> + serde::Serialize,
+{
+    channel().expect("a channel").0
+}
+
+/// The wish to connect to a shared worker, which hands `port` to the worker's manager.
+fn connect(port: MessagePortImpl) -> M {
+    let (_, connection_id) = numbers_of(OWN);
+    let (webview_id, pipeline_id) = page();
+    let init = WorkerGlobalScopeInit {
+        resource_threads: ResourceThreads::new(unread()),
+        storage_threads: StorageThreads::new(unread(), unread(), unread(), unread()),
+        mem_profiler_chan: profile_traits::mem::ProfilerChan(unread()),
+        time_profiler_chan: profile_traits::time::ProfilerChan(None),
+        to_devtools_sender: None,
+        from_devtools_sender: None,
+        script_to_constellation_chan: unread(),
+        script_to_embedder_chan: ScriptToEmbedderChan::new(
+            crossbeam_channel::unbounded().0,
+            Box::new(NoWaker),
+        ),
+        worker_id: WorkerId(Uuid::new_v4()),
+        animation_frame_provider_supported: false,
+        pipeline_id,
+        owned_by_a_page: true,
+        top_level_url: Some(address()),
+        origin: address().origin(),
+        inherited_secure_context: None,
+        inherited_upgrade_insecure_navigations_set: Default::default(),
+        unminify_js: false,
+        webgl_chan: None,
+        online: true,
+    };
+    M::ConnectSharedWorker(Box::new(SharedWorkerConnect {
+        connection_id,
+        port,
+        reply: GenericCallback::new(|_| {}).expect("a callback"),
+        creation: SharedWorkerCreationData {
+            init,
+            webview_id,
+            browsing_context_id: BrowsingContextId {
+                namespace_id: PipelineNamespaceId(OWN),
+                index: Index::new(1).expect("an index"),
+            },
+            top_level_site: None,
+            options: SharedWorkerOptions {
+                name: String::new(),
+                worker_type: SharedWorkerType::Classic,
+                credentials: CredentialsMode::CredentialsSameOrigin,
+                extended_lifetime: false,
+            },
+            url: UrlWithBlobClaim::new(address(), None).into_transfer(),
+            referrer: Referrer::NoReferrer,
+            policy_container: Arc::new(PolicyContainer::default()),
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            has_trustworthy_ancestor_origin: false,
+            is_nested_browsing_context: false,
+        },
+    }))
+}
+
+/// A port of the sender's own in which a message waits that carries `port`.
+fn holding(port: MessagePortId) -> MessagePortImpl {
+    let (_, outer) = carrying(port)
+        .ports
+        .and_then(|ports| ports.into_iter().next())
+        .expect("the outer port");
+    outer
+}
+
 /// Each message that names `port` to send it on, take it or pass it on.
 fn messages(port: MessagePortId) -> Vec<M> {
     let (router, own) = numbers_of(OWN);
@@ -102,16 +229,11 @@ fn messages(port: MessagePortId) -> Vec<M> {
             [(own, given_back)].into_iter().collect(),
         ),
         M::RerouteMessagePort(own, task()),
-        M::PostMessage {
-            target: BrowsingContextId {
-                namespace_id: PipelineNamespaceId(OWN),
-                index: Index::new(1).expect("an index"),
-            },
-            source: page().1,
-            source_origin: address().origin(),
-            target_origin: None,
-            data: carrying(port),
-        },
+        post(carrying(port)),
+        post(streaming(port, true)),
+        post(streaming(port, false)),
+        connect(MessagePortImpl::new(port)),
+        connect(holding(port)),
         M::ForwardDOMMessage(
             DOMMessage {
                 origin: address().origin(),
