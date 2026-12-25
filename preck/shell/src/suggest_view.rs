@@ -32,8 +32,9 @@ pub fn suggestion_id(index: usize) -> Id {
 /// How many rows fit under the Enter line in a window of this height, in logical pixels
 /// (rule G5: in a window too low for seven, fewer are shown).
 pub fn rows_that_fit(window_height: f32) -> usize {
+    // What is above the panel, and the room below it.
     let taken = look::CHROME_HEIGHT as f32 +
-        look::GAP * 2.0 +
+        look::GAP * 4.0 +
         look::MENU_PADDING * 2.0 +
         look::SUGGESTION_ROW;
     ((window_height - taken) / look::SUGGESTION_ROW).max(0.0) as usize
