@@ -139,6 +139,10 @@ pub(crate) struct ConstellationWebView {
     /// the crash page or another page takes its place.
     pub lost_page: Option<LostPage>,
 
+    /// The pending load of an address that the person asked for before a crash took the tab's
+    /// page, and that outlived it. It does not keep the crash page from being said to be loaded.
+    pub load_older_than_crash: Option<PipelineId>,
+
     /// What the tab was to be made with, when the load of its first page was given up (an answer
     /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
     /// The next address that the person asks for makes the page with it (issue #1508).
@@ -190,6 +194,7 @@ impl ConstellationWebView {
             has_system_focus: true,
             accessibility_active: false,
             lost_page: None,
+            load_older_than_crash: None,
             first_page_given_up: None,
             screenshot_readiness_requests: Default::default(),
         }

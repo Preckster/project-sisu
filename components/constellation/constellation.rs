@@ -5016,19 +5016,18 @@ where
         // stay as they are. So does an address of another site that the person asked for, if
         // its process is not the lost one: it cuts the tab's ties when it arrives (#1499).
         let mut pipelines_to_close = vec![pipeline_id];
-        if let Some(webview) = self.webviews.get(&webview_id) {
-            pipelines_to_close.extend(
-                webview
-                    .pending_changes
-                    .iter()
-                    .filter(|change| change.browsing_context_id == browsing_context_id)
-                    .filter(|change| {
-                        change.asked_by != LoadAskedBy::Person ||
-                            change.cuts_ties.is_none() ||
-                            lost.contains(&change.new_pipeline_id)
-                    })
-                    .map(|change| change.new_pipeline_id),
-            );
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            let (outliving, ending): (Vec<_>, Vec<_>) = webview
+                .pending_changes
+                .iter()
+                .filter(|change| change.browsing_context_id == browsing_context_id)
+                .partition(|change| {
+                    change.asked_by == LoadAskedBy::Person &&
+                        change.cuts_ties.is_some() &&
+                        !lost.contains(&change.new_pipeline_id)
+                });
+            pipelines_to_close.extend(ending.iter().map(|change| change.new_pipeline_id));
+            webview.load_older_than_crash = outliving.first().map(|change| change.new_pipeline_id);
         }
         for pipeline_id in pipelines_to_close {
             self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
@@ -9919,10 +9918,10 @@ where
         let is_being_left = self.reloads_asked_for.contains(&pipeline_id) ||
             self.pending_approval_navigations.contains_key(&pipeline_id) ||
             self.webviews.get(&webview_id).is_some_and(|webview| {
-                webview
-                    .pending_changes
-                    .iter()
-                    .any(|change| change.browsing_context_id == top_level)
+                webview.pending_changes.iter().any(|change| {
+                    change.browsing_context_id == top_level &&
+                        Some(change.new_pipeline_id) != webview.load_older_than_crash
+                })
             });
         if is_being_left {
             return;
