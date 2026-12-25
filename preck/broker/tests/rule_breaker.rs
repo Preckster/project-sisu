@@ -18,7 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
-use embedder_traits::{ConsoleLogLevel, EmbedderMsg, EventLoopWaker};
+use embedder_traits::{ConsoleLogLevel, EmbedderMsg, EventLoopWaker, JavaScriptEvaluationId};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder};
 use net_traits::{
@@ -516,6 +516,9 @@ impl Pages for Knows {
     }
     fn is_being_closed(&self, _: PipelineId) -> bool {
         false
+    }
+    fn was_asked_to_evaluate(&self, _: PipelineId, _: JavaScriptEvaluationId) -> Option<bool> {
+        None
     }
 }
 
