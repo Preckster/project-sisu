@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Checks that every step of the workflows that runs tests has a `timeout-minutes` of its own (issue #1613,
-docs/checks.md, "What every workflow has in common").
+docs/checks/workflows.md).
 
 Usage: python3 etc/ci/check_step_limits.py [--self-test] [root of the checkout]
 

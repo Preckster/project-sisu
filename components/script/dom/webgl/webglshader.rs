@@ -12,7 +12,7 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_weak_referenceable_dom_object;
 use script_bindings::weakref::WeakRef;
-use servo_canvas_traits::shader_translation::ShaderTarget;
+use servo_canvas_traits::shader_translation::{LONGEST_TRANSLATION, ShaderTarget};
 use servo_canvas_traits::webgl::{
     GLLimits, GlType, ShaderExtensions, WebGLCommand, WebGLError, WebGLResult, WebGLSLVersion,
     WebGLShaderId, WebGLVersion, webgl_channel,
@@ -164,12 +164,15 @@ impl WebGLShader {
             glsl_version,
             limits,
         };
-        let translation = target.translate(self.gl_type, &source, extensions);
-        if translation.source.is_some() {
-            // The translation here is only for what the page is told. The WebGL thread takes none
-            // from a content process: it makes its own, in the same way.
-            self.upcast()
-                .send_command(WebGLCommand::CompileShader(self.id(), source, extensions));
+        let compilation = target.compile(
+            self.id(),
+            self.gl_type,
+            source,
+            extensions,
+            LONGEST_TRANSLATION,
+        );
+        if let Some(command) = compilation.command {
+            self.upcast().send_command(command);
             self.compilation_status
                 .set(ShaderCompilationStatus::Succeeded);
         } else {
@@ -177,11 +180,11 @@ impl WebGLShader {
             debug!(
                 "Shader {} compilation failed: {}",
                 self.id(),
-                translation.info_log
+                compilation.info_log
             );
         }
 
-        *self.info_log.borrow_mut() = translation.info_log.into();
+        *self.info_log.borrow_mut() = compilation.info_log.into();
 
         Ok(())
     }

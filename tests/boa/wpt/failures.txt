@@ -9,10 +9,8 @@
 
 ERROR /console/console-count-logging.html
 ERROR /console/console-countReset-logging.html
-FAIL /console/console-is-a-namespace.any.html "The prototype chain must be correct"
 ERROR /console/console-is-a-namespace.any.worker.html
 ERROR /console/console-label-conversion.any.worker.html
-CRASH /console/console-log-large-array.any.html
 ERROR /console/console-log-large-array.any.worker.html
 FAIL /console/console-log-symbol.any.html "Logging a symbol doesn't throw"
 ERROR /console/console-log-symbol.any.worker.html
@@ -21,7 +19,6 @@ ERROR /console/console-number-format-specifiers-symbol.html
 ERROR /console/console-tests-historical.any.worker.html
 ERROR /console/console-timing-logging.html
 ERROR /console/console-timing-missing-label-warnings.tentative.html
-FAIL /console/idlharness.any.html "console namespace: [[Prototype]] is Object.prototype"
 ERROR /console/idlharness.any.worker.html
 ERROR /dom/events/AddEventListenerOptions-once.any.worker.html
 ERROR /dom/events/AddEventListenerOptions-passive.any.worker.html

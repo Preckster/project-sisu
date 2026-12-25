@@ -100,8 +100,14 @@ impl Shaders {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
+    use std::time::Duration;
 
     use servo_canvas_traits::shader_macros::MacroWork;
+    use servo_canvas_traits::shader_translation::{
+        Compilation, LARGEST_VARIABLE, LONGEST_TRANSLATION,
+    };
+    use servo_canvas_traits::thread_time::thread_time;
+    use servo_canvas_traits::webgl::{WebGLCommand, WebGLShaderId};
 
     use super::*;
 
@@ -144,13 +150,8 @@ mod tests {
         ),
     ];
 
-    fn translate(
-        (webgl_version, api_type, glsl_version): Context,
-        kind: u32,
-        source: &str,
-        extensions: ShaderExtensions,
-    ) -> Option<String> {
-        let limits = GLLimits {
+    fn limits() -> GLLimits {
+        GLLimits {
             max_vertex_attribs: 16,
             max_vertex_uniform_vectors: 256,
             max_fragment_uniform_vectors: 256,
@@ -162,8 +163,16 @@ mod tests {
             max_combined_texture_image_units: 32,
             max_draw_buffers: 4,
             ..Default::default()
-        };
-        let mut shaders = Shaders::new(webgl_version, api_type, glsl_version, limits);
+        }
+    }
+
+    fn translate(
+        (webgl_version, api_type, glsl_version): Context,
+        kind: u32,
+        source: &str,
+        extensions: ShaderExtensions,
+    ) -> Option<String> {
+        let mut shaders = Shaders::new(webgl_version, api_type, glsl_version, limits());
         let shader = NativeShader(NonZeroU32::MIN);
         assert_eq!(
             shaders.translate(shader, source, extensions),
@@ -553,6 +562,97 @@ mod tests {
             let translated = translate_in_time(source);
             assert_eq!(translated.is_some(), is_translated, "{work:?}");
         }
+    }
+
+    /// An element of an array has 16 bytes in this layout, so the first one just fits.
+    #[test]
+    fn check_34_the_limit_for_the_size_of_a_variable() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        let largest = LARGEST_VARIABLE / 16;
+        for (elements, is_translated) in [(largest, true), (largest + 1, false)] {
+            let source = format!(
+                "#version 300 es\nlayout(std140) uniform Block {{ float values[{elements}]; }}; \
+                 void main() {{ gl_Position = vec4(values[1]); }}"
+            );
+            let translated = translate(context, VERTEX, &source, NONE);
+            assert_eq!(translated.is_some(), is_translated, "{elements}");
+        }
+    }
+
+    /// What the script does with a vertex shader of WebGL 2.
+    fn compile(source: &str, longest: Duration) -> Compilation {
+        let limits = limits();
+        let target = ShaderTarget {
+            webgl_version: WebGLVersion::WebGL2,
+            api_type: GlType::Gl,
+            glsl_version: GLSL_460,
+            limits: &limits,
+        };
+        let shader = WebGLShaderId::new(NonZeroU32::MIN);
+        target.compile(shader, VERTEX, source.into(), NONE, longest)
+    }
+
+    /// It takes far longer than the 10 ms, also where the clock goes on in steps of 16 ms.
+    #[test]
+    fn check_34_a_shader_that_takes_the_script_too_long_is_not_sent() {
+        let declarations: String = (0..5_000).map(|i| format!("float x{i}, y{i}; ")).collect();
+        let source = format!("void main() {{ {declarations} gl_Position = vec4(1.0); }}\n");
+
+        let refused = compile(&source, Duration::from_millis(10));
+        assert!(refused.command.is_none(), "it is sent");
+        assert_eq!(
+            refused.info_log,
+            "ERROR: this shader takes too long to translate"
+        );
+
+        // If it may take longer, the same source is sent as the page wrote it.
+        let compiled = compile(&source, Duration::MAX);
+        let Some(WebGLCommand::CompileShader(_, sent, _)) = compiled.command else {
+            panic!("it is not sent: {}", compiled.info_log);
+        };
+        assert!(sent == source, "another source is sent");
+    }
+
+    /// The first is about as long as the longest shader of a page of three.js (34 KB).
+    #[test]
+    fn check_34_a_long_ordinary_shader_does_not_take_the_script_too_long() {
+        for count in [100, 200] {
+            let functions: String = (0..count)
+                .map(|i| {
+                    format!(
+                        "vec3 light{i}(vec3 normal, vec3 toLight, float power) {{
+                            float angle = max(dot(normalize(normal), normalize(toLight)), 0.0);
+                            vec3 sum = vec3(0.0);
+                            for (int j = 0; j < 4; j++) {{
+                                if (angle > float(j) * 0.1) {{ sum += pow(angle, power) * colors[j]; }}
+                            }}
+                            return sum;
+                        }}\n"
+                    )
+                })
+                .collect();
+            let calls: String = (0..count)
+                .map(|i| format!("color += light{i}(p.xyz, colors[{}], 2.0);\n", i % 4))
+                .collect();
+            let source = format!(
+                "#version 300 es\nin vec4 p; uniform vec3 colors[4]; out vec3 color;\n{functions}\
+                 void main() {{ color = vec3(0.0);\n{calls} gl_Position = p; }}\n"
+            );
+            assert!(source.len() > 340 * count, "{}", source.len());
+            let before = thread_time();
+            let compiled = compile(&source, LONGEST_TRANSLATION);
+            println!("{} bytes: {:?}", source.len(), thread_time() - before);
+            assert!(compiled.command.is_some(), "{}", compiled.info_log);
+        }
+    }
+
+    /// Otherwise a busy computer would refuse the shaders of ordinary pages.
+    #[test]
+    fn check_34_the_time_that_a_thread_waits_does_not_count() {
+        let before = thread_time();
+        std::thread::sleep(Duration::from_millis(500));
+        let counted = thread_time() - before;
+        assert!(counted < Duration::from_millis(250), "{counted:?}");
     }
 
     /// ANGLE reads bytes, and each byte of such a character is a token.
