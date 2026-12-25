@@ -12,6 +12,10 @@
 First a tab with an idle page is closed, and the page's `pagehide` handler must still run: it sends a beacon to the
 test's server.
 
+Then a tab whose `pagehide` and `unload` handlers never end is closed: they must end, and another tab of the site must
+still run script (issue #1391). The two tabs have a script thread each. That the handlers also end where two tabs share
+one is tested in `components/servo/tests/multiprocess/quit_handlers.rs`.
+
 The endless script is in a tab of its own, on an origin of its own, and is driven through WebDriver. That it runs,
 and that it has ended, is read from the processor time of the program: the script ends without running its
 `finally`, so it cannot say so itself.
@@ -59,6 +63,19 @@ setTimeout(() => {
 
 IDLE = b"<!doctype html><title>A page that waits</title>"
 
+# Never ends its last handlers (issue #1391).
+STUCK = b"""<!doctype html>
+<title>A page that does not let go</title>
+<script>
+for (const what of ["pagehide", "unload"]) {
+    addEventListener(what, () => {
+        navigator.sendBeacon("/stuck-started");
+        for (;;) {}
+    });
+}
+</script>
+"""
+
 # Says that it is closed.
 LEAVING = b"""<!doctype html>
 <title>A page that says goodbye</title>
@@ -69,6 +86,9 @@ addEventListener("pagehide", () => navigator.sendBeacon("/gone"));
 
 # Set when the beacon of the page above arrives.
 GONE = threading.Event()
+
+# Set when a last handler of the page that never ends them has started.
+STUCK_STARTED = threading.Event()
 
 # Opens a tab of its own origin, which runs on the same thread, and counts in its title while its script runs.
 OPENER = b"""<!doctype html>
@@ -85,7 +105,7 @@ window.open("/idle");
 
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        body = {"/idle": IDLE, "/leaving": LEAVING, "/opener": OPENER}.get(self.path, PAGE)
+        body = {"/idle": IDLE, "/stuck": STUCK, "/leaving": LEAVING, "/opener": OPENER}.get(self.path, PAGE)
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -95,6 +115,8 @@ class Page(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path == "/gone":
             GONE.set()
+        if self.path == "/stuck-started":
+            STUCK_STARTED.set()
         self.send_response(204)
         self.end_headers()
 
@@ -171,6 +193,20 @@ def check(driver: str, pid: int, page: str, one_tab: bool) -> str:
     if not GONE.wait(TIMEOUT):
         return "the pagehide handler of a closed tab did not run"
     call(f"{base}/window", "POST", {"handle": first})
+
+    # Two tabs of one site, one of them with last handlers that never end.
+    call(f"{base}/url", "POST", {"url": f"{page}idle"})
+    open_tab(f"{page}stuck")
+    call(f"{base}/window", "DELETE")
+    call(f"{base}/window", "POST", {"handle": first})
+    if not STUCK_STARTED.wait(TIMEOUT):
+        return "the last handlers of a closed tab did not run"
+    time.sleep(EXIT_COMPONENT_WAIT + 1)
+    quiet, share = wait_for_share(pid, lambda share: share <= QUIET)
+    if not quiet:
+        return f"the last handlers of a closed tab go on: the program takes {share:.2f} of a processor"
+    if call(f"{base}/execute/sync", "POST", {"script": "return 6 * 7", "args": []}) != 42:
+        return "the other tab of the site no longer runs script"
     open_tab(page)
 
     busy, share = wait_for_share(pid, lambda share: share >= BUSY)

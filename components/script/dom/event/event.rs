@@ -51,6 +51,7 @@ use crate::dom::node::{Node, NodeTraits};
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::types::{KeyboardEvent, PointerEvent, UserActivation};
 use crate::dom::window::Window;
+use crate::event_loop::script_thread::ScriptThread;
 use crate::tasks::task::TaskOnce;
 
 /// Number of event path segments stored inline.
@@ -1405,6 +1406,11 @@ fn inner_invoke(
 
     // Step 2. For each listener in listeners, whose removed is false:
     for listener in listeners.iter() {
+        // The last handlers of a closed tab have had their time (issue #1391).
+        if ScriptThread::last_handlers_are_over() {
+            break;
+        }
+
         if listener.borrow().removed() {
             continue;
         }
