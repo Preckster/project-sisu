@@ -172,6 +172,7 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("TopLevelHeadParsed", M::TopLevelHeadParsed),
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
+            ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
             ("PipelineExited", M::PipelineExited),
             ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         ]
@@ -688,6 +689,39 @@ fn check_15_an_address_or_an_origin_that_a_message_names_is_of_a_site_the_proces
         assert_eq!(says(&world, same), Ok(()), "{name} for its own site");
         assert!(says(&world, foreign).is_err(), "{name} for another site");
     }
+}
+
+/// The origin that a page says is its own, which the constellation tells to the pages below it,
+/// is of a site that the process holds, or opaque, or, for an `about:blank` page, the one that
+/// the constellation named as its initiator (a page of another process navigated it).
+#[test]
+fn check_15_the_origin_that_a_page_says_is_its_own_is_of_a_site_the_process_holds() {
+    let world = world();
+    let said = |origin_of: ImmutableOrigin| {
+        M::SetDocumentOriginDetails(MutableOrigin::new(origin_of).snapshot(), Vec::new())
+    };
+
+    assert_eq!(says(&world, said(origin(&own()))), Ok(()));
+    assert_eq!(says(&world, said(ImmutableOrigin::new_opaque())), Ok(()));
+    assert!(says(&world, said(origin(&other()))).is_err());
+
+    let blank = url("about:blank");
+    // Named for another page: still not this one's.
+    world
+        .record
+        .name_initiator(pipeline(1, 2), &blank, &origin(&other()));
+    assert!(says(&world, said(origin(&other()))).is_err());
+
+    // Named for this page, which is not at `about:blank`.
+    world
+        .record
+        .name_initiator(world.page, &own(), &origin(&other()));
+    assert!(says(&world, said(origin(&other()))).is_err());
+
+    world
+        .record
+        .name_initiator(world.page, &blank, &origin(&other()));
+    assert_eq!(says(&world, said(origin(&other()))), Ok(()));
 }
 
 /// Checks 2 and 3 of the client-storage channel are not on a connection that the constellation
@@ -2254,6 +2288,7 @@ fn check_13_a_number_that_the_constellation_put_into_another_process_is_no_longe
             ("PipelineExited", M::PipelineExited),
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
+            ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
             (
                 "ReplaceHistoryState",
                 M::ReplaceHistoryState(HistoryStateId::new(), own()),

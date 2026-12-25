@@ -200,6 +200,7 @@ impl<Listener: FetchResponseListener> NetworkListener<Listener> {
                             fetch_listener.process_csp_violations(cx, &global, request_id, violations)
                         },
                         FetchResponseMsg::ProcessContentLength(request_id, size) => { fetch_listener.process_content_length(request_id, size) },
+                        FetchResponseMsg::Accepted(..) => {},
                     }
                 }
 

@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use content_security_policy::{self as csp};
+use data_url::mime::Mime;
 use http::header::{AUTHORIZATION, HeaderName};
 use http::{HeaderMap, Method};
 use ipc_channel::ipc::{self, IpcReceiver, IpcSender};
 use ipc_channel::router::ROUTER;
 use log::error;
 use malloc_size_of_derive::MallocSizeOf;
-use mime::Mime;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -617,6 +617,9 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
     pub destination: Destination,
     pub synchronous: bool,
+    /// Whether the sender asks the first process to say that it has passed the request on
+    /// ([`crate::FetchResponseMsg::Accepted`]). Only the fetch thread sets it.
+    pub wants_acceptance: bool,
     pub mode: RequestMode,
 
     /// <https://fetch.spec.whatwg.org/#concept-request-cache-mode>
@@ -704,6 +707,7 @@ impl RequestBuilder {
             service_workers_mode: ServiceWorkersMode::All,
             destination: Destination::None,
             synchronous: false,
+            wants_acceptance: false,
             mode: RequestMode::NoCors,
             cache_mode: CacheMode::Default,
             use_cors_preflight: false,
@@ -1313,7 +1317,7 @@ impl Referrer {
 fn is_cors_unsafe_request_header_byte(value: &u8) -> bool {
     matches!(value,
         0x00..=0x08 |
-        0x10..=0x19 |
+        0x0A..=0x1F |
         0x22 |
         0x28 |
         0x29 |
@@ -1363,21 +1367,17 @@ pub fn is_cors_safelisted_request_content_type(value: &[u8]) -> bool {
     if value.iter().any(is_cors_unsafe_request_header_byte) {
         return false;
     }
-    // step 2
-    let value_string = if let Ok(s) = std::str::from_utf8(value) {
-        s
-    } else {
-        return false;
-    };
-    let value_mime_result: Result<Mime, _> = value_string.parse();
-    match value_mime_result {
+    // step 2: parse the isomorphic decoding of the value, as the MIME type standard says.
+    // A parameter that the parser cannot read is left out, and the type is kept.
+    let value_string: String = value.iter().copied().map(char::from).collect();
+    match value_string.parse::<Mime>() {
         Err(_) => false, // step 3
-        Ok(value_mime) => match (value_mime.type_(), value_mime.subtype()) {
-            (mime::APPLICATION, mime::WWW_FORM_URLENCODED) |
-            (mime::MULTIPART, mime::FORM_DATA) |
-            (mime::TEXT, mime::PLAIN) => true,
-            _ => false, // step 4
-        },
+        Ok(value_mime) => matches!(
+            (value_mime.type_.as_str(), value_mime.subtype.as_str()),
+            ("application", "x-www-form-urlencoded") |
+                ("multipart", "form-data") |
+                ("text", "plain")
+        ), // step 4
     }
 }
 
