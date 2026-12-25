@@ -321,7 +321,6 @@ mod tests {
             Stack::new().push(Space::new().width(Fill).height(Fill)),
             hung,
         )
-        .into()
     }
 
     /// When the widget in this place started, the page being under all of them.
