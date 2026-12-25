@@ -709,6 +709,19 @@ where
     })
 }
 
+/// Sends a message over IPC to nobody, so that the calling thread's storage for sending exists from
+/// now on. A thread that runs Boa does this before anything else (issue #1449).
+///
+/// What Boa's collector has left when a thread ends, it frees from the destructor of a thread-local,
+/// and the `Drop` of a DOM object may send over IPC (a canvas, a WebGL context, a window's layout).
+/// Thread-locals are destroyed in the reverse order of their first use. So `ipc-channel`'s must be
+/// used before the heap is, or the send panics, inside a destructor, and the process aborts.
+pub fn use_ipc_thread_storage() {
+    if let Ok((sender, _receiver)) = ipc_channel::ipc::channel::<()>() {
+        let _ = sender.send(());
+    }
+}
+
 /// Creates a Servo channel that can select different channel implementations based on multiprocess
 /// mode or not. If the scenario doesn't require message to pass process boundary, a simple
 /// crossbeam channel is preferred.

@@ -11,11 +11,12 @@ share.
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
 Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
-A page is left as soon as DONE is logged.
+A page is left as soon as DONE is logged, unless the program is told to end by itself (`--exit`).
 """
 
 import functools
 import http.server
+import re
 import subprocess
 import sys
 import threading
@@ -30,8 +31,11 @@ PAGES = [
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
     ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
     ("rejections.html", "W1449", 1, []),
+    ("leaving.html", "W1449", 1, ["--multiprocess", "--exit"]),
 ]
 TIMEOUT = 240
+# How the program's own hook writes a panic.
+PANIC = re.compile(r"\(thread .*, at ")
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -61,14 +65,16 @@ def load(servoshell: str, address: str, tag: str, expected: int, options: list[s
             print(line, end="")
         if f"{tag} DONE" in line:
             done = True
-            break
+            # With `--exit` the program ends by itself, and what it says while it ends counts.
+            if "--exit" not in options:
+                break
     timer.cancel()
     program.kill()
     program.wait()
 
     lines = [line for line in log if tag in line]
     passes = sum(f"{tag} PASS" in line for line in lines)
-    failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
+    failed = any(f"{tag} FAIL" in line or "panicked" in line or PANIC.search(line) for line in log)
     if done and not failed and passes == expected:
         return True
     # A panic's message is above a backtrace that is longer than the end of the log that is printed.

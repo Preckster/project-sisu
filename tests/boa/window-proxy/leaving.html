@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>A content process ends with a canvas left (issue #1449)</title>
+<!-- A canvas tells the thread that paints of its end. The one here is still alive when the script thread
+     ends, which `--multiprocess --exit` does once the page has loaded: the process must end without a panic. -->
+<canvas></canvas>
+<script>
+window.context = document.querySelector("canvas").getContext("2d");
+window.context.fillRect(0, 0, 1, 1);
+addEventListener("load", () => {
+    console.log("W1449 PASS the page has a canvas");
+    console.log("W1449 DONE");
+});
+</script>
