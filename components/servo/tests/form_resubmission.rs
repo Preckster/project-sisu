@@ -365,7 +365,12 @@ fn test_back_shows_a_notice_and_its_button_sends_the_form() {
 fn press_at_once(tab: &Tab, asked_at: Instant) -> bool {
     tab.wait_for(NOTICE);
     tab.run("document.querySelector('button').focus()");
+    tab.delegate.input_events_handled.set(0);
     tab.press_enter();
+    // The clock stops when the page has had both key events, not when they are queued.
+    spin_for(&tab.servo_test, "the key to be handled", || {
+        tab.delegate.input_events_handled.get() >= 2
+    });
     let in_time = asked_at.elapsed() < Duration::from_millis(900);
     if !in_time {
         println!("too slow to press at once: {:?}", asked_at.elapsed());

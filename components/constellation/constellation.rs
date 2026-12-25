@@ -6045,18 +6045,11 @@ where
                 };
 
                 // Report the navigation before creating the pipeline.
-<<<<<<< HEAD
                 if parent_pipeline_id.is_none() {
-                    self.send_webdriver_load_status(
-                        webview_id,
-                        WebDriverLoadStatus::NavigationStart,
-                    );
+                    self.send_webdriver_load_status(webview_id, LoadStatus::Started);
                 }
-=======
-                self.send_webdriver_load_status(webview_id, LoadStatus::Started);
 
                 let new_pipeline_id = PipelineId::new();
->>>>>>> origin/dev
                 self.new_pipeline(
                     new_pipeline_id,
                     browsing_context_id,
