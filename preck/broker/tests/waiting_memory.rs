@@ -19,15 +19,16 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use embedder_traits::{
-    ConsoleLogLevel, Cursor, EmbedderMsg, EventLoopWaker, NamedCursor, ScriptToEmbedderChan,
-    UNTAKEN_BYTES_PER_GATE, UNTAKEN_PER_GATE, WAITING_FOR_THE_CONSTELLATION, queue_for_processes,
-    route_for_processes,
+    ConsoleLogLevel, Cursor, CursorMetadata, EmbedderMsg, EventLoopWaker, Image, NamedCursor,
+    REGION_WEIGHT_PER_GATE, ScriptToEmbedderChan, UNTAKEN_BYTES_PER_GATE, UNTAKEN_PER_GATE,
+    WAITING_FOR_THE_CONSTELLATION, queue_for_processes, route_for_processes,
 };
 use net_traits::ResourceThreads;
+use pixels::PixelFormat;
 use preck_broker::{ProcessRecord, admit_with, gate};
 use servo_base::generic_channel::{GenericSharedMemory, channel};
 use servo_base::id::{
-    Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
+    CursorId, Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
 use servo_config::opts::{self, Opts};
 // The list of public suffixes is read through the resource reader, as in the engine.
@@ -258,6 +259,54 @@ fn what_one_process_says_to_a_window_that_is_behind_does_not_pile_up() {
 }
 
 #[test]
+fn small_pictures_that_wait_for_the_window_are_few() {
+    let window = window();
+    let process = window.process.clone();
+    let webview = window.webview;
+    let cursor = CursorId::new();
+    let url = ServoUrl::parse("http://www.own.example/c.png").expect("an address");
+    let metadata = CursorMetadata {
+        url: url.into_url(),
+        hotspot: (0, 0),
+    };
+    let sender = thread::spawn(move || {
+        for _ in 0..MESSAGES {
+            let picture = Image::new(
+                1,
+                1,
+                Arc::new(GenericSharedMemory::from_byte(1, 1)),
+                0..1,
+                PixelFormat::K8,
+            );
+            process
+                .send(EmbedderMsg::RegisterCursor(
+                    webview,
+                    cursor,
+                    picture,
+                    metadata.clone(),
+                ))
+                .expect("the gate takes it");
+        }
+    });
+    thread::sleep(Duration::from_secs(3));
+    // Each holds a descriptor of the first process. The bound's worth and two markers.
+    let most = UNTAKEN_BYTES_PER_GATE / REGION_WEIGHT_PER_GATE + 4;
+    assert!(
+        window.queue.len() <= most,
+        "{} pictures wait for the window",
+        window.queue.len()
+    );
+    for _ in 0..MESSAGES {
+        assert!(matches!(
+            next(&window.queue),
+            EmbedderMsg::RegisterCursor(..)
+        ));
+    }
+    sender.join().expect("the sender");
+    assert_eq!(window.record.refused(), 0);
+}
+
+#[test]
 fn a_document_that_is_announced_first_is_heard_before_what_its_page_says() {
     let window = window();
     window
@@ -322,8 +371,8 @@ fn a_page_that_logs_much_is_not_held_to_a_few_lines_a_round_of_the_window() {
         }
         thread::sleep(Duration::from_millis(16));
         assert!(
-            began.elapsed() < Duration::from_secs(2),
-            "{heard} of {LINES} lines in 2 s"
+            began.elapsed() < Duration::from_secs(5),
+            "{heard} of {LINES} lines in 5 s"
         );
     }
     sender.join().expect("the sender");

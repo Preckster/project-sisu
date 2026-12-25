@@ -18,7 +18,7 @@ the process's own `send` blocks. Nothing is ended and no message is lost.
 |---|---|
 | The constellation: messages of script, media processes, hang alerts | `route_for_processes`, 16 messages (`WAITING_FOR_THE_CONSTELLATION`) |
 | The constellation: requests for pipeline numbers | the queue behind the namespace gates holds 16 (`queue_for_processes`) |
-| The window (embedder) | the gate waits when the window is behind by 512 of its messages (`UNTAKEN_PER_GATE`) or 4 MiB of them, shared memory counted (`UNTAKEN_BYTES_PER_GATE`) |
+| The window (embedder) | the gate waits when the window is behind by 512 of its messages (`UNTAKEN_PER_GATE`) or 4 MiB of them, shared memory counted and 128 KiB more for each region of it (`UNTAKEN_BYTES_PER_GATE`, `REGION_WEIGHT_PER_GATE`): a region holds a descriptor, so about 32 pictures wait, however small |
 
 The window keeps one queue for the constellation's and the processes' messages, so their order
 holds: a new document is announced before the page's first message. The gate puts a marker behind
@@ -68,5 +68,6 @@ a gate with a thread of its own, not in `admit_relay`.
 gets at most a few messages of 1 MiB of data ahead (before, all 512 did), and with shared memory
 at most a few regions are mapped in the first process; all messages arrive once the reader goes
 on. For the window, through `admit_with`: at most 8 of 1 MiB with a window that reads nothing; 10,000 console lines reach a window that
-rounds every 16 ms within 2 s; what is read late after a long wait is not counted; a document
+rounds every 16 ms within 5 s; at most about 32 pictures of 1 byte wait; measuring a message with shared memory takes no
+descriptor (`measure_descriptors.rs`); what is read late after a long wait is not counted; a document
 announced first is read first; and the gate goes on when the queue is dropped. These tests run on Linux only.

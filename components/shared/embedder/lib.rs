@@ -1433,8 +1433,12 @@ impl ScriptToEmbedderChan {
                     waker.wake();
                     return;
                 }
-                // What the message holds here: its bytes, and the shared memory in it.
-                let bytes = servo_base::generic_channel::answer_size(&msg);
+                // What the message holds here: its bytes, the shared memory in it, and for each
+                // region of that the weight of the descriptor that it holds.
+                let measured = servo_base::generic_channel::measure_answer(&msg);
+                let bytes = measured
+                    .bytes
+                    .saturating_add(measured.regions.saturating_mul(REGION_WEIGHT_PER_GATE));
                 let _ = embedder_chan.send(msg);
                 since_marker += 1;
                 bytes_since_marker = bytes_since_marker.saturating_add(bytes);
@@ -1481,6 +1485,11 @@ pub const UNTAKEN_PER_GATE: usize = 512;
 /// The most bytes of those messages, with their shared memory (#719). One message larger than
 /// half of this is followed by a marker of its own.
 pub const UNTAKEN_BYTES_PER_GATE: usize = 4 << 20;
+
+/// What each region of shared memory in such a message adds to its bytes. A region holds a
+/// descriptor of the first process until the window has taken it, which the budget of descriptors
+/// does not count (#532): this keeps them to about 32 for a process, however small they are.
+pub const REGION_WEIGHT_PER_GATE: usize = 128 << 10;
 
 /// The most messages of content processes that one of the constellation's readers holds before it
 /// takes no more (#719). Not one, for the same reason as [`UNTAKEN_PER_GATE`]: a reader that
