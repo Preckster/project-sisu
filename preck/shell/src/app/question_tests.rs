@@ -544,9 +544,12 @@ fn a_question_that_has_come_does_not_come_again_elsewhere() {
     for message in said {
         let _ = app.update(message);
     }
-    // Widgets that are new, as they are at another place.
+    // Widgets that are new, as they are at another place. Some of them ask for a second picture
+    // when they are first drawn; a question that came again would still be on its way in it.
     let later = start + Duration::from_secs(1);
-    assert!(!Drawn::new().picture(&app, later).0);
+    let mut moved = Drawn::new();
+    let _ = moved.picture(&app, later);
+    assert!(!moved.picture(&app, later + Duration::from_millis(1)).0);
 }
 
 /// The window notices that the question it shows is another one.

@@ -266,6 +266,9 @@ fn with_less_motion_the_menu_only_appears() {
 #[test]
 fn the_name_is_typed_while_the_menu_is_still_coming() {
     let (mut app, group) = opened();
+    // So long that the label is cut and stays as wide: else the tabs after it slide for longer
+    // than the menu takes to come.
+    send(&mut app, Message::GroupNamed("long ".repeat(12)));
     let mut drawn = Drawn::new();
     let start = Instant::now();
     assert!(drawn.picture(&app, start).0);
