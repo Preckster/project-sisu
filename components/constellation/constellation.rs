@@ -6574,10 +6574,9 @@ where
     }
 
     /// A navigation of the tab is over and no other page has taken the place of the tab's page:
-    /// an answer of 204 or 205 or a download (issue #1388), a navigation that the embedder
-    /// refused, or a traversal that only moved frames (issue #1404). The embedder may take the
-    /// tab to be loading, so it is told how far the load of the page that stays is. For
-    /// WebDriver the navigation it waited for is over.
+    /// an answer of 204 or 205 or a download (issue #1388), or a traversal that only moved
+    /// frames (issue #1404). The embedder may take the tab to be loading, so it is told how far
+    /// the load of the page that stays is. For WebDriver the navigation it waited for is over.
     fn end_load_of_tab(&mut self, webview_id: WebViewId) {
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         // With no page shown, the tab has stopped.

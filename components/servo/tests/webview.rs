@@ -4456,16 +4456,6 @@ fn test_a_page_that_loads_during_back_in_a_frame_is_complete() {
     assert_eq!(webview.load_status(), LoadStatus::Complete);
 }
 
-/// Notes each load status that the embedder is told.
-#[derive(Default)]
-struct StatusesTold(RefCell<Vec<LoadStatus>>);
-
-impl WebViewDelegate for StatusesTold {
-    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
-        self.0.borrow_mut().push(status);
-    }
-}
-
 /// Forward to a page that was stopped, and at once Reload: what the kept page says of its load
 /// comes after the reload was asked for, and the window is not told. It would take the reload
 /// for ended, and then hear of a new document when the constellation says "started" for it.
@@ -4475,7 +4465,7 @@ fn test_forward_and_then_reload_do_not_tell_of_the_kept_page() {
     let slow = HeldServer::new();
     let (server, url, _) = page_server();
     let first = url.join("/a").unwrap();
-    let told = Rc::new(StatusesTold::default());
+    let told = Rc::new(LoadStatusesSaid::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .delegate(told.clone())
         .url(first.clone())
