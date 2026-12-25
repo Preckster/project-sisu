@@ -641,9 +641,6 @@ fn for_of_failed<OtherError>(
 /// Two differences from `mozjs`. A `Symbol.iterator` that is `null` counts as none
 /// (`ValueIsNotIterable`), as the standard's `GetMethod` has it; SpiderMonkey throws a `TypeError`. And the
 /// context is a `&mut JSContext`, not any type that can give one.
-///
-/// A value that is a symbol or a big integer ends the loop with a `TypeError`: the stand-in has no `JSVal`
-/// for one.
 pub fn for_of<Callback, OtherError>(
     cx: &mut JSContext,
     iterable: HandleValue<'_>,

@@ -585,8 +585,8 @@ pub mod rust {
 
     /// Takes the pending exception off the context, gives its value in `rval`, and tells what it says
     /// (`mozjs::rust::error_info_from_exception_stack`). `None` if no exception is pending, or if it cannot be
-    /// reported (an engine error that script cannot catch, a symbol or a big integer, which the stand-in has no
-    /// `JSVal` for); the exception is taken off the context either way, as it is on SpiderMonkey.
+    /// reported (an engine error that script cannot catch); the exception is taken off the context either way, as it
+    /// is on SpiderMonkey.
     pub fn error_info_from_exception_stack(
         cx: &mut JSContext,
         mut rval: MutableHandleValue,

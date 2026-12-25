@@ -25,8 +25,7 @@
 //!   the text of `Function.prototype.toString` (SpiderMonkey also puts a function expression in parentheses);
 //!   an error has its name and message and no file or line, which Boa does not record; an object of no class
 //!   of its own is `({key:value, …})` of its own enumerable data properties with string keys (SpiderMonkey
-//!   also writes accessors, as `get key() {…}`, and symbol keys; neither engine calls a getter). Symbols and
-//!   big integers have no `JSVal` in the stand-in, so they are met only as the value of a property.
+//!   also writes accessors, as `get key() {…}`, and symbol keys; neither engine calls a getter).
 //! - **`GetBuiltinClass`** says `Other` for a map iterator and a set iterator, whose types Boa keeps to itself,
 //!   and `Object` for the objects that Boa makes as ordinary ones and SpiderMonkey gives a class of their own
 //!   (`Math`, `JSON`).
