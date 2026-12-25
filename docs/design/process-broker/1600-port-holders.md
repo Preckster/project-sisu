@@ -25,6 +25,8 @@ process (check 50): a way to a process that is not noted would end an honest one
   a page does not pass the first process. Service workers are off by default, and none is
   registered while they are (check 62).
 * `EntanglePorts`, `DisentanglePorts` and the port that `RerouteMessagePort` sends into.
+* The list of the ports that a process was handed has no bound, and only ends with the process,
+  also for ports that are closed.
 
 Code: `constellation::only_ports_that_it_holds`, `ProcessRecord::hand_port`, `hand_ports` of the
 constellation. Tests: `preck/broker/tests/port_holders.rs` (the rule), and

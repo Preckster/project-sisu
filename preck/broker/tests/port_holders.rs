@@ -65,8 +65,10 @@ fn process() -> Arc<ProcessRecord> {
 /// Data that carries `port`, inside a message that waits in a port of the sender's own.
 fn carrying(port: MessagePortId) -> StructuredSerializedData {
     let (_, own) = numbers_of(OWN);
-    let mut inner = StructuredSerializedData::default();
-    inner.ports = Some([(port, MessagePortImpl::new(port))].into_iter().collect());
+    let inner = StructuredSerializedData {
+        ports: Some([(port, MessagePortImpl::new(port))].into_iter().collect()),
+        ..Default::default()
+    };
     let mut outer = MessagePortImpl::new(own);
     // A new port is not enabled: it keeps what comes.
     let not_dispatched = outer.handle_incoming(PortMessageTask {
@@ -74,9 +76,10 @@ fn carrying(port: MessagePortId) -> StructuredSerializedData {
         data: inner,
     });
     assert!(not_dispatched.is_none());
-    let mut data = StructuredSerializedData::default();
-    data.ports = Some([(own, outer)].into_iter().collect());
-    data
+    StructuredSerializedData {
+        ports: Some([(own, outer)].into_iter().collect()),
+        ..Default::default()
+    }
 }
 
 /// Each message that names `port` to send it on, take it or pass it on.
