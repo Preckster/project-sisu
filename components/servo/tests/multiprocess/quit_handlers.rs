@@ -39,9 +39,11 @@ tests![
 ];
 
 /// A document that says what it is told by a synchronous request, which the server has had when
-/// the handler goes on. With `loop` its last two handlers never end, with `open` it first opens
-/// a tab that runs on its thread, with `stuck` its `pagehide` asks a server that never answers,
-/// and with `busy` it asks that server while it is still shown. With `alert` it opens a dialog.
+/// the handler goes on. With `answered` it says so a second time, which it only reaches if the
+/// first request was answered. With `loop` its last two handlers never end, with `open` it first
+/// opens a tab that runs on its thread, with `stuck` its `pagehide` asks a server that never
+/// answers, and with `busy` it asks that server while it is still shown. With `alert` it opens a
+/// dialog.
 const GOODBYE: &str = r#"<!DOCTYPE html><title>goodbye</title><body><script>
 const say = (what) => {
   for (let i = 0; i < 10000000; i++);
@@ -53,6 +55,9 @@ const asked = new URLSearchParams(location.search);
 for (const what of ['beforeunload', 'pagehide', 'unload']) {
   addEventListener(what, () => {
     say(what);
+    if (asked.has('answered')) {
+      say(`${what}-answered`);
+    }
     if (asked.has('loop') && what !== 'beforeunload') {
       for (;;) {}
     }
@@ -250,8 +255,18 @@ fn close_a_stuck_tab(multiprocess: bool, how: &str, beside: bool) {
 
 /// Issue #1140: the last handlers of a page run when the browser quits.
 fn test_the_last_handlers_run_on_quitting(multiprocess: bool) {
-    let (took, said) = quit_with_a_page(multiprocess, "");
-    assert_eq!(said, ["beforeunload", "pagehide", "unload"]);
+    let (took, said) = quit_with_a_page(multiprocess, "answered");
+    assert_eq!(
+        said,
+        [
+            "beforeunload",
+            "beforeunload-answered",
+            "pagehide",
+            "pagehide-answered",
+            "unload",
+            "unload-answered",
+        ]
+    );
     assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
