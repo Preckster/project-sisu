@@ -160,11 +160,17 @@ fn spin_a_while(servo_test: &ServoTest) {
     servo_test.spin(move || start.elapsed() < Duration::from_secs(2));
 }
 
+/// Waits until the page with this title is the tab's page and has loaded. The title and the
+/// status are not enough: a script tells the title straight away, and until the tab shows that
+/// page the status is still the old page's `Complete`. A test that goes back then goes back
+/// from the old page (issue #1619). So the address is looked at too, except for the notice,
+/// which stands at the address of the answer it replaces.
 fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
     let start = Instant::now();
     let there = || {
         webview.page_title().as_deref() == Some(title) &&
-            webview.load_status() == LoadStatus::Complete
+            webview.load_status() == LoadStatus::Complete &&
+            (title == NOTICE || webview.url().is_some_and(|url| url.path()[1..] == *title))
     };
     servo_test.spin(|| !there() && start.elapsed() < Duration::from_secs(10));
     assert!(there(), "gave up waiting for {title}");

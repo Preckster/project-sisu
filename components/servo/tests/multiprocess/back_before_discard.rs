@@ -114,9 +114,13 @@ fn wait_until(servo_test: &ServoTest, what: &str, there: impl Fn() -> bool) {
     );
 }
 
+/// The address too: a title can be there before the tab shows its page, while the status is
+/// still the old page's (see `loaded_again.rs`).
 fn wait_for_page(servo_test: &ServoTest, tab: &WebView, title: &str) {
     wait_until(servo_test, title, || {
-        tab.page_title().as_deref() == Some(title) && tab.load_status() == LoadStatus::Complete
+        tab.page_title().as_deref() == Some(title) &&
+            tab.load_status() == LoadStatus::Complete &&
+            tab.url().is_some_and(|url| url.path()[1..] == *title)
     });
 }
 
