@@ -16,7 +16,7 @@ use dpi::PhysicalSize;
 use embedder_traits::{
     AutoscrollAxes, ContextMenuAction, ContextMenuItem, Cursor as CursorInternal, CursorMetadata,
     EmbedderControlId, EmbedderControlRequest, Image, InputEvent, InputEventAndId, InputEventId,
-    JSValue, JavaScriptEvaluationError, LoadStatus, MediaSessionActionType, NamedCursor,
+    JSValue, JavaScriptEvaluationError, LinkLoad, LoadStatus, MediaSessionActionType, NamedCursor,
     NewWebViewDetails, PermissionFeature, ScreenGeometry, ScreenshotCaptureError, Scroll, Theme,
     TraversalId, UrlRequest, ViewportDetails, WebViewPoint, WebViewRect,
 };
@@ -234,6 +234,7 @@ impl WebView {
             viewport_details,
             user_content_manager_id,
             is_private: builder.private,
+            link: builder.link.take(),
         };
 
         // There are two possibilities here. Either the WebView is a new toplevel
@@ -1285,6 +1286,7 @@ pub struct WebViewBuilder {
     delegate: Rc<dyn WebViewDelegate>,
     url: Option<Url>,
     private: bool,
+    link: Option<LinkLoad>,
     hidpi_scale_factor: Scale<f32, DeviceIndependentPixel, DevicePixel>,
     create_new_webview_responder: Option<AutomaticResponder<Option<NewWebViewDetails>>>,
     user_content_manager: Option<Rc<UserContentManager>>,
@@ -1305,6 +1307,7 @@ impl WebViewBuilder {
             rendering_context,
             url: None,
             private: false,
+            link: None,
             hidpi_scale_factor: Scale::new(1.0),
             delegate: Rc::new(DefaultWebViewDelegate),
             create_new_webview_responder: None,
@@ -1336,6 +1339,15 @@ impl WebViewBuilder {
     /// Set the initial URL to load in the [`WebView`] being created.
     pub fn url(mut self, url: Url) -> Self {
         self.url = Some(url);
+        self
+    }
+
+    /// The [`WebView`] loads a link of a page, which
+    /// [`WebViewDelegate::notify_middle_clicked_link`] said: the request says of that page what a
+    /// click on the link would, and nothing of the person. Ignored for a `WebView` that a page
+    /// asked for.
+    pub fn opened_by_link(mut self, link: LinkLoad) -> Self {
+        self.link = Some(link);
         self
     }
 

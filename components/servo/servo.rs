@@ -806,11 +806,11 @@ impl ServoInner {
                         .notify_unused_middle_press(webview, press);
                 }
             },
-            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url, link) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview
                         .delegate()
-                        .notify_middle_clicked_link(webview, url, document_url);
+                        .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
             EmbedderMsg::SetFavicon(webview_id, image) => {

@@ -1538,6 +1538,9 @@ impl App {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
                 self.less_motion = less_motion;
+                if let Some(engine) = &self.engine {
+                    engine.set_system_less_motion(less_motion);
+                }
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {
@@ -1609,7 +1612,7 @@ fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
     Ok((directory, url))
 }
 
-fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
+pub(crate) fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
     let (width, height) = (screenshot.size.width, screenshot.size.height);
     let pixels = image::RgbaImage::from_raw(width, height, screenshot.rgba.to_vec())
         .ok_or_else(|| "the screenshot has the wrong number of bytes".to_string())?;

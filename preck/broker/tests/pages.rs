@@ -117,7 +117,7 @@ fn world() -> World {
 }
 
 fn load_of(url: ServoUrl, creator: Option<PipelineId>) -> LoadData {
-    let mut load = LoadData::new_for_new_unrelated_webview(url);
+    let mut load = LoadData::new_for_no_page(url);
     load.creator_pipeline_id = creator;
     load
 }
@@ -173,6 +173,8 @@ fn check_13_a_message_for_a_page_that_the_first_process_did_not_put_in_the_proce
             ("DiscardDocument", M::DiscardDocument),
             ("DiscardLeftPage", M::DiscardLeftPage),
             ("FireBeforeUnloadInFrames", M::FireBeforeUnloadInFrames),
+            ("PostRedirectedToGet", M::PostRedirectedToGet),
+            ("ResendForm", M::ResendForm),
             ("PipelineExited", M::PipelineExited),
             ("TriggerGarbageCollection", M::TriggerGarbageCollection),
         ]
@@ -879,7 +881,7 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
     };
 
     // The page that the process holds is the initiator of a load that it makes; so is a page
-    // with no origin, and a load that no page made (the constellation's own, the embedder's).
+    // with no origin, which is also what a process names for a load that no page made.
     for (name, message) in loads_by(origin(&own())) {
         assert_eq!(says(&world, message), Ok(()), "{name} by its own site");
     }
@@ -894,6 +896,101 @@ fn check_15_the_initiator_that_a_load_names_is_of_a_site_the_process_holds() {
             refused.contains("whose site it does not hold"),
             "{name}: {refused}"
         );
+    }
+}
+
+/// The four messages that carry a load, each with the load at `at` after `change`. A new iframe
+/// is an `about:blank` one, whatever `at` is; it is the last of the four.
+fn loads_with(
+    world: &World,
+    at: ServoUrl,
+    change: impl Fn(&mut LoadData),
+) -> [(&'static str, M); 4] {
+    let (sender, _receiver) = channel().expect("a channel");
+    let load = || {
+        let mut load = load_of(at.clone(), Some(world.page));
+        change(&mut load);
+        load
+    };
+    let iframe = |url: ServoUrl, context: BrowsingContextId| {
+        let mut loaded = iframe_load(world.page, world.webview, PipelineId::new(), context, url);
+        change(&mut loaded.load_data);
+        loaded
+    };
+    [
+        (
+            "LoadUrl",
+            M::LoadUrl(load(), NavigationHistoryBehavior::Push, Default::default()),
+        ),
+        (
+            "ScriptLoadedURLInIFrame",
+            M::ScriptLoadedURLInIFrame(iframe(at.clone(), context(1, 77))),
+        ),
+        (
+            "CreateAuxiliaryWebView",
+            M::CreateAuxiliaryWebView(
+                servo_constellation_traits::AuxiliaryWebViewCreationRequest {
+                    load_data: load(),
+                    opener_webview_id: world.webview,
+                    opener_pipeline_id: world.page,
+                    response_sender: sender,
+                },
+            ),
+        ),
+        (
+            "ScriptNewIFrame",
+            M::ScriptNewIFrame(iframe(url("about:blank"), BrowsingContextId::new())),
+        ),
+    ]
+}
+
+fn is_refused_for(world: &World, name: &str, message: M, said: &str) {
+    let refused = says(world, message).expect_err(&format!("{name}: {said}"));
+    assert!(refused.contains(said), "{name}: {refused}");
+}
+
+/// The kinds of origin that are not a page's (`constellation::load_data`, issue #1138): the
+/// constellation's own loads and WebDriver's. Neither is in a content process.
+fn a_load_that_says_its_origin_is(kind: LoadOrigin, said: &str) {
+    let world = world();
+    for (name, message) in loads_with(&world, own(), |load| load.load_origin = kind.clone()) {
+        is_refused_for(&world, name, message, said);
+    }
+}
+
+#[test]
+fn check_15_a_load_that_a_content_process_says_is_the_first_processs_own_is_refused() {
+    a_load_that_says_its_origin_is(
+        LoadOrigin::Constellation,
+        "the first process started the load",
+    );
+}
+
+#[test]
+fn check_15_a_load_that_a_content_process_says_is_webdrivers_is_refused() {
+    a_load_that_says_its_origin_is(LoadOrigin::WebDriver, "WebDriver started the load");
+}
+
+#[test]
+fn check_15_a_content_process_does_not_give_a_load_after_a_crash() {
+    let world = world();
+    let kept =
+        |load: &mut LoadData| load.before_crash = Some(Box::new(LoadData::new_for_no_page(own())));
+    for (name, message) in loads_with(&world, own(), kept) {
+        is_refused_for(&world, name, message, "to bring back after a crash");
+    }
+}
+
+#[test]
+fn check_15_only_an_about_blank_load_is_called_the_initial_one() {
+    let world = world();
+    let initial = |load: &mut LoadData| load.is_initial_about_blank = true;
+    for (name, message) in loads_with(&world, url("about:blank"), initial) {
+        assert_eq!(says(&world, message), Ok(()), "{name}");
+    }
+    // Not the new iframe: it is at `about:blank`.
+    for (name, message) in loads_with(&world, own(), initial).into_iter().take(3) {
+        is_refused_for(&world, name, message, "the initial about:blank");
     }
 }
 
@@ -1562,7 +1659,9 @@ fn passes_about(world: &World, pages: &impl Pages, name: &str, named: PipelineId
             assert!(passed || matches!(answer.recv(), Ok(false)), "{name}");
             passed
         },
-        "ForwardKeyboardScroll" => rule(M::ForwardKeyboardScroll(named, KeyboardScroll::Down)),
+        "ForwardKeyboardScroll" => {
+            rule(M::ForwardKeyboardScroll(named, KeyboardScroll::Down, false))
+        },
         _ => panic!("{name} is not in the list"),
     }
 }
@@ -2272,17 +2371,46 @@ fn check_18_a_painting_message_names_only_the_pages_of_the_process() {
     assert_eq!(
         painting(
             &world,
-            PaintMessage::ScrollViewportByDelta(world.webview, delta)
+            PaintMessage::ScrollViewportByKey(world.webview, delta, false)
         ),
         Ok(())
     );
     assert!(
         painting(
             &world,
-            PaintMessage::ScrollViewportByDelta(world.foreign_webview, delta)
+            PaintMessage::ScrollViewportByKey(world.foreign_webview, delta, false)
         )
         .is_err()
     );
+
+    // A node of a pipeline of a web view.
+    let node = |page: PipelineId| webrender_api::ExternalScrollId(0, page.into());
+    let by_key = |view, page| PaintMessage::ScrollNodeByKey(view, page, node(page), delta, false);
+    let smooth = |view, page| PaintMessage::SmoothScrollNode(view, page, node(page), delta);
+    let stop = |view, page| PaintMessage::StopScrollGlide(view, page, node(page), delta);
+    assert_eq!(painting(&world, stop(world.webview, world.page)), Ok(()));
+    assert!(painting(&world, stop(world.foreign_webview, world.page)).is_err());
+    assert!(painting(&world, stop(world.webview, world.foreign_page)).is_err());
+    assert_eq!(painting(&world, by_key(world.webview, world.page)), Ok(()));
+    assert_eq!(painting(&world, smooth(world.webview, world.page)), Ok(()));
+    assert!(painting(&world, by_key(world.foreign_webview, world.page)).is_err());
+    assert!(painting(&world, smooth(world.foreign_webview, world.page)).is_err());
+    assert!(painting(&world, by_key(world.webview, world.foreign_page)).is_err());
+    assert!(painting(&world, smooth(world.webview, world.foreign_page)).is_err());
+
+    // A node of another page than the one that the message names.
+    let (page, other) = (world.page, node(world.foreign_page));
+    let by_delta =
+        |node| PaintMessage::ScrollNodeByDelta(world.webview, numbered(page), delta, node);
+    assert_eq!(painting(&world, by_delta(node(page))), Ok(()));
+    assert!(painting(&world, by_delta(other)).is_err());
+    for foreign in [
+        PaintMessage::ScrollNodeByKey(world.webview, page, other, delta, false),
+        PaintMessage::SmoothScrollNode(world.webview, page, other, delta),
+        PaintMessage::StopScrollGlide(world.webview, page, other, delta),
+    ] {
+        assert!(painting(&world, foreign).is_err());
+    }
 
     // A painter.
     assert_eq!(
@@ -2868,6 +2996,53 @@ fn check_50_a_page_that_is_being_closed_makes_no_new_page() {
     assert!(!passes(traversal()));
     assert_eq!(world.record.refused(), 0);
     assert!(world.record.why_to_end(Duration::ZERO).is_some());
+}
+
+#[test]
+fn check_8_a_load_that_says_a_person_made_it_is_refused() {
+    // Only the constellation says so: `constellation::load_data`.
+    let world = world();
+    let mut load = load_of(own(), Some(world.page));
+    let message = |load: &LoadData| {
+        M::LoadUrl(
+            load.clone(),
+            NavigationHistoryBehavior::Push,
+            Default::default(),
+        )
+    };
+    assert_eq!(says(&world, message(&load)), Ok(()));
+    load.user_navigation = true;
+    assert!(says(&world, message(&load)).is_err());
+}
+
+#[test]
+fn check_8_only_a_page_that_a_person_loaded_says_a_person_asked() {
+    // `resource::only_a_person_says_a_person_asked`.
+    let world = world();
+    let asked_as_a_person = |mode: net_traits::request::RequestMode| {
+        let (mut message, _) = a_navigation_of(&world, world.page, own());
+        if let net_traits::CoreResourceMsg::Fetch(builder, _) = &mut message {
+            builder.user_navigation = true;
+            builder.mode = mode;
+        }
+        preck_broker::resource::rule(&world.record, message).is_some()
+    };
+    let navigate = net_traits::request::RequestMode::Navigate;
+    let mut load = load_of(own(), None);
+
+    // A load that a page made.
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(navigate.clone()));
+
+    load.user_navigation = true;
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(net_traits::request::RequestMode::NoCors));
+    assert!(asked_as_a_person(navigate.clone()));
+
+    // The same page number with a load of a page again.
+    load.user_navigation = false;
+    world.record.name_navigation(world.page, &load);
+    assert!(!asked_as_a_person(navigate));
 }
 
 /// A frame that the page of `world` makes, as the process says it, with the origin `origin`.

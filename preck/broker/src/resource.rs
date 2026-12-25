@@ -11,8 +11,6 @@
 //! until someone has said which of the three it is. The table of
 //! `docs/design/process-broker.md` is this match.
 
-use std::marker::PhantomData;
-use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use http::{HeaderName, HeaderValue, Method, header};
@@ -20,8 +18,8 @@ use net_traits::fetch::headers::{get_decode_and_split_header_value, is_forbidden
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use net_traits::request::{
     BodyChunkRequest, Destination, Origin, RedirectMode, RequestBuilder, RequestClient, RequestId,
-    RequestMode, RequestPurpose, ResponseTainting, is_cors_safelisted_method,
-    is_cors_safelisted_request_header,
+    RequestMode, RequestPurpose, ResponseTainting, get_cors_unsafe_header_names,
+    is_cors_safelisted_method,
 };
 use net_traits::response::ResponseInit;
 use net_traits::{
@@ -33,7 +31,7 @@ use servo_base::generic_channel::{
     AnswerJob, GenericCallback, GenericSender, LaterScope, SendError, StreamOf, forward_ipc_stream,
     proxy_ipc_stream,
 };
-use servo_base::id::{CookieStoreId, HistoryStateId, Index, PipelineId, PipelineNamespaceId};
+use servo_base::id::{CookieStoreId, HistoryStateId, PipelineId};
 use servo_url::{ImmutableOrigin, ServoUrl};
 
 use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_SENDER, MOST_WEBSOCKETS};
@@ -497,7 +495,9 @@ fn pipeline_of_the_process(
     Err(Refused::new(
         message,
         format!("it asked about {pipeline:?}, a page that the first process did not put in it"),
-    ))
+    )
+    // A service worker's `fetch` with `keepalive` asks for the page that registered it.
+    .asked_by_a_page_if(record.service_worker_outlived(pipeline)))
 }
 
 /// **Check 20, the cookie listeners of the process.** A cookie store is named by a number, a pair
@@ -657,7 +657,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
         // its answer is kept under (12, `number_kept_answers`), the sender in its body (39,
-        // `replace_body_stream`), and its tab (42).
+        // `replace_body_stream`), its tab (42), and whether a person made it (8,
+        // `only_a_person_says_a_person_asked`).
+        user_navigation: _,
         id: _,
         url: _,
         url_list: _,
@@ -707,7 +709,7 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Written over by the first process (`rule`), so that what the content process wrote in
         // it is never used.
         unreadable_report: _,
-        // Cleared while service workers are off (`keep_nothing_for_the_cache_api`).
+        // Always cleared (`keep_nothing_for_the_cache_api`).
         retain_response_for_cache: _,
     } = builder;
     if let Some(client) = client {
@@ -866,6 +868,31 @@ fn nothing_that_the_first_process_says(
     }
 }
 
+/// **Check 8, who asked.** A navigation that says the person made it is sent with
+/// `Sec-Fetch-Site: none`, which a server takes to be no page's doing. Only a navigation of a page
+/// that the constellation put into the process with such a load may say so.
+fn only_a_person_says_a_person_asked(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.user_navigation ||
+        (builder.mode == RequestMode::Navigate &&
+            builder
+                .pipeline_id
+                .is_some_and(|page| record.is_user_navigation(page)))
+    {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for {} as if a person had, which the first process did not say",
+            fetched_address(builder)
+        ),
+    ))
+}
+
 /// **Check 47, preflights.** A server of another site is asked first (a preflight) before it gets
 /// a method or a header that not every page may send. The network does that only in mode `cors`,
 /// and only if the request says so (`use_cors_preflight`, `unsafe_request`), which the content
@@ -908,19 +935,26 @@ fn nothing_that_needs_a_preflight_goes_without_one(
     if mode_is_navigation {
         return Ok(());
     }
-    let written = builder.headers.iter().find(|(name, value)| {
-        let of_an_event_source =
-            mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
-        let of_a_report = !mode_is_cors &&
-            builder.method == Method::POST &&
-            builder.destination == Destination::Report &&
-            *name == header::CONTENT_TYPE &&
-            value.as_bytes() == b"application/csp-report";
-        !is_cors_safelisted_request_header(name, value) && !of_an_event_source && !of_a_report
-    });
+    // The list of the standard, which also counts the bytes of all safelisted headers together.
+    let written = get_cors_unsafe_header_names(&builder.headers)
+        .into_iter()
+        .find(|name| {
+            let of_an_event_source =
+                mode_is_cors && builder.method == Method::GET && name.as_str() == "last-event-id";
+            let of_a_report = !mode_is_cors &&
+                builder.method == Method::POST &&
+                builder.destination == Destination::Report &&
+                *name == header::CONTENT_TYPE &&
+                builder
+                    .headers
+                    .get_all(name)
+                    .iter()
+                    .all(|value| value.as_bytes() == b"application/csp-report");
+            !of_an_event_source && !of_a_report
+        });
     match written {
         None => Ok(()),
-        Some((name, _)) => Err(Refused::new(
+        Some(name) => Err(Refused::new(
             message,
             format!(
                 "it asked for {} with the header {name} and no preflight",
@@ -945,8 +979,69 @@ fn request_rules(
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
+    only_a_person_says_a_person_asked(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
-    tab_of_the_process(record, message, builder)
+    tab_of_the_process(record, message, builder)?;
+    a_page_of_the_process_asks(record, message, builder)
+}
+
+/// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the
+/// `keepalive` requests of each page (`pipeline_id`), and ends such a request some time after its
+/// page is gone. So a content process names a page that it was given, or a number that it made
+/// itself (see [`count_for_a_page_that_is_known`]), and no other process's. A navigation has a
+/// narrower rule ([`tab_of_the_process`]).
+///
+/// **A request without a page** passes, unless it is a `keepalive` one: there is nothing to add
+/// its bytes to (the network panics at it). The engine's requests all name a page.
+///
+/// A worker's manager has no namespace of its own, and a service worker's manager is given no
+/// page: it names the page that registered the worker. No number of such a process is refused.
+fn a_page_of_the_process_asks(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if builder.mode == RequestMode::Navigate {
+        return Ok(());
+    }
+    match builder.pipeline_id {
+        None if builder.keep_alive => Err(Refused::new(
+            message,
+            format!(
+                "it made a `keepalive` request for {} and named no page",
+                fetched_address(builder)
+            ),
+        )),
+        Some(page) if !record.may_ask_for(page) => Err(Refused::new(
+            message,
+            format!(
+                "it asked for {} for the page {page:?}, which is not a page of its own",
+                fetched_address(builder)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// **Check 19, what a `keepalive` request counts for** (issue #1325). A number that no page was
+/// given under, one that the process made for a frame that the constellation has not heard of
+/// yet, say, is not taken as a page of its own: the process can make up any number of them. Nor
+/// is a page that went longer ago than [`RELEASED_GRACE`](crate::RELEASED_GRACE): the network
+/// may have forgotten that it went, and would give the request no time limit. All such requests
+/// of one process count for one page, which is no page of the engine.
+fn count_for_a_page_that_is_known(record: &ProcessRecord, message: &mut CoreResourceMsg) {
+    let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
+        message
+    else {
+        return;
+    };
+    if builder.keep_alive &&
+        builder
+            .pipeline_id
+            .is_some_and(|page| !record.was_given_pipeline(page) || record.has_gone(page))
+    {
+        builder.pipeline_id = Some(record.page_of_unknown_numbers());
+    }
 }
 
 /// **Check 42, the tab that a request is for.** The network tells the window of a request, and
@@ -1038,12 +1133,6 @@ fn a_navigation_says_what_its_page_is(
 /// ([`ProcessRecord::webview_for_a_navigation`]). A process could otherwise hold a redirect back
 /// until the tab shows another site, and have its server's question for a password asked there. It
 /// is not refused, because a frame that a page makes while it is unloaded honestly loads.
-///
-/// **The page of a request that is no navigation** (#1306). The window counts what it stops for
-/// the page that the request names, also one that is announced later. So a page that the process
-/// does not hold in the named tab, and whose number it did not make, is taken off, and the
-/// request counts for what the tab shows. The network needs a page for a `keepalive` request:
-/// that one gets [`PAGE_OF_NO_ONE`].
 fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMsg) {
     let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
         message
@@ -1058,21 +1147,9 @@ fn for_a_tab_of_the_process(record: &ProcessRecord, message: &mut CoreResourceMs
             .pipeline_id
             .and_then(|page| record.webview_for_a_navigation(page, named))
     } else {
-        if builder
-            .pipeline_id
-            .is_some_and(|page| !record.holds_pipeline_of(page, named))
-        {
-            builder.pipeline_id = builder.keep_alive.then_some(PAGE_OF_NO_ONE);
-        }
         record.webview_for_a_request(named)
     };
 }
-
-/// A page number that the constellation, which counts its namespaces up from 0, gives to no page.
-pub const PAGE_OF_NO_ONE: PipelineId = PipelineId {
-    namespace_id: PipelineNamespaceId(u32::MAX),
-    index: Index(NonZeroU32::MIN, PhantomData),
-};
 
 /// **Check 12, a navigation and the answers that the network kept.** The answer to a navigation is
 /// not filtered, and its address is believed: the process holds its site from then on (check 8).
@@ -1880,13 +1957,11 @@ fn report_unreadable(record: &Arc<ProcessRecord>, message: &mut CoreResourceMsg)
 
 /// **Check 12, an answer that is kept for the Cache API.** With this mark on a request the network
 /// puts a handle into the answer with which the process asks for the body itself, past the filter
-/// of this gate, and the network does not look at the preference. While service workers are off no
-/// page has a cache to put the answer in, so the mark is taken off. Section 6.0a of
-/// `docs/design/process-broker.md` says what has to be there before they are switched on.
+/// of this gate, and the network does not look at the preference. The mark is taken off whatever
+/// `dom_serviceworker_enabled` says, until the gate for such a handle exists: switching service
+/// workers on must not switch the filter off. Section 6.0a of `docs/design/process-broker.md` says
+/// what that gate has to do.
 fn keep_nothing_for_the_cache_api(message: &mut CoreResourceMsg) {
-    if servo_config::pref!(dom_serviceworker_enabled) {
-        return;
-    }
     if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
         message
     {
@@ -1920,6 +1995,7 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: CoreResourceMsg) -> Option
             note_passed(record, &message);
             for_a_tab_of_the_process(record, &mut message);
             say_what_the_first_process_knows(record, &mut message);
+            count_for_a_page_that_is_known(record, &mut message);
             if let Err(reason) = replace_body_stream(record, &message) {
                 let reason =
                     format!("the body of the request could not be answered into: {reason}");

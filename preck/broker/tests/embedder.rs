@@ -23,10 +23,11 @@ use embedder_traits::{
     AlertResponse, AllowOrDeny, ClipboardAction, ClipboardReader, ConfirmResponse, ConsoleLogLevel,
     Cursor, CursorMetadata, EmbedderControlId, EmbedderControlRequest, EmbedderMsg,
     GeolocationRequestOptions, GeolocationWatchId, Image, InputEvent, InputEventAndId,
-    InputEventId, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature, PermissionSource,
-    PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration, RegisterOrUnregister,
-    SimpleDialogRequest, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebViewPoint,
+    InputEventId, KeyboardEvent, LinkLoad, LoadStatus, MouseButton, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, Notification, PermissionAnswer, PermissionFeature,
+    PermissionSource, PipelineRect, PromptResponse, ProtocolHandlerUpdateRegistration,
+    RegisterOrUnregister, SimpleDialogRequest, TouchEvent, TouchEventType, TouchId,
+    TouchPointerType, WebViewPoint,
 };
 use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 use pixels::PixelFormat;
@@ -42,7 +43,7 @@ use servo_base::id::{
 };
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
-use servo_url::ServoUrl;
+use servo_url::{MutableOrigin, ServoUrl};
 use webrender_api::IdNamespace;
 use webrender_api::units::DevicePoint;
 
@@ -373,6 +374,7 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
                 page,
                 url("http://www.own.example/next.html").into_url(),
                 url("http://www.own.example/page.html").into_url(),
+                Default::default(),
             ),
         ),
         (
@@ -792,6 +794,7 @@ fn a_middle_clicked_link_is_dropped_without_a_click_or_a_file_page() {
         world.page,
         url("file:///tmp/secret.html").into_url(),
         url("http://www.own.example/page.html").into_url(),
+        Default::default(),
     );
     assert_eq!(fate(&to_a_file), Ok(Timing::TooLate));
     assert_eq!(fate(&link), Ok(Timing::InTime));
@@ -842,8 +845,33 @@ fn a_middle_clicked_link_is_refused_from_a_false_file_address() {
         world.page,
         url("file:///tmp/secret.html").into_url(),
         url("file:///tmp/page.html").into_url(),
+        Default::default(),
     );
     assert!(embedder::check(&world.record, &link).is_err());
+}
+
+/// The new tab's request is made for the origin that the message names, so it is one of the
+/// sender's (issue #1348).
+#[test]
+fn a_middle_clicked_link_is_refused_with_the_origin_of_another_site() {
+    let world = world();
+    world.record.note_input(world.page, click());
+    let link_from = |origin: &str| {
+        EmbedderMsg::MiddleClickedLink(
+            world.webview,
+            world.page,
+            url("http://www.own.example/next.html").into_url(),
+            url("http://www.own.example/page.html").into_url(),
+            LinkLoad {
+                origin: Some(MutableOrigin::new(url(origin).origin()).snapshot()),
+                ..Default::default()
+            },
+        )
+    };
+    let other = link_from("http://www.other.example/");
+    assert!(embedder::check(&world.record, &other).is_err());
+    let own = link_from("http://www.own.example/");
+    assert!(embedder::check(&world.record, &own).is_ok());
 }
 
 /// Check 27, what only the first process sends: `first_process_only` in `src/embedder.rs`.

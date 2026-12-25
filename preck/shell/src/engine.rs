@@ -33,10 +33,10 @@ use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue, Preferences,
-    RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus, Modifiers, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts,
+    PermissionFeature, PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue,
+    Preferences, RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
     SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
     WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
@@ -149,11 +149,6 @@ impl PageWheel {
     fn is_a_step(self) -> bool {
         matches!(self, PageWheel::Lines { x, y } if x.fract() == 0.0 && y.fract() == 0.0)
     }
-
-    /// Whether the page glides to this turn of the wheel. With `less_motion` it jumps.
-    fn glides(self, less_motion: bool) -> bool {
-        !less_motion && self.is_a_step()
-    }
 }
 
 /// One picture of the page, ready to be shown.
@@ -214,7 +209,7 @@ struct Shared {
     middle_press: Cell<Option<u64>>,
     /// The links that were clicked with the middle button and that the window has not opened,
     /// each with the address of the document that holds it.
-    middle_links: RefCell<Vec<(Url, Url)>>,
+    middle_links: RefCell<Vec<(Url, Url, LinkLoad)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -752,8 +747,17 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url, document_url: Url) {
-        self.0.middle_links.borrow_mut().push((url, document_url));
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        document_url: Url,
+        link: LinkLoad,
+    ) {
+        self.0
+            .middle_links
+            .borrow_mut()
+            .push((url, document_url, link));
         self.0.changed();
     }
 
@@ -1087,8 +1091,6 @@ pub struct Engine {
     gather: RefCell<Gather>,
     /// The clock's picture in which the last call for `gather` was made.
     gather_asked: Cell<Option<u64>>,
-    /// Whether the system asks for less motion, as of the last turn of the wheel.
-    wheel_less_motion: Cell<bool>,
     /// A picture that was not drawn because the window is hidden is waited for.
     held: Arc<AtomicBool>,
     /// The folder of what websites keep, where the window keeps it. The last field, so that it
@@ -1151,8 +1153,8 @@ const GL_RENDERER: u32 = 0x1F01;
 /// Set if content processes are to run under the system's lockdown.
 static LOCKDOWN: OnceLock<()> = OnceLock::new();
 
-/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does.
-/// The window has no such option yet; its page tests ask for it. Call it before the engine is
+/// Has the content processes run under the system's lockdown, as servoshell's `--sandbox` does:
+/// the window's `--sandbox`, which its page tests ask for too. Call it before the engine is
 /// started.
 pub fn lock_down_content_processes() {
     let _ = LOCKDOWN.set(());
@@ -1349,13 +1351,12 @@ impl Engine {
             clock,
             gather: RefCell::default(),
             gather_asked: Cell::new(None),
-            wheel_less_motion: Cell::new(false),
             held: Arc::default(),
             websites,
         };
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
-        let first = engine.make_view(url);
+        let first = engine.make_view(url, None);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
@@ -1370,11 +1371,22 @@ impl Engine {
             .set_preference("layout_prefers_reduced_motion", PrefValue::Bool(on));
     }
 
+    /// Whether the system asks for less motion: then nothing glides, and the steps of the
+    /// wheel and of keys jump. Pages are not told of this; see [`Engine::set_less_motion`].
+    pub fn set_system_less_motion(&self, on: bool) {
+        self.servo
+            .set_preference("layout_scroll_glide_enabled", PrefValue::Bool(!on));
+    }
+
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
-    fn make_view(&self, url: Url) -> View {
+    fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared::default());
         shared.requested.borrow_mut().push(url.to_string());
-        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+        let mut builder = WebViewBuilder::new(&self.servo, self.context.clone());
+        if let Some(link) = link {
+            builder = builder.opened_by_link(link);
+        }
+        let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
@@ -1414,7 +1426,16 @@ impl Engine {
     /// engine does to keep sites apart (one process for each site, where it does so) is what it
     /// does for a tab; nothing here chooses.
     pub fn open_tab(&mut self, url: Url) -> usize {
-        let view = self.make_view(url);
+        self.add_view(url, None)
+    }
+
+    /// [`Engine::open_tab`] for a link of a page, with what [`Engine::take_middle_links`] gave.
+    pub fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> usize {
+        self.add_view(url, Some(link))
+    }
+
+    fn add_view(&mut self, url: Url, link: Option<LinkLoad>) -> usize {
+        let view = self.make_view(url, link);
         self.views.push(view);
         self.views.len() - 1
     }
@@ -1861,7 +1882,7 @@ impl Engine {
                     } else {
                         PageWheel::Pixels { x: dx, y: dy }
                     };
-                    self.give_wheel(wheel, x, y, self.wheel_less_motion.get());
+                    self.give_wheel(wheel, x, y);
                 },
             }
         }
@@ -1910,7 +1931,7 @@ impl Engine {
 
     /// The links that were clicked with the middle button in the shown tab, each with the
     /// address of the document that it was in. Those of the other tabs are dropped.
-    pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
+    pub fn take_middle_links(&self) -> Vec<(Url, Url, LinkLoad)> {
         let mut shown = Vec::new();
         for (index, view) in self.views.iter().enumerate() {
             let links = view.shared.middle_links.take();
@@ -1950,9 +1971,7 @@ impl Engine {
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
-    /// With `less_motion` (what the system says) no step glides.
-    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
-        self.wheel_less_motion.set(less_motion);
+    pub fn wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         let (lines, dx, dy) = match wheel {
             PageWheel::Lines { x, y } => (true, x, y),
             PageWheel::Pixels { x, y } => (false, x, y),
@@ -1966,7 +1985,7 @@ impl Engine {
         });
     }
 
-    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32, less_motion: bool) {
+    fn give_wheel(&self, wheel: PageWheel, x: f32, y: f32) {
         // The same size of a line as servoshell uses, in pixels.
         const LINE: f32 = 76.0;
         let (dx, dy) = match wheel {
@@ -1980,7 +1999,7 @@ impl Engine {
             mode: WheelMode::DeltaPixel,
         };
         let mut event = WheelEvent::new(delta, DevicePoint::new(x, y).into(), Modifiers::default());
-        event.glide = wheel.glides(less_motion);
+        event.glide = wheel.is_a_step();
         let _ = self
             .view()
             .webview
@@ -2263,10 +2282,6 @@ mod wheel_tests {
         assert!(!lines(0.5, 1.0));
         assert!(!lines(1.0, -1.5));
         assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
-
-        let step = PageWheel::Lines { x: 0.0, y: 1.0 };
-        assert!(step.glides(false));
-        assert!(!step.glides(true));
     }
 }
 
