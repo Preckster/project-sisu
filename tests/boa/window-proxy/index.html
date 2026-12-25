@@ -77,6 +77,7 @@ async function frames_() {
     window.removeEventListener("ping", w);
     return w.heard === 1;
   });
+  const { ownTitle, setOnclick } = w;
   // The load event calls the listener, with no script running.
   same.addEventListener("load", w, { once: true });
   same.src = "child.html?second";
@@ -85,6 +86,31 @@ async function frames_() {
   tried("navigation: the same object", () => same.contentWindow === w);
   tried("navigation: reaches the new window", () => w.childName === "?second" && w.written === undefined);
   tried("navigation: this is window in the new one", () => w.thisWasWindow === true && w.parent === window);
+  tried("navigation: the page that was left reads its own document", () => ownTitle() === "child?first" && w.document.title === "child?second");
+  tried("navigation: the page that was left writes its own window", () => {
+    setOnclick(() => {});
+    return w.onclick === null;
+  });
+
+  // A window as an event handler is not callable, so no script of the handler runs. A frame written in srcdoc is
+  // parsed in one go: the mutation records of what follows its script are still to be delivered when the parser
+  // fires readystatechange, so the observer runs while that event is somebody's current one. It must be the
+  // frame's (which gave the handler), not that of the window that was given.
+  const handled = frame("about:blank");
+  handled.srcdoc = `<script>
+    new MutationObserver((records, observer) => {
+      observer.disconnect();
+      parent.say("a window as an event handler: not its current event",
+        parent.event === undefined && window.event?.type === "readystatechange");
+    }).observe(document, { childList: true, subtree: true });
+    document.onreadystatechange = parent;
+  <\/script><p></p>`;
+  await new Promise(resolve => handled.addEventListener("load", function done() {
+    if (handled.contentDocument.URL !== "about:srcdoc") return;
+    handled.removeEventListener("load", done);
+    resolve();
+  }));
+  handled.remove();
 
   const otherAddress = location.search.slice(1) + "other.html";
   const other = frame(otherAddress);

@@ -7,7 +7,8 @@
 //! Messages that are read after the constellation has collected the process (issue #780): a
 //! process that ends honestly may have messages on their way. A message with a reply sender can no
 //! longer be answered into; one that the process had the right to send is dropped and not counted,
-//! and any other is refused and counted as before. Neither is passed on.
+//! and any other is refused and counted as before. Neither is passed on, except an honest
+//! `keepalive` request (issue #1061).
 //!
 //! Each test sends through the real gate: first what is honest, then what is not, and waits for
 //! the refusal of the last (a gate reads in order).
@@ -21,16 +22,19 @@ use embedder_traits::EventLoopWaker;
 use euclid::default::Size2D;
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestId, RequestMode};
+use net_traits::request::{
+    BodyChunkRequest, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestId,
+    RequestMode,
+};
 use net_traits::response::ResponseInit;
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg, ResourceThreads};
 use pixels::SharedSnapshot;
 use preck_broker::constellation::Message;
 use preck_broker::{
-    AnswerBounds, MOST_REPORTERS, ProcessRecord, admit_font_service, admit_memory_profiler,
-    admit_namespace_requests, admit_resource_threads, admit_script_to_constellation,
-    admit_storage_threads, admit_webgl, admit_worker_script_to_constellation, constellation,
-    profilers, webxr,
+    AnswerBounds, MOST_REFUSALS_IN_WINDOW, MOST_REPORTERS, ProcessRecord, admit_font_service,
+    admit_memory_profiler, admit_namespace_requests, admit_resource_threads,
+    admit_script_to_constellation, admit_storage_threads, admit_webgl,
+    admit_worker_script_to_constellation, constellation, profilers, webxr,
 };
 use profile_traits::mem::{self, Reporter};
 use servo_base::generic_channel::{
@@ -81,7 +85,11 @@ fn process() -> (Arc<ProcessRecord>, WebViewId) {
             ..Default::default()
         });
     });
-    PipelineNamespace::install(PipelineNamespaceId(9));
+    // A thread may install a namespace only once, and a test makes several processes.
+    thread_local! {
+        static NAMESPACE: () = PipelineNamespace::install(PipelineNamespaceId(9));
+    }
+    NAMESPACE.with(|_| {});
     let record = ProcessRecord::quiet("late");
     let webview = WebViewId::new(PainterId::from(IdNamespace(3)));
     record.hold_pipeline(page(1), webview, &own());
@@ -406,6 +414,162 @@ fn send_fetch(gate: &GenericSender<CoreResourceMsg>, builder: RequestBuilder) ->
     id
 }
 
+/// A `keepalive` request outlives its page and its process (issue #1061): read late, an honest
+/// one goes to the network, up to a bound.
+#[test]
+fn a_late_keepalive_fetch_is_passed_on() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    record.close();
+
+    let keepalive = |address: ServoUrl| {
+        let mut builder = fetch_builder(webview, RequestMode::NoCors).origin(address.origin());
+        builder.keep_alive = true;
+        send_fetch(&gate, builder)
+    };
+    // An origin whose site the process does not hold.
+    keepalive(other());
+    let sent: Vec<_> = (0..65).map(|_| keepalive(own())).collect();
+    let mut passed = Vec::new();
+    while let Ok(message) = port.try_recv_timeout(Duration::from_secs(2)) {
+        match message {
+            CoreResourceMsg::Fetch(builder, _) => passed.push(builder.id),
+            _ => panic!("only fetches are passed on"),
+        }
+    }
+    assert_eq!(passed, sent[..64]);
+    assert_eq!(record.refused(), 1, "{:?}", record.refusals());
+}
+
+/// A late `keepalive` request is held to the bound (issue #1061): with a kept body, with one
+/// whose stream is gone, and with none. A prefetch is never passed on after the close, and takes
+/// none of the places.
+#[test]
+fn a_late_request_with_a_body_is_held_to_the_bound() {
+    for (body, stream) in [(true, true), (true, false), (false, false)] {
+        let (record, webview) = process();
+        let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+        let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+        record.close();
+
+        let send = |keep_alive: bool, kept: bool, prefetch: bool| {
+            let mut builder = fetch_builder(webview, RequestMode::NoCors);
+            builder.keep_alive = keep_alive;
+            if body {
+                let (sender, _unread) =
+                    ipc_channel::ipc::channel::<BodyChunkRequest>().expect("a channel");
+                let body = RequestBody::new(sender, BodySource::Object, Some(1));
+                if kept {
+                    body.keep(b"x");
+                }
+                if !stream {
+                    body.clone_stream().lock().take();
+                }
+                builder.body = Some(body);
+            }
+            if !prefetch {
+                return send_fetch(&gate, builder);
+            }
+            let id = builder.id;
+            gate.send(CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch))
+                .expect("the gate takes it");
+            id
+        };
+        send(true, true, true);
+        send(false, true, false);
+        if body {
+            // Nobody is left to read this body from.
+            send(true, false, false);
+        }
+        let sent: Vec<_> = (0..65).map(|_| send(true, true, false)).collect();
+        let mut passed = Vec::new();
+        while let Ok(message) = port.try_recv_timeout(Duration::from_secs(2)) {
+            match message {
+                CoreResourceMsg::Fetch(builder, _) => passed.push(builder.id),
+                _ => panic!("only fetches are passed on"),
+            }
+        }
+        assert_eq!(passed, sent[..64], "a body {body}, a stream {stream}");
+        assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+    }
+}
+
+/// What is passed on after the close is on no list of the close, so it is cancelled 30 s later,
+/// and is paid for until then (#532). So is a `keepalive` request whose record closes between the
+/// rules and the send. It takes 30 s, so it has a longer time in `.config/nextest.toml`.
+#[test]
+fn late_keepalive_fetches_are_cancelled_after_30_seconds() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    record.close();
+    let keepalive = |webview| {
+        let mut builder = fetch_builder(webview, RequestMode::NoCors);
+        builder.keep_alive = true;
+        builder
+    };
+    let sent: Vec<_> = (0..64)
+        .map(|_| send_fetch(&gate, keepalive(webview)))
+        .collect();
+    let next = |port: &GenericReceiver<CoreResourceMsg>, seconds| {
+        port.try_recv_timeout(Duration::from_secs(seconds))
+            .unwrap_or_else(|_| panic!("nothing more arrived"))
+    };
+    let began = Instant::now();
+    // Kept, as the network keeps them: with each goes what was taken from the budget for it.
+    let held: Vec<_> = (0..64).map(|_| next(&port, 10)).collect();
+    assert!(
+        record.answers().descriptors() >= 64 * 6,
+        "{}",
+        record.answers().descriptors()
+    );
+
+    let (closing, webview) = process();
+    let (to_network, closing_port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = preck_broker::resource::gate(&closing, to_network, |record, message| {
+        let passed = preck_broker::resource::rule(record, message);
+        record.close();
+        passed
+    });
+    let id = send_fetch(&gate, keepalive(webview));
+    assert!(matches!(
+        next(&closing_port, 10),
+        CoreResourceMsg::Fetch(..)
+    ));
+
+    assert!(
+        port.try_recv_timeout(Duration::from_secs(20)).is_err(),
+        "it has its time"
+    );
+    assert!(closing_port.try_recv().is_err(), "it has its time too");
+    let CoreResourceMsg::Cancel(cancelled) = next(&port, 30) else {
+        panic!("only a cancellation follows");
+    };
+    assert!(began.elapsed() >= Duration::from_secs(25));
+    assert_eq!(cancelled, sent);
+    assert!(matches!(next(&closing_port, 30), CoreResourceMsg::Cancel(ids) if ids == [id]));
+    assert!(port.try_recv_timeout(Duration::from_millis(500)).is_err());
+    drop(held);
+}
+
+/// What was ended for breaking the rules (check 50) gets nothing more passed on.
+#[test]
+fn a_late_keepalive_fetch_of_a_process_that_broke_the_rules_is_dropped() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = admit_resource_threads(&record, &ResourceThreads::new(to_network)).core_thread;
+    for _ in 0..MOST_REFUSALS_IN_WINDOW {
+        record.refuse("CoreResourceMsg", "Fetch", "on purpose".to_owned());
+    }
+    record.close();
+
+    let mut builder = fetch_builder(webview, RequestMode::NoCors).origin(own().origin());
+    builder.keep_alive = true;
+    send_fetch(&gate, builder);
+    assert!(port.try_recv_timeout(Duration::from_secs(2)).is_err());
+}
+
 fn send_redirect(gate: &GenericSender<CoreResourceMsg>, webview: WebViewId) -> RequestId {
     let builder = fetch_builder(webview, RequestMode::Navigate)
         .pipeline_id(Some(page(1)))
@@ -488,7 +652,45 @@ fn the_cancel_of_a_fetch_that_went_through_is_passed_on_after_the_close() {
     record.close();
     gate.send(CoreResourceMsg::Cancel(vec![id]))
         .expect("the gate takes it");
+    // The first is the close's own, the second the process's.
+    assert_eq!(cancelled(&port), [id, id]);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// A fetch that was read while the record was open, and dropped because the record was closed
+/// before the rule looked: the `Cancel` that follows is not counted.
+#[test]
+fn a_fetch_read_before_the_close_and_its_cancel_are_not_counted() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = preck_broker::resource::gate(&record, to_network, |record, message| {
+        if matches!(message, CoreResourceMsg::Fetch(..)) {
+            record.close();
+        }
+        preck_broker::resource::rule(record, message)
+    });
+    let id = send_fetch(&gate, fetch_builder(webview, RequestMode::NoCors));
+    gate.send(CoreResourceMsg::Cancel(vec![id]))
+        .expect("the gate takes it");
     assert_eq!(cancelled(&port), [id]);
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// A `keepalive` prefetch that was read while the record was open: the rules do not pass it on
+/// for a record that is closed by then either.
+#[test]
+fn a_prefetch_read_before_the_close_is_not_passed_on() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = preck_broker::resource::gate(&record, to_network, |record, message| {
+        record.close();
+        preck_broker::resource::rule(record, message)
+    });
+    let mut builder = fetch_builder(webview, RequestMode::NoCors);
+    builder.keep_alive = true;
+    gate.send(CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch))
+        .expect("the gate takes it");
+    assert!(port.try_recv_timeout(Duration::from_secs(2)).is_err());
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
 
