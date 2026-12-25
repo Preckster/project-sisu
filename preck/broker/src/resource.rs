@@ -547,18 +547,27 @@ fn cookie_listener_of_the_process(
 /// As [`cookie_listener_of_the_process`], for the removal of a listener, which a process sends as
 /// it ends (the script thread's cookie store unregisters its listeners when it is dropped). The
 /// constellation lets go of the process, and the record gives its listeners up (`close`), before
-/// that message arrives, so a record that is closed may remove a number that nobody holds now. It
-/// still may not remove one that another process holds, and a record that is not closed may remove
-/// only its own.
+/// that message arrives, so a record that is closed may remove a number that nobody holds now, in a
+/// namespace that it may make numbers in (a process registers no others). It still may not remove
+/// one that another process holds, and a record that is not closed may remove only its own.
+///
+/// The record can be closed on another thread between two questions. So whether the number is the
+/// process's is asked first, and whether the record is closed only before a refusal: `close` says
+/// that it is closed before it gives the listeners up.
 fn cookie_listener_of_the_process_or_left_behind(
     record: &ProcessRecord,
     message: &'static str,
     id: &CookieStoreId,
 ) -> Result<(), Refused> {
-    if record.is_closed() && !record.cookie_listener_is_taken(id) {
+    let own = cookie_listener_of_the_process(record, message, id);
+    if own.is_err() &&
+        record.is_closed() &&
+        record.may_make_numbers_in(id.namespace_id) &&
+        !record.cookie_listener_is_taken(id)
+    {
         return Ok(());
     }
-    cookie_listener_of_the_process(record, message, id)
+    own
 }
 
 fn cookie_listener_that_is_free(
@@ -1007,7 +1016,60 @@ fn request_rules(
     only_a_person_says_a_person_asked(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
     tab_of_the_process(record, message, builder)?;
-    a_page_of_the_process_asks(record, message, builder)
+    a_page_of_the_process_asks(record, message, builder)?;
+    a_keepalive_request_can_be_counted(message, builder)
+}
+
+/// **Check 19, what can be added up** (issue #1541). The network counts a `keepalive` request by
+/// the length that its body declares, and the process writes that, as it writes the kind
+/// (`destination`). So a `keepalive` request is passed on only with the kind that script sends
+/// (none: `fetch`, `sendBeacon` and `fetchLater`), with a body only if its length is known (a
+/// stream's is not, and the Fetch Standard refuses it), and with no more bytes kept than that
+/// length. What the
+/// body streams is held to the length by the network. A navigation is never a `keepalive`
+/// request, also not when the process follows its redirect (`FetchRedirect`).
+fn a_keepalive_request_can_be_counted(
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.keep_alive {
+        return Ok(());
+    }
+    let refused = |what: &str| {
+        format!(
+            "it made a `keepalive` request for {} {what}",
+            fetched_address(builder)
+        )
+    };
+    // A navigation is loaded for its page; it does not outlive it.
+    if builder.mode == RequestMode::Navigate {
+        return Err(Refused::new(message, refused("that loads a page")));
+    }
+    if builder.destination != Destination::None {
+        return Err(Refused::new(
+            message,
+            refused(&format!("of the kind {:?}", builder.destination)),
+        ));
+    }
+    let Some(body) = &builder.body else {
+        return Ok(());
+    };
+    match body.len() {
+        // A page can bring this about, with a `Request` that already has a stream for its body.
+        Some(length) if !body.source_is_null() => {
+            if body.kept().is_some_and(|kept| kept.len() > length) {
+                return Err(Refused::new(
+                    message,
+                    refused("that keeps more of its body than the length that it declares"),
+                ));
+            }
+            Ok(())
+        },
+        _ => Err(Refused::asked_by_a_page(
+            message,
+            refused("with a body whose length is not known"),
+        )),
+    }
 }
 
 /// **Check 19, the page that asks** (issue #1325). The network adds up the bytes of the

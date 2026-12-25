@@ -229,19 +229,18 @@ fn load_data(
     // The text that a `javascript:` address gave is not fetched: it is the page, at the load's
     // address and in the process of that address's site. The engine writes the address of the
     // document that it replaces, so another site's is the process's own text on that site.
-    // A `file:` address has no site, and the process that runs its page holds a `file:` page
-    // from then on (check 4): only a process that holds one already may give one its text.
     if load.js_eval_result.is_some() {
         address_of_a_held_site(record, message, &load.url)?;
-        if load.url.scheme() == "file" && !record.holds_file_page() {
-            return Err(Refused::new(
-                message,
-                format!(
-                    "it gave its own text as the page at {}, and it holds no file: page",
-                    load.url
-                ),
-            ));
-        }
+    }
+    // Check 4: the process that runs the page of a `file:` address holds a `file:` page from then
+    // on, so only a process that holds one already may ask for one. A redirect and a load from the
+    // history are no exception: what a load says of itself is the sender's word. What the person
+    // opens does not come from a content process.
+    if load.url.scheme() == "file" && !record.holds_file_page() {
+        return Err(Refused::new(
+            message,
+            format!("it made a load of {}, and it holds no file: page", load.url),
+        ));
     }
     // No wildcard arm: a new kind of origin does not compile here until someone has said
     // whether a content process may state it.
