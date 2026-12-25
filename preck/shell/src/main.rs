@@ -74,6 +74,11 @@ fn run() -> ExitCode {
         return code;
     }
 
+    // The process that only tries the card for another one (`drawing.rs`).
+    if let Some(code) = drawing::run_probe_if_asked() {
+        return code;
+    }
+
     // Before any child is started. Pages run in this process unless asked otherwise, and a
     // library may then start one itself, such as the file window (issue #1269).
     preck_process::take_back_child_signal();
@@ -103,6 +108,17 @@ fn run() -> ExitCode {
     // SAFETY: the program has started no thread yet.
     unsafe { drawing::choose(options.software) };
 
+    // What the engine draws with: before the first display is initialised, which on Linux is
+    // when that is settled.
+    let on_the_card =
+        drawing::pages_on_the_card(options.card_for_pages, drawing::card_starts, || {
+            // SAFETY: the program has started no thread yet.
+            unsafe { servo::SoftwareRenderingContext::ask_for_software_rendering() }
+        });
+    if on_the_card {
+        preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+    }
+
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
     // where it was (`limit.rs`). The limit starts before anything that can wait.
     if options.has_time_limit() {
@@ -112,6 +128,9 @@ fn run() -> ExitCode {
     // Before the engine starts, whichever of the runs below starts it.
     if options.multiprocess {
         preck_shell::engine::run_pages_in_content_processes(None);
+    }
+    if options.sandbox {
+        preck_shell::engine::lock_down_content_processes();
     }
 
     // `--check-location` starts the engine with no window and prints what each step showed.

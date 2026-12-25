@@ -408,12 +408,13 @@ mod tests {
                 "ip",
                 false,
                 &[
+                    "General: Proxy",
                     "Privacy and protection: Keep the blocking lists up to date",
                     "Search: Show suggestions from Qwant as you type",
                     "About: Check now",
                     "About: Check for updates automatically",
                 ],
-                "4 settings match \"ip\".",
+                "5 settings match \"ip\".",
             ),
             (
                 "qwant",
@@ -634,10 +635,10 @@ mod tests {
     }
 
     #[test]
-    fn nineteen_things_can_send_something_and_the_button_shows_them() {
+    fn twenty_things_can_send_something_and_the_button_shows_them() {
         let context = Context::model();
         let profile = Profile::new(&context);
-        assert_eq!(can_leave(&context, &profile).len(), 19);
+        assert_eq!(can_leave(&context, &profile).len(), 20);
     }
 
     #[test]

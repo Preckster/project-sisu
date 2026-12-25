@@ -240,7 +240,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.1",
  "once_cell",
  "serde",
@@ -1104,7 +1103,7 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1121,7 +1120,7 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -1194,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "boa_gc"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "arrayvec",
  "boa_macros",
@@ -1208,7 +1207,7 @@ dependencies = [
 [[package]]
 name = "boa_icu_provider"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "icu_calendar",
  "icu_casemap",
@@ -1233,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "boa_interner"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "boa_gc",
  "boa_macros",
@@ -1249,7 +1248,7 @@ dependencies = [
 [[package]]
 name = "boa_macros"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "cfg-if",
  "cow-utils",
@@ -1262,7 +1261,7 @@ dependencies = [
 [[package]]
 name = "boa_parser"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
@@ -1280,7 +1279,7 @@ dependencies = [
 [[package]]
 name = "boa_string"
 version = "0.22.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "fast-float2",
  "itoa",
@@ -3522,7 +3521,6 @@ dependencies = [
  "cc",
  "glob",
  "libc",
- "libz-sys",
  "wuff-capi",
 ]
 
@@ -6131,6 +6129,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "libz-rs-sys"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae1ae09f984d016f5437f7520c3b3f74347b5999396fd4aac1f6a64924b4eaea"
+dependencies = [
+ "zlib-rs",
+]
+
+[[package]]
 name = "libz-sys"
 version = "1.1.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6618,7 +6625,7 @@ dependencies = [
  "flate2",
  "icu_capi",
  "libc",
- "libz-sys",
+ "libz-rs-sys",
  "mozjs_collator_glue",
  "mozjs_locale_glue",
  "mozjs_normalizer_glue",
@@ -7840,7 +7847,7 @@ dependencies = [
 [[package]]
 name = "peek-poke"
 version = "0.3.0"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "euclid",
  "peek-poke-derive",
@@ -7849,7 +7856,7 @@ dependencies = [
 [[package]]
 name = "peek-poke-derive"
 version = "0.3.0"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8246,6 +8253,7 @@ dependencies = [
  "accesskit",
  "app_units",
  "bytes",
+ "content-security-policy",
  "cookie 0.18.4",
  "crossbeam-channel",
  "dpi",
@@ -8432,6 +8440,7 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -9022,7 +9031,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "regress"
 version = "0.12.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "memchr",
 ]
@@ -10246,6 +10255,7 @@ dependencies = [
  "dwrote",
  "fontsan",
  "harfrust 0.15.0",
+ "libz-rs-sys",
  "log",
  "malloc_size_of_derive",
  "memmap2",
@@ -10863,6 +10873,7 @@ dependencies = [
  "gleam",
  "image",
  "log",
+ "rand 0.10.4",
  "rayon",
  "rustc-hash 2.1.4",
  "servo-allocator",
@@ -11816,7 +11827,7 @@ dependencies = [
 [[package]]
 name = "small_btree"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 dependencies = [
  "arrayvec",
 ]
@@ -12386,7 +12397,7 @@ dependencies = [
 [[package]]
 name = "tag_ptr"
 version = "0.1.0"
-source = "git+https://github.com/Preckster/boa?rev=6ae16017f301c89a2b1af3bdf0db967c02b91f0c#6ae16017f301c89a2b1af3bdf0db967c02b91f0c"
+source = "git+https://github.com/Preckster/boa?rev=be74f4bbe8df985fb92efa3727a4dca9ec39ef37#be74f4bbe8df985fb92efa3727a4dca9ec39ef37"
 
 [[package]]
 name = "tap"
@@ -13990,7 +14001,7 @@ dependencies = [
 [[package]]
 name = "webrender"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "allocator-api2",
  "bincode",
@@ -14025,7 +14036,7 @@ dependencies = [
 [[package]]
 name = "webrender_api"
 version = "0.70.0"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "app_units",
  "bitflags 2.13.2",
@@ -14044,7 +14055,7 @@ dependencies = [
 [[package]]
 name = "webrender_build"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "bitflags 2.13.2",
  "lazy_static",
@@ -14929,7 +14940,7 @@ dependencies = [
 [[package]]
 name = "wr_glyph_rasterizer"
 version = "0.70.1"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "core-foundation 0.9.4",
  "core-graphics",
@@ -14956,7 +14967,7 @@ dependencies = [
 [[package]]
 name = "wr_malloc_size_of"
 version = "0.2.2"
-source = "git+https://github.com/Preckster/webrender?rev=f620c88579fc5ffed90906f63b30c98ea94f0f8b#f620c88579fc5ffed90906f63b30c98ea94f0f8b"
+source = "git+https://github.com/Preckster/webrender?rev=d3e2f4d97693120e6e649a9f1881c877e6e4a680#d3e2f4d97693120e6e649a9f1881c877e6e4a680"
 dependencies = [
  "app_units",
  "euclid",
@@ -15426,6 +15437,12 @@ dependencies = [
  "quote",
  "syn 3.0.4",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

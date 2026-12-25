@@ -748,7 +748,7 @@ For a profile with one site to keep, one site where blocking is off and two answ
 | 2 | `friendly` | Privacy and protection: Protection mode | 1 setting matches "friendly". | Part of a name that is written with a hyphen |
 | 3 | `third party` | Privacy and protection: Cookies of a site shown inside another site; About: Licences and notices | 2 settings match "third party". | Other words: the page says "a site shown inside another site" (EF4). The licences are found by the same two words |
 | 4 | `https` | Privacy and protection: Pages without encryption | 1 setting matches "https". | Another word for "encryption" |
-| 5 | `ip` | Privacy and protection: Keep the blocking lists up to date; Search: Show suggestions from Qwant as you type; About: Check now; About: Check for updates automatically | 4 settings match "ip". | Another word for "the internet address", and a word of what suggestions send |
+| 5 | `ip` | General: Proxy (changed with the proxy, #588); Privacy and protection: Keep the blocking lists up to date; Search: Show suggestions from Qwant as you type; About: Check now; About: Check for updates automatically | 5 settings match "ip". | Another word for "the internet address", and a word of what suggestions send |
 | 6 | `qwant` | Search: Search engine; Search: Show suggestions from Qwant as you type | 2 settings match "qwant". | The engine's name stands in the names and sentences where the engine is meant |
 | 7 | `8 weeks` | Privacy and protection: Take back an allowance that has not been used for | 1 setting matches "8 weeks". | Two words, both found in one setting, in any order |
 | 8 | `weeks 8` | Privacy and protection: Take back an allowance that has not been used for | 1 setting matches "weeks 8". | The same, the other way round |
@@ -1178,7 +1178,7 @@ Each row begins on a page as the first column says, and the model fails if a run
 | 15 | Opened with "Open settings"; the file fixes the lists' switch | Tab, Tab, Space | Keep the blocking lists up to date | mode: User-friendly; said: "Fixed in the file fixed-settings.json beside the program. It cannot be changed here." | A fixed switch takes focus, does not change, and says why (EA4) |
 | 16 | Dark colours and suggestions were chosen | Enter, Escape | "Put all settings back" | mode: User-friendly; colours: Dark | Escape in the question is "Cancel": nothing is put back, and there is nothing to undo (EO6) |
 | 17 | The same | Enter, Enter | "Put all settings back" | mode: User-friendly; colours: Dark | Enter on "Cancel", where focus starts, does the same |
-| 18 | The same | Enter, Tab, Enter, Shift+Tab, Space, Tab, Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page, the stop before, is turned: "Undo" is gone, and Tab passes its "Put back" to the button (ER8) |
+| 18 | The same | Enter, Tab, Enter, Shift+Tab, Shift+Tab, Space, Tab, Tab, Tab | "Put all settings back" | mode: User-friendly; colours: The same as the system | After the settings were put back, the switch of the new tab page, two stops before with the proxy's choice between (changed with the proxy, #588), is turned: "Undo" is gone, and Tab passes its "Put back" to the button (ER8) |
 
 ## 11. Names and storing
 

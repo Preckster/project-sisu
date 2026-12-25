@@ -48,7 +48,7 @@ debugmozjs = ["mozjs?/debugmozjs"]
 intl = ["mozjs?/intl"]
 jit = ["mozjs?/jit"]
 jitspew = ["mozjs?/jitspew"]
-libz-sys = ["mozjs?/libz-sys"]
+libz-rs = ["mozjs?/libz-rs"]
 profilemozjs = ["mozjs?/profilemozjs"]
 
 [dependencies]
