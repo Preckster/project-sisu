@@ -5,17 +5,16 @@
 //! Platform abstraction for the Screen Wake Lock API.
 //!
 //! Defines [`WakeLockDelegate`], a trait for acquiring and releasing OS-level
-//! wake locks. Platform-specific implementations will be added in follow-up
-//! work. For now, [`DefaultWakeLockDelegate`] is the only implementation and
-//! does nothing.
+//! wake locks. Implementations for a platform are the embedder's: without one the
+//! engine refuses a page's request, and [`DefaultWakeLockDelegate`] does nothing.
 //!
 //! <https://w3c.github.io/screen-wake-lock/>
 use std::error::Error;
 
 use embedder_traits::{WakeLockDelegate, WakeLockType};
 
-/// A no-op [`WakeLockDelegate`] used when no platform implementation is
-/// available. All operations succeed silently.
+/// A no-op [`WakeLockDelegate`] used when the embedder gave none. All operations
+/// succeed silently. A lock is only asked of it when WebDriver has granted the permission.
 pub struct DefaultWakeLockDelegate;
 
 impl WakeLockDelegate for DefaultWakeLockDelegate {

@@ -805,16 +805,12 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
         w.title() == "auto:error:NotAllowedError"
     });
     assert!(!window.asked(), "a question with no click on the page");
-    // Not with content processes: the broker refuses such a read itself, so the window is not
-    // told and the panel has no row (issue #1061).
-    if !processes::asked() {
-        assert!(
-            window.outcomes.contains(&Outcome::NoGesture),
-            "{:?}",
-            window.outcomes
-        );
-        assert_eq!(window.row(Kind::Clipboard), Some(RowState::Asked));
-    }
+    assert!(
+        window.outcomes.contains(&Outcome::NoGesture),
+        "{:?}",
+        window.outcomes
+    );
+    assert_eq!(window.row(Kind::Clipboard), Some(RowState::Asked));
 
     // 16. After a click the question comes, and the page waits for the answer. "Allow this
     // time" gives the page the text that the first page wrote after its click: the two refused
@@ -838,9 +834,8 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
         w.title() == "late:error:NotAllowedError"
     });
     assert!(!window.asked(), "a question for a read that is allowed");
-    // The broker refuses this one itself with content processes, as in step 15.
     assert!(
-        processes::asked() || window.outcomes.contains(&Outcome::AllowedNoGesture),
+        window.outcomes.contains(&Outcome::AllowedNoGesture),
         "{:?}",
         window.outcomes
     );
@@ -886,7 +881,7 @@ fn a_request_with_no_click_is_refused_then_a_click_brings_the_question_and_each_
     });
     assert!(!window.asked(), "a question for a read in a timer");
     assert!(
-        processes::asked() || window.outcomes.contains(&Outcome::AllowedNoGesture),
+        window.outcomes.contains(&Outcome::AllowedNoGesture),
         "{:?}",
         window.outcomes
     );
