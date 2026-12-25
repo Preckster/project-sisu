@@ -17,12 +17,19 @@ own. The second build is told the counts. PROGRAM is the result; the counts are 
 
     --profile FILE   do not record: build once, with this file (to make the same program again)
 
+What the training does not run, the compiler takes for rare. So two of the pages are opened over HTTP as well,
+from a server on 127.0.0.1, and the window is drawn both by the processor and by `wgpu`.
+
 Only Rust code is counted. DIR must be empty or not there, and its path must hold no space.
 The training needs what the program needs: preck-shell wants a desktop.
 """
 
 import argparse
+import contextlib
+import functools
+import gzip
 import hashlib
+import http.server
 import io
 import os
 import pathlib
@@ -31,12 +38,16 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.request
+from collections.abc import Iterator
 
 HERE = pathlib.Path(__file__).resolve().parent
 PAGES = HERE / "pages"
 PAGE_LIMIT = 170  # seconds for one page with the counting program, which is several times slower
+OVER_HTTP = ("script", "text")  # the pages that are opened over HTTP too
+MOST_IN_ONE_PLACE = 0.5  # of all counts; see `check`
 SAID = re.compile(r"training script: (\d+) parts ran, (\d+) failed.*")
 
 
@@ -74,8 +85,50 @@ def prepare(folder: pathlib.Path) -> None:
             (folder / "libraries" / f"{name}.js").write_bytes(member.read())
 
 
-def runs(kind: str, program: str, folder: pathlib.Path) -> list[tuple[str, list[str]]]:
-    """The runs that make the profile: a name and a command for each."""
+class Server(http.server.ThreadingHTTPServer):
+    """Sends the files of one folder and remembers their names."""
+
+    def __init__(self, folder: pathlib.Path) -> None:
+        super().__init__(("127.0.0.1", 0), functools.partial(Handler, directory=str(folder)))
+        self.sent: set[str] = set()
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    """Packs each file with gzip, as most sites do."""
+
+    protocol_version = "HTTP/1.1"
+    server: Server
+
+    def do_GET(self) -> None:
+        file = pathlib.Path(self.translate_path(self.path))
+        if not file.is_file():
+            self.send_error(404)
+            return
+        data = gzip.compress(file.read_bytes())
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(str(file)))
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        self.server.sent.add(file.name)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@contextlib.contextmanager
+def served(folder: pathlib.Path) -> Iterator[Server]:
+    server = Server(folder)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+
+
+def runs(kind: str, program: str, folder: pathlib.Path, site: str) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The runs that make the profile: a name, a command and its own variables for each."""
     if kind == "preck-js-measure":
         # No page: the libraries and our script, as files.
         own = re.search(r'<script id="own">(.*?)</script>', (PAGES / "script.html").read_text(encoding="utf-8"), re.S)
@@ -87,19 +140,22 @@ def runs(kind: str, program: str, folder: pathlib.Path) -> list[tuple[str, list[
         # jQuery ends with an error, because there is no document; our script then leaves it out.
         files = [str(folder / "libraries" / f"{row[0]}.js") for row in libraries()]
         prelude = ["--prelude", str(folder / "names.js")]
-        return [("script", [program, *prelude, "--after", "said", *files, str(folder / "own.js")])] * 2
-    pages = sorted(folder.glob("*.html"))
+        return [("script", [program, *prelude, "--after", "said", *files, str(folder / "own.js")], {})] * 2
+    pages = [(page.stem, page.as_uri()) for page in sorted(folder.glob("*.html"))]
+    pages += [(f"http-{name}", f"{site}/{name}.html") for name in OVER_HTTP]
     if kind == "servoshell":
-        return [
-            (page.stem, [program, "--headless", "--exit", "--output", str(folder / f"{page.stem}.png"), page.as_uri()])
-            for page in pages
-        ]
+        common = [program, "--headless", "--exit", "--output"]
+        return [(name, [*common, str(folder / f"{name}.png"), address], {}) for name, address in pages]
     # The window: each page until it is drawn, then a page that is scrolled for ten seconds, and the self-check.
+    # Where there is a graphics card the window is drawn by `wgpu`, so the last two run with it as well.
     common = [program, "--no-profile"]
+    smooth = [program, "--check-smooth", (folder / "boxes.html").as_uri()]  # keeps nothing; refuses --no-profile
     return [
-        *((p.stem, [*common, "--screenshot", str(folder / f"{p.stem}.png"), p.as_uri()]) for p in pages),
-        ("smooth", [*common, "--check-smooth", (folder / "boxes.html").as_uri()]),
-        ("check", [*common, "--check"]),
+        *((name, [*common, "--screenshot", str(folder / f"{name}.png"), address], {}) for name, address in pages),
+        ("smooth", smooth, {}),
+        ("check", [*common, "--check"], {}),
+        ("smooth-wgpu", smooth, {"ICED_BACKEND": "wgpu"}),
+        ("check-wgpu", [*common, "--check"], {"ICED_BACKEND": "wgpu"}),
     ]
 
 
@@ -108,24 +164,33 @@ def train(kind: str, program: str, work: pathlib.Path) -> None:
     prepare(folder)
     # %m: one file for each program, which runs add to; %p: a process of its own does not wait for another.
     env = dict(os.environ, LLVM_PROFILE_FILE=str(work / "counts" / "%m-%p.profraw"))
-    for name, command in runs(kind, program, folder):
-        started = time.monotonic()
-        try:
-            done = subprocess.run(
-                command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=PAGE_LIMIT, cwd=folder
-            )
-        except subprocess.TimeoutExpired as late:
-            sys.exit(f"build.py: training {name} did not end in {PAGE_LIMIT} s\n{(late.stdout or b'')[-3000:]!r}")
-        text = done.stdout.decode(errors="replace")
-        said = SAID.search(text)
-        print(f"training {name}: {time.monotonic() - started:.0f} s, exit code {done.returncode}", flush=True)
-        if said:
-            print(f"  {said[0]}", flush=True)
-        if done.returncode != 0 or (said and said[2] != "0"):
-            sys.exit(f"build.py: training {name} failed\n{text[-3000:]}")
-        # A window prints nothing of a page, so only the other two can be asked for the line.
-        if name == "script" and kind != "preck-shell" and not said:
-            sys.exit(f"build.py: the training script did not say how it went\n{text[-3000:]}")
+    with served(folder) as server:
+        for name, command, own in runs(kind, program, folder, f"http://127.0.0.1:{server.server_port}"):
+            server.sent.clear()
+            train_once(kind, name, command, env | own, folder)
+            # A page that says "not found" is drawn, too, and ends well.
+            if name.startswith("http-") and f"{name.removeprefix('http-')}.html" not in server.sent:
+                sys.exit(f"build.py: training {name} never asked for its page")
+
+
+def train_once(kind: str, name: str, command: list[str], env: dict[str, str], folder: pathlib.Path) -> None:
+    started = time.monotonic()
+    try:
+        done = subprocess.run(
+            command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=PAGE_LIMIT, cwd=folder
+        )
+    except subprocess.TimeoutExpired as late:
+        sys.exit(f"build.py: training {name} did not end in {PAGE_LIMIT} s\n{(late.stdout or b'')[-3000:]!r}")
+    text = done.stdout.decode(errors="replace")
+    said = SAID.search(text)
+    print(f"training {name}: {time.monotonic() - started:.0f} s, exit code {done.returncode}", flush=True)
+    if said:
+        print(f"  {said[0]}", flush=True)
+    if done.returncode != 0 or (said and said[2] != "0"):
+        sys.exit(f"build.py: training {name} failed\n{text[-3000:]}")
+    # A window prints nothing of a page, so only the other two can be asked for the line.
+    if name in ("script", "http-script") and kind != "preck-shell" and not said:
+        sys.exit(f"build.py: the training script did not say how it went\n{text[-3000:]}")
 
 
 def merge(work: pathlib.Path) -> pathlib.Path:
@@ -149,16 +214,17 @@ def check(tool: pathlib.Path, merged: pathlib.Path) -> None:
     """Stop if one place holds most of the counts.
 
     The compiler takes for rare what is far below the largest counts. For the remainder of two BigInts the counting
-    build once wrote a random number of 15 digits, and with that profile next to nothing became faster.
-    In a sound profile the largest count is about 3% of the sum.
+    build once wrote a random number of 15 digits, more than 99.99% of all counts, and with that profile next to
+    nothing became faster. In sound profiles the largest count was 2 to 3% of the sum for Boa, and 20% for the
+    window, where the processor filled rectangles pixel by pixel.
     """
     text = subprocess.run([str(tool), "show", str(merged)], capture_output=True, text=True, check=True).stdout
     found = {name: int(value) for name, value in re.findall(r"^(Maximum [a-z ]+|Total count): (\d+)$", text, re.M)}
     total = found.pop("Total count")
     share = max(found.values()) / max(total, 1)
     print(f"counts: {total} in the sum, the largest is {share:.1%} of it", flush=True)
-    if share > 0.1:
-        sys.exit(f"build.py: one place holds more than a tenth of all counts, so this profile is of no use\n{text}")
+    if share > MOST_IN_ONE_PLACE:
+        sys.exit(f"build.py: one place holds more than half of all counts, so this profile is of no use\n{text}")
 
 
 def build(command: list[str], flag: str, work: pathlib.Path, name: str) -> None:
