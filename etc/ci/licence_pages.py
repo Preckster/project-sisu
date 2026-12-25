@@ -419,9 +419,12 @@ NOTICE_FILE = re.compile(r"^NOTICES?(?:[.-].*)?$", re.IGNORECASE)
 NOTICE_TARGETS = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 
 # Packages that have a NOTICE file at the top and an Apache 2.0 licence, whose NOTICE someone has read and
-# found not to belong on the page, with the reason: package name -> reason. Empty at the moment: no package
-# of the three programs has such a file (checked on 12 December 2026, with the lock file of that day).
-NOTICES_REVIEWED: dict = {}
+# found not to belong on the page, with the reason: package name -> reason.
+NOTICES_REVIEWED: dict = {
+    # Read in mzstd 0.2.19. An entry is for every version: read the file again when the pin moves.
+    "mzstd": "its NOTICE is about the encoder, a port of the C library's. We compile the decoder only "
+    "(the feature `compression` is off), which the NOTICE says is written from the specification.",
+}
 
 
 def build_packages(manifest: str, features: str, target: str) -> list:

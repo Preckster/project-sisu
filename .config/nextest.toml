@@ -39,6 +39,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & (test(=test_a_process_cannot_state_fewer_sandboxing_flags) | test(=test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it))'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
+# Runs itself twice, each time with Servo, and one time waits out five seconds (#1610).
+[[profile.default.overrides]]
+filter = 'package(servo) & binary(=multiprocess) & test(=test_no_service_worker_is_started_while_they_are_off)'
+slow-timeout = { period = "20s", terminate-after = 4 }
+
 # Each quits a browser that a page holds up, and waits out the time that a quit allows (issue #1140).
 [[profile.default.overrides]]
 filter = 'test(does_not_hold_the_browser_open)'
@@ -49,6 +54,12 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = 'test(test_sandboxed_page_with_many_workers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
+
+# Makes some thousand IndexedDB requests and a thousand transactions (issue #1628): with 2000,
+# one run took more than 20 s.
+[[profile.default.overrides]]
+filter = 'test(test_indexeddb_many_requests_at_once)'
+slow-timeout = { period = "20s", terminate-after = 4 }
 
 # Four workers, 300 pictures and 16,484 messages through ports (issue #728).
 [[profile.default.overrides]]

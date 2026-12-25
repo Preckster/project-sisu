@@ -213,7 +213,7 @@ impl App {
     ) -> App {
         // Every window is of the profile that the program holds.
         options.profile.clone_from(&program.folder);
-        program.open_window(kind);
+        let number = program.open_window(kind);
         let context = program.context.clone();
         let loaded = program.loaded.clone();
         let text_scale = settings_window::text_scale(&loaded.borrow().profile, &context);
@@ -231,6 +231,7 @@ impl App {
         let mut app = App {
             kind,
             close_question: None,
+            number,
             focused: true,
             shown: false,
             wants_window: false,

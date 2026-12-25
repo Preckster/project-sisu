@@ -164,6 +164,34 @@ fn assert_draws(script: &str) {
     );
 }
 
+/// A page is told nothing of the graphics driver: `VENDOR`, `RENDERER` and `VERSION` are fixed,
+/// and `WEBGL_debug_renderer_info` gives a coarse name (issue #1735). The tests draw in software,
+/// which has one name.
+#[test]
+fn test_a_page_is_not_told_the_graphics_driver() {
+    assert_draws(
+        r#"
+  const software = navigator.platform.startsWith("Linux") || navigator.platform.startsWith("Win");
+  for (const [type, version] of [["webgl", "WebGL 1.0"], ["webgl2", "WebGL 2.0"]]) {
+    const context = document.createElement("canvas").getContext(type);
+    const check = (what, name, expected) => {
+      const got = context.getParameter(name);
+      if (got !== expected) wrong.push(`${type} ${what}: ${got}, not ${expected}`);
+    };
+    check("VENDOR", context.VENDOR, "Mozilla/Servo");
+    check("RENDERER", context.RENDERER, "Mozilla/Servo");
+    check("VERSION", context.VERSION, version);
+    const names = context.getExtension("WEBGL_debug_renderer_info");
+    if (software) {
+      check("UNMASKED_VENDOR_WEBGL", names.UNMASKED_VENDOR_WEBGL, "Software");
+      check("UNMASKED_RENDERER_WEBGL", names.UNMASKED_RENDERER_WEBGL, "Software Renderer");
+    }
+    if (context.getError() !== context.NO_ERROR) wrong.push(`${type}: a GL error`);
+  }
+"#,
+    );
+}
+
 /// `bindBufferBase` and `bindBufferRange` give the errors of the specification.
 #[test]
 fn test_indexed_buffers_are_bound_as_the_specification_says() {

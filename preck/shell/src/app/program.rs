@@ -44,6 +44,8 @@ pub(super) struct Program {
     /// How many windows there are, and how many of them are private.
     windows: Rc<Cell<usize>>,
     private_windows: Rc<Cell<usize>>,
+    /// How many there have been: the last one's number.
+    opened: Rc<Cell<u64>>,
 }
 
 impl Program {
@@ -98,15 +100,19 @@ impl Program {
             blocker_failed,
             windows: Rc::default(),
             private_windows: Rc::default(),
+            opened: Rc::default(),
         };
         (program, hook)
     }
 
-    pub(super) fn open_window(&self, kind: WindowKind) {
+    /// A window is new. Answers its number, which no other window of this run has.
+    pub(super) fn open_window(&self, kind: WindowKind) -> u64 {
         self.windows.set(self.windows.get() + 1);
         if kind.is_private() {
             self.private_windows.set(self.private_windows.get() + 1);
         }
+        self.opened.set(self.opened.get() + 1);
+        self.opened.get()
     }
 
     pub(super) fn private_windows(&self) -> usize {
@@ -136,6 +142,7 @@ mod tests {
     use super::*;
     use crate::bookmarks::page::Stop;
     use crate::download::{Entry, State as DownloadState};
+    use crate::download_list::PRIVATE_IDS;
     use crate::permission::world::GUARD_MS;
     use crate::permission::{Feature, Kind, Remembered};
     use crate::settings::profile::change;
@@ -335,6 +342,74 @@ mod tests {
         assert!(!b.history.keeping);
         assert_ne!(b.text_scale, was);
         assert_eq!(b.text_scale, a.text_scale);
+    }
+
+    /// What a download says for a screen reader is said in the window that it was begun in,
+    /// also when another window looks first. Once that window is closed, another says it.
+    #[test]
+    fn a_download_is_announced_in_its_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        let downloads = a.downloads.clone();
+        let say = |window: u64| {
+            let mut downloads = downloads.borrow_mut();
+            downloads.belongs_to(1, window);
+            downloads.say(1, "a.zip finished");
+        };
+
+        say(b.number);
+        a.pump_downloads();
+        assert_eq!(a.downloads_said, None);
+        b.pump_downloads();
+        assert_eq!(b.downloads_said.as_deref(), Some("a.zip finished"));
+
+        say(b.number);
+        drop(b);
+        a.pump_downloads();
+        assert_eq!(a.downloads_said.as_deref(), Some("a.zip finished"));
+    }
+
+    /// A private download whose window is closed is announced in another private window, and
+    /// never in an ordinary one: the words name the file.
+    #[test]
+    fn a_private_download_is_never_announced_in_an_ordinary_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut ordinary, _other) = two_windows(folder.path());
+        let private_window = || {
+            let system = look::System {
+                dark: false,
+                contrast: None,
+            };
+            let program = ordinary.program.clone();
+            App::window_as(program, Options::default(), system, WindowKind::Private)
+        };
+        let owner = private_window();
+        let mut left = private_window();
+        {
+            let mut downloads = ordinary.downloads.borrow_mut();
+            downloads.belongs_to(PRIVATE_IDS, owner.number);
+            downloads.say(PRIVATE_IDS, "secret.zip finished");
+        }
+        drop(owner);
+        ordinary.pump_downloads();
+        assert_eq!(ordinary.downloads_said, None);
+        left.pump_downloads();
+        assert_eq!(left.downloads_said.as_deref(), Some("secret.zip finished"));
+    }
+
+    /// Rule WN4: a permission question is announced in the tree of its window and in no other.
+    #[test]
+    fn a_permission_question_is_in_the_tree_of_its_window() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (mut a, mut b) = two_windows(folder.path());
+        for app in [&mut a, &mut b] {
+            show(app, PAGE);
+            let _ = app.permissions.show(Some(PAGE));
+        }
+        b.permissions.click_on_page();
+        let _ = b.permissions.request(Feature::Geolocation);
+        assert!(a.access_state().question.is_none());
+        assert!(b.access_state().question.is_some());
     }
 
     /// The window that "New window" opens has one tab on the new tab page, the keyboard in the

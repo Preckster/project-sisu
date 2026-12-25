@@ -89,9 +89,19 @@ fn context() -> Rc<SoftwareRenderingContext> {
     )
 }
 
+/// Takes the device away. On Windows ANGLE loses the context itself, so that it is noticed
+/// as a driver's loss is; elsewhere the context only claims to be lost.
+fn take_away(context: &SoftwareRenderingContext) {
+    if cfg!(windows) {
+        assert!(context.lose_by_driver_for_testing());
+    } else {
+        context.lose_for_testing();
+    }
+}
+
 /// Takes the device away and lets the painter notice it.
 fn lose(context: &SoftwareRenderingContext, webview: &WebView) {
-    context.lose_for_testing();
+    take_away(context);
     webview.paint();
 }
 
@@ -114,7 +124,7 @@ fn test_a_lost_graphics_device_is_replaced() {
     let second_before = wait(&servo_test, take(&second)).expect("a picture");
 
     // The other window's context is current when the old WebRender is taken down.
-    first_context.lose_for_testing();
+    take_away(&first_context);
     let waiting = take(&first);
     assert!(second_context.make_current().is_ok());
     first.paint();
