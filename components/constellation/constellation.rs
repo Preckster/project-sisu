@@ -1862,10 +1862,8 @@ where
                     };
                     goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
                 });
-                // What the page that is left asked of the history does not follow the person.
-                if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                    webview.drop_history_calls_of_pages();
-                }
+                // What waits in the history does not follow the newer wish of the person.
+                let dropped = self.drop_queued_history_traversals(webview_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -1877,6 +1875,9 @@ where
                     LoadAskedBy::Person,
                     cuts_ties,
                 );
+                if dropped {
+                    self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+                }
             },
             // Create a new top level browsing context. Will use response_chan to return
             // the browsing context id.
@@ -6704,7 +6705,7 @@ where
             NavigationHistoryBehavior::Replace => {
                 webview
                     .session_history
-                    .replace_history_state(pipeline_id, None, new_url);
+                    .replace_history_state(pipeline_id, None, new_url, 0);
                 self.notify_history_changed(webview_id);
             },
             _ => {
@@ -7065,6 +7066,14 @@ where
         }
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, browsing_context_id, false, None);
+        // What is queued behind the ended traversal follows the frame's new page. The caller
+        // has yet to add the load of that page.
+        if browsing_context_id != BrowsingContextId::from(webview_id) &&
+            let Some(webview) = self.webviews.get_mut(&webview_id) &&
+            !webview.session_history_traversal_request_queue.is_empty()
+        {
+            webview.traversals_wait_for_frame = Some(browsing_context_id);
+        }
         self.notify_history_changed(webview_id);
         self.set_frame_tree_for_webview(webview_id);
         pipelines_to_close
@@ -7186,6 +7195,37 @@ where
             // Otherwise do it manually.
             self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
         }
+
+        let waited: Vec<_> = self
+            .webviews
+            .iter_mut()
+            .filter_map(|(webview_id, webview)| {
+                webview
+                    .take_ended_wait_of_traversals(&self.browsing_contexts)
+                    .then_some(*webview_id)
+            })
+            .collect();
+        for webview_id in waited {
+            self.apply_queued_session_history_traversal_requests(webview_id);
+        }
+    }
+
+    /// The person asked for something newer than what still waits in the history of a tab: none
+    /// of it is applied. The embedder is told that its traversals are over. Returns whether
+    /// there was one.
+    fn drop_queued_history_traversals(&mut self, webview_id: WebViewId) -> bool {
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return false;
+        };
+        webview.traversals_wait_for_frame = None;
+        let dropped: Vec<_> = webview
+            .session_history_traversal_request_queue
+            .drain(..)
+            .collect();
+        for request in &dropped {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+        !dropped.is_empty()
     }
 
     /// Whether this webview will report the end of a navigation itself.
@@ -7617,8 +7657,16 @@ where
     ) {
         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                pipeline.history_state_id = Some(history_state_id);
-                pipeline.set_url(url.clone());
+                // A document that added an entry while the history waited before it is held
+                // at the state it had before. What it replaces now is the added entry.
+                let held = self
+                    .webviews
+                    .get(&pipeline.webview_id)
+                    .is_some_and(|webview| webview.not_put_back.contains(&pipeline_id));
+                if !held {
+                    pipeline.set_url(url.clone());
+                    pipeline.history_state_id = Some(history_state_id);
+                }
                 pipeline.webview_id
             },
             None => {
@@ -7633,9 +7681,7 @@ where
             return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
         };
 
-        webview
-            .session_history
-            .replace_history_state(pipeline_id, Some(history_state_id), url);
+        webview.replace_history_entry(pipeline_id, history_state_id, url);
         self.notify_history_changed(webview_id);
     }
 
@@ -7649,7 +7695,9 @@ where
             },
         };
 
-        // What is pending ends, and the page that is shown is loaded again.
+        // What is pending ends, and the page that is shown is loaded again. What waits in the
+        // history does not follow the reload, which reports the end of the navigation itself.
+        self.drop_queued_history_traversals(webview_id);
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), false, None);
         if !pipelines_to_close.is_empty() {
@@ -7788,21 +7836,8 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
-
         // A traversal that waits for the one that is ended here would go on after it.
-        let waiting: Vec<_> = self
-            .webviews
-            .get_mut(&webview_id)
-            .map(|webview| {
-                webview
-                    .session_history_traversal_request_queue
-                    .drain(..)
-                    .collect()
-            })
-            .unwrap_or_default();
-        for request in &waiting {
-            self.notify_embedder_of_completed_session_history_traversal_request(request);
-        }
+        self.drop_queued_history_traversals(webview_id);
 
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
