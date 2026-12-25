@@ -28,9 +28,9 @@ use cookie::{CookieBuilder, Expiration, SameSite};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
 use embedder_traits::{
     CustomHandlersAutomationMode, EventLoopWaker, ImeEvent, InputEvent, JSValue,
-    JavaScriptEvaluationError, JavaScriptEvaluationResultSerializationError, NewWindowTypeHint,
-    WebDriverCommandMsg, WebDriverCookieCommand, WebDriverFrameId, WebDriverJSResult,
-    WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand,
+    JavaScriptEvaluationError, JavaScriptEvaluationResultSerializationError, LoadStatus,
+    NewWindowTypeHint, WebDriverCommandMsg, WebDriverCookieCommand, WebDriverFrameId,
+    WebDriverJSResult, WebDriverLoadStatusMessage, WebDriverScriptCommand,
 };
 use euclid::{Point2D, Rect, Size2D};
 use http::method::Method;
@@ -149,7 +149,15 @@ pub fn start_server(
         .name("WebDriverHttpServer".to_owned())
         .spawn(move || {
             match webdriver::server::start(address, vec![], vec![], handler, extension_routes()) {
-                Ok(listening) => info!("WebDriver server listening on {}", listening.socket),
+                Ok(listening) => {
+                    info!("WebDriver server listening on {}", listening.socket);
+                    // Preck (issue #1371): the program that started the engine asks for the
+                    // address, so that it never talks to another engine's server.
+                    if std::env::var_os("PRECK_WEBDRIVER_ANNOUNCE").is_some() {
+                        let line = format!("preck-webdriver: listening on {}\n", listening.socket);
+                        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+                    }
+                },
                 Err(e) => panic!("Unable to start WebDriver HTTP server {e:?}"),
             }
         })
@@ -779,14 +787,13 @@ impl Handler {
     /// Manages [`Self::navigating_webviews`] based on [`WebDriverLoadStatusMessage`].
     fn handle_load_status(&mut self, message: WebDriverLoadStatusMessage) {
         match message.status {
-            WebDriverLoadStatus::NavigationStart => {
+            LoadStatus::Started => {
                 self.navigating_webviews.insert(message.webview_id);
             },
-            WebDriverLoadStatus::NavigationStop |
-            WebDriverLoadStatus::Complete |
-            WebDriverLoadStatus::Blocked => {
+            LoadStatus::Stopped | LoadStatus::Complete => {
                 self.navigating_webviews.remove(&message.webview_id);
             },
+            LoadStatus::HeadParsed => {},
         }
     }
 

@@ -17,7 +17,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget};
-use iced::{Color, Element, Event, Length, Point, Rectangle, Size, mouse, window};
+use iced::{Color, Element, Event, Length, Point, Rectangle, Size, mouse, touch, window};
 
 use crate::drawing::{self, Draws};
 use crate::look;
@@ -36,10 +36,22 @@ pub enum PageEvent {
         pressed: bool,
         point: Point,
     },
+    /// While scrolling with the middle button: a press or a finger outside the page.
+    PressedOutside,
     Wheel {
         delta: mouse::ScrollDelta,
         point: Point,
     },
+}
+
+/// The sign of scrolling with the middle button (`autoscroll.rs`), over the page. While there is
+/// one, the pointer and the wheel are the page's also outside it.
+#[derive(Clone, Debug)]
+pub struct Sign {
+    pub at: Point,
+    pub picture: Handle,
+    pub sideways: bool,
+    pub up_and_down: bool,
 }
 
 /// The field of the page that has the keyboard, in logical pixels from the page's top left
@@ -78,6 +90,7 @@ pub struct PageView<'a, Message> {
     scale: f32,
     on_event: Box<dyn Fn(PageEvent) -> Message + 'a>,
     input: Option<InputField>,
+    sign: Option<Sign>,
 }
 
 impl<'a, Message> PageView<'a, Message> {
@@ -93,7 +106,14 @@ impl<'a, Message> PageView<'a, Message> {
             scale,
             on_event: Box::new(on_event),
             input: None,
+            sign: None,
         }
+    }
+
+    /// The sign to draw, while scrolling with the middle button.
+    pub fn autoscroll(mut self, sign: Option<Sign>) -> Self {
+        self.sign = sign;
+        self
     }
 
     /// The field of the page that has the keyboard, if a person is typing in one: the system's
@@ -189,6 +209,21 @@ where
             let _copied = renderer.load_image(frame);
             renderer.draw_image(image::Image::new(frame.clone()).snap(true), picture, bounds);
         }
+
+        if let Some(sign) = &self.sign {
+            let side = crate::autoscroll::SIGN_SIZE;
+            let place = Rectangle::new(
+                Point::new(
+                    bounds.x + sign.at.x - side / 2.0,
+                    bounds.y + sign.at.y - side / 2.0,
+                ),
+                Size::new(side, side),
+            );
+            // A layer of its own, so that the sign lies over the page's picture.
+            renderer.with_layer(bounds, |renderer| {
+                renderer.draw_image(image::Image::new(sign.picture.clone()), place, bounds);
+            });
+        }
     }
 
     fn update(
@@ -207,7 +242,7 @@ where
         // While a button pressed on the page is held, the pointer is the page's wherever it
         // goes, also under something that lies over the page, such as the strips that resize
         // the window: Iced gives no position to what is below those.
-        let landed = if state.held.is_empty() {
+        let landed = if state.held.is_empty() && self.sign.is_none() {
             cursor
         } else {
             cursor.land()
@@ -238,7 +273,11 @@ where
                     });
                 }
             },
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => match landed.position_in(bounds) {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => match landed
+                .position()
+                .filter(|position| self.sign.is_some() || bounds.contains(*position))
+                .map(|position| Point::new(position.x - bounds.x, position.y - bounds.y))
+            {
                 Some(point) => {
                     state.inside = true;
                     shell.publish((self.on_event)(PageEvent::Moved(point)));
@@ -257,7 +296,12 @@ where
                         pressed: true,
                         point,
                     }));
+                } else if self.sign.is_some() {
+                    shell.publish((self.on_event)(PageEvent::PressedOutside));
                 }
+            },
+            Event::Touch(touch::Event::FingerPressed { .. }) if self.sign.is_some() => {
+                shell.publish((self.on_event)(PageEvent::PressedOutside));
             },
             Event::Mouse(mouse::Event::ButtonReleased(button)) => {
                 // A release is passed on even outside the page, so that a press that began on
@@ -273,7 +317,11 @@ where
                 }
             },
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                if let Some(point) = cursor.position_in(bounds) {
+                // While scrolling with the middle button the wheel ends it, wherever it turns.
+                let point = cursor
+                    .position_in(bounds)
+                    .or_else(|| self.sign.as_ref().map(|sign| sign.at));
+                if let Some(point) = point {
                     shell.publish((self.on_event)(PageEvent::Wheel {
                         delta: *delta,
                         point,
@@ -292,7 +340,12 @@ where
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        mouse::Interaction::None
+        match &self.sign {
+            Some(sign) if sign.sideways && sign.up_and_down => mouse::Interaction::AllScroll,
+            Some(sign) if sign.sideways => mouse::Interaction::ResizingHorizontally,
+            Some(_) => mouse::Interaction::ResizingVertically,
+            None => mouse::Interaction::None,
+        }
     }
 }
 

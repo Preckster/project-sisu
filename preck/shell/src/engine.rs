@@ -30,9 +30,9 @@ use euclid::Scale;
 use preck_blocker::hook::Hook;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
-    DevicePoint, Download, DownloadEvent, DownloadFetch, EmbedderControl, EmbedderControlId,
-    EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult, InputMethodType,
-    JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
+    DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
+    EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
+    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
     PermissionRequest, PixelFormat, PrefValue, RenderingContext, Servo, ServoBuilder,
     ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest, TraversalId,
@@ -188,6 +188,11 @@ struct Shared {
     /// The count of finished loads at the time a reading of the page for a failure came back
     /// (whatever it found), so that the window can tell a reading that is still open (rule HI1).
     failure_read_done: Cell<Option<u64>>,
+    /// The press of the middle button that the page last left to the window.
+    middle_press: Cell<Option<u64>>,
+    /// The links that were clicked with the middle button and that the window has not opened,
+    /// each with the address of the document that holds it.
+    middle_links: RefCell<Vec<(Url, Url)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -644,6 +649,16 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_traversal_complete(&self, _webview: WebView, _traversal_id: TraversalId) {
+        self.0.changed();
+    }
+
+    fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
+        self.0.middle_press.set(Some(press.into()));
+        self.0.changed();
+    }
+
+    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url, document_url: Url) {
+        self.0.middle_links.borrow_mut().push((url, document_url));
         self.0.changed();
     }
 
@@ -1562,17 +1577,72 @@ impl Engine {
             .notify_input_event(InputEvent::MouseMove(event));
     }
 
-    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) {
+    /// Passes a button on to the shown page. Returns the number of this event.
+    pub fn mouse_button(&self, pressed: bool, button: PageButton, x: f32, y: f32) -> u64 {
         let action = if pressed {
             MouseButtonAction::Down
         } else {
             MouseButtonAction::Up
         };
         let event = MouseButtonEvent::new(action, button.into(), DevicePoint::new(x, y).into());
-        let _ = self
-            .view()
+        self.view()
             .webview
-            .notify_input_event(InputEvent::MouseButton(event));
+            .notify_input_event(InputEvent::MouseButton(event))
+            .into()
+    }
+
+    /// The press of the middle button that the shown page has left to the window since this
+    /// was last asked (issue #1227), as `mouse_button` numbered it.
+    pub fn take_middle_press(&self) -> Option<u64> {
+        let mut shown = None;
+        for (index, view) in self.views.iter().enumerate() {
+            let press = view.shared.middle_press.take();
+            if index == self.active {
+                shown = press;
+            }
+        }
+        shown
+    }
+
+    /// The links that were clicked with the middle button in the shown tab, each with the
+    /// address of the document that it was in. Those of the other tabs are dropped.
+    pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
+        let mut shown = Vec::new();
+        for (index, view) in self.views.iter().enumerate() {
+            let links = view.shared.middle_links.take();
+            if index == self.active {
+                shown = links;
+            }
+        }
+        shown
+    }
+
+    /// Takes hold of the area at `x`, `y` of the shown page to scroll it (see
+    /// `WebView::start_autoscroll`): whether it can go sideways, and up and down.
+    pub fn start_autoscroll(&self, x: f32, y: f32) -> Option<(bool, bool)> {
+        self.view()
+            .webview
+            .start_autoscroll(DevicePoint::new(x, y))
+            .map(|axes| (axes.sideways, axes.up_and_down))
+    }
+
+    /// The speed of that scrolling, in physical pixels a second.
+    pub fn set_autoscroll_speed(&self, x: f32, y: f32) {
+        self.view()
+            .webview
+            .set_autoscroll_speed(DeviceVector2D::new(x, y));
+    }
+
+    /// Ends it, in whichever tab it was.
+    pub fn stop_autoscroll(&self) {
+        for view in &self.views {
+            view.webview.stop_autoscroll();
+        }
+    }
+
+    /// The number of the shown page's document: it changes when another is loaded.
+    pub fn document(&self) -> u64 {
+        self.view().shared.document.get()
     }
 
     /// The wheel turned at `x`, `y`. A positive `y` scrolls the page up, as on every desktop.
