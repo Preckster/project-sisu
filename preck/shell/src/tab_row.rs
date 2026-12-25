@@ -6,7 +6,8 @@
 
 //! When a press on the row is a drag, which tab has its close button and where the thin lines
 //! are (rules TB3 and TB7 of `docs/design/ux/tabs.md`). Where the tabs are is `group_row.rs`'s
-//! to say, and where a dragged one goes `tab_drag.rs`'s. It has no window in it, so its tests need neither Iced nor the engine.
+//! to say, and where a dragged one goes `tab_drag.rs`'s. It has no window in it, so its tests
+//! need neither Iced nor the engine.
 
 /// How far the pointer has to move, in pixels, before a press on a tab is a drag and not a click.
 pub const DRAG_AFTER: f32 = 4.0;
