@@ -137,9 +137,8 @@ fn an_index_is_a_child_frame_and_an_unforgeable_is_not_configurable() {
         let cx = runtime.cx();
         set_window_child_hook(child_hook);
         let window = new_window(cx);
-        let child = eval(cx, &new_window(cx), "this")
-            .as_object()
-            .expect("a proxy");
+        let other = new_window(cx);
+        let child = eval(cx, &other, "this").as_object().expect("a proxy");
 
         check(
             cx,
