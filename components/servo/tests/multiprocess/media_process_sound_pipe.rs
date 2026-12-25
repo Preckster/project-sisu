@@ -28,6 +28,7 @@ tests![
     test_media_process_sound_ends_while_the_pipe_is_held,
     test_media_process_sound_of_one_page_is_muted_alone,
     test_media_process_of_a_page_that_closes_itself,
+    test_media_process_of_a_page_that_goes_to_another_site,
     test_media_process_of_a_page_that_plays_as_it_is_closed,
     test_media_process_sound_of_a_video_moved_to_a_muted_page,
     test_media_process_of_a_page_that_is_left_stands_still,
@@ -232,6 +233,81 @@ fn test_media_process_of_a_page_that_closes_itself() {
     assert!(
         goes_away(&servo_test, media),
         "The media process of the closed page still runs"
+    );
+    // The page that opened it can still have one.
+    let _ = evaluate_javascript(&servo_test, opener.clone(), "play()");
+    assert!(comes_true(&servo_test, &opener, "video.currentTime > 0"));
+    server.close();
+}
+
+/// A page that goes to another site leaves its content process to the page that opened it. Its
+/// media process ends, though its web view stays open.
+fn test_media_process_of_a_page_that_goes_to_another_site() {
+    let MediaPage {
+        servo_test,
+        webview: _first,
+        delegate: _delegate,
+        server,
+        url,
+        list,
+    } = media_page();
+    let delegate = Rc::new(Opener {
+        servo_test_context: servo_test.rendering_context.clone(),
+        opened: Default::default(),
+    });
+    let opener = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .url(url.clone())
+        .delegate(delegate.clone())
+        .build();
+    assert!(wait_for_title(&servo_test, &opener, "media"));
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        "window.popup = window.open('popup')",
+    );
+    assert!(comes_true(
+        &servo_test,
+        &opener,
+        "typeof popup.play === 'function'"
+    ));
+    let popup = delegate
+        .opened
+        .borrow()
+        .clone()
+        .expect("The popup should have a web view");
+    let before = content_processes(&list);
+    let _ = evaluate_javascript(&servo_test, opener.clone(), "popup.play()");
+    assert!(comes_true(
+        &servo_test,
+        &opener,
+        "popup.video.currentTime > 0"
+    ));
+    let media = *content_processes(&list)
+        .iter()
+        .find(|process| !before.contains(process))
+        .expect("A media process should have been started");
+
+    let mut other = url;
+    other.set_host(Some("127.0.0.1")).expect("A host");
+    // In the place of its entry in the history, so that the page that is left is closed.
+    let _ = evaluate_javascript(
+        &servo_test,
+        opener.clone(),
+        &format!("popup.location.replace('{other}')"),
+    );
+    assert!(
+        goes_away(&servo_test, media),
+        "The media process of the page that was left still runs"
+    );
+    let on_the_other_site = || {
+        popup
+            .url()
+            .is_some_and(|url| url.host_str() == Some("127.0.0.1"))
+    };
+    spin_for_at_most(&servo_test, Duration::from_secs(5), || !on_the_other_site());
+    assert!(
+        on_the_other_site(),
+        "The web view should be open, on the other site"
     );
     // The page that opened it can still have one.
     let _ = evaluate_javascript(&servo_test, opener.clone(), "play()");
