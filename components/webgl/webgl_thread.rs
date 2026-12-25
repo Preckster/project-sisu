@@ -58,6 +58,7 @@ use webrender_api::{
 };
 
 use crate::draws::{DrawState, SetRestartIndex, Vertices};
+use crate::preserved_drawing::HeldDrawing;
 use crate::shaders::is_webgl_source;
 use crate::webgl_limits::GLLimitsDetect;
 #[cfg(feature = "webxr")]
@@ -81,6 +82,8 @@ pub(crate) struct GLContextData {
     device: Rc<Device>,
     state: GLState,
     attributes: GLContextAttributes,
+    /// Where the drawing is over a swap, if `preserveDrawingBuffer` was asked for.
+    held_drawing: Option<HeldDrawing>,
     /// The context should be removed, but the [`WebGLThread`] is currently waiting on
     /// WebRender to finish rendering to the context in order to delete it.
     marked_for_deletion: bool,
@@ -879,6 +882,7 @@ impl WebGLThread {
                 gl,
                 state,
                 attributes,
+                held_drawing: None,
                 marked_for_deletion: false,
             },
         );
@@ -1061,19 +1065,35 @@ impl WebGLThread {
                 .get(context_id)
                 .expect("Where's the swap chain?");
 
+            // Not surfman's `PreserveBuffer::Yes`: see `preserved_drawing`.
+            let held = data.attributes.preserve_drawing_buffer && {
+                let surface = data
+                    .device
+                    .context_surface_info(&data.ctx)
+                    .unwrap()
+                    .unwrap();
+                HeldDrawing::hold(
+                    &mut data.held_drawing,
+                    &data.gl,
+                    surface.framebuffer_object,
+                    surface.size,
+                )
+            };
+
             debug!("Swapping {:?}", context_id);
             swap_chain
-                .swap_buffers(
-                    &data.device,
-                    &mut data.ctx,
-                    if data.attributes.preserve_drawing_buffer {
-                        PreserveBuffer::Yes(&data.gl)
-                    } else {
-                        PreserveBuffer::No
-                    },
-                )
+                .swap_buffers(&data.device, &mut data.ctx, PreserveBuffer::No)
                 .unwrap();
             debug_assert_eq!(unsafe { data.gl.get_error() }, gl::NO_ERROR);
+
+            if let Some(drawing) = data.held_drawing.as_ref().filter(|_| held) {
+                let surface = data
+                    .device
+                    .context_surface_info(&data.ctx)
+                    .unwrap()
+                    .unwrap();
+                drawing.put_back(&data.gl, surface.framebuffer_object);
+            }
 
             if !data.attributes.preserve_drawing_buffer {
                 debug!("Clearing {:?}", context_id);
