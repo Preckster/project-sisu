@@ -4382,6 +4382,26 @@ mod tests {
     }
 
     #[test]
+    fn check_20_a_closed_record_removes_no_free_number_of_another_namespace() {
+        let id = |namespace| CookieStoreId {
+            namespace_id: PipelineNamespaceId(namespace),
+            index: servo_base::id::Index::new(1).expect("an index"),
+        };
+        let record = ProcessRecord::quiet("ending");
+        record.set_own_namespace(PipelineNamespaceId(1));
+        assert!(record.claim_cookie_listener(id(1)));
+        record.close();
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(1)));
+        assert!(passed.is_some());
+        assert_eq!(record.refused(), 0);
+
+        let passed = resource::rule(&record, CoreResourceMsg::RemoveCookieListener(id(2)));
+        assert!(passed.is_none());
+        assert_eq!(record.refused(), 1);
+    }
+
+    #[test]
     fn a_refusal_is_kept_counted_and_named() {
         let record = ProcessRecord::quiet("ScriptEventLoopId(7)");
         record.refuse("resource", "GetCookiesForUrl", "because".to_owned());
