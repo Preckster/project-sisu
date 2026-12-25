@@ -11,7 +11,7 @@
 <style>
   .box { display: -webkit-box; position: relative; width: 400px; font: 16px/20px monospace; }
   .box > div, .item { width: 50px; height: 20px; }
-  .before::before { content: "text"; }
+  .after::after { content: "text"; }
 </style>
 <div id="main"></div>
 <script>
@@ -26,23 +26,22 @@ function create(content = "<div></div> <div></div>") {
 }
 
 // Block children are side by side in a flex container, and on top of each other in a block.
-function assert_flex(box, description) {
+// Beside a block child, inline content is one item of the row.
+function assert_row(box, description) {
   const [first, second] = box.querySelectorAll("div");
   assert_equals(second.offsetTop, first.offsetTop, description);
-}
-function assert_block(box, description) {
-  const [first, second] = box.querySelectorAll("div");
-  assert_greater_than(second.offsetTop, first.offsetTop, description);
+  assert_equals(second.offsetLeft, 50, description);
+  assert_equals(box.offsetHeight, 20, description);
 }
 
 function toggles(description, change, undo) {
   test(() => {
     const box = create();
-    assert_flex(box, "at first");
+    assert_row(box, "at first");
     change(box);
-    assert_block(box, "with inline content");
+    assert_row(box, "with inline content");
     undo(box);
-    assert_flex(box, "without it");
+    assert_row(box, "without it");
   }, description);
 }
 
@@ -54,40 +53,54 @@ toggles("Adding and removing text",
         box => { added = new Text("text"); box.append(added); },
         () => added.remove());
 toggles("Changing white space into text and back",
-        box => box.childNodes[1].data = "text",
-        box => box.childNodes[1].data = " ");
-toggles("Changing a child to inline and back",
-        box => box.lastElementChild.style.display = "inline",
-        box => box.lastElementChild.style.display = "");
+        box => { box.append(new Text(" ")); box.lastChild.data = "text"; },
+        box => box.lastChild.remove());
 toggles("Giving the box generated content and taking it away",
-        box => box.classList.add("before"),
-        box => box.classList.remove("before"));
+        box => box.classList.add("after"),
+        box => box.classList.remove("after"));
 
 test(() => {
-  const box = create('<div></div><div></div><a style="display: contents"><span class="item"></span></a>');
-  assert_block(box, "with an inline grandchild");
-  box.querySelector("span").style.display = "block";
-  assert_flex(box, "with a block grandchild");
-  box.querySelector("span").style.display = "";
-  assert_block(box, "inline again");
+  const box = create('<div></div><span class="item">a</span>');
+  const span = box.querySelector("span");
+  assert_equals(span.offsetLeft, 50, "beside the block");
+  assert_equals(box.offsetHeight, 20);
+  box.querySelector("div").style.display = "inline";
+  assert_equals(span.offsetLeft, 0, "only inline content: one text");
+  box.querySelector("div").style.display = "";
+  assert_equals(span.offsetLeft, 50, "beside the block again");
+}, "A box whose boxes are all inline-level is a block until one is a block again");
+
+test(() => {
+  const box = create('<div></div><div></div><a style="display: contents"><span class="item">a</span></a>');
+  const span = box.querySelector("span");
+  assert_equals(span.offsetLeft, 100, "an inline grandchild");
+  span.style.display = "block";
+  assert_equals(span.offsetLeft, 100, "a block grandchild");
+  assert_equals(box.offsetHeight, 20);
+  span.style.display = "";
+  assert_equals(span.offsetLeft, 100, "inline again");
 }, "A child of a display: contents element counts");
 
 test(() => {
   const box = create('<div></div><div></div><span class="item" style="float: left"></span>');
-  assert_flex(box, "a floated child is not inline-level");
-  box.querySelector("span").style.float = "";
-  assert_block(box, "once it is no longer floated");
-  box.querySelector("span").style.float = "left";
-  assert_flex(box, "floated again");
+  const span = box.querySelector("span");
+  assert_row(box, "a floated child");
+  span.style.float = "";
+  assert_row(box, "once it is no longer floated");
+  assert_equals(span.offsetLeft, 100);
+  span.style.float = "left";
+  assert_row(box, "floated again");
 }, "A floated child beside block children");
 
 test(() => {
   const box = create('<div></div><span style="position: absolute; left: 300px">a</span><div></div>');
-  assert_flex(box, "an absolutely positioned child is not inline-level");
-  assert_equals(box.querySelector("span").offsetLeft, 300);
-  box.querySelector("span").style.position = "";
-  assert_block(box, "once it is in flow");
-  box.querySelector("span").style.position = "absolute";
-  assert_flex(box, "positioned again");
+  const span = box.querySelector("span");
+  assert_row(box, "an absolutely positioned child is not an item");
+  assert_equals(span.offsetLeft, 300);
+  span.style.position = "";
+  assert_equals(span.offsetLeft, 50, "once it is in flow, between the two");
+  span.style.position = "absolute";
+  assert_row(box, "positioned again");
+  assert_equals(span.offsetLeft, 300);
 }, "An absolutely positioned child beside block children");
 </script>

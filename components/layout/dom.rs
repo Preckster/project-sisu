@@ -1040,8 +1040,8 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
                 let mut flex_level_box = flex_level_box.borrow_mut();
                 match &mut *flex_level_box {
                     FlexLevelBox::FlexItem(flex_item_box) => {
-                        // A child of a `-webkit-box` may stop being block-level. The box is then
-                        // no longer a flex container, so it has to be built again.
+                        // A child of a `-webkit-box` may stop being block-level. It is then no
+                        // longer an item of its own, so the box has to be built again.
                         if info.style.get_box().position.is_absolutely_positioned() ||
                             box_style.display.outside() != StyloDisplayOutside::Block ||
                             !flex_item_box.style().order_equals(&info.style)

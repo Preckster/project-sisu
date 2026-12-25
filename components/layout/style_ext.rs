@@ -44,7 +44,7 @@ use webrender_api::units::LayoutTransform;
 use crate::containing_block::{ContainingBlock, IndefiniteContainingBlock};
 use crate::context::LayoutContext;
 use crate::dom::NodeExt;
-use crate::dom_traversal::{Contents, NodeAndStyleInfo, has_inline_level_content};
+use crate::dom_traversal::{Contents, NodeAndStyleInfo, has_only_inline_level_boxes};
 use crate::fragment_tree::FragmentFlags;
 use crate::geom::{
     AuOrAuto, LengthPercentageOrAuto, LogicalSides, LogicalSides1D, LogicalVec2, PhysicalSides,
@@ -85,13 +85,13 @@ impl DisplayGeneratingBox {
         info: &NodeAndStyleInfo,
         context: &LayoutContext,
     ) -> Self {
-        // A `-webkit-box` is laid out as a flex container, but as a block if it has
-        // inline-level content, so that text with a link in it stays one text. A `<fieldset>`
+        // A `-webkit-box` is laid out as a flex container, but as a block if its boxes are
+        // all inline-level, so that text with a link in it stays one text. A `<fieldset>`
         // is always laid out as a block, as in Firefox.
         if let Self::OutsideInside { outside, .. } = self &&
             info.style.get_box().display.inside() == stylo::DisplayInside::WebkitBox &&
             !matches!(contents, Contents::Replaced(_)) &&
-            (info.node.is_html_fieldset_element() || has_inline_level_content(info, context))
+            (info.node.is_html_fieldset_element() || has_only_inline_level_boxes(info, context))
         {
             return Self::OutsideInside {
                 outside: *outside,

@@ -601,18 +601,19 @@ impl BlockFormattingContext {
                     .is_some_and(LineClamp::has_too_many_lines)
             })
         {
-            let float_clearance = sequential_layout_state
-                .as_ref()
-                .and_then(|state| state.calculate_clearance(Clear::Both, &CollapsedMargin::zero()));
-            unclamped_block_size = Some(
-                flow_layout.content_block_size +
-                    flow_layout.collapsible_margins_in_children.end.solve() +
-                    float_clearance.unwrap_or_default(),
-            );
+            let lines_block_size = flow_layout.content_block_size +
+                flow_layout.collapsible_margins_in_children.end.solve();
             positioning_context.truncate(&previous_positioning_context_len);
             let mut state = SequentialLayoutState::new(containing_block.inline_size());
             state.line_clamp = Some(LineClamp::clamping(max_lines));
             flow_layout = layout_contents(positioning_context, Some(&mut state));
+            // A float after the clamp point starts there, and not after the hidden lines.
+            let floats_block_size = flow_layout.content_block_size +
+                flow_layout.collapsible_margins_in_children.end.solve() +
+                state
+                    .calculate_clearance(Clear::Both, &CollapsedMargin::zero())
+                    .unwrap_or_default();
+            unclamped_block_size = Some(lines_block_size.max(floats_block_size));
             sequential_layout_state = Some(state);
         }
         debug_assert!(
