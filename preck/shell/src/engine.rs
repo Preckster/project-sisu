@@ -172,14 +172,14 @@ impl RefreshDriver for Paced {
 /// What the engine's delegate learns, shared with the [`Engine`].
 #[derive(Default)]
 struct Shared {
-    /// The password that the person typed for the proxy, until the engine asks for it. It is
-    /// the window's: every tab holds the same one.
-    proxy_password: Rc<RefCell<Option<Secret>>>,
+    /// The password that the person typed, and the proxy and user that asked for it, until the
+    /// engine asks for that one. It is the window's: every tab holds the same one.
+    proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
     /// The proxy wanted a password and the window had none.
     proxy_asks: RefCell<Option<ProxyAsk>>,
-    /// A typed password was given to the engine for this document, so a further question
-    /// means that the proxy refused it.
-    proxy_password_given: Cell<bool>,
+    /// The proxy that a typed password was given to for this tab: a further question of the
+    /// same one means that it refused it.
+    proxy_password_given: RefCell<Option<Url>>,
     url: RefCell<Option<Url>>,
     title: RefCell<Option<String>>,
     status: Cell<Option<LoadStatus>>,
@@ -570,8 +570,6 @@ impl WebViewDelegate for Delegate {
             self.0.document.set(self.0.document.get() + 1);
             *self.0.failure.borrow_mut() = None;
             *self.0.replaced_failure.borrow_mut() = None;
-            *self.0.proxy_asks.borrow_mut() = None;
-            self.0.proxy_password_given.set(false);
             // The field of the old document has gone with it.
             *self.0.input_method.borrow_mut() = None;
             // A new document replaces the one on screen (the site button's rule SN3).
@@ -640,15 +638,31 @@ impl WebViewDelegate for Delegate {
         if user.is_empty() {
             return;
         }
-        let typed = self.0.proxy_password.borrow_mut().take();
-        if let Some(password) = typed {
-            self.0.proxy_password_given.set(true);
+        // Only to the one that asked before: with the system's settings, `http:` and `https:`
+        // can have a proxy each.
+        let proxy = request.url().clone();
+        let typed = self
+            .0
+            .proxy_password
+            .borrow_mut()
+            .take_if(|(asked, _)| *asked == proxy);
+        if let Some((_, password)) = typed {
+            *self.0.proxy_password_given.borrow_mut() = Some(proxy);
             request.authenticate(user, password.0);
             return;
         }
+        // The question is kept past `Started`: the engine says that of its page for the failed
+        // load, which comes after the question.
+        let refused = self
+            .0
+            .proxy_password_given
+            .borrow_mut()
+            .take_if(|given| *given == proxy)
+            .is_some();
         *self.0.proxy_asks.borrow_mut() = Some(ProxyAsk {
+            proxy,
             user,
-            refused: self.0.proxy_password_given.get(),
+            refused,
         });
         self.0.changed();
     }
@@ -1062,7 +1076,7 @@ impl View {
 /// context, of which one is shown. Every call that does not name a tab is about the shown one.
 pub struct Engine {
     /// See [`Shared::proxy_password`].
-    proxy_password: Rc<RefCell<Option<Secret>>>,
+    proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
     // The pages go before the engine and the context, so that they are dropped first.
     views: Vec<View>,
     /// The number of the page that is shown.
@@ -1729,8 +1743,13 @@ impl Engine {
     /// Changes the proxy while the engine runs. The three preferences change at once, so that no
     /// address is ever used with the exceptions of another.
     pub fn set_proxy(&self, proxy: &proxy::Preferences) {
-        // What was typed was for the proxy that was set.
+        // What was asked and typed was for the proxy that was set.
         self.proxy_password.borrow_mut().take();
+        for view in &self.views {
+            view.shared.proxy_asks.borrow_mut().take();
+            view.shared.proxy_password_given.borrow_mut().take();
+            view.shared.changed();
+        }
         self.servo.set_preferences(vec![
             ("network_proxy_mode", PrefValue::Str(proxy.mode.to_owned())),
             ("network_proxy_url", PrefValue::Str(proxy.url.clone())),
@@ -1738,9 +1757,9 @@ impl Engine {
         ]);
     }
 
-    /// What to answer when the proxy next asks for the password.
-    pub fn use_proxy_password(&self, password: Secret) {
-        *self.proxy_password.borrow_mut() = Some(password);
+    /// What to answer when `proxy` ([`ProxyAsk::proxy`]) next asks for the password.
+    pub fn use_proxy_password(&self, proxy: Url, password: Secret) {
+        *self.proxy_password.borrow_mut() = Some((proxy, password));
     }
 
     /// Asks the engine to build a tree of the page for an assistive tool, which it does not do

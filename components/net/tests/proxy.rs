@@ -1506,9 +1506,23 @@ fn test_the_password_is_not_in_the_handshake_of_a_direct_websocket() {
 /// The password that the proxies of these tests want.
 const SECRET: &str = "s3cret-Pa55-of-the-proxy";
 
-/// `name` and [`SECRET`], as `Proxy-Authorization` carries them.
+/// A password that they refuse.
+const REFUSED: &str = "refused-Pa55-of-the-proxy";
+
+/// `name` and `password`, as `Proxy-Authorization` carries them.
+fn basic(password: &str) -> String {
+    STANDARD.encode(format!("name:{password}"))
+}
+
 fn secret_basic() -> String {
-    STANDARD.encode(format!("name:{SECRET}"))
+    basic(SECRET)
+}
+
+/// Whether `words` hold a password of these tests, as it is typed or as it is sent.
+fn tells(words: &str) -> bool {
+    [SECRET, REFUSED]
+        .iter()
+        .any(|password| words.contains(password) || words.contains(&basic(password)))
 }
 
 /// An HTTP proxy that wants `name` and [`SECRET`] of every request, forwarded or `CONNECT`. It
@@ -1781,7 +1795,7 @@ impl log::Log for Log {
     fn log(&self, record: &log::Record) {
         self.records.fetch_add(1, Ordering::SeqCst);
         let line = record.args().to_string();
-        if line.contains(SECRET) || line.contains(&secret_basic()) {
+        if tells(&line) {
             self.telling.lock().push(line);
         }
     }
@@ -1790,7 +1804,9 @@ impl log::Log for Log {
 }
 
 /// The password is in no log, developer tool or answer to a page, and not among the sign-ins to
-/// servers, which are written to a file (XP9).
+/// servers, which are written to a file (XP9): forwarded, through `CONNECT` and over SOCKS5,
+/// accepted and refused. All that a content process is sent of a load (`FetchResponseMsg`) is
+/// made from the `Response`. One test, because a process has one logger.
 #[test]
 fn test_the_answered_password_is_told_to_the_proxy_alone() {
     static LOG: Log = Log {
@@ -1800,30 +1816,56 @@ fn test_the_answered_password_is_told_to_the_proxy_alone() {
     log::set_logger(&LOG).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
 
-    let (address, heads) = picky_proxy(1);
-    let config = manual(&format!("http://name@{address}"), "");
-    let mut context = context(config);
-    let (devtools, tools) = crossbeam_channel::unbounded();
-    context.devtools_chan = Some(devtools);
-    let _questions = answering(&mut context, &[Some(SECRET)]);
-    let response = ask_for(&mut context, "http://destination.invalid/", true);
-    assert!(served(&response), "{response:?}");
-    // It was sent, so that the checks below look for something that was there.
-    assert!(heads.try_iter().any(|head| head.contains(&secret_basic())));
+    let handler =
+        |_: HyperRequest<Incoming>, _: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {};
+    let (server, url) = make_ssl_server(handler);
+    let site = url.url().port().unwrap();
+    let (address, heads) = picky_proxy(site);
+    let forwarding = format!("http://name@{address}");
+    let socks = format!("socks5://name@{}", picky_socks());
+    let plain = "http://destination.invalid/".to_owned();
+    let secure = format!("https://localhost:{site}/");
 
-    let told: Vec<String> = tools
-        .try_iter()
-        .map(|message| format!("{message:?}"))
-        .collect();
-    assert!(!told.is_empty());
-    assert!(LOG.records.load(Ordering::SeqCst) > 0);
-    for words in told.iter().chain([
-        &format!("{response:?}"),
-        &format!("{:?}", context.state.road().proxy),
-    ]) {
-        assert!(!words.contains(SECRET), "{words}");
-        assert!(!words.contains(&secret_basic()), "{words}");
+    for (case, proxy, url) in [
+        ("forwarded", &forwarding, &plain),
+        ("CONNECT", &forwarding, &secure),
+        ("SOCKS5", &socks, &plain),
+    ] {
+        // Each answer, and how often the person is asked: a refused password asks again.
+        let answers: [(&'static [Option<&'static str>], usize); 2] =
+            [(&[Some(SECRET)], 1), (&[Some(REFUSED)], 2)];
+        for (passwords, asked) in answers {
+            let mut context = context(manual(proxy, ""));
+            for certificate in server.certificates.iter().flatten() {
+                context.state.override_manager.add_override(certificate);
+            }
+            let (devtools, tools) = crossbeam_channel::unbounded();
+            context.devtools_chan = Some(devtools);
+            let questions = answering(&mut context, passwords);
+            let response = ask_for(&mut context, url, true);
+            assert_eq!(served(&response), asked == 1, "{case}: {response:?}");
+            assert_eq!(questions.try_iter().count(), asked, "{case}");
+
+            let told: Vec<String> = tools
+                .try_iter()
+                .map(|message| format!("{message:?}"))
+                .collect();
+            assert!(asked == 2 || !told.is_empty(), "{case}");
+            for words in told.iter().chain([
+                &format!("{response:?}"),
+                &format!("{:?}", context.state.road().proxy),
+            ]) {
+                assert!(!tells(words), "{case}: {words}");
+            }
+            assert!(context.state.auth_cache.read().entries.is_empty(), "{case}");
+        }
     }
+    // Both were sent, so that the checks look for something that was there.
+    let sent: Vec<String> = heads.try_iter().collect();
+    for password in [SECRET, REFUSED] {
+        assert!(sent.iter().any(|head| head.contains(&basic(password))));
+    }
+    assert!(LOG.records.load(Ordering::SeqCst) > 0);
     assert_eq!(*LOG.telling.lock(), Vec::<String>::new());
-    assert!(context.state.auth_cache.read().entries.is_empty());
+    server.close();
 }

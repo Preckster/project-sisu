@@ -789,6 +789,7 @@ mod tests {
         assert_eq!(words_of(&screen), ["Try again", "Open settings", "Details"]);
 
         page.proxy_asks = Some(ProxyAsk {
+            proxy: url::Url::parse("http://ana@proxy.invalid/").unwrap(),
             user: "ana".to_owned(),
             refused: false,
         });
@@ -811,6 +812,7 @@ mod tests {
         assert_eq!(state.password(), "");
 
         page.proxy_asks = Some(ProxyAsk {
+            proxy: url::Url::parse("http://ana@proxy.invalid/").unwrap(),
             user: "ana".to_owned(),
             refused: true,
         });

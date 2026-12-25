@@ -42,7 +42,9 @@ impl App {
             },
             NoticePressed::UsePassword(password) => {
                 if let Some(engine) = &self.engine {
-                    engine.use_proxy_password(password);
+                    if let Some(asks) = &self.tabs.active().page.proxy_asks {
+                        engine.use_proxy_password(asks.proxy.clone(), password);
+                    }
                     engine.reload();
                 }
                 self.set_focus(Focus::Page)

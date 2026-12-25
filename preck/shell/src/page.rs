@@ -41,6 +41,8 @@ pub struct PageState {
 /// The question that the proxy's refusal brings up.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProxyAsk {
+    /// The address that the question came with: the proxy and the user name, no password.
+    pub proxy: url::Url,
     /// The user name of the proxy that is set.
     pub user: String,
     /// A password that the person typed was refused.

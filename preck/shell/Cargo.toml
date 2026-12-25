@@ -241,6 +241,12 @@ required-features = ["window"]
 name = "failure_pages"
 required-features = ["window"]
 
+# The page test of the proxy's password (issue #589): the engine asks for it on a load that the
+# proxy refuses, and gives what was typed to that proxy alone.
+[[test]]
+name = "proxy_password_page"
+required-features = ["window"]
+
 # The page test of notifications (issue #333): a page makes a notification after it was refused
 # and after it was allowed; the engine hands the window nothing for the first, and the
 # notification with the origin of the page for the second.
