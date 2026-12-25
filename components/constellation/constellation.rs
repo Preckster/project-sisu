@@ -8886,7 +8886,9 @@ where
                 .map(|(origin, _)| origin.immutable()),
         );
         if let Some(webview) = self.webviews.get_mut(&pipeline.webview_id) {
-            webview.kept_history_states.stored(id, origin);
+            webview
+                .kept_history_states
+                .stored(id, pipeline.browsing_context_id, origin);
         }
     }
 
@@ -10559,6 +10561,12 @@ where
 
         webview.close_browsing_context(browsing_context_id);
         self.asked_frame_loads.remove(&browsing_context_id);
+        // The states of the tab itself go when its web view is removed.
+        if browsing_context_id != BrowsingContextId::from(webview_id) {
+            let is_private = webview.is_private;
+            let gone = webview.kept_history_states.drop_frame(browsing_context_id);
+            self.delete_history_states(is_private, gone);
+        }
 
         let Some(browsing_context) = self.browsing_contexts.remove(&browsing_context_id) else {
             warn!("fn close_browsing_context: {browsing_context_id}: Closing twice");

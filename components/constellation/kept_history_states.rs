@@ -12,7 +12,7 @@
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use rustc_hash::{FxHashMap, FxHashSet};
-use servo_base::id::{HistoryStateId, PipelineId};
+use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId};
 use servo_url::ImmutableOrigin;
 
 use crate::session_history::JointSessionHistory;
@@ -33,16 +33,37 @@ pub(crate) fn origin_to_keep(
 /// the pages there are name.
 #[derive(Debug, Default)]
 pub(crate) struct KeptHistoryStates {
-    /// Each stored state, with the origin of the document that stored it. A state without one
-    /// is sent to no document.
-    stored: FxHashMap<HistoryStateId, Option<ImmutableOrigin>>,
+    /// Each stored state, with the frame or tab of the document that stored it, and that
+    /// document's origin. A state without an origin is sent to no document.
+    stored: FxHashMap<HistoryStateId, (BrowsingContextId, Option<ImmutableOrigin>)>,
     /// The state that each page which history let go had then.
     of_let_go: FxHashMap<PipelineId, HistoryStateId>,
 }
 
 impl KeptHistoryStates {
-    pub(crate) fn stored(&mut self, id: HistoryStateId, origin: Option<ImmutableOrigin>) {
-        self.stored.insert(id, origin);
+    pub(crate) fn stored(
+        &mut self,
+        id: HistoryStateId,
+        context: BrowsingContextId,
+        origin: Option<ImmutableOrigin>,
+    ) {
+        self.stored.insert(id, (context, origin));
+    }
+
+    /// Drop the states of a frame that is closed, and return them. Its entries from
+    /// `pushState` and fragment navigation stay in the history and still name them, but no
+    /// document is shown in that frame again.
+    #[must_use]
+    pub(crate) fn drop_frame(&mut self, frame: BrowsingContextId) -> Vec<HistoryStateId> {
+        let gone: Vec<_> = self
+            .stored
+            .iter()
+            .filter_map(|(state, (context, _))| (*context == frame).then_some(*state))
+            .collect();
+        for state in &gone {
+            self.stored.remove(state);
+        }
+        gone
     }
 
     pub(crate) fn has(&self, id: HistoryStateId) -> bool {
@@ -72,7 +93,7 @@ impl KeptHistoryStates {
         if flags.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG) {
             return None;
         }
-        self.stored.get(&id)?.as_ref()
+        self.stored.get(&id)?.1.as_ref()
     }
 
     /// Keep only what `history` can still lead to, and the states `shown` of the pages there
@@ -158,7 +179,7 @@ mod tests {
 
     fn kept(page: PipelineId, id: HistoryStateId) -> KeptHistoryStates {
         let mut states = KeptHistoryStates::default();
-        states.stored(id, Some(url().origin()));
+        states.stored(id, frame(), Some(url().origin()));
         states.let_go(page, id);
         states
     }
@@ -209,8 +230,8 @@ mod tests {
         let mut history = JointSessionHistory::new();
         history.push_diff(pushed(NeedsToReload::No(page(1)), entry));
         let mut states = KeptHistoryStates::default();
-        states.stored(entry, Some(url().origin()));
-        states.stored(shown, Some(url().origin()));
+        states.stored(entry, frame(), Some(url().origin()));
+        states.stored(shown, frame(), Some(url().origin()));
         let _ = states.retain(&history, vec![shown]);
         for id in [entry, shown] {
             assert!(
@@ -228,11 +249,26 @@ mod tests {
         let mut history = JointSessionHistory::new();
         history.push_diff(pushed(NeedsToReload::No(page(1)), entry));
         let mut states = KeptHistoryStates::default();
-        states.stored(entry, None);
-        states.stored(unnamed, None);
+        states.stored(entry, frame(), None);
+        states.stored(unnamed, frame(), None);
         assert_eq!(states.retain(&history, vec![]), vec![unnamed]);
         assert_eq!(states.retain(&history, vec![]), vec![]);
         assert_eq!(states.all(), vec![entry]);
+    }
+
+    /// A closed frame takes its states, also those that its entries still name.
+    #[test]
+    fn test_states_of_a_closed_frame_are_returned() {
+        let (of_frame, of_tab) = (state(1), state(2));
+        let tab = BrowsingContextId {
+            index: Index::new(2).expect("an index"),
+            ..frame()
+        };
+        let mut states = KeptHistoryStates::default();
+        states.stored(of_frame, frame(), None);
+        states.stored(of_tab, tab, None);
+        assert_eq!(states.drop_frame(frame()), vec![of_frame]);
+        assert_eq!(states.all(), vec![of_tab]);
     }
 
     #[test]
