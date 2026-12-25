@@ -35,6 +35,7 @@ from mach.decorators import (
     CommandProvider,
 )
 
+import servo.command_base_tests
 import servo.devtools_tests
 import servo.try_parser
 from servo.command_base import BuildType, CommandBase, call, check_call
@@ -387,6 +388,9 @@ class MachCommands(CommandBase):
 
         print("Running tests of --features...")
         passed = feature_tests.run_tests() and passed
+
+        print("Running command_base tests...")
+        passed = servo.command_base_tests.run_tests() and passed
 
         print("Running WPT tests...")
         passed = wpt.run_tests() and passed

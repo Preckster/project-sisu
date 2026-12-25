@@ -721,14 +721,6 @@ impl ReadableStreamDefaultController {
         }
     }
 
-    /// Does the stream have all data in memory?
-    pub(crate) fn in_memory(&self) -> bool {
-        let Some(underlying_source) = self.underlying_source.get() else {
-            return false;
-        };
-        underlying_source.in_memory()
-    }
-
     /// Return bytes synchronously if the stream has all data in memory.
     pub(crate) fn get_in_memory_bytes(&self) -> Option<Vec<u8>> {
         let underlying_source = self.underlying_source.get()?;

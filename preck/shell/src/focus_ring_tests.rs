@@ -315,6 +315,8 @@ fn a_tab_and_the_button_after_the_tabs_have_a_ring_for_the_keyboard_only() {
         for rings in [true, false] {
             let tabs = tab_view::Tabs {
                 labels: &labels,
+                ids: &[1],
+                room: 600.0,
                 shown: 0,
                 keyboard,
                 button_keyboard,

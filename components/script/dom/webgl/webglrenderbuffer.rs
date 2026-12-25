@@ -46,25 +46,6 @@ impl DroppableWebGLRenderbuffer {
     fn delete(&self, operation_fallibility: Operation) {
         if !self.is_deleted.get() {
             self.is_deleted.set(true);
-
-            /*
-            If a renderbuffer object is deleted while its image is attached to one or more
-            attachment points in a currently bound framebuffer object, then it is as if
-            FramebufferRenderbuffer had been called, with a renderbuffer of zero, for each
-            attachment point to which this image was attached in that framebuffer object.
-            In other words,the renderbuffer image is first detached from all attachment points
-            in that frame-buffer object.
-            - GLES 3.0, 4.4.2.3, "Attaching Renderbuffer Images to a Framebuffer"
-            */
-            if let Some(context) = self.context.root() {
-                if let Some(fb) = context.get_draw_framebuffer_slot().get() {
-                    let _ = fb.detach_renderbuffer_by_id(&self.id);
-                }
-                if let Some(fb) = context.get_read_framebuffer_slot().get() {
-                    let _ = fb.detach_renderbuffer_by_id(&self.id);
-                }
-            }
-
             self.send_with_fallibility(
                 WebGLCommand::DeleteRenderbuffer(self.id),
                 operation_fallibility,
@@ -85,7 +66,8 @@ pub(crate) struct WebGLRenderbuffer {
     ever_bound: Cell<bool>,
     size: Cell<Option<(i32, i32)>>,
     internal_format: Cell<Option<u32>>,
-    is_initialized: Cell<bool>,
+    /// Which of the color, the depth and the stencil have been cleared, as bits of `clear`.
+    initialized_parts: Cell<u32>,
     attached_framebuffer: MutNullableDom<WebGLFramebuffer>,
     droppable: DroppableWebGLRenderbuffer,
 }
@@ -97,7 +79,7 @@ impl WebGLRenderbuffer {
             ever_bound: Cell::new(false),
             internal_format: Cell::new(None),
             size: Cell::new(None),
-            is_initialized: Cell::new(false),
+            initialized_parts: Cell::new(0),
             attached_framebuffer: Default::default(),
             droppable: DroppableWebGLRenderbuffer {
                 context: WeakRef::new(context),
@@ -145,12 +127,16 @@ impl WebGLRenderbuffer {
         self.internal_format.get().unwrap_or(constants::RGBA4)
     }
 
-    pub(crate) fn mark_initialized(&self) {
-        self.is_initialized.set(true);
+    /// `parts` are bits of `clear`. The depth and the stencil of one renderbuffer are apart,
+    /// because a framebuffer can hold it for one of them only.
+    pub(crate) fn mark_initialized(&self, parts: u32) {
+        self.initialized_parts
+            .set(self.initialized_parts.get() | parts);
     }
 
-    pub(crate) fn is_initialized(&self) -> bool {
-        self.is_initialized.get()
+    /// Whether all these parts have been cleared since the renderbuffer got its storage.
+    pub(crate) fn is_initialized(&self, parts: u32) -> bool {
+        self.initialized_parts.get() & parts == parts
     }
 
     pub(crate) fn bind(&self, target: u32) {
@@ -160,6 +146,26 @@ impl WebGLRenderbuffer {
     }
 
     pub(crate) fn delete(&self, operation_fallibility: Operation) {
+        /*
+        If a renderbuffer object is deleted while its image is attached to one or more
+        attachment points in a currently bound framebuffer object, then it is as if
+        FramebufferRenderbuffer had been called, with a renderbuffer of zero, for each
+        attachment point to which this image was attached in that framebuffer object.
+        In other words,the renderbuffer image is first detached from all attachment points
+        in that frame-buffer object.
+        - GLES 3.0, 4.4.2.3, "Attaching Renderbuffer Images to a Framebuffer"
+        */
+        // One that is collected has no such framebuffer, which would keep it alive.
+        if !self.is_deleted() &&
+            let Some(context) = self.upcast().context()
+        {
+            if let Some(fb) = context.get_draw_framebuffer_slot().get() {
+                let _ = fb.detach_renderbuffer(self);
+            }
+            if let Some(fb) = context.get_read_framebuffer_slot().get() {
+                let _ = fb.detach_renderbuffer(self);
+            }
+        }
         self.droppable.delete(operation_fallibility);
     }
 
@@ -204,7 +210,7 @@ impl WebGLRenderbuffer {
         }
 
         self.internal_format.set(Some(internal_format));
-        self.is_initialized.set(false);
+        self.initialized_parts.set(0);
         self.size.set(Some((width, height)));
 
         if let Some(fb) = self.attached_framebuffer.get() {
