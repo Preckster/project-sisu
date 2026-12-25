@@ -133,6 +133,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // Only on Linux is the engine built with a media library, and only under `--sandbox` for now.
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox {
+        report(check_video_plays(&server, &options.load));
+    }
     report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
@@ -293,14 +298,19 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
             return result;
         },
     };
-    let found = collect_page(&mut run, &server.url(&format!("/{page}.html"))).and_then(|_| {
-        Ok((
-            run.content_processes()?,
-            run.content_processes_locked_down(),
-        ))
-    });
+    let found = collect_page(&mut run, &server.url(&format!("/{page}.html")))
+        .and_then(|_| {
+            Ok((
+                run.content_processes()?,
+                run.content_processes_locked_down(),
+            ))
+        })
+        .map(|(content, locked_down)| {
+            let unwritten = run.without_the_log_of_files(&content);
+            (content, locked_down, unwritten)
+        });
     run.finish();
-    let (content, locked_down) = match found {
+    let (content, locked_down, unwritten) = match found {
         Ok(found) => found,
         Err(error) => {
             result.problems.push(format!(
@@ -313,6 +323,12 @@ fn check_lockdown_is_on(server: &Server, page: &str, options: &LoadOptions) -> C
         result
             .problems
             .push("the page ran in the servoshell process: there is no content process".to_owned());
+    }
+    if !unwritten.is_empty() {
+        result.problems.push(format!(
+            "the files that content processes {unwritten:?} are refused are not written down, so \
+             the check for refusals cannot see them: servoshell needs debug assertions for that"
+        ));
     }
     for pid in content {
         if !locked_down.contains(&pid) {
@@ -440,8 +456,9 @@ fn check_environment(server: &Server, page: &str, options: &LoadOptions) -> Chec
 /// With the test lockdown on, no content process may have been refused anything in any run above:
 /// every file, program and socket that a page needs reaches it through the first process
 /// (issues #93 and #94, `docs/design/process-other-files.md`). The few files that describe the
-/// machine are opened for a content process by the lockdown itself and are not refusals. A refusal
-/// that is new fails this check and names what was asked for; the lines are in the log above, and
+/// machine are on the list of the lockdown's rule over paths and are not refusals; any other file
+/// that a content process opens is written down by the first process (`PRECK_LOCKDOWN_LOG=files`,
+/// issue #938). A refusal that is new fails this check and names what was asked for; the lines are in the log above, and
 /// `docs/design/process-split/probe/refusals.py` sorts them by kind.
 #[cfg(target_os = "linux")]
 fn check_no_refusals() -> CheckResult {
@@ -1028,6 +1045,57 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A short clip begins to play, with the events and the size that it should have, and its frame
+/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
+/// report it (issue #1270). It plays in a media process, under `--sandbox`. Without the lockdown
+/// the content process now and then ends with a memory fault while the video plays (issue #1487),
+/// so the check does not run there until that is mended.
+#[cfg(target_os = "linux")]
+fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clip plays and its frame is shown".to_owned(),
+        problems: Vec::new(),
+    };
+    let expectation = Expectation {
+        contains: vec!["video 2x2: loadedmetadata canplay playing".to_owned()],
+        // The clip's green as the decoder turns it back into RGB.
+        pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
+        ..Expectation::default()
+    };
+    let mut options = options.clone();
+    options
+        .shell
+        .preferences
+        .push("media_process_enabled=true".to_owned());
+    let url = server.url("/video-plays.html");
+    let loaded = Run::start(&options).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        // Read before the engine ends: its log is gone with the run.
+        let log = run.log_tail();
+        run.finish();
+        page.map(|page| (page, log))
+    });
+    match loaded {
+        Ok((page, log)) => {
+            result.problems = expectation.check(&page.text, &page.screenshot_png);
+            if !result.problems.is_empty() {
+                result.problems.push(format!(
+                    "the page text was {:?}; the log ends:\n{log}",
+                    shortened(&page.text)
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }

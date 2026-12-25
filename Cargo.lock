@@ -8413,7 +8413,7 @@ dependencies = [
 
 [[package]]
 name = "preck-shell"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -9939,6 +9939,7 @@ dependencies = [
  "euclid",
  "glow 0.17.0",
  "kurbo 0.13.1",
+ "libc",
  "log",
  "malloc_size_of_derive",
  "mozangle",
@@ -9952,6 +9953,7 @@ dependencies = [
  "strum",
  "stylo",
  "webrender_api",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -11038,7 +11040,6 @@ dependencies = [
  "mime_guess",
  "nom-rfc8288",
  "num-traits",
- "num_cpus",
  "parking_lot",
  "percent-encoding",
  "phf",
