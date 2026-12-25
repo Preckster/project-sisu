@@ -85,6 +85,8 @@ pub enum EmbedderToConstellationMessage {
     NewWebView(ServoUrl, NewWebViewDetails),
     /// Close a top level browsing context.
     CloseWebView(WebViewId),
+    /// Set whether the sound of a WebView is muted.
+    SetWebViewMuted(WebViewId, bool),
     /// Set whether a WebView has system focus. This corresponds to the [HTML
     /// specification's] concept of "system focus" and is distinct from the browsing
     /// context or element that has focus within the WebView.

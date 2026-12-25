@@ -28,7 +28,7 @@ use js::dom::{
     DomObject, DomRoot, MaybeUnreflectedDom, PAGE_WORLD, existing_wrapper, new_window_proxy_object,
     reuse_window_proxy, set_window_proxy_target, window_proxy_object, window_proxy_target,
 };
-use js::jsapi::JSObject;
+use js::jsapi::{GetNonCCWObjectGlobal, JSObject};
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::realm::AutoRealm;
 use js::rooted;
@@ -667,6 +667,45 @@ fn a_locations_realm_is_entered_only_from_a_realm_that_may_reach_its_window() {
             // SAFETY: the object is rooted by `location`.
             assert!(unsafe { root_from_object::<Location>(cx, object) }.is_err());
         });
+    });
+}
+
+/// The prototype slot of a window proxy or a `Location` has the `Object.prototype` of the realm that was current
+/// when the proxy was made, so an object that has one in its chain of prototypes is not taken for that realm's: it
+/// is the current realm's, also when the other window is of another origin.
+#[test]
+fn an_object_whose_prototype_is_of_another_window_is_in_the_current_realm() {
+    with_window_page_in(|page, first, origin| {
+        set_origin(page, first, origin);
+        let first_global = global_of(first).as_ptr();
+        let stranger = MutableOrigin::new(ImmutableOrigin::new_opaque());
+        for their_origin in [origin, &stranger] {
+            let other = other_window(page, their_origin);
+            let location: DomRoot<Location> = {
+                let mut realm = AutoRealm::new(page.cx(), global_of(&other));
+                reflect_dom_object::<DomTypeHolder, _, _>(
+                    &mut realm,
+                    Box::new(Location::for_a_test()),
+                    &*other,
+                )
+            };
+            page.define_object("theirLocation", location.reflector().get_jsobject().get());
+            for code in [
+                "Object.create(window)",
+                "Object.create(other)",
+                "Object.create(Object.create(other))",
+                "Object.create(theirLocation)",
+            ] {
+                rooted!(&in(page.cx()) let object = page.eval_object(code));
+                page.in_the_realm(|cx| {
+                    // SAFETY: the object is rooted above.
+                    let global = unsafe { GetNonCCWObjectGlobal(object.get()) };
+                    assert_eq!(global, first_global, "{code}");
+                    let realm = AutoRealm::new(cx, NonNull::new(object.get()).unwrap());
+                    assert_eq!(realm.global().get(), first_global, "{code}");
+                });
+            }
+        }
     });
 }
 

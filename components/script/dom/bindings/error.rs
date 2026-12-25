@@ -372,20 +372,22 @@ impl ErrorInfo {
             }
         }
 
-        match USVString::from_jsval(cx, value, ()) {
-            Ok(ConversionResult::Success(USVString(string))) => {
-                let scripted_caller = describe_scripted_caller(cx).unwrap_or_default();
-                ErrorInfo {
-                    message: format!("uncaught exception: {}", string),
-                    filename: scripted_caller.filename,
-                    lineno: scripted_caller.line,
-                    column: scripted_caller.col + 1,
-                    muted: false,
-                }
-            },
+        let string = match USVString::from_jsval(cx, value, ()) {
+            Ok(ConversionResult::Success(USVString(string))) => string,
+            // A value that has no string: the conversion has thrown, and that exception is not the one
+            // to report.
             _ => {
-                panic!("uncaught exception: failed to stringify primitive");
+                unsafe { JS_ClearPendingException(cx) };
+                "unknown (can't convert to string)".to_owned()
             },
+        };
+        let scripted_caller = describe_scripted_caller(cx).unwrap_or_default();
+        ErrorInfo {
+            message: format!("uncaught exception: {}", string),
+            filename: scripted_caller.filename,
+            lineno: scripted_caller.line,
+            column: scripted_caller.col + 1,
+            muted: false,
         }
     }
 }
