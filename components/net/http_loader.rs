@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use std::iter::FromIterator;
 use std::pin::{Pin, pin};
 use std::sync::Arc as StdArc;
+#[cfg(feature = "devtools")]
+use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -705,7 +707,7 @@ async fn obtain_response(
 
         #[cfg(feature = "devtools")]
         obtain_response_setup_router_callback(
-            Some(devtools_bytes.clone()),
+            Some(&devtools_bytes),
             chunk_requester,
             unreadable_report,
             sink,
@@ -957,7 +959,7 @@ fn without_credentials(uri: &mut http::Uri) {
 
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
 fn obtain_response_setup_router_callback(
-    devtools_bytes: Option<StdArc<Mutex<Vec<u8>>>>,
+    devtools_bytes: Option<&StdArc<Mutex<Vec<u8>>>>,
     chunk_requester: StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>,
     unreadable_report: UnreadableReport,
     sink: BodySink,
@@ -994,6 +996,11 @@ fn obtain_response_setup_router_callback(
             ));
         }
     }
+
+    // The route lives until the process drops its sender, which a silent one does not do: it
+    // must not keep the copy of the body after the request has ended.
+    #[cfg(feature = "devtools")]
+    let devtools_bytes = devtools_bytes.map(StdArc::downgrade);
 
     // Watched for as long as the sink is there: a body that is whole or given up does not stall.
     let limit = Duration::from_secs(pref!(network_request_body_timeout));
@@ -1056,7 +1063,7 @@ fn obtain_response_setup_router_callback(
             };
 
             #[cfg(feature = "devtools")]
-            if let Some(devtools_bytes) = &devtools_bytes {
+            if let Some(devtools_bytes) = devtools_bytes.as_ref().and_then(Weak::upgrade) {
                 devtools_bytes.lock().extend_from_slice(&bytes);
             }
 
@@ -3572,5 +3579,48 @@ fn set_requests_referrer_policy_on_redirect(request: &mut Request, response: &Re
     // Step 2: If policy is not the empty string, then set request’s referrer policy to policy.
     if referrer_policy != ReferrerPolicy::EmptyString {
         request.referrer_policy = referrer_policy;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::async_runtime::{async_runtime_initialized, init_async_runtime};
+
+    /// A process that stalls keeps its sender, and with it the route. The copy of the body that
+    /// the developer tools are given must end with the request all the same (issue #1423).
+    #[test]
+    fn test_route_of_a_request_body_does_not_keep_the_copy_of_it() {
+        if !async_runtime_initialized() {
+            // Not shut down: the runtime lasts as long as the test program.
+            std::mem::forget(init_async_runtime());
+        }
+        let (requester, asked) = ipc::channel().unwrap();
+        let (sink, mut sent) = unbounded_channel();
+        let (fetch_terminated, _terminated) = unbounded_channel();
+        let copy = StdArc::new(Mutex::new(vec![]));
+        obtain_response_setup_router_callback(
+            Some(&copy),
+            StdArc::new(Mutex::new(Some(requester))),
+            UnreadableReport::default(),
+            BodySink::Buffered(sink),
+            fetch_terminated,
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let Ok(BodyChunkRequest::Connect(process)) = asked.recv() else {
+            panic!("the network did not connect to the body");
+        };
+
+        process
+            .send(BodyChunkResponse::Chunk(GenericSharedMemory::from_bytes(
+                b"a part",
+            )))
+            .unwrap();
+        // The copy is made before the chunk is passed on.
+        assert!(sent.blocking_recv().is_some());
+
+        assert_eq!(*copy.lock(), b"a part");
+        assert_eq!(StdArc::strong_count(&copy), 1, "the route keeps the copy");
     }
 }

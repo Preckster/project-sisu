@@ -35,4 +35,5 @@ Both leave a silent upload over HTTP/2 to the server. Here the limit holds for e
 ## Tests
 
 - `components/net/tests/broken_uploads.rs`: a stall of a collected body, of a streamed one, and after the answer has begun; a slow body of each kind that is whole.
+- `components/net/http_loader.rs`: what waits for the chunks does not keep the copy of the body that the developer tools are given. It lasts as long as the process keeps its sender, so a silent process would keep the copy.
 - `components/servo/tests/multiprocess/stalled_uploads.rs`, from a page, with several processes: a stall, a slow upload, a tab that is closed, a frame that is removed, a process that is killed.
