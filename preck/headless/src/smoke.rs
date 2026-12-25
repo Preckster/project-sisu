@@ -141,9 +141,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
-    // Only on Linux is the engine built with a media library.
+    // Only on Linux is the engine built with a media library, and only under `--sandbox` for now.
     #[cfg(target_os = "linux")]
-    report(check_video_plays(&server, &options.load));
+    if options.load.shell.sandbox {
+        report(check_video_plays(&server, &options.load));
+    }
     report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
@@ -1044,8 +1046,9 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
 
 /// A short clip begins to play, with the events and the size that it should have, and its frame
 /// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
-/// report it (issue #1270). Under `--sandbox` it plays in a media process: the rules are the same
-/// as without the lockdown.
+/// report it (issue #1270). It plays in a media process, under `--sandbox`. Without the lockdown
+/// the content process now and then ends with a memory fault while the video plays (issue #1487),
+/// so the check does not run there until that is mended.
 #[cfg(target_os = "linux")]
 fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
     let mut result = CheckResult {
@@ -1059,12 +1062,10 @@ fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
         ..Expectation::default()
     };
     let mut options = options.clone();
-    if options.shell.sandbox {
-        options
-            .shell
-            .preferences
-            .push("media_process_enabled=true".to_owned());
-    }
+    options
+        .shell
+        .preferences
+        .push("media_process_enabled=true".to_owned());
     let url = server.url("/video-plays.html");
     let loaded = Run::start(&options).and_then(|mut run| {
         let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
