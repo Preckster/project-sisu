@@ -270,11 +270,11 @@ not have.
 1. **A single answer of more than 32 MiB is dropped** (`MOST_UNSENT_BYTES`). `fecomponenttransfer-tablevalues-crash`
    has an SVG attribute of 32 MB. It passed in 2 s in one process; with the split the log says that the answer was
    dropped, and the runner gave up after 22 s. On 18 December it still passed with the split. That a large `data:`
-   address meets the same limit is likely and has not been tried.
+   address meets the same limit is likely and has not been tried (#1617).
 2. **A style sheet of another site with a wrong type gives `load` and not `error`** (four tests). Check 12 empties the
    answer and takes its type away, and an empty sheet without a type counts as loaded. No content gets through.
 3. **`window-open-popup`:** after Back in a window that the page opened, reading its `location` is a SecurityError,
-   though both are of the same site.
+   though both are of the same site (#1618).
 4. **`before-after-pseudo-element-scrolling`:** the picture differs from the expected one, in all four runs with
    content processes and in neither without.
 5. **`css-images` (fetch metadata):** 20 of 100 subtests pass in one process, and 0 or 1 with the split. The test asks
