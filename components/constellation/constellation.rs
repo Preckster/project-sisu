@@ -8383,12 +8383,15 @@ where
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
     fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
-        // A request that comes late from a page whose web view is hidden gets nothing.
-        if self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-            self.webviews
-                .get(&pipeline.webview_id)
-                .is_some_and(|webview| !webview.hidden())
-        }) && self.screen_wake_lock_holders.insert(pipeline_id) &&
+        // A request that comes late from a page whose web view is hidden, or no longer shows it,
+        // gets nothing.
+        if self.belongs_to_its_tab(pipeline_id) &&
+            self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+                self.webviews
+                    .get(&pipeline.webview_id)
+                    .is_some_and(|webview| !webview.hidden())
+            }) &&
+            self.screen_wake_lock_holders.insert(pipeline_id) &&
             self.screen_wake_lock_holders.len() == 1 &&
             let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
         {
@@ -9690,7 +9693,10 @@ where
     ///
     /// Call it before a page is told that it is active again, so that what the page asks for then
     /// is for its web view.
-    fn tell_processes_what_the_tab_shows(&self, webview_id: WebViewId) {
+    ///
+    /// A page that the web view no longer shows also loses its screen wake lock here: it is told to
+    /// release it, but may be busy, or not do it.
+    fn tell_processes_what_the_tab_shows(&mut self, webview_id: WebViewId) {
         for (pipeline_id, pipeline) in &self.pipelines {
             if pipeline.webview_id != webview_id {
                 continue;
@@ -9704,6 +9710,16 @@ where
             } else {
                 self.tell_processes_that_a_page_left_its_tab(pipeline);
             }
+        }
+
+        let left: Vec<PipelineId> = self
+            .screen_wake_lock_holders
+            .iter()
+            .copied()
+            .filter(|pipeline_id| !self.belongs_to_its_tab(*pipeline_id))
+            .collect();
+        for pipeline_id in left {
+            self.release_screen_wake_lock(pipeline_id);
         }
     }
 
