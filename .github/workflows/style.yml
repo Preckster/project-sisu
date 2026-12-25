@@ -65,7 +65,7 @@ jobs:
         run: python3 etc/ci/check_engine_calls.py
 
       # Reads text files only: the `cargo test` commands of the build workflows against
-      # the table of tests in docs/checks.md.
+      # the tables of tests under docs/checks/tests/.
       - name: Tests listed in docs/checks.md (etc/ci/check_checks_doc.py)
         run: |
           python3 etc/ci/check_checks_doc.py
@@ -164,6 +164,13 @@ jobs:
         run: |
           python3 etc/ci/check_one_door.py --self-test
           python3 etc/ci/check_one_door.py
+
+      # Reads source files only: a route of an IPC router that is made without a group needs a
+      # line that says why no content process writes into it (issue #1450).
+      - name: Routes without a group (etc/ci/check_router_groups.py)
+        run: |
+          python3 etc/ci/check_router_groups.py --self-test
+          python3 etc/ci/check_router_groups.py
 
       # Reads Cargo.toml files and source files only: a `#[test]` in a target that says
       # `test = false` is never compiled. The first command tries the check on made-up crates.

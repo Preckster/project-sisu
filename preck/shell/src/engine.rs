@@ -187,12 +187,11 @@ struct Shared {
     /// Whether a title was not taken because the page had crashed: the title is read from the
     /// engine again when the next document has loaded.
     title_held: Cell<bool>,
-    /// What the engine's own page for a load that failed says, while that page is on screen
-    /// (`LoadFailure`). Set by the delegate's reading of the page; none until it is read.
+    /// What the engine's own page for a load that failed says (`LoadFailure`), from the
+    /// delegate's reading of the page until the next page has something to show.
     failure: RefCell<Option<LoadFailure>>,
-    /// The reading that a load asked for by the window put away, until a new document starts:
-    /// a load that is stopped before then leaves that page on screen.
-    replaced_failure: RefCell<Option<LoadFailure>>,
+    /// Whether the address has changed in the turn of the engine's work that is going on.
+    moved: Cell<bool>,
     /// The address of the page that is waited for (`WebView::pending_load_url`).
     pending: RefCell<Option<String>>,
     /// The press of Escape that the page was given while it loaded and has not answered, and
@@ -205,6 +204,8 @@ struct Shared {
     /// The count of finished loads at the time a reading of the page for a failure came back
     /// (whatever it found), so that the window can tell a reading that is still open (rule HI1).
     failure_read_done: Cell<Option<u64>>,
+    /// Counts the readings that set `failure`, over all documents (`PageState::failure_read`).
+    failure_read: Cell<u64>,
     /// The press of the middle button that the page last left to the window.
     middle_press: Cell<Option<u64>>,
     /// The links that were clicked with the middle button and that the window has not opened,
@@ -226,7 +227,7 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
-    /// The site's icon, and the site that it was given for.
+    /// The site's icon, and the site of the document that it was read for.
     icon: RefCell<Option<(SiteIcon, Site)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
@@ -439,6 +440,27 @@ fn engine_feature(kind: Kind) -> Option<PermissionFeature> {
 }
 
 impl Shared {
+    /// Forgets the failure when the document at hand has something to show and is not one of
+    /// the engine's pages for a failure. Not on `Started`: a reload says that at once, with the
+    /// old page still there, and a new document says it before it has a body.
+    fn settle_failure(&self) {
+        let shows = matches!(
+            self.status.get(),
+            Some(LoadStatus::HeadParsed | LoadStatus::Complete | LoadStatus::Stopped)
+        );
+        if shows && !self.titled_as_failure() {
+            *self.failure.borrow_mut() = None;
+        }
+    }
+
+    /// Whether the title is that of one of the engine's pages for a failure.
+    fn titled_as_failure(&self) -> bool {
+        self.title
+            .borrow()
+            .as_deref()
+            .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE)
+    }
+
     fn changed(&self) {
         self.changes.set(self.changes.get() + 1);
     }
@@ -493,9 +515,19 @@ fn site_of(url: &Url) -> Option<Site> {
 
 /// The kept icon, if the page is still on the site that it was given for.
 fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
-    let site = url.and_then(site_of);
-    kept.filter(|(_, of)| site.as_ref() == Some(of))
+    let site = url.and_then(site_of)?;
+    kept.filter(|(_, of)| *of == site)
         .map(|(icon, _)| icon.clone())
+}
+
+impl Shared {
+    /// Keeps the icon that the engine has now, for the site of the document that it was read
+    /// for. That is not always the site of the address that was said last: the engine says the
+    /// address and the icon on two channels and reads them in no fixed order (issue #1627).
+    fn keep_icon(&self, icon: Option<(SiteIcon, Url)>) {
+        *self.icon.borrow_mut() =
+            icon.and_then(|(icon, document)| Some((icon, site_of(&document)?)));
+    }
 }
 
 /// The engine's picture as the window keeps it.
@@ -547,6 +579,8 @@ impl WebViewDelegate for Delegate {
         // is another page, which something other than the window asked for.
         if self.0.url.borrow().as_ref() != Some(&url) {
             *self.0.crashed.borrow_mut() = None;
+            // The failure is settled after the engine's other words have been read.
+            self.0.moved.set(true);
         }
         *self.0.url.borrow_mut() = Some(url);
         self.0.changed();
@@ -559,6 +593,11 @@ impl WebViewDelegate for Delegate {
             return;
         }
         *self.0.title.borrow_mut() = title;
+        // A title comes straight from its document, maybe before the word that this document
+        // has started: a load that is over then is still the old page's.
+        if self.0.status.get() == Some(LoadStatus::HeadParsed) {
+            self.0.settle_failure();
+        }
         self.0.changed();
         read_failure(&self.0, &webview);
     }
@@ -567,17 +606,13 @@ impl WebViewDelegate for Delegate {
     /// site for it, with or without this window.
     fn notify_favicon_changed(&self, webview: WebView) {
         let icon = webview.favicon().and_then(|image| site_icon(&image));
-        let site = self.0.url.borrow().as_ref().and_then(site_of);
-        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0.keep_icon(icon.zip(webview.favicon_document()));
         self.0.changed();
     }
 
     /// Told for every document, also for one after which the load status does not change.
     fn notify_new_document(&self, webview: WebView, document: PipelineId) {
-        // The engine's page for a failure belongs to the document that it replaced.
         self.0.document.set(self.0.document.get() + 1);
-        *self.0.failure.borrow_mut() = None;
-        *self.0.replaced_failure.borrow_mut() = None;
         // The field of the old document has gone with it.
         *self.0.input_method.borrow_mut() = None;
         // A new document replaces the one on screen (the site button's rule SN3).
@@ -600,10 +635,6 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        // A document has arrived, so a reading that was put away is of a page that has gone.
-        if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
-            *self.0.replaced_failure.borrow_mut() = None;
-        }
         // What was asked for after a crash has a document now. Not `Stopped`: nothing came.
         if matches!(
             status,
@@ -625,6 +656,7 @@ impl WebViewDelegate for Delegate {
             *self.0.title.borrow_mut() = webview.page_title();
         }
         self.0.status.set(Some(status));
+        self.0.settle_failure();
         self.0.changed();
         read_failure(&self.0, &webview);
     }
@@ -767,6 +799,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
         *self.0.crashed.borrow_mut() = Some(reason);
+        *self.0.failure.borrow_mut() = None;
         self.0.asked_after_crash.set(false);
         self.0.changed();
     }
@@ -815,11 +848,7 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
     if shared.status.get() != Some(LoadStatus::Complete) {
         return;
     }
-    let titled = shared
-        .title
-        .borrow()
-        .as_deref()
-        .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE);
+    let titled = shared.titled_as_failure();
     // One reading for each finished load, however many times the title changed.
     let loads = Some(shared.loads.get());
     if !titled || shared.failure_read_at.replace(loads) == loads {
@@ -835,14 +864,21 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
         if shared.document.get() != document {
             return;
         }
-        if let Ok(JSValue::String(text)) = result &&
-            let Some(failure) = interpret_failure(&text, shared.url.borrow().as_ref())
-        {
+        // The answer takes the place of what was read of the page before, also when it is
+        // that this is no page of the engine's.
+        if let Ok(JSValue::String(text)) = result {
+            let failure = interpret_failure(&text, shared.url.borrow().as_ref());
             let wanted = std::env::var_os(PRINT_LOAD_ERRORS).is_some();
-            if let Some(line) = load_error_line(&failure, wanted) {
+            if let Some(line) = failure
+                .as_ref()
+                .and_then(|failure| load_error_line(failure, wanted))
+            {
                 eprintln!("{line}");
             }
-            *shared.failure.borrow_mut() = Some(failure);
+            *shared.failure.borrow_mut() = failure;
+            shared.failure_read.set(shared.failure_read.get() + 1);
+            // It is of the page on screen, so a change of address before it says nothing of it.
+            shared.moved.set(false);
         }
         // The reading is closed, whatever it found: a page with the engine's title that is not
         // the engine's page is a page again (rule HI1).
@@ -899,6 +935,7 @@ pub fn system_proxy() -> Option<proxy::Named> {
         servers: named.servers,
         unusable: named.unusable,
         star: named.star,
+        only: named.only,
     })
 }
 
@@ -1001,6 +1038,18 @@ struct View {
 }
 
 impl View {
+    /// Forgets the failure when another page has come to the tab's address. A page kept in the
+    /// history comes with no word of its load. A new document says `Started`, and has nothing to
+    /// show yet; that word and the address come by two ways, in either order, so this is asked
+    /// only when the engine has handed over all that it had. The `WebView` is asked, which also
+    /// knows of a reload that it did not report.
+    fn settle_move(&self) {
+        if self.shared.moved.take() && self.webview.load_status() != LoadStatus::Started {
+            *self.shared.failure.borrow_mut() = None;
+            self.shared.changed();
+        }
+    }
+
     /// What the engine knows about the page now.
     fn page(&self) -> PageState {
         PageState {
@@ -1017,6 +1066,7 @@ impl View {
             crashed: self.shared.crashed.borrow().clone(),
             failure: self.shared.failure.borrow().clone(),
             reading_failure: self.reading_failure(),
+            failure_read: self.shared.failure_read.get(),
             icon: self.icon(),
         }
     }
@@ -1039,11 +1089,7 @@ impl View {
         shared.status.get() == Some(LoadStatus::Complete) &&
             shared.failure.borrow().is_none() &&
             shared.failure_read_done.get() != loads &&
-            shared
-                .title
-                .borrow()
-                .as_deref()
-                .is_some_and(|title| title == ERROR_TITLE || title == CERTIFICATE_TITLE)
+            shared.titled_as_failure()
     }
 
     /// Whether the page has loaded some content that is still being fetched or run.
@@ -1670,6 +1716,7 @@ impl Engine {
         self.give(due);
         self.ask_for_the_gathered();
         self.servo.spin_event_loop();
+        self.views.iter().for_each(View::settle_move);
         self.run_find_steps();
         self.follow_location();
     }
@@ -1772,23 +1819,13 @@ impl Engine {
         self.servo.forward_accessibility_action(request);
     }
 
-    /// Loads `url`. It becomes a new entry in the history. The reading of the engine's page for
-    /// a failure belongs to the document that is replaced, so it is forgotten now and not only
-    /// when the engine reports that the new load has started.
+    /// Loads `url`. It becomes a new entry in the history.
     pub fn load(&self, url: Url) {
         self.view()
             .shared
             .requested
             .borrow_mut()
             .push(url.to_string());
-        self.view()
-            .shared
-            .document
-            .set(self.view().shared.document.get() + 1);
-        let replaced = self.view().shared.failure.borrow_mut().take();
-        if replaced.is_some() {
-            *self.view().shared.replaced_failure.borrow_mut() = replaced;
-        }
         self.ask_after_crash();
         self.forget_escape();
         self.view().webview.load(url);
@@ -2305,5 +2342,19 @@ mod icon_tests {
             assert_eq!(on(other), None, "{other}");
         }
         assert_eq!(icon_on(Some(&kept), None), None);
+    }
+
+    #[test]
+    fn an_icon_is_of_the_site_of_its_document_and_not_of_the_address_said_last() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let shared = Shared::default();
+        let shown = |address: &str| icon_on(shared.icon.borrow().as_ref(), Some(&url(address)));
+
+        // The icon of a page of another site is here before that page's address is.
+        *shared.url.borrow_mut() = Some(url("https://example.org/one"));
+        shared.keep_icon(Some((icon.clone(), url("https://example.com/"))));
+        assert_eq!(shown("https://example.org/one"), None);
+        assert_eq!(shown("https://example.com/"), Some(icon));
     }
 }

@@ -188,10 +188,12 @@ impl Serialize for GenericSharedMemory {
                     return Err(serde::ser::Error::custom(
                         "Arc<Vec<u8>> found in multiprocess mode!",
                     ));
-                } // We know everything is in one address-space, so we can "serialize" the receiver by
-                // sending a leaked Arc pointer.
-                let address = Arc::into_raw(arc.clone()) as *mut Vec<u8> as usize;
-                s.serialize_newtype_variant("GenericSharedMemory", 1, "InProcess", &address)
+                }
+                // The bytes themselves, so that what is serialized can be kept and read any
+                // number of times.
+                // As one byte string, which is copied whole and not byte by byte.
+                let bytes = serde_bytes::Bytes::new(arc);
+                s.serialize_newtype_variant("GenericSharedMemory", 1, "InProcess", bytes)
             },
         }
     }
@@ -230,16 +232,12 @@ impl<'de> serde::de::Visitor<'de> for GenericSharedMemoryVisitor {
                         "Arc data found in multiprocess mode!",
                     ));
                 }
-                let addr = variant_data.newtype_variant::<usize>()?;
-                let ptr = addr as *mut Vec<u8>;
-                // SAFETY: We know we are in the same address space as the sender, so we can safely
-                // reconstruct the Arc.
-                #[expect(unsafe_code)]
-                let arc = unsafe { Arc::from_raw(ptr) };
-                Ok(GenericSharedMemory(
-                    GenericSharedMemoryVariant::InProcess(arc),
-                    None,
-                ))
+                variant_data
+                    .newtype_variant::<serde_bytes::ByteBuf>()
+                    .map(|bytes| {
+                        let bytes = Arc::new(bytes.into_vec());
+                        GenericSharedMemory(GenericSharedMemoryVariant::InProcess(bytes), None)
+                    })
             },
         }
     }
@@ -279,6 +277,47 @@ mod single_process_shared_memory_test {
         let (send, recv) = generic_channel::channel().unwrap();
         send.send(shared_memory).expect("Could not send");
         assert_eq!(recv.recv().unwrap().to_vec(), bytes_copy);
+    }
+
+    #[test]
+    fn test_inprocess_serialized_form_holds_the_bytes() {
+        let bytes = vec![0xba; 10];
+        let shared_memory = GenericSharedMemory(
+            super::GenericSharedMemoryVariant::InProcess(Arc::new(bytes.clone())),
+            None,
+        );
+        let serialized = postcard::to_stdvec(&shared_memory).expect("Could not serialize");
+        drop(shared_memory);
+
+        assert!(serialized.ends_with(&bytes), "{serialized:?}");
+        for _ in 0..2 {
+            let read: GenericSharedMemory =
+                postcard::from_bytes(&serialized).expect("Could not deserialize");
+            assert_eq!(read.to_vec(), bytes);
+        }
+    }
+
+    #[test]
+    fn test_inprocess_serialized_form_is_one_byte_string() {
+        // Long enough for a length of more than one byte.
+        let bytes: Vec<u8> = (0..=255).cycle().take(300).collect();
+        let shared_memory = GenericSharedMemory(
+            super::GenericSharedMemoryVariant::InProcess(Arc::new(bytes.clone())),
+            None,
+        );
+        let serialized = postcard::to_stdvec(&shared_memory).expect("Could not serialize");
+
+        // The variant and then the bytes.
+        let as_byte_string = postcard::to_stdvec(&(1u8, serde_bytes::Bytes::new(&bytes)))
+            .expect("Could not serialize");
+        assert_eq!(serialized, as_byte_string);
+
+        // What was stored as a sequence of bytes reads back.
+        let as_sequence =
+            postcard::to_stdvec(&(1u8, bytes.as_slice())).expect("Could not serialize");
+        let read: GenericSharedMemory =
+            postcard::from_bytes(&as_sequence).expect("Could not deserialize");
+        assert_eq!(read.to_vec(), bytes);
     }
 
     #[test]

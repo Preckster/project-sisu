@@ -15,7 +15,7 @@ use std::thread;
 use servo_base::generic_channel::{self, GenericSender};
 use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
-use storage_traits::cache_storage::CacheStorageThreadMessage;
+use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
 use storage_traits::client_storage::{
     ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
 };
@@ -427,20 +427,18 @@ pub fn client_storage_rule(
 // ---------------------------------------------------------------------------------------------
 // The Cache API.
 
-/// **Check 2, the handle of a cache.** The answer to `OpenCache` is a handle to that cache, and
-/// what a process sends through it (`CacheOperation`) does not come past a gate: it is read on the
-/// router thread that all processes share. The handle reaches that one cache and no other, but no
-/// process gets one while the Cache API is off: the page's `caches` follows the same preference
-/// (`CacheStorage.webidl`), so a page that is not taken over never asks. Before the preference is
-/// switched on, the handle needs a gate of its own.
-fn cache_api_is_on(message: &'static str) -> Result<(), Refused> {
-    if servo_config::pref!(dom_serviceworker_enabled) {
-        return Ok(());
-    }
+/// **Check 2, the handle of a cache (F43).** The answer to `OpenCache` is a handle to that cache,
+/// and what a process sends through it (`CacheOperation`) does not come past a gate: it is read on
+/// the router thread that all processes share. So no process is given one, **whatever
+/// `dom_serviceworker_enabled` says**, until the handle has a gate of its own (section 6.0a of
+/// `docs/design/process-broker.md`). With the preference on, an honest page asks, so the refusal
+/// is not one of those that end a process.
+fn no_handle_to_a_cache(message: &'static str) -> Result<(), Refused> {
     Err(Refused::new(
         message,
-        "it asked for a handle to a cache, and the Cache API is off".to_owned(),
-    ))
+        "it asked for a handle to a cache, which no gate looks at yet".to_owned(),
+    )
+    .asked_by_a_page_if(servo_config::pref!(dom_serviceworker_enabled)))
 }
 
 pub fn check_cache_storage(
@@ -452,11 +450,7 @@ pub fn check_cache_storage(
             storage_of(record, "HasCache", origin)?;
             bottle_of(record, "HasCache", proxy.bottle_id)
         },
-        CacheStorageThreadMessage::OpenCache { proxy, origin, .. } => {
-            cache_api_is_on("OpenCache")?;
-            storage_of(record, "OpenCache", origin)?;
-            bottle_of(record, "OpenCache", proxy.bottle_id)
-        },
+        CacheStorageThreadMessage::OpenCache { .. } => no_handle_to_a_cache("OpenCache"),
         CacheStorageThreadMessage::DeleteCache { proxy, origin, .. } => {
             storage_of(record, "DeleteCache", origin)?;
             bottle_of(record, "DeleteCache", proxy.bottle_id)
@@ -476,7 +470,13 @@ pub fn cache_storage_rule(
     match check_cache_storage(record, &message) {
         Ok(()) => Some(message),
         Err(refused) => {
-            record.refuse(CACHE_STORAGE, refused.message, refused.reason);
+            record.turn_away(CACHE_STORAGE, &refused);
+            // The page's promise is rejected; without an answer it would wait for ever.
+            if let CacheStorageThreadMessage::OpenCache { callback, .. } = message {
+                let _ = callback.send(CacheStorageThreadResponse::OpenCacheResult(Err(
+                    refused.reason
+                )));
+            }
             None
         },
     }

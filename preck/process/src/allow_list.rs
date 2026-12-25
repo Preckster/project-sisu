@@ -199,6 +199,23 @@ pub(crate) const NAMESPACE_FLAGS: [c_int; 7] = [
     libc::CLONE_NEWNET,
 ];
 
+/// `open` and `openat` to read; the rule over paths says what. No flag that writes, creates or
+/// truncates. `openat2` is answered with an error by a filter of its own, which wins over this
+/// one: the C library falls back to `openat`, whose flags the filter can read.
+fn open_to_read(rules: &mut Rules) -> std::io::Result<()> {
+    rules.insert(
+        libc::SYS_openat,
+        vec![rule(vec![masked(2, WRITING_FLAGS, 0)?])?],
+    );
+    #[cfg(target_arch = "x86_64")]
+    rules.insert(
+        libc::SYS_open,
+        vec![rule(vec![masked(1, WRITING_FLAGS, 0)?])?],
+    );
+    rules.insert(libc::SYS_openat2, Vec::new());
+    Ok(())
+}
+
 /// The common base: each call that every locked-down process may make, with the conditions on
 /// its arguments. It holds no way to open a file: each kind adds its own. To be called in the
 /// process that the filter is for, whose number is in it.
@@ -348,18 +365,7 @@ pub(crate) fn media_rules() -> std::io::Result<Rules> {
 fn media_rules_for(knows_noexec_seal: bool) -> std::io::Result<Rules> {
     let mut rules = common_rules(knows_noexec_seal)?;
     // GStreamer loads its registry and its tables.
-    rules.insert(
-        libc::SYS_openat,
-        vec![rule(vec![masked(2, WRITING_FLAGS, 0)?])?],
-    );
-    #[cfg(target_arch = "x86_64")]
-    rules.insert(
-        libc::SYS_open,
-        vec![rule(vec![masked(1, WRITING_FLAGS, 0)?])?],
-    );
-    // Answered with an error by a filter of its own, which wins over this one: the C library
-    // falls back to `openat`, whose flags the filter can read.
-    rules.insert(libc::SYS_openat2, Vec::new());
+    open_to_read(&mut rules)?;
     // No new mapping is executable, whatever it maps: a file in memory that the process wrote,
     // or was sent, would otherwise be code of its own making, which the ban on new machine code
     // does not see.
@@ -372,15 +378,14 @@ fn media_rules_for(knows_noexec_seal: bool) -> std::io::Result<Rules> {
 
 /// The list of a content or worker process: the common base, and
 ///
-/// * `openat` to read in `root`, the descriptor through which the lockdown's handler opens the
-///   files that describe the machine; every other open is trapped, and the handler answers it;
+/// * `open` and `openat` to read, of what the rule over paths leaves it (issue #938);
 /// * where the engine makes machine code (SpiderMonkey's JIT), memory of no file that is mapped
 ///   executable and not writable;
 /// * what Servo itself asks for: a higher limit on its own descriptors, and its threads pinned
 ///   to the larger cores.
-pub(crate) fn content_rules(root: c_int, makes_machine_code: bool) -> std::io::Result<Rules> {
+pub(crate) fn content_rules(makes_machine_code: bool) -> std::io::Result<Rules> {
     // Asked here, before the filter is on.
-    content_rules_for(root, makes_machine_code, kernel_knows_noexec_seal())
+    content_rules_for(makes_machine_code, kernel_knows_noexec_seal())
 }
 
 /// Whether `memfd_create` takes `MFD_NOEXEC_SEAL` here: a kernel before Linux 6.3 answers it
@@ -398,20 +403,10 @@ fn kernel_knows_noexec_seal() -> bool {
 }
 
 /// [`content_rules`] for a kernel that knows `MFD_NOEXEC_SEAL`, or does not.
-fn content_rules_for(
-    root: c_int,
-    makes_machine_code: bool,
-    knows_noexec_seal: bool,
-) -> std::io::Result<Rules> {
+fn content_rules_for(makes_machine_code: bool, knows_noexec_seal: bool) -> std::io::Result<Rules> {
     let mut rules = common_rules(knows_noexec_seal)?;
-    // The lockdown's handler (`linux::open_through_root`).
-    rules.insert(
-        libc::SYS_openat,
-        vec![rule(vec![
-            equals(0, root as u32 as u64)?,
-            masked(2, WRITING_FLAGS, 0)?,
-        ])?],
-    );
+    // The files that describe the machine (`linux::readable_paths`).
+    open_to_read(&mut rules)?;
 
     let mut mappings = vec![rule(vec![masked(2, libc::PROT_EXEC as u64, 0)?])?];
     if makes_machine_code {
@@ -545,8 +540,8 @@ mod tests {
     fn memory_without_the_seal_is_listed_only_for_a_kernel_that_has_none() {
         for (new, old) in [
             (
-                content_rules_for(0, false, true).unwrap(),
-                content_rules_for(0, false, false).unwrap(),
+                content_rules_for(false, true).unwrap(),
+                content_rules_for(false, false).unwrap(),
             ),
             (
                 media_rules_for(true).unwrap(),

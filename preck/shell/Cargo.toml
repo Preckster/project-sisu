@@ -6,7 +6,7 @@
 
 [package]
 name = "preck-shell"
-version = "0.4.1"
+version = "0.4.2"
 authors = ["Preck.Dev"]
 repository = "https://github.com/preck-dev/project-sisu"
 description = "A minimal browser window: the engine in an Iced window, with an address bar, back, forward and reload."
@@ -126,7 +126,6 @@ serde_json = { workspace = true }
 # it is built without crown: see docs/shell.md, "Building and running".
 servo = { workspace = true, optional = true, features = [
     "background_hang_monitor",
-    "bluetooth",
     "bundled",
     "default_tooling",
     "default_web_features",

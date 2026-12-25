@@ -194,6 +194,10 @@ pub enum ScriptThreadMessage {
         state: ServiceWorkerState,
         /// The pipeline.
         pipeline_id: PipelineId,
+        /// The `WebView` of the pipeline, to answer for a page that the thread has nothing of.
+        webview_id: WebViewId,
+        /// The origin of the worker: only a document of it takes the new state.
+        origin: ImmutableOrigin,
     },
     /// Span a new `Pipeline` in this `ScriptThread` and start fetching the contents
     /// according to the provided `LoadData`. This will ultimately create a `Window`
@@ -537,9 +541,10 @@ pub struct InitialScriptState {
     pub resource_threads: ResourceThreads,
     /// A channel to the storage manager thread.
     pub storage_threads: StorageThreads,
-    /// A channel to the bluetooth thread.
+    /// A channel to the bluetooth thread, only if `dom_bluetooth_enabled` was on when the script
+    /// thread was started.
     #[cfg(feature = "bluetooth")]
-    pub bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
     /// A channel to the time profiler thread.
     pub time_profiler_sender: profile_traits::time::ProfilerChan,
     /// A channel to the memory profiler thread.

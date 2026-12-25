@@ -162,9 +162,10 @@
   }
 
   // The file behind the address got shorter while the element had no player: the new one cannot
-  // go to where the element was. The page goes on, and a seek that it asked for ends.
+  // go to where the element was. The page goes on, a seek that it asked for ends, and it is told
+  // the new length (#1556), also when the element was before the new end.
   async function shorter(source) {
-    var ways = ["play", "seek"];
+    var ways = ["play", "seek", "play from before the new end"];
     for (var i = 0; i < ways.length; i++) {
       step = "a file that got shorter, then " + ways[i];
       await fetch("/shorter/reset");
@@ -174,12 +175,14 @@
       await lengthKnown(first);
       first.pause();
       var sought = next(first, "seeked");
-      first.currentTime = 8;
+      first.currentTime = i === 2 ? 1 : 8;
       await sought;
       await eightPaused(source);
+      var told = false;
+      first.addEventListener("durationchange", function () { told = true; });
       await fetch("/shorter/now");
       first.scrollIntoView();
-      if (ways[i] === "play") {
+      if (ways[i] !== "seek") {
         await first.play();
         await until("the short file plays", function () { return picture(first) === "red"; });
         await until("the short file ends", function () { return first.ended && first.paused; });
@@ -193,6 +196,9 @@
           return done && !first.seeking;
         });
       }
+      await until("told the new length, not " + first.duration, function () {
+        return told && first.duration < 3;
+      });
       clear();
     }
   }

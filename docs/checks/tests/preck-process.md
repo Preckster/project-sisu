@@ -6,7 +6,12 @@
 
 # Tests of `preck-process`
 
-What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-crate) say more about.
+The `cargo test` steps of this crate in the two build workflows, one row for each command, in alphabetical order of the command. The rules of these tables: [Tests of each crate](../../checks.md#tests-of-each-crate).
+
+| Command | Runs on | What it is |
+| --- | --- | --- |
+| `cargo test -p preck-process` | Linux and Windows | The crate through which every child process is started (issue #90, [`design/process-launch.md`](../../design/process-launch.md)). One item for each test file [below](#cargo-test--p-preck-process). |
+| `cargo test -p preck-process --release --test lockdown_log` | Linux | A release build does not contain that mode (issue #935): neither its lines nor the names of its variables are in a program that has the whole lockdown in it, and a child that is told to log starts and writes nothing. It runs without `sccache`, so that nothing of a release build goes into the build cache; it compiles some 30 small crates, under a minute. |
 
 ## `cargo test -p preck-process`
 
@@ -29,9 +34,9 @@ What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-c
   the log can also carry the stack of each refusal (`PRECK_LOCKDOWN_STACKS`);
   a call that a process is refused again is in the log once, and every time with the stacks (issue #456);
   and memory that is writable and executable at once is refused, while writable memory can be made executable only when the engine makes machine code (skipped, with a message, on a kernel older than 6.3);
-  since issue #94, that the few files which describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and the others of `MACHINE_INFORMATION`) can be read and nothing next to them (`/proc/self/status`, a path with `..`, an open to write), and that a read which is allowed leaves no line in the log;
+  since issue #94, that the few files which describe the machine (`/proc/stat`, `/sys/devices/system/cpu/online` and the others of `MACHINE_INFORMATION`) can be read and nothing next to them (`/proc/self/status`, the files of a thread under `/proc/self/task` and `/proc/thread-self` (issue #938), an open to write), and that no open to read leaves a line from the child;
   that the child's first line in the log is `preck-lockdown: content process <number>: open, socket and exec are refused ...`, which the smoke test with `--sandbox` requires of every content process;
-  since issue #621, that the child finds nothing of the process that started it in `/proc` (a made-up secret in its `environ`, `maps`, `cmdline`, `fd` and `cwd`), also through the lockdown's own descriptor of `/`, under a mount namespace and under Landlock, while the same child with no lockdown finds all five, that what is next to the listed files (`cgroup.procs`, `cpuidle`, `vulnerabilities`) cannot be opened, that every call that changes a file's mode, owner, size, times or attributes is refused and logged and leaves the file as it was, and that the files which describe the machine are read under either rule;
+  since issue #621, that the child finds nothing of the process that started it in `/proc` (a made-up secret in its `environ`, `maps`, `cmdline`, `fd` and `cwd`), and holds no descriptor of a directory (issue #938), under a mount namespace and under Landlock, while the same child with no lockdown finds all five, that what is next to the listed files (`cgroup.procs`, `cpuidle`, `vulnerabilities`) cannot be opened, that every call that changes a file's mode, owner, size, times or attributes is refused and logged and leaves the file as it was, and that the files which describe the machine are read under either rule;
   since issue #937, that what is not on the allow list is refused and named (among them `kill`, `tgkill` of another process, `clone` with each namespace flag, `setns`, `fallocate`, an `ioctl` off the short list, `bind`, `connect`, mapping a file as code with `mmap`, memory made writable and executable, `memfd_create` without `MFD_NOEXEC_SEAL` (a unit test has the rules of a kernel without the flag), setting another limit than that on descriptors, each call that sends or receives with `MSG_OOB`, a `getsockopt` for anything but `SO_SNDBUF`, attaching a socket filter with `setsockopt`, on x86-64 `arch_prctl`), each of which a child with no lockdown is not refused with `EPERM`, that what the list gives works, that a call newer than the list gets `ENOSYS`, that the limit on addresses is set, and the one on threads in a mount namespace and not under Landlock;
   since issue #939, that with the system call filter left out Landlock 6 or later still refuses a signal and an abstract socket outside the lockdown, and that the start line says whether Landlock holds them.
 - `tests/lockdown_log.rs`: Since issue #935, on Linux, the mode that logs what an allow list would refuse ([`design/process-lockdown-linux.md`](../../design/process-lockdown-linux.md), 2.8) in a real child:
@@ -62,6 +67,7 @@ What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-c
   each line it writes is passed on with the mark of its process;
   a child that stops halfway or floods holds up nobody;
   and it is collected only when its output has been passed on.
+- `tests/windows_handle_rules.rs`: On Windows (issue #1566), the rules of the written list of a content process's handles, each on handles that are made up in the test: a shared channel is a sending end, a section, shared or not, is memory only, and no handle has a right that its entry does not give; where something looks wrongly shared the handles are listed once more, what is shared counts in the second listing, and everything else wrong in either counts. On a real pipe and two real sections, that the two ends and a file behind a section are told apart.
 - `tests/windows_inherit.rs`: On Windows (issue #1066), a socket of the first process that may be inherited is in no content process, started with no lockdown, with a lockdown that leaves the start as it is, with the test token or with the lockdown of `--sandbox`;
   and a program that `start_program` starts while the ends of a content process's channels may be inherited holds none of them, where one that Rust starts at that moment holds all three.
   These tests run in the workflow `Windows lockdown` too.

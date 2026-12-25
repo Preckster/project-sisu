@@ -24,6 +24,7 @@ use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
 
 pub mod display_list;
 pub mod rendering_context;
+pub mod scene_work;
 pub mod viewport_description;
 
 use std::sync::{Arc, Mutex};
@@ -220,6 +221,14 @@ pub enum PaintMessage {
     ),
     /// Remove the given font resources from our WebRender instance.
     RemoveFonts(PainterId, Vec<FontKey>, Vec<FontInstanceKey>),
+    /// A content process has ended: it had these pages, and had not deleted these keys of this
+    /// window's (#1501). The first process sends it itself.
+    FontsOfEndedProcess(
+        PainterId,
+        Vec<PipelineId>,
+        Vec<FontKey>,
+        Vec<FontInstanceKey>,
+    ),
     /// Measure the current memory usage associated with `Paint`.
     /// The report must be sent on the provided channel once it's complete.
     CollectMemoryReport(ReportsChan),

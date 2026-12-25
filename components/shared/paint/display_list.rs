@@ -25,6 +25,8 @@ use webrender_api::{
     SpatialId, StickyOffsetBounds, TransformStyle,
 };
 
+use crate::scene_work::MOST_SCENE_WORK;
+
 /// The most color stops of one gradient, so that they fit into one row of WebRender's buffer.
 /// Layout makes no gradient with more.
 pub const MOST_GRADIENT_STOPS: usize = 720;
@@ -37,10 +39,13 @@ pub const MOST_NESTED: usize = 512;
 
 /// How many stacking contexts, counted with their filters, and how many spatial nodes are around
 /// something.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
 pub struct Nesting {
     pub stacking_contexts: usize,
     pub spatial_nodes: usize,
+    /// How many clips are around an embedded page. They make nothing too deep, but each costs
+    /// something for all that is in the page: see [`DisplayListDepth::is_too_large_in`].
+    pub clips: usize,
 }
 
 impl Nesting {
@@ -51,6 +56,7 @@ impl Nesting {
                 .stacking_contexts
                 .saturating_add(inner.stacking_contexts),
             spatial_nodes: self.spatial_nodes.saturating_add(inner.spatial_nodes),
+            clips: self.clips.saturating_add(inner.clips),
         }
     }
 
@@ -60,12 +66,35 @@ impl Nesting {
 }
 
 /// How deep a display list goes.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
 pub struct DisplayListDepth {
-    /// The most of each kind that are in each other.
+    /// The most stacking contexts and spatial nodes that are in each other.
     pub deepest: Nesting,
     /// The pages that the list embeds, in the order of its items, each with what is around it.
     pub embedded: Vec<(PipelineId, Nesting)>,
+    /// How often WebRender goes through the clips around the page:
+    /// [`SceneWork::walks`](crate::scene_work::SceneWork::walks).
+    pub walks: usize,
+    /// The work of building the list by itself:
+    /// [`SceneWork::total`](crate::scene_work::SceneWork::total).
+    pub work: usize,
+}
+
+impl DisplayListDepth {
+    /// The work that the clips around the page add to its list, if `around` is around it.
+    pub fn work_in(&self, around: Nesting) -> usize {
+        around.clips.saturating_mul(self.walks)
+    }
+
+    /// Whether that is more than WebRender may have.
+    pub fn is_too_large_in(&self, around: Nesting) -> bool {
+        self.work_in(around) > MOST_SCENE_WORK
+    }
+
+    /// All the work of the list in this place. The pages that it embeds are not in it.
+    pub fn whole_work_in(&self, around: Nesting) -> usize {
+        self.work.saturating_add(self.work_in(around))
+    }
 }
 
 /// A scroll type, describing whether what kind of action originated this scroll request.
@@ -1172,6 +1201,11 @@ pub struct PaintDisplayListInfo {
     /// If this display list contains a blinking caret, this value will be filled with its animation
     /// key and original color value so that the painter can animate the caret.
     pub caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
+
+    /// What layout counted for painting: only the clips, [`DisplayListDepth::walks`] and
+    /// [`DisplayListDepth::work`]. Of use only if layout is in the same process. Otherwise painting
+    /// takes what the first process counted itself.
+    pub depth: DisplayListDepth,
 }
 
 impl PaintDisplayListInfo {
@@ -1227,6 +1261,7 @@ impl PaintDisplayListInfo {
             paint_timing_report: PaintTimingReport::default(),
             paint_timing_info: PaintTimingInfo::now(),
             caret_property_binding: Default::default(),
+            depth: Default::default(),
         }
     }
 

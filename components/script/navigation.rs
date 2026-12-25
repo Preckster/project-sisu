@@ -309,16 +309,12 @@ pub(crate) fn determine_the_origin(
     };
 
     // Step 3. If url is about:srcdoc, then:
-    if url.as_str() == "about:srcdoc" {
-        // Step 3.1 Assert: sourceOrigin is non-null.
-        let source_origin =
-            source_origin.expect("Can't have a null source origin for about:srcdoc");
-        // Step 3.2 Return sourceOrigin
-        return source_origin;
-    }
-
+    // Step 3.1 Assert: sourceOrigin is non-null.
+    // Step 3.2 Return sourceOrigin
     // Step 4. If url matches about:blank and sourceOrigin is non-null, then return sourceOrigin.
-    if url.as_str() == "about:blank" &&
+    // Note: an about:srcdoc with no sourceOrigin is the error page of a navigation that did not
+    // come from a `srcdoc` attribute, and gets the opaque origin of step 5.
+    if (url.as_str() == "about:srcdoc" || url.as_str() == "about:blank") &&
         let Some(source_origin) = source_origin
     {
         return source_origin;
@@ -397,6 +393,7 @@ fn navigate_to_fragment(
     window.send_to_constellation(ScriptToConstellationMessage::NavigatedToFragment(
         url.clone(),
         history_handling,
+        doc.url(),
     ));
     // Step 12. Set navigable's active document's URL to url.
     let old_url = doc.url();
@@ -442,6 +439,13 @@ pub(crate) fn navigate(
     // setting up the LoadData, so reuse the flags from that instead.
     // <https://github.com/whatwg/html/issues/13334>
     source_snapshot_params.sandboxing_flags = load_data.creation_sandboxing_flag_set;
+    // The new page of a window that a page opened has the window's flags, not those of the page
+    // that sends it there: with `allow-popups-to-escape-sandbox` the window has none of them,
+    // and without it the window has them all already.
+    // <https://html.spec.whatwg.org/multipage/#determining-the-creation-sandboxing-flags>
+    if window.window_proxy().is_created_by_web_content() {
+        load_data.creation_sandboxing_flag_set = document.creation_sandboxing_flag_set();
+    }
     load_data.has_transient_activation = source_snapshot_params.has_transient_activation;
 
     // Step 3. Let initiatorOriginSnapshot be sourceDocument's origin.
