@@ -14,7 +14,7 @@ A new crate of this kind cannot come in unseen: the `Dependencies` check compare
 
 | Part | Input from the web | Goes with SpiderMonkey? | Recommendation | Work |
 | --- | --- | --- | --- | --- |
-| [zlib](#zlib) | Yes: fonts | In part | **Now**, under way as #1251 | Under way |
+| [zlib](#zlib) | Yes: fonts | In part | **Done** (#1251), except in ANGLE's Windows DLL | Done |
 | [Zstandard](#zstandard) | Yes: every answer from the network | No | **Next** ([issue text](#the-issue-to-open-next)) | 1 day |
 | [Font check](#the-font-check) (OTS) | Yes: fonts of pages | No | After Windows draws the fonts of pages with Skrifa | 1 to 2 days, and that step first |
 | [ANGLE](#angle) | Yes: WebGL shaders and drawing | No | Keep for now; the largest part after the engine | Not estimated |
@@ -34,7 +34,7 @@ A new crate of this kind cannot come in unseen: the `Dependencies` check compare
 
 - **Used by:** the font check (tables of WOFF fonts), SpiderMonkey (the script sources that it keeps in memory) and ANGLE (its cache of programs). The compression of the network and of `CompressionStream` is Rust already (`flate2` with `miniz_oxide`).
 - **A page reaches** the unpacking, with a WOFF font.
-- **Replacement:** zlib-rs. #1251 puts it under the font check and SpiderMonkey. ANGLE's Windows DLL keeps the C zlib, because ANGLE's build links it with the C compiler; it goes with ANGLE.
+- **Replacement:** zlib-rs. Since #1251 it is under the font check and SpiderMonkey. ANGLE's Windows DLL keeps the C zlib, because ANGLE's build links it with the C compiler; it goes with ANGLE.
 
 ## Zstandard
 
@@ -163,7 +163,7 @@ None of them reads input. **Recommendation:** keep them; the check has them on i
 
 ## The issue to open next
 
-One issue is proposed. The other small one, zlib, is open as #1251.
+One issue is proposed. The other small one, zlib, was #1251.
 
 > **Rust swaps: mzstd in place of the C library for Zstandard**
 >
