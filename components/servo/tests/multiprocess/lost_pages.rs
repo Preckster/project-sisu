@@ -351,6 +351,8 @@ fn test_an_address_just_after_a_crash_keeps_the_pushed_entries_apart() {
     *tab.delegate.load_on_crash.borrow_mut() = Some(tab.url("localhost", "/other"));
 
     tab.lose(&started);
+    // A script sent to the process before its loss is known is never answered.
+    tab.until("the crash", || tab.delegate.crashes.get() == 1);
     tab.shows("/other");
     tab.webview.go_back(1);
     tab.shows("/pushed");
