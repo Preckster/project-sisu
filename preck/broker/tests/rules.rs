@@ -734,6 +734,7 @@ fn check_2_no_handle_to_a_cache_is_given_while_the_cache_api_is_off() {
         callback,
         proxy: proxy(41),
         origin: origin(&own()),
+        writer: Default::default(),
     };
     let refused = storage::check_cache_storage(&record, &open).expect_err("the Cache API is off");
     assert_eq!(refused.message, "OpenCache");

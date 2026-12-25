@@ -194,6 +194,10 @@ pub enum ScriptThreadMessage {
         state: ServiceWorkerState,
         /// The pipeline.
         pipeline_id: PipelineId,
+        /// The `WebView` of the pipeline, to answer for a page that the thread has nothing of.
+        webview_id: WebViewId,
+        /// The origin of the worker: only a document of it takes the new state.
+        origin: ImmutableOrigin,
     },
     /// Span a new `Pipeline` in this `ScriptThread` and start fetching the contents
     /// according to the provided `LoadData`. This will ultimately create a `Window`

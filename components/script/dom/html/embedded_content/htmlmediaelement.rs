@@ -4604,7 +4604,9 @@ impl HTMLMediaElementEventHandler {
         // A new player of a resumed element begins at the start; the page hears nothing of it.
         if element.player_use.state.get() == PlayerState::Resuming {
             match event {
-                PlayerEvent::MetadataUpdated(_) => return element.resume_at_position(cx),
+                PlayerEvent::MetadataUpdated(ref metadata) => {
+                    return element.resume_at_position(cx, metadata.duration);
+                },
                 PlayerEvent::SeekDone(position) => return element.resume_seek_done(cx, position),
                 PlayerEvent::DurationChanged(duration) => {
                     return element.resume_duration_changed(cx, duration);

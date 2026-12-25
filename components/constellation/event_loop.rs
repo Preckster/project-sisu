@@ -7,6 +7,7 @@
 //! message is sent to the script thread, asking it to shut down.
 
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::rc::Rc;
 #[cfg(feature = "multiprocess")]
 use std::sync::Arc;
@@ -244,6 +245,16 @@ impl EventLoop {
         #[cfg(not(feature = "multiprocess"))]
         let webxr_registry = constellation.webxr_registry.clone();
 
+        // The developer tools' channel is one for all threads of this process; a content process
+        // gets one of its own (#1450).
+        #[cfg(all(feature = "devtools", feature = "multiprocess"))]
+        let devtools_server_sender = match &process_record {
+            Some(record) => constellation.process_to_devtools_callback(record),
+            None => constellation.script_to_devtools_callback(),
+        };
+        #[cfg(all(feature = "devtools", not(feature = "multiprocess")))]
+        let devtools_server_sender = constellation.script_to_devtools_callback();
+
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
             is_private,
@@ -251,7 +262,7 @@ impl EventLoop {
             script_to_embedder_sender,
             namespace_request_sender,
             #[cfg(feature = "devtools")]
-            devtools_server_sender: constellation.script_to_devtools_callback(),
+            devtools_server_sender,
             #[cfg(feature = "bluetooth")]
             bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
             system_font_service,
@@ -489,6 +500,18 @@ impl EventLoop {
         let _ = (pipeline, webview_id, url, is_frame, is_in_its_tab);
     }
 
+    /// A WebDriver session sent keys to an element of `pipeline`: if that element is a file
+    /// input, these are the files that its process may be given (check 25). Before the command is
+    /// sent to the process.
+    pub(crate) fn name_files(&self, pipeline: PipelineId, paths: Vec<PathBuf>) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.name_files(pipeline, paths);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (pipeline, paths);
+    }
+
     /// The address of the tab that `pipeline` is in, by which its requests are judged
     /// (docs/design/process-broker.md, check 45). After [`hold_pipeline`](Self::hold_pipeline),
     /// and before the pipeline is sent.
@@ -723,15 +746,24 @@ impl EventLoop {
         let _ = (browsing_context, request);
     }
 
-    /// The constellation sends `load_data` to this event loop, for the iframe `context` of one of
-    /// its pages (docs/design/process-broker/835-unreadable-messages.md).
-    pub(crate) fn carry_body(&self, context: BrowsingContextId, load_data: &LoadData) {
+    /// The constellation is about to send `load_data` to this event loop, for the iframe
+    /// `context` of the page of `parent`
+    /// (docs/design/process-broker/835-unreadable-messages.md). Returns `false` if the load must
+    /// not be sent.
+    #[must_use]
+    pub(crate) fn carry_body(
+        &self,
+        parent: PipelineId,
+        context: BrowsingContextId,
+        load_data: &LoadData,
+    ) -> bool {
         #[cfg(feature = "multiprocess")]
         if let Some(record) = &self.process_record {
-            record.carry_body(context, load_data);
+            return record.carry_body(parent, context, load_data);
         }
         #[cfg(not(feature = "multiprocess"))]
-        let _ = (context, load_data);
+        let _ = (parent, context, load_data);
+        true
     }
 
     /// Whether this event loop's process may ask for the shared workers of `origin`: it holds the
