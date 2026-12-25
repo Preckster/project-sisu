@@ -181,19 +181,23 @@ more frequent. As the tenth tab of the memory measurement the same site loaded i
 on both systems. The cause is looked for in #1268, with `process-split/hang.py`. The script's own web server has
 no part in it: target sites are loaded from the network.
 
-**Four sites opened with much less content in some visits:**
+**Four sites opened with another page in some visits, three of them with much less content:**
 
 | Visits with the short page | Linux, one process | Split | Split with lockdown | Windows, one process | Split | Split with lockdown |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Site 14: 72 letters and no pictures, otherwise 721 to 814 and 8 | 2 of 2 | 2 of 2 | 2 of 2 | 0 of 2 | 1 of 2 | **2 of 2** |
 | Site 18: 15 letters and no pictures, otherwise about 2800 and 8 | 0 of 2 | 1 of 2 | 1 of 2 | 1 of 2 | 2 of 2 | 0 of 2 |
 | Site 35: no letters, otherwise 146 | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 | 1 of 2 |
+| Site 35 again, ten visits in each mode (`site.sh`) | | | | 5 of 10 | 8 of 10 | 8 of 9 |
 
-Sites 14 and 18 gave the short page in one process too, so it needs neither the split nor the lockdown. Site 35
-gave it once, with the lockdown on Windows. Why the sites do this is not known, and two visits are too few to say
-that a mode makes it more frequent, or that it does not. The fourth is site 26: on Linux 497 letters in the
-second round and 9522 to 9834 in the first, on Windows 497 in every visit. In each round all three modes were alike,
-so it speaks against none.
+Each of the three gave its second page in one process too, so it needs neither the split nor the lockdown. Why the
+sites do this is not known, and the visits are too few to say that a mode makes it more frequent, or that it does
+not. **Site 35 has two whole pages, and the one without letters is the larger:** 165 or 184 elements and four style
+sheets, against 73 and one. It is not a page that failed to load. The tenth visit with the lockdown has no result:
+the script could not read the memory of one of the processes (`OpenProcess`, access denied).
+
+The fourth is site 26: on Linux 497 letters in the second round and 9522 to 9834 in the first, on Windows 497 in
+every visit. In each round all three modes were alike, so it speaks against none.
 
 **Memory of a single site.** With the split it is between x 1.04 and x 1.40 of one process on Linux, and between
 x 1.01 and x 1.31 on Windows, without three sites there:
@@ -202,6 +206,9 @@ x 1.01 and x 1.31 on Windows, without three sites there:
 - Site 14 (x 0.90) compares different pages: one of the two visits with the split got the short one. It does not
   show that the split saves memory. The same holds for sites 14 (x 0.80) and 35 (x 0.74) with the lockdown, and
   the figures of site 18 mix both of its pages too.
+- Site 35, page by page, in the ten visits on Windows: its larger page took 209 MiB in one process (median of 5),
+  235 with the split (x 1.12, 8 visits) and 236 with the lockdown (x 1.13, 8 visits). The smaller one took 453
+  (5 visits), 477 (x 1.05, 2 visits) and 525 (x 1.16, a single visit).
 - Site 22 (x 1.21 to x 1.40) compares hung visits: both in one process and one of the two with the split.
 
 **Refused by the broker.** In 4 of the 288 visits with content processes a message was refused because the
