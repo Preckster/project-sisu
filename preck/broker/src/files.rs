@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::thread;
 
 use embedder_traits::{EmbedderControlId, EmbedderControlResponse, FilePickerRequest};
-use net_traits::blob_url_store::{BlobURLStoreError, TransferableUrlWithBlobClaim};
+use net_traits::blob_url_store::{
+    BlobURLStoreError, BlobUrlTransferGuard, TransferableUrlWithBlobClaim,
+};
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply,
 };
@@ -217,6 +219,9 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::DecRef(_, origin, _) => {
             blob_of_a_held_origin(record, "DecRef", origin)
         },
+        FileManagerThreadMsg::SetBlobURLPolicy(_, _, origin) => {
+            blob_of_a_held_origin(record, "SetBlobURLPolicy", origin)
+        },
         FileManagerThreadMsg::ActivateBlobURL(_, _, origin) => {
             blob_of_a_held_origin(record, "ActivateBlobURL", origin)
         },
@@ -252,6 +257,7 @@ pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -
         FileManagerThreadMsg::PromoteMemory(..) |
         FileManagerThreadMsg::AddSlicedURLEntry(..) |
         FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::ActivateBlobURL(..) |
         FileManagerThreadMsg::RevokeBlobURL(..) |
         FileManagerThreadMsg::GetTokenForFile(..) |
@@ -281,6 +287,7 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
         // Dropped: the reply channel closes, and the one that waits for the token sees that.
         FileManagerThreadMsg::GetTokenForFile(..) |
         FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::RevokeTokenForFile(..) => {},
     }
 }
@@ -361,6 +368,22 @@ pub fn hand_over_claim(
         true
     })
     .unwrap_or(true)
+}
+
+/// **Check 24, a claim whose manager did not start** (issue #1143). What [`hand_over_claim`] made
+/// the manager's is taken from it again, and the claim revokes and refreshes on the network's own
+/// channels from here on: when the request with its address is dropped, the token is revoked.
+/// The manager's gates would not pass that on, because its record is closed next. Call this
+/// before the record is closed, which lets the gates go.
+pub fn take_back_claim(manager: &ProcessRecord, claim: &BlobUrlTransferGuard) {
+    claim.with_claim(|claim| {
+        if let Some(gates) = manager
+            .token_gates()
+            .filter(|_| manager.take_token(claim.file_id, claim.token))
+        {
+            claim.set_channels(gates.network_revoke, gates.network_refresh);
+        }
+    });
 }
 
 fn late_token(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
