@@ -6466,8 +6466,7 @@ dependencies = [
 [[package]]
 name = "mozangle"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5892d91814b6681a2406067efec53abe9ba4fe8748dcd99e4f5a96a99a05ac0"
+source = "git+https://github.com/Preckster/mozangle?rev=e311b7ff0578342abc41e617ecf2c48eaa99bd45#e311b7ff0578342abc41e617ecf2c48eaa99bd45"
 dependencies = [
  "bindgen",
  "cc",
