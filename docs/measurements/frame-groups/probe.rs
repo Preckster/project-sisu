@@ -100,6 +100,12 @@ fn probe() {
     };
 
     let whole = DeviceIntRect::from_size(context.size2d().to_i32().cast_unit());
+    // A picture before the first scroll, to see what the build draws.
+    if let Ok(path) = std::env::var("PROBE_PICTURE") {
+        webview.paint();
+        let picture = context.read_to_image(whole).unwrap();
+        picture.save(path.replace(".png", "-start.png")).unwrap();
+    }
     let one = DeviceIntRect::from_size((1, 1).into());
     let mut times = Vec::new();
     let mut new_frames = 0;

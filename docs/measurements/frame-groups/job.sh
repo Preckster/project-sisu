@@ -34,8 +34,10 @@ git checkout components/layout/display_list
 git fetch --depth 1 origin "$before"
 git checkout "$before" -- components/layout/display_list
 touch components/layout/display_list/*.rs
+# Stops here if the sources are not those from before the change.
+git diff --exit-code "$before" -- components/layout/display_list
 build before
 
-python3 "$here/run.py" 5 "$here/pages.txt"
+python3 "$here/run.py" "${ROUNDS:-5}" "$here/pages.txt" ${ONLY:+"$ONLY"}
 rm "$OUT/probe-before" "$OUT/probe-after"
 rm -r "$OUT/pages"
