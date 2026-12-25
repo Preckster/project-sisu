@@ -592,9 +592,25 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         EmbedderMsg::InputEventsHandled(webview, _) => window_held(record, name, *webview)?,
         // What is the window's own, not an iframe's or a history page's: the title and the icon
         // of the tab (check 26).
-        EmbedderMsg::ChangePageTitle(webview, _) | EmbedderMsg::SetFavicon(webview, _) => {
+        EmbedderMsg::ChangePageTitle(webview, _) => {
             window_held(record, name, *webview)?;
             return top_page_held(record, name, *webview);
+        },
+        // The window shows an icon on the pages of the site of the address that comes with it,
+        // so that address is of a site that the process holds (check 15).
+        EmbedderMsg::SetFavicon(webview, icon) => {
+            window_held(record, name, *webview)?;
+            if top_page_held(record, name, *webview)? == Timing::TooLate {
+                return Ok(Timing::TooLate);
+            }
+            if let Some((document, _)) = icon &&
+                !record.holds_site_of_url(&ServoUrl::from_url(document.clone()))
+            {
+                return Err(Refused::new(
+                    name,
+                    "it gave an icon for an address whose site it does not hold".to_owned(),
+                ));
+            }
         },
         // The accessibility tree of the window is the active top-level page's (check 26).
         EmbedderMsg::AccessibilityTreeUpdate(webview, update, epoch) => {

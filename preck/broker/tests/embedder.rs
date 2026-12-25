@@ -1667,6 +1667,36 @@ fn check_26_a_late_title_of_a_page_that_lost_the_tab_is_dropped_and_not_counted(
     }
 }
 
+/// Check 15, the address that comes with an icon (issue #1627): the window shows the icon on the
+/// pages of that address's site.
+#[test]
+fn check_15_the_address_of_an_icon_is_of_a_site_the_process_holds() {
+    let world = world();
+    let (webview, page) = (world.webview, world.page);
+    let icon =
+        |address: &str| EmbedderMsg::SetFavicon(webview, Some((url(address).into_url(), image())));
+    let record = record_of(webview, &[(page, false)]);
+    record.activate_top_level(page, Epoch(1));
+    for own in [
+        "http://cdn.own.example/a",
+        "about:blank",
+        "data:text/html,a",
+    ] {
+        assert!(embedder::rule(&record, icon(own)).is_some(), "{own}");
+    }
+    assert!(embedder::rule(&record, EmbedderMsg::SetFavicon(webview, None)).is_some());
+    assert_eq!(record.refused(), 0);
+
+    let other = "http://other.example/page.html";
+    assert!(embedder::rule(&record, icon(other)).is_none());
+    assert_eq!(record.refused(), 1, "another site's address");
+
+    // A page that was left says it too late: dropped, and not counted.
+    record.leave_top_level(page);
+    assert!(embedder::rule(&record, icon(other)).is_none());
+    assert_eq!(record.refused(), 1, "a page that was left");
+}
+
 /// Check 26, the accessibility tree: `accessibility_of_the_active_page` in `src/embedder.rs`, and
 /// what the constellation tells the record (`ProcessRecord::activate_top_level` and
 /// `leave_top_level`, from `set_frame_tree_for_webview`).
