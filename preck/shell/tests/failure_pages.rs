@@ -23,6 +23,7 @@
 //!    and always (issue #506);
 //!    4c to 4e are a reload of a failed page, and Back to one from a failed page and from a
 //!    page that loaded (issue #1306);
+//!    4f is a reload of a failed page whose answer now comes slowly (issue #1620);
 //! 5. the plain page again: the failure is gone;
 //! 6. a page with two links: one to a `mailto:` address, which is refused, so that the tab stays
 //!    where it is and the window can say so, and one to a page of the same server, which loads.
@@ -33,7 +34,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -220,6 +221,38 @@ fn resetting_address(resets: usize, served: &Arc<AtomicUsize>) -> String {
     let served = Arc::clone(served);
     thread::spawn(move || serve_resetting(listener, resets, served));
     format!("https://127.0.0.1:{port}/")
+}
+
+/// A server that closes every connection without an answer until `up` is set. From then on it
+/// sends the head of an answer and the start of a page, with no `<body>` yet, and holds the rest
+/// back until `finish` is set.
+fn serve_late(listener: TcpListener, up: Arc<AtomicBool>, finish: Arc<AtomicBool>) {
+    for mut stream in listener.incoming().flatten() {
+        let up = Arc::clone(&up);
+        let finish = Arc::clone(&finish);
+        thread::spawn(move || {
+            let mut request = [0_u8; 4096];
+            if stream.read(&mut request).unwrap_or(0) == 0 || !up.load(Ordering::SeqCst) {
+                return;
+            }
+            // Long enough for the engine to start on the document.
+            let start = format!(
+                "<!doctype html><html><head><title>slow</title><!--{}-->",
+                "part ".repeat(1000)
+            );
+            let rest = "</head><body><p>slow</p></body></html>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{start}",
+                start.len() + rest.len()
+            );
+            while !finish.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = write!(stream, "{rest}");
+        });
+    }
 }
 
 /// Lets the engine work until `done` holds for the page, and returns the page.
@@ -431,6 +464,35 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
             .as_ref()
             .is_some_and(|failure| failure.address == second)
     });
+
+    // 4f. A failed page that loads again, slowly: the new document does not have the status of
+    // the engine's page before it, so it has not loaded until its body has ended.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port on the loopback address");
+    let late = format!(
+        "http://127.0.0.1:{}/",
+        listener.local_addr().unwrap().port()
+    );
+    let up = Arc::new(AtomicBool::new(false));
+    let finish = Arc::new(AtomicBool::new(false));
+    {
+        let (up, finish) = (Arc::clone(&up), Arc::clone(&finish));
+        thread::spawn(move || serve_late(listener, up, finish));
+    }
+    fails(&engine, &late, LoadFailureKind::Error);
+    up.store(true, Ordering::SeqCst);
+    engine.reload();
+    // The failure goes when the new document is there.
+    until(&engine, "the new document of a slow reload", |page| {
+        page.failure.is_none()
+    });
+    let started = Instant::now();
+    until(&engine, "a slow page, while its body is held", |page| {
+        assert!(!page.loaded, "loaded before the body ended: {page:?}");
+        started.elapsed() >= Duration::from_secs(1)
+    });
+    finish.store(true, Ordering::SeqCst);
+    let page = shows(&engine, "the slow page", "slow", &late);
+    assert_eq!(page.failure, None);
 
     // 5. The plain page again: the failure is gone, as soon as the load starts and after it.
     engine.load(Url::parse(&plain).unwrap());
