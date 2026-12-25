@@ -377,7 +377,7 @@ impl ErrorInfo {
             // A value that has no string: the conversion has thrown, and that exception is not the one
             // to report.
             _ => {
-                JS_ClearPendingException(cx);
+                unsafe { JS_ClearPendingException(cx) };
                 "unknown (can't convert to string)".to_owned()
             },
         };
