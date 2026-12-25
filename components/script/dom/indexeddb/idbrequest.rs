@@ -342,7 +342,9 @@ impl RequestListener {
                 // Too many requests at once, or the transaction was aborted before the
                 // request was run.
                 Err(error @ BackendError::QuotaExceeded) => map_backend_error_to_dom_error(error),
-                Err(BackendError::Abort) => Error::Abort(None),
+                Err(BackendError::Abort) => {
+                    Error::Abort(Some("The transaction was aborted".into()))
+                },
                 _ => Error::Data(None),
             };
             // Substep 2
