@@ -834,6 +834,7 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
     let nested = |stacking_contexts, spatial_nodes| Nesting {
         stacking_contexts,
         spatial_nodes,
+        clips: 0,
     };
     assert_eq!(depth(|_| {}), (nested(0, 2), vec![]));
     let layers: [(&str, usize, Step); 5] = [
@@ -877,7 +878,32 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
         builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true);
         builder.pop_stacking_context();
     });
-    assert_eq!(places, (nested(2, 4), vec![(OTHER_PAGE, nested(1, 3))]));
+    let around = Nesting {
+        clips: 1,
+        ..nested(1, 3)
+    };
+    assert_eq!(places, (nested(2, 4), vec![(OTHER_PAGE, around)]));
+}
+
+/// What the gate says of the clips around an embedded page, and of all that they matter for.
+#[test]
+fn check_18_the_clips_around_an_embedded_page_are_counted() {
+    let list = list(|builder| {
+        let [outer, inner] = deep_chains(builder, 3);
+        push_context(builder, root().spatial_id, Some(outer), &[]);
+        let mut place = root();
+        place.clip_chain_id = inner;
+        builder.push_iframe(bounds(), bounds(), &place, OTHER_PAGE, true);
+        builder.push_shadow(&root(), shadow(), true);
+        builder.push_rect(&common(), bounds(), ColorF::BLACK);
+        builder.pop_all_shadows();
+        builder.pop_stacking_context();
+    });
+    let depth = read(&list, PAGE, &|_| true, |_| ()).expect("a whole list");
+    // Three of each chain, and the frame's own.
+    assert_eq!(depth.embedded[0].1.clips, 3 + 3 + 1);
+    // The stacking context, the page, the shadow, the item and its copy.
+    assert_eq!(depth.walks, 5);
 }
 
 /// Nested spatial nodes, clip chains and stacking contexts, each as deep as may be, or deeper.
@@ -967,15 +993,38 @@ fn shadowed(builder: &mut DisplayListBuilder, count: usize, shadows: usize, glyp
     }
 }
 
-/// `count` stacking contexts, one after the other, inside of `MOST_NESTED` clips.
-fn clipped_contexts(builder: &mut DisplayListBuilder, count: usize) {
-    let mut chain = None;
-    for _ in 0..MOST_NESTED {
-        let clip = builder.define_clip_rect(root().spatial_id, bounds());
-        chain = Some(builder.define_clip_chain(chain, [clip]));
+/// Two clip chains of `clips` clips in each other, which share none.
+fn deep_chains(builder: &mut DisplayListBuilder, clips: usize) -> [ClipChainId; 2] {
+    [0.0, 1.0].map(|place| {
+        let mut chain = None;
+        for _ in 0..clips {
+            let clip = builder.define_clip_rect(
+                root().spatial_id,
+                bounds().translate(LayoutVector2D::new(place, 0.0)),
+            );
+            chain = Some(builder.define_clip_chain(chain, [clip]));
+        }
+        chain.expect("a clip")
+    })
+}
+
+/// `count` items that take turns between two chains of `MOST_NESTED` clips.
+fn clipped_items(builder: &mut DisplayListBuilder, count: usize) {
+    let chains = deep_chains(builder, MOST_NESTED);
+    for index in 0..count {
+        let mut place = root();
+        place.clip_chain_id = chains[index % 2];
+        let common = CommonItemProperties::new(bounds(), place);
+        builder.push_rect(&common, bounds(), ColorF::BLACK);
     }
+}
+
+/// `count` stacking contexts, one after the other, inside of `MOST_NESTED` clips. In each is an
+/// item, which counts as much.
+fn clipped_contexts(builder: &mut DisplayListBuilder, count: usize) {
+    let [chain, _] = deep_chains(builder, MOST_NESTED);
     for _ in 0..count {
-        push_context(builder, root().spatial_id, chain, &[]);
+        push_context(builder, root().spatial_id, Some(chain), &[]);
         builder.push_rect(&common(), bounds(), ColorF::BLACK);
         builder.pop_stacking_context();
     }
@@ -993,7 +1042,7 @@ fn check_18_a_list_whose_scene_is_too_large_is_refused() {
     let many = |count| check(move |builder| shadowed(builder, count, 100, 968));
     assert_eq!(many(texts), Ok(vec![]));
     assert_eq!(many(texts + 1), Err(TOO_LARGE));
-    // Without a shadow the scene is as large as the list.
+    // Without a shadow or a clip the scene is as large as the list.
     let plain = check(|builder| {
         let glyphs = [GlyphInstance::default(); 1000];
         let font = FontInstanceKey(IdNamespace(1), 1);
@@ -1003,10 +1052,24 @@ fn check_18_a_list_whose_scene_is_too_large_is_refused() {
     });
     assert_eq!(plain, Ok(vec![]));
 
-    let contexts = 2 * MOST_SCENE_WORK / MOST_NESTED;
-    let clipped = |count| check(move |builder| clipped_contexts(builder, count));
-    assert_eq!(clipped(contexts), Ok(vec![]));
-    assert_eq!(clipped(contexts + 1), Err(TOO_LARGE));
+    let most = 2 * MOST_SCENE_WORK / MOST_NESTED;
+    let contexts = |count| check(move |builder| clipped_contexts(builder, count));
+    assert_eq!(contexts(most / 2), Ok(vec![]));
+    assert_eq!(contexts(most / 2 + 1), Err(TOO_LARGE));
+    let items = |count| check(move |builder| clipped_items(builder, count));
+    assert_eq!(items(most), Ok(vec![]));
+    assert_eq!(items(most + 1), Err(TOO_LARGE));
+    let hit_tests = |count| {
+        check(move |builder| {
+            let [chain, _] = deep_chains(builder, MOST_NESTED);
+            let flags = PrimitiveFlags::empty();
+            for _ in 0..count {
+                builder.push_hit_test(bounds(), chain, root().spatial_id, flags, (0, 0));
+            }
+        })
+    };
+    assert_eq!(hit_tests(most), Ok(vec![]));
+    assert_eq!(hit_tests(most + 1), Err(TOO_LARGE));
 }
 
 /// The largest scenes that the gate lets through are drawn, and in what time. By hand, like
@@ -1014,7 +1077,7 @@ fn check_18_a_list_whose_scene_is_too_large_is_refused() {
 #[test]
 #[ignore = "prints figures"]
 fn figures_of_the_largest_scenes() {
-    let lists: [(&str, Step); 4] = [
+    let lists: [(&str, Step); 6] = [
         ("one item", |builder| {
             builder.push_rect(&common(), bounds(), ColorF::BLACK)
         }),
@@ -1024,8 +1087,14 @@ fn figures_of_the_largest_scenes() {
         ("many glyphs", |builder| {
             shadowed(builder, MOST_SCENE_WORK / (100 * 2032), 100, 2000)
         }),
-        ("many clips", |builder| {
+        ("many clips, layout's bound", |builder| {
+            clipped_contexts(builder, MOST_SCENE_WORK / MOST_NESTED / 2)
+        }),
+        ("many clips, the gate's bound", |builder| {
             clipped_contexts(builder, MOST_SCENE_WORK / MOST_NESTED)
+        }),
+        ("many items in clips, the gate's bound", |builder| {
+            clipped_items(builder, 2 * MOST_SCENE_WORK / MOST_NESTED)
         }),
     ];
     for (what, build) in lists {

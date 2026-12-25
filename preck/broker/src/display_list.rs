@@ -547,14 +547,14 @@ impl<'a> Reader<'a> {
             return Err("defines a clip chain out of turn");
         }
         self.work
-            .define_clip_chain(parent.and_then(number_of_chain), count);
+            .define_clip_chain(parent.and_then(number_of_chain), count.max(1));
         self.clip_chains.push(chain);
         Ok(())
     }
 
     fn common(&mut self, common: &CommonItemProperties) -> Checked {
-        self.work.draw_item();
         self.place(common.spatial_id, common.clip_chain_id)?;
+        self.work.draw_item(number_of_chain(common.clip_chain_id));
         primitive_flags(common.flags)
     }
 
@@ -602,6 +602,7 @@ impl<'a> Reader<'a> {
             DisplayItem::HitTest(area) => {
                 self.space(area.spatial_id)?;
                 self.clip_chain_or_none(area.clip_chain_id)?;
+                self.work.add_hit_test(number_of_chain(area.clip_chain_id));
                 primitive_flags(area.flags)?;
             },
             DisplayItem::Text(text) => {
@@ -682,9 +683,9 @@ impl<'a> Reader<'a> {
                 let around = Nesting {
                     stacking_contexts: self.contexts.depth,
                     spatial_nodes: self.spatial_nodes[place.spatial_id.0].depth,
+                    clips: self.work.embed_page(number_of_chain(place.clip_chain_id)),
                 };
                 self.embedded.push((frame.pipeline_id, around));
-                self.work.embed_page(number_of_chain(place.clip_chain_id));
             },
             DisplayItem::PushReferenceFrame(_) => {
                 self.not_in_shadow()?;
@@ -774,8 +775,10 @@ impl<'a> Reader<'a> {
                     .map(|node| node.depth)
                     .max()
                     .unwrap_or_default(),
+                clips: 0,
             },
             embedded: self.embedded,
+            walks: self.work.walks(),
         })
     }
 }

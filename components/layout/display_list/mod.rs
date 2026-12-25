@@ -16,7 +16,9 @@ use fonts::{FontMetrics, ShapedTextSlice, TypographicMode};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
 use log::{debug, warn};
-use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo, TouchAction};
+use paint_api::display_list::{
+    DisplayListDepth, Nesting, PaintDisplayListInfo, SpatialTreeNodeInfo, TouchAction,
+};
 use paint_api::scene_work::SceneWork;
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -232,6 +234,9 @@ pub(crate) struct DisplayListBuilder<'a> {
 
     /// How many shadows were left out, because they would have been too much work.
     shadows_left_out: usize,
+
+    /// The embedded pages, each with the clips around it.
+    embedded: Vec<(wr::PipelineId, Nesting)>,
 }
 
 /// The number of a clip chain in its display list, or none for "no clip".
@@ -342,6 +347,7 @@ impl DisplayListBuilder<'_> {
             glyph_buffer: Vec::new(),
             scene_work: SceneWork::default(),
             shadows_left_out: 0,
+            embedded: Vec::new(),
         };
 
         // Clear any caret color from previous display list constructions.
@@ -369,6 +375,11 @@ impl DisplayListBuilder<'_> {
         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
         builder.paint_dom_inspector_highlight();
         builder.log_what_is_left_out();
+        builder.paint_info.depth = DisplayListDepth {
+            embedded: std::mem::take(&mut builder.embedded),
+            walks: builder.scene_work.walks(),
+            ..Default::default()
+        };
 
         webrender_display_list_builder.end().1
     }
@@ -377,10 +388,17 @@ impl DisplayListBuilder<'_> {
         self.webrender_display_list_builder
     }
 
+    /// For an item with these properties, which is counted here.
+    fn wr_for(&mut self, common: &CommonItemProperties) -> &mut wr::DisplayListBuilder {
+        self.scene_work
+            .draw_item(number_of_chain(common.clip_chain_id));
+        self.wr()
+    }
+
     /// Everything that WebRender would build at too high a cost is left out: see [`SceneWork`].
     fn log_what_is_left_out(&self) {
-        let (layers, shadows) = self.scene_work.figures();
-        debug!("Work of the scene: {layers} for stacking contexts, {shadows} for shadows");
+        let (clips, shadows) = self.scene_work.figures();
+        debug!("Work of the scene: {clips} for clips, {shadows} for shadows");
         let page = self.pipeline_id();
         if self.shadows_left_out > 0 {
             warn!(
@@ -822,7 +840,7 @@ impl DisplayListBuilder<'_> {
             flags: wr::PrimitiveFlags::default(),
         };
 
-        self.wr()
+        self.wr_for(&properties)
             .push_rect(&properties, content_box, CONTENT_BOX_HIGHLIGHT_COLOR);
 
         // Highlight margin, border and padding
@@ -863,7 +881,8 @@ impl DisplayListBuilder<'_> {
                         clip_chain_id: highlight.clip_chain_id,
                         flags: wr::PrimitiveFlags::default(),
                     };
-                    self.wr().push_border(&common, bounds, widths, details)
+                    self.wr_for(&common)
+                        .push_border(&common, bounds, widths, details)
                 };
 
             paint_highlight(
@@ -1058,6 +1077,8 @@ impl DisplayListBuilder<'_> {
         }
         self.push_new_hit_test_item_details(details);
 
+        self.scene_work
+            .add_hit_test(number_of_chain(common.clip_chain_id));
         self.wr().push_hit_test(
             common.clip_rect,
             common.clip_chain_id,
@@ -1172,8 +1193,14 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         // The page in the frame may have a mask or a blend container.
         let pushed_flat_context =
             self.push_flat_webrender_stacking_context_if_necessary(state.spatial_id);
-        self.scene_work
+        let clips = self
+            .scene_work
             .embed_page(number_of_chain(common.clip_chain_id));
+        let around = Nesting {
+            clips,
+            ..Default::default()
+        };
+        self.embedded.push((pipeline_id, around));
         self.wr().push_iframe(
             rect,
             common.clip_rect,
@@ -1229,7 +1256,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         let common = self.common_properties(state, clip, &style);
 
         if let Some(image_key) = fragment.image_key {
-            self.wr().push_image(
+            self.wr_for(&common).push_image(
                 &common,
                 rect,
                 image_rendering,
@@ -1293,7 +1320,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
 
             if !background_color.is_transparent() {
                 background_color.alpha *= 0.5;
-                self.wr().push_rect(
+                self.wr_for(&common).push_rect(
                     &common,
                     containing_block.to_webrender(),
                     rgba(background_color),
@@ -1376,7 +1403,8 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         if background_color.alpha > 0.0 {
             let common = self.common_properties(state, painting_area, &source_style);
             let color = rgba(background_color);
-            self.wr().push_rect(&common, painting_area, color);
+            self.wr_for(&common)
+                .push_rect(&common, painting_area, color);
 
             // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
             // First paint ... includes non-default background paint and the enclosing box of an iframe.
@@ -1625,6 +1653,11 @@ impl Fragment {
         let glyph_fill_color =
             parent_style.resolve_color(parent_style.get__webkit_text_fill_color());
 
+        for _ in 0..glyphs.div_ceil(MAX_TEXT_RUN_LENGTH) {
+            builder
+                .scene_work
+                .draw_item(number_of_chain(common.clip_chain_id));
+        }
         builder.webrender_display_list_builder.push_text(
             &common,
             glyph_bounds,
@@ -1695,7 +1728,7 @@ impl Fragment {
             color: ColorF::BLACK,
             style: wr::BorderStyle::Inset,
         };
-        builder.wr().push_border(
+        builder.wr_for(common).push_border(
             common,
             containing_block.to_webrender(),
             LayoutSideOffsets::new_all_same(1.0),
@@ -1937,7 +1970,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             let bounds = painter.painting_area(self, builder, layer_index);
             let common = painter.common_properties(self, builder, state, layer_index, bounds);
             builder
-                .wr()
+                .wr_for(&common)
                 .push_rect(&common, bounds, rgba(background_color));
 
             // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
@@ -1981,7 +2014,9 @@ impl<'a> BuilderForBoxFragment<'a> {
         if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
             common.clip_chain_id = clip_chain_id;
         }
-        builder.wr().push_backdrop_filter(&common, &filters, &[]);
+        builder
+            .wr_for(&common)
+            .push_backdrop_filter(&common, &filters, &[]);
     }
 
     fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
@@ -2106,7 +2141,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                                 .into_webrender(builder)
                             {
                                 WebRenderGradient::Linear(linear_gradient) => {
-                                    builder.wr().push_gradient(
+                                    builder.wr_for(&layer.common).push_gradient(
                                         &layer.common,
                                         layer.bounds,
                                         linear_gradient,
@@ -2115,7 +2150,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                                     )
                                 },
                                 WebRenderGradient::Radial(radial_gradient) => {
-                                    builder.wr().push_radial_gradient(
+                                    builder.wr_for(&layer.common).push_radial_gradient(
                                         &layer.common,
                                         layer.bounds,
                                         radial_gradient,
@@ -2124,7 +2159,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                                     )
                                 },
                                 WebRenderGradient::Conic(conic_gradient) => {
-                                    builder.wr().push_conic_gradient(
+                                    builder.wr_for(&layer.common).push_conic_gradient(
                                         &layer.common,
                                         layer.bounds,
                                         conic_gradient,
@@ -2136,7 +2171,11 @@ impl<'a> BuilderForBoxFragment<'a> {
                         },
                         ResolvedImage::Color(color) => {
                             let color = rgba(style.resolve_color(color));
-                            builder.wr().push_rect(&layer.common, layer.bounds, color);
+                            builder.wr_for(&layer.common).push_rect(
+                                &layer.common,
+                                layer.bounds,
+                                color,
+                            );
                         },
                         _ => {},
                     }
@@ -2183,7 +2222,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                         }
 
                         if layer.repeat {
-                            builder.wr().push_repeating_image(
+                            builder.wr_for(&layer.common).push_repeating_image(
                                 &layer.common,
                                 layer.bounds,
                                 layer.tile_size,
@@ -2194,7 +2233,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                                 wr::ColorF::WHITE,
                             )
                         } else {
-                            builder.wr().push_image(
+                            builder.wr_for(&layer.common).push_image(
                                 &layer.common,
                                 layer.bounds,
                                 style.get_image_rendering().to_webrender(),
@@ -2299,6 +2338,9 @@ impl<'a> BuilderForBoxFragment<'a> {
         for (x, column_size) in table_info.track_sizes.x.iter().enumerate() {
             let mut row_sum = Au::zero();
             for (y, row_size) in table_info.track_sizes.y.iter().enumerate() {
+                if builder.scene_work.is_full() {
+                    return;
+                }
                 let left_border = &table_info.collapsed_borders.x[x][y];
                 let right_border = &table_info.collapsed_borders.x[x + 1][y];
                 let top_border = &table_info.collapsed_borders.y[y][x];
@@ -2338,7 +2380,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     .translate(self.containing_block_origin.to_vector())
                     .to_webrender();
                 common.clip_rect = border_rect;
-                builder.wr().push_border(
+                builder.wr_for(&common).push_border(
                     &common,
                     border_rect,
                     border_widths.to_webrender(),
@@ -2381,7 +2423,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         });
         let common = builder.common_properties(state, self.border_rect, style);
         builder
-            .wr()
+            .wr_for(&common)
             .push_border(&common, self.border_rect, border_widths, details)
     }
 
@@ -2493,7 +2535,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             repeat_horizontal: border_image_repeat.0.to_webrender(),
             repeat_vertical: border_image_repeat.1.to_webrender(),
         });
-        builder.wr().push_border(
+        builder.wr_for(&common).push_border(
             &common,
             border_image_area.to_box2d(),
             border_image_widths,
@@ -2575,7 +2617,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         });
         let widths = SideOffsets2D::new_all_same(width);
         builder
-            .wr()
+            .wr_for(&common)
             .push_border(&common, outline_rect, widths, details)
     }
 
@@ -2588,6 +2630,9 @@ impl<'a> BuilderForBoxFragment<'a> {
 
         // Note: According to CSS-BACKGROUNDS, box shadows render in *reverse* order (front to back).
         for box_shadow in box_shadows.iter().rev() {
+            if builder.scene_work.is_full() {
+                return;
+            }
             let (rect, clip_mode) = if box_shadow.inset {
                 (*self.padding_rect(), BoxShadowClipMode::Inset)
             } else {
@@ -2629,7 +2674,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 }),
             );
             let common = builder.common_properties(state, clip_rect, style);
-            builder.wr().push_box_shadow(
+            builder.wr_for(&common).push_box_shadow(
                 &common,
                 rect,
                 offset,
@@ -3007,9 +3052,11 @@ impl TextFragment {
 
         let style = &self.style();
         let selection_common = builder.common_properties(state, selection_rect, style);
-        builder
-            .wr()
-            .push_rect(&selection_common, selection_rect, rgba(*selection_color));
+        builder.wr_for(&selection_common).push_rect(
+            &selection_common,
+            selection_rect,
+            rgba(*selection_color),
+        );
     }
 
     fn build_text_selection_caret(
@@ -3054,7 +3101,7 @@ impl TextFragment {
         };
 
         builder
-            .wr()
+            .wr_for(&common)
             .push_rect_with_animation(&common, caret_rect, property_binding);
     }
 
@@ -3097,6 +3144,9 @@ impl TextFragment {
         };
 
         for text_decoration in state.text_decorations.iter() {
+            if builder.scene_work.is_full() {
+                return;
+            }
             if !text_decoration.line.contains(text_decoration_line) {
                 continue;
             }
@@ -3196,7 +3246,7 @@ impl TextFragment {
                 }
             }
 
-            builder.wr().push_line(
+            builder.wr_for(&common_properties).push_line(
                 &common_properties,
                 &line_rect,
                 wavy_line_thickness,
@@ -3224,7 +3274,7 @@ impl TextFragment {
                     .to_webrender();
 
                 let common_properties = builder.common_properties(state, line_rect, &style);
-                builder.wr().push_line(
+                builder.wr_for(&common_properties).push_line(
                     &common_properties,
                     &line_rect,
                     wavy_line_thickness,

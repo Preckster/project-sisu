@@ -5,6 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How much work a display list is when WebRender builds its scene, beyond one step for each item.
+//! What the clips around an embedded page add to that is known only where the pages come together:
+//! this counts how often they matter, and painting does the rest (`embedded_pages.rs` there).
 //!
 //! Layout and the first process's gate count with the same [`SceneWork`], before the scene is
 //! built: layout leaves out what is over the bound, and the gate refuses a list that is over it all
@@ -47,8 +49,9 @@ pub struct SceneWork {
     /// How many shadows are open, and the clips outside them.
     shadows: usize,
     outside_shadows: Clips,
-    layer_work: usize,
+    clip_work: usize,
     shadow_work: usize,
+    walks: usize,
 }
 
 impl SceneWork {
@@ -87,19 +90,29 @@ impl SceneWork {
         }
     }
 
+    /// How many clips the chain itself has. WebRender goes through them all, also through those
+    /// that hold already.
+    fn clips_of(&self, chain: Option<usize>) -> usize {
+        chain.map_or(0, |chain| self.chains[chain].clips)
+    }
+
     pub fn push_stacking_context(&mut self, chain: Option<usize>) {
         self.outside.push(self.clips);
         self.clips = self.clips_with(chain);
-        self.layer_work = self.layer_work.saturating_add(self.clips.count);
+        self.clip_work = self.clip_work.saturating_add(self.clips.count);
+        self.walks = self.walks.saturating_add(1);
     }
 
     pub fn pop_stacking_context(&mut self) {
         self.clips = self.outside.pop().unwrap_or_default();
     }
 
-    pub fn embed_page(&mut self, chain: Option<usize>) {
-        self.push_stacking_context(chain);
-        self.pop_stacking_context();
+    /// A page is embedded. Returns how many clips are around it, its frame's own with them.
+    pub fn embed_page(&mut self, chain: Option<usize>) -> usize {
+        let around = self.clips_with(chain).count.saturating_add(1);
+        self.clip_work = self.clip_work.saturating_add(around);
+        self.walks = self.walks.saturating_add(1);
+        around
     }
 
     pub fn push_shadow(&mut self, chain: Option<usize>) {
@@ -109,11 +122,26 @@ impl SceneWork {
         self.shadows += 1;
         self.clips = self.clips_with(chain);
         self.shadow_work = self.shadow_work.saturating_add(self.clips.count);
+        self.walks = self.walks.saturating_add(1);
     }
 
-    /// An item is drawn. It costs nothing more outside a shadow, and neither do its glyphs.
-    pub fn draw_item(&mut self) {
-        self.draw_glyphs(ITEM);
+    /// An item with this chain is drawn. Its glyphs cost nothing more outside a shadow.
+    pub fn draw_item(&mut self, chain: Option<usize>) {
+        let own = self.clips_of(chain);
+        // The clips of the shadows count with the copies.
+        let around = match self.shadows {
+            0 => self.clips.count,
+            _ => self.outside_shadows.count,
+        };
+        self.clip_work = self.clip_work.saturating_add(around).saturating_add(own);
+        let copy = ITEM.saturating_add(self.clips.count).saturating_add(own);
+        self.draw_glyphs(copy);
+        self.walks = self.walks.saturating_add(1).saturating_add(self.shadows);
+    }
+
+    /// An area for hit tests is not drawn, and nothing goes through the clips around it.
+    pub fn add_hit_test(&mut self, chain: Option<usize>) {
+        self.clip_work = self.clip_work.saturating_add(self.clips_of(chain));
     }
 
     /// The item that was just drawn has so many glyphs.
@@ -130,7 +158,7 @@ impl SceneWork {
     }
 
     /// How many of the `wanted` shadows there is room for, on `items` that have `glyphs` together.
-    /// They are counted here, and by nothing else.
+    /// They and their copies are counted here, and by nothing else.
     pub fn take_shadows(
         &mut self,
         wanted: usize,
@@ -138,21 +166,29 @@ impl SceneWork {
         items: usize,
         glyphs: usize,
     ) -> usize {
-        let each = self
-            .clips_with(chain)
-            .count
-            .saturating_add(items.max(1).saturating_mul(ITEM))
+        let left = MOST_SCENE_WORK.saturating_sub(self.shadow_work);
+        // Most texts have no shadow, and the clips are not looked at for them.
+        if wanted == 0 || left == 0 {
+            return 0;
+        }
+        let items = items.max(1);
+        let inside = self.clips_with(chain).count;
+        let copy = ITEM
+            .saturating_add(inside)
+            .saturating_add(self.clips_of(chain));
+        let each = inside
+            .saturating_add(items.saturating_mul(copy))
             .saturating_add(glyphs);
-        let room = MOST_SCENE_WORK.saturating_sub(self.shadow_work) / each;
-        let taken = wanted.min(room).min(MOST_SHADOWS_TOGETHER);
+        let taken = wanted.min(left / each).min(MOST_SHADOWS_TOGETHER);
         self.shadow_work += taken * each;
+        self.walks = self.walks.saturating_add(taken * (1 + items));
         taken
     }
 
-    /// Whether layout has to stop here. It sees this only after a stacking context, so the gate
-    /// gives it more room: see [`Self::is_too_much`].
+    /// Whether layout has to stop here. It sees this only after an item, so the gate gives it more
+    /// room: see [`Self::is_too_much`].
     pub fn is_full(&self) -> bool {
-        self.layer_work > MOST_SCENE_WORK
+        self.clip_work > MOST_SCENE_WORK
     }
 
     /// Whether WebRender may not have the list. Nothing that layout made is too much: it counts its
@@ -160,12 +196,17 @@ impl SceneWork {
     pub fn is_too_much(&self) -> bool {
         self.shadow_work > MOST_SCENE_WORK ||
             self.shadows > MOST_SHADOWS_TOGETHER ||
-            self.layer_work > 2 * MOST_SCENE_WORK
+            self.clip_work > 2 * MOST_SCENE_WORK
     }
 
-    /// The work of the stacking contexts, and that of the shadows.
+    /// The work for the clips, and that for the shadows.
     pub fn figures(&self) -> (usize, usize) {
-        (self.layer_work, self.shadow_work)
+        (self.clip_work, self.shadow_work)
+    }
+
+    /// How often WebRender goes through the clips around the whole page, if it is embedded.
+    pub fn walks(&self) -> usize {
+        self.walks
     }
 }
 
@@ -184,8 +225,8 @@ mod tests {
         work
     }
 
-    fn draw(work: &mut SceneWork, glyphs: usize) {
-        work.draw_item();
+    fn draw(work: &mut SceneWork, chain: Option<usize>, glyphs: usize) {
+        work.draw_item(chain);
         work.draw_glyphs(glyphs);
     }
 
@@ -211,26 +252,58 @@ mod tests {
         for _ in 0..8 {
             work.pop_stacking_context();
         }
-        work.embed_page(Some(2));
-        assert_eq!(work.figures(), (counted + 5, 0));
+        assert_eq!(work.walks(), 8);
+        // The frame is a clip too.
+        assert_eq!(work.embed_page(Some(2)), 6);
+        assert_eq!(work.figures(), (counted + 6, 0));
         work.push_stacking_context(None);
-        assert_eq!(work.figures(), (counted + 5, 0));
+        assert_eq!(work.figures(), (counted + 6, 0));
+        assert_eq!(work.walks(), 10);
+    }
+
+    #[test]
+    fn an_item_counts_the_clips_around_it_and_those_of_its_chain() {
+        let mut work = with_chains();
+        let mut counted = 0;
+        let mut draw_all = |work: &mut SceneWork, around: usize| {
+            for (chain, own) in [(None, 0), (Some(2), 5), (Some(3), 3), (Some(2), 5)] {
+                work.draw_item(chain);
+                counted += around + own;
+                assert_eq!(work.figures(), (counted, 0), "{chain:?} in {around}");
+            }
+            counted
+        };
+        draw_all(&mut work, 0);
+        work.push_stacking_context(None);
+        draw_all(&mut work, 0);
+        work.pop_stacking_context();
+        let counted = draw_all(&mut work, 0);
+        assert_eq!(work.walks(), 13);
+        work.push_stacking_context(Some(4));
+        work.draw_item(Some(2));
+        assert_eq!(work.figures(), (counted + 2 + 2 + 5, 0));
+        work.add_hit_test(Some(2));
+        assert_eq!(work.figures(), (counted + 2 + 2 + 5 + 5, 0));
+        assert_eq!(work.walks(), 15);
     }
 
     #[test]
     fn what_is_drawn_counts_for_each_shadow_that_is_open() {
         let mut work = with_chains();
-        draw(&mut work, 100);
+        draw(&mut work, None, 100);
         assert_eq!(work.figures(), (0, 0));
         work.push_shadow(Some(1));
         work.push_shadow(Some(1));
-        draw(&mut work, 100);
+        draw(&mut work, None, 100);
         work.push_shadow(None);
-        draw(&mut work, 0);
-        let counted = 3 * 2 + 2 * (ITEM + 100) + 3 * ITEM;
+        draw(&mut work, None, 0);
+        // The three shadows are in 2 clips, and so is each copy.
+        let counted = 3 * 2 + 2 * (ITEM + 2 + 100) + 3 * (ITEM + 2);
         assert_eq!(work.figures(), (0, counted));
+        // The items, the shadows, the copies.
+        assert_eq!(work.walks(), 3 + 3 + 2 + 3);
         work.pop_all_shadows();
-        draw(&mut work, 100);
+        draw(&mut work, None, 100);
         work.push_stacking_context(None);
         assert_eq!(work.figures(), (0, counted));
     }
@@ -241,15 +314,18 @@ mod tests {
         let mut layout = with_chains();
         layout.push_stacking_context(Some(4));
         assert_eq!(layout.take_shadows(3, Some(2), 2, 70), 3);
+        draw(&mut layout, Some(2), 0);
+        draw(&mut layout, Some(2), 70);
 
         let mut gate = with_chains();
         gate.push_stacking_context(Some(4));
         for _ in 0..3 {
             gate.push_shadow(Some(2));
         }
-        draw(&mut gate, 0);
-        draw(&mut gate, 70);
+        draw(&mut gate, Some(2), 0);
+        draw(&mut gate, Some(2), 70);
         assert_eq!(layout.figures(), gate.figures());
+        assert_eq!(layout.walks(), gate.walks());
     }
 
     #[test]
@@ -261,6 +337,7 @@ mod tests {
         assert_eq!(work.take_shadows(5, None, 1, each - ITEM), 1);
         assert_eq!(work.take_shadows(1, None, 1, 0), 0);
         assert_eq!(work.figures(), (0, MOST_SCENE_WORK));
+        assert_eq!(work.walks(), 4 * 2);
         assert!(!work.is_too_much());
         // The page is drawn on without them.
         assert!(!work.is_full());
@@ -275,11 +352,11 @@ mod tests {
     fn a_list_just_over_the_bound_is_too_much() {
         let mut work = SceneWork::default();
         work.push_shadow(None);
-        draw(&mut work, MOST_SCENE_WORK - ITEM);
+        draw(&mut work, None, MOST_SCENE_WORK - ITEM);
         assert!(!work.is_too_much());
         work.pop_all_shadows();
         work.push_shadow(None);
-        draw(&mut work, 0);
+        draw(&mut work, None, 0);
         assert!(work.is_too_much());
 
         let mut work = SceneWork::default();
