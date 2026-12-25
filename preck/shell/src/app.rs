@@ -1538,6 +1538,9 @@ impl App {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
                 self.less_motion = less_motion;
+                if let Some(engine) = &self.engine {
+                    engine.set_system_less_motion(less_motion);
+                }
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {

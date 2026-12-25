@@ -296,7 +296,12 @@ pub enum MessagePortMsg {
 pub struct ScrollStateUpdate {
     /// The [`ExternalScrollId`] of the node that that was scrolled.
     pub scrolled_node: ExternalScrollId,
-    /// A map containing the scroll offsets of the entire scroll tree. This is necessary,
-    /// because scroll events can cause other nodes to scroll due to sticky positioning.
+    /// The offset of the scrolled node, and of no other: a report arrives later than it was
+    /// made, and would put back a node that script has moved in between.
     pub offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
+    /// Whether the node is still on its way, so that its scroll has not ended yet.
+    pub unfinished: bool,
+    /// Whether this answers a script that stopped a glide of the node. What was reported
+    /// of the node before this answer is older than what the script did.
+    pub stopped: bool,
 }
