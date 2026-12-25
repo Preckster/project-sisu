@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder, ZstdDecoder};
+use async_compression::tokio::bufread::{BrotliDecoder, GzipDecoder, ZlibDecoder};
 use bytes::Bytes;
 use futures::stream::Peekable;
 use futures::task::{Context, Poll};
@@ -38,6 +38,7 @@ use tokio_util::codec::{BytesCodec, FramedRead};
 use tokio_util::io::StreamReader;
 
 use crate::connector::BoxedBody;
+use crate::zstd_reader::ZstdReader;
 
 pub const DECODER_BUFFER_SIZE: usize = 8192;
 
@@ -109,7 +110,7 @@ enum Inner {
     /// A `Brotli` decoder will uncompress the brotli-encoded response content before returning it.
     Brotli(FramedRead<BrotliDecoder<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>),
     /// A `Zstd` decoder will uncompress the zstd-encoded response content before returning it.
-    Zstd(FramedRead<ZstdDecoder<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>),
+    Zstd(FramedRead<ZstdReader<StreamReader<Peekable<BodyStream>, Bytes>>, BytesCodec>),
     /// A decoder that doesn't have a value yet.
     Pending(Pending),
 }
@@ -313,7 +314,7 @@ impl Future for Pending {
                 DECODER_BUFFER_SIZE,
             )))),
             DecoderType::Zstd => Poll::Ready(Ok(Inner::Zstd(FramedRead::with_capacity(
-                ZstdDecoder::new(StreamReader::new(body)),
+                ZstdReader::new(StreamReader::new(body)),
                 BytesCodec::new(),
                 DECODER_BUFFER_SIZE,
             )))),
