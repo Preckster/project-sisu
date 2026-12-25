@@ -79,6 +79,8 @@ The trial does not cover speed, the 589 real interfaces or the binding generator
 
 The feasibility ratings are approximate and were not checked against each project.
 
+The smaller parts (compression, the font check, the database, the cryptography of HTTPS) are in [docs/design/rust-swaps.md](docs/design/rust-swaps.md), with what could replace each and in which order.
+
 ### JavaScript
 
 SpiderMonkey is replaced in phase 1 by Boa for JavaScript and Wasmtime for Wasm.

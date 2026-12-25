@@ -20,6 +20,7 @@ use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_geometry::{MaxRect, au_rect_to_f32_rect};
 use style::Zero;
 use style::color::AbsoluteColor;
+use style::computed_values::mix_blend_mode::T as ComputedMixBlendMode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
@@ -575,6 +576,15 @@ impl StackingContext {
             StackingContextFragments::Root => None,
             StackingContextFragments::Fragment(box_fragment) => Some(box_fragment),
         }
+    }
+
+    /// Whether a direct child of this [`StackingContext`] blends with what is painted before it.
+    pub(crate) fn has_child_with_mix_blend_mode(&self) -> bool {
+        self.children.iter().any(|child| {
+            child.fragment().is_some_and(|fragment| {
+                fragment.style().get_mix_blend_mode() != &ComputedMixBlendMode::Normal
+            })
+        })
     }
 
     fn sort(&mut self) {

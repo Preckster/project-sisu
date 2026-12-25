@@ -143,7 +143,7 @@ use self::chrome::{Chrome, ChromeMessage};
 use self::tabs::follow_pointer;
 use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
-use crate::{frame, title_bar_view};
+use crate::{frame, screen, title_bar_view};
 
 /// How long the self-check may take before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -612,6 +612,8 @@ enum Message {
     DownloadsPanelPressed(usize),
     /// A button of the page of downloads was pressed, by its number among the page's stops.
     DownloadsPagePressed(usize),
+    /// A press outside the open menu of a row of downloads.
+    DownloadsMenuClose,
     /// A click outside the downloads panel, which closes it and does nothing else.
     CloseDownloads,
     /// The menu button was pressed with the pointer: the menu opens, or closes.
@@ -837,6 +839,10 @@ struct App {
     downloads: Downloads,
     /// Whether the panel of the downloads button is open (rule DL6).
     downloads_open: bool,
+    /// The row of downloads whose menu is open.
+    downloads_menu: Option<u64>,
+    /// What the search field of the page of downloads holds.
+    downloads_search: String,
     /// Whether the menu is open, and the line about an update (`app/menu.rs`).
     menu: menu::MenuState,
     /// The menu of a tab, while it is open (`app/tab_menu.rs`).
@@ -935,9 +941,9 @@ impl App {
             Content::Report | Content::Downloads => {
                 strings::window_title(Some(&tab.label(strings::NO_TITLE)))
             },
-            // A page of ours gives the tab its heading as its title (NA5).
-            Content::Web => match self.ours() {
-                Some(screen) => strings::window_title(Some(&screen.heading)),
+            // A page of ours gives the tab its heading as its title (NA5), if it has one to give.
+            Content::Web => match self.ours().as_ref().and_then(notice::Screen::title) {
+                Some(title) => strings::window_title(Some(title)),
                 None => strings::window_title(tab.page.title.as_deref()),
             },
         }
@@ -1186,10 +1192,8 @@ impl App {
             Message::SiteButton => self.toggle_site_panel(),
             Message::DownloadsButton => self.toggle_downloads(),
             Message::DownloadsPanelPressed(index) => self.downloads_panel_press(index),
-            Message::DownloadsPagePressed(index) => {
-                let moved = self.set_focus(Focus::Stop(index));
-                Task::batch([moved, self.downloads_page_press(index)])
-            },
+            Message::DownloadsPagePressed(index) => self.downloads_page_press(index),
+            Message::DownloadsMenuClose => self.close_downloads_menu(),
             Message::CloseDownloads => self.close_downloads_panel(),
             Message::MenuButton => self.toggle_menu(false),
             Message::MenuPressed(stop) => self.menu_press(stop),
@@ -1444,7 +1448,12 @@ impl App {
                 let fit = self.fit_window();
                 limit::step("attaching the accessibility adapter");
                 let own_title_bar = self.chrome.is_some();
+                let clock = self.engine.as_ref().map(Engine::clock);
                 window::run(id, move |window| {
+                    // The pictures are timed by the screen that this window is on.
+                    if let (Some(clock), Some(screen)) = (&clock, screen::of(window)) {
+                        clock.set_screen(screen);
+                    }
                     // AccessKit's adapter first: it must be attached before the window is shown.
                     let attached = bridge::install(window);
                     if own_title_bar && let Err(error) = frame::install(window) {

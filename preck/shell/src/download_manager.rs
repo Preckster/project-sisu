@@ -14,6 +14,7 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::download::{
     Action, Entry, Head, State, default_folder, file_name, part_path, unique_path,
@@ -34,6 +35,8 @@ pub struct Manager {
     folder: PathBuf,
     ask: bool,
     transfers: HashMap<u64, Transfer>,
+    /// When each transfer began, and how far the file was then, for the time it still takes.
+    began: HashMap<u64, (Instant, u64)>,
     wake: Wake,
     /// Set when a row changed in a way that the window shows.
     changed: bool,
@@ -54,6 +57,7 @@ impl Manager {
             folder: folder.unwrap_or_else(default_folder),
             ask,
             transfers: HashMap::new(),
+            began: HashMap::new(),
             wake,
             changed: false,
             said: Vec::new(),
@@ -157,6 +161,8 @@ impl Manager {
         let wake = self.wake.clone();
         let transfer = Transfer::spawn(job, source, move || wake());
         self.transfers.insert(id, transfer);
+        let from = self.list.get(id).map_or(0, |entry| entry.received);
+        self.began.insert(id, (Instant::now(), from));
         if let Some(entry) = self.list.get_mut(id) {
             entry.state = State::Running;
         }
@@ -227,6 +233,25 @@ impl Manager {
         self.list.save();
     }
 
+    /// About how many seconds the running download `id` still takes.
+    pub fn seconds_left(&self, id: u64) -> Option<u64> {
+        let entry = self.list.get(id).filter(|entry| entry.is_running())?;
+        let (at, from) = self.began.get(&id)?;
+        seconds_left(
+            at.elapsed().as_secs_f64(),
+            *from,
+            entry.received,
+            entry.total?,
+        )
+    }
+
+    /// "Open folder": the folder that the next download goes to, in the system's file manager.
+    pub fn open_folder(&self) {
+        if std::fs::create_dir_all(&self.folder).is_ok() {
+            open_file(&self.folder);
+        }
+    }
+
     /// "Clear the list" (rule DL13).
     pub fn clear(&mut self) {
         self.list.clear();
@@ -294,6 +319,16 @@ impl Manager {
             },
             Err(why) => self.set_state(id, State::Failed(why)),
         }
+    }
+
+    /// A transfer of the row `id` whose file has arrived, for the next [`Manager::tick`].
+    #[cfg(test)]
+    pub(crate) fn end_transfer_of(&mut self, id: u64) {
+        use crate::download_transfer::{Incoming, Poll};
+
+        let job = self.job_for(id, 0, false, false);
+        let done = |_| Poll::Event(Incoming::Done);
+        self.transfers.insert(id, Transfer::spawn(job, done, || {}));
     }
 
     /// Reads how far the transfers are, and the ones that ended. Answers whether anything
@@ -370,6 +405,15 @@ impl Manager {
     }
 }
 
+/// What is left of a transfer that began `elapsed` seconds ago at byte `from`, at the speed it
+/// has had since. Nothing in the first two seconds, when the speed says little, or without a
+/// byte since.
+fn seconds_left(elapsed: f64, from: u64, received: u64, total: u64) -> Option<u64> {
+    let arrived = received.checked_sub(from).filter(|arrived| *arrived > 0)?;
+    let left = total.checked_sub(received).filter(|left| *left > 0)?;
+    (elapsed >= 2.0).then(|| (left as f64 * elapsed / arrived as f64).ceil() as u64)
+}
+
 /// Asks the system to open a folder in its file manager.
 pub fn open(folder: &Path) {
     open_file(&std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned()));
@@ -435,7 +479,16 @@ fn start(program: &Path, arguments: &[&OsStr]) {
 mod tests {
     use std::path::Path;
 
-    use super::for_explorer;
+    use super::{for_explorer, seconds_left};
+
+    #[test]
+    fn the_time_left_is_at_the_speed_since_the_transfer_began() {
+        // 20 of the 100 bytes came in 4 seconds, from byte 40 on: 40 are left.
+        assert_eq!(seconds_left(4.0, 40, 60, 100), Some(8));
+        assert_eq!(seconds_left(1.0, 40, 60, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 40, 100), None);
+        assert_eq!(seconds_left(4.0, 40, 100, 100), None);
+    }
 
     #[test]
     fn the_file_manager_gets_a_path_always_in_quotes() {
