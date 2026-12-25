@@ -474,7 +474,10 @@ impl HTMLMediaElement {
         }
         self.player_use.resume_seek_sent.set(true);
         // A picture from before the seek must not be shown.
-        self.video_renderer.lock().unwrap().set_aside_pending_picture();
+        self.video_renderer
+            .lock()
+            .unwrap()
+            .set_aside_pending_picture();
         // In a statement of its own: `finish_resume` locks the player again.
         let sought = self
             .player
