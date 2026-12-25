@@ -97,10 +97,10 @@ location.href = '/a';
 setTimeout(() => location.href = '/b', 500);
 </script>"#;
 
-/// A first page of the frame that asks for one answered with 204, and then loads while that
-/// question waits for its answer.
-const LOADS_WHILE_ASKING: &str = r#"<!DOCTYPE html><title>frame</title><img src='/short-image'><script>
-location.href = '/nothing';
+/// A first page of the frame that asks for one answered with 204 in its `load` handler, so
+/// that its own `load` ends while that question waits for its answer.
+const LOADS_WHILE_ASKING: &str = r#"<!DOCTYPE html><title>frame</title><script>
+addEventListener('load', () => location.href = '/nothing');
 </script>"#;
 
 /// Answers a message of the page around it.
@@ -136,10 +136,6 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                 "/frame" if before == 0 && then == IN_ITS_LOAD => RELOADS_IN_ITS_LOAD.to_owned(),
                 "/frame" if before == 0 && then == WHILE_LOADING => STILL_LOADING.to_owned(),
                 "/frame" if before == 0 && then == WHILE_ASKING => LOADS_WHILE_ASKING.to_owned(),
-                "/short-image" => {
-                    thread::sleep(Duration::from_millis(500));
-                    String::new()
-                },
                 "/a" => {
                     thread::sleep(Duration::from_millis(1500));
                     "<!DOCTYPE html><title>a</title>".to_owned()

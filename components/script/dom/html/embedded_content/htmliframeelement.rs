@@ -59,7 +59,7 @@ use crate::event_loop::script_window_proxies::ScriptWindowProxies;
 use crate::fetch::network_listener::ResourceTimingListener;
 use crate::navigation::{
     CreatorSandboxProvider, determine_creation_sandboxing_flags,
-    determine_iframe_element_referrer_policy,
+    determine_iframe_element_referrer_policy, stated_sandboxing_flags,
 };
 
 #[derive(Clone, Copy, MallocSizeOf, PartialEq)]
@@ -294,12 +294,18 @@ impl HTMLIFrameElement {
         //   Eventually we should remove the task and invoke ScriptThread::navigate instead.
         let iframe = Trusted::new(self);
         let doc = Trusted::new(&*document);
+        let browsing_context_id = self.browsing_context_id();
         document
             .global()
             .task_manager()
             .networking_task_source()
             .queue(task!(navigate_to_javascript: move |cx| {
                 let this = iframe.root();
+                // The frame may have left its document and entered one again since. What was
+                // taken for this load is of the old document, so it is not for the new frame.
+                if this.browsing_context_id() != browsing_context_id {
+                    return;
+                }
                 let window_proxy = this.GetContentWindow();
                 if let Some(window_proxy) = window_proxy {
                     // If this method returns false we are not creating a new
@@ -386,11 +392,12 @@ impl HTMLIFrameElement {
                 ..Default::default()
             });
 
-        let load_info = IFrameLoadInfoWithData {
+        let mut load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
             viewport_details,
         };
+        state_sandboxing_flags(&mut load_info);
         window
             .as_global_scope()
             .script_to_constellation_chan()
@@ -458,7 +465,12 @@ impl HTMLIFrameElement {
             self.load_finished(cx, current, false, false);
             LoadBlocker::terminate(cx, &self.asked_load_blocker);
         } else if known || own_load {
-            // Nothing more to wait for, or a load of this element's own holds `load` already.
+            // A load of this element's own holds `load` already. Without one, nothing more is
+            // waited for: a page that asks for another while it loads is aborted
+            // (`navigate`), and never says that it has loaded.
+            if !own_load {
+                LoadBlocker::terminate(cx, &self.load_blocker);
+            }
             LoadBlocker::terminate(cx, &self.asked_load_blocker);
         } else {
             // A page that this element did not hear of is still loading.
@@ -808,11 +820,12 @@ impl HTMLIFrameElement {
             frame_request: None,
         };
 
-        let load_info = IFrameLoadInfoWithData {
+        let mut load_info = IFrameLoadInfoWithData {
             info: load_info,
             load_data,
             viewport_details,
         };
+        state_sandboxing_flags(&mut load_info);
         window
             .as_global_scope()
             .script_to_constellation_chan()
@@ -1112,10 +1125,13 @@ impl HTMLIFrameElement {
         let Some(browsing_context_id) = self.browsing_context_id() else {
             return;
         };
+        let mut target_snapshot_params = snapshot_self(self);
+        target_snapshot_params.sandboxing_flags =
+            stated_sandboxing_flags(target_snapshot_params.sandboxing_flags);
         self.owner_window().send_to_constellation(
             ScriptToConstellationMessage::SetFrameTargetSnapshotParams(
                 browsing_context_id,
-                snapshot_self(self),
+                target_snapshot_params,
             ),
         );
     }
@@ -1574,6 +1590,14 @@ impl ResourceTimingListener for IframeContext {
     fn resource_timing_information(&self) -> (InitiatorType, ServoUrl) {
         (InitiatorType::LocalName("iframe".into()), self.url.clone())
     }
+}
+
+fn state_sandboxing_flags(load_info: &mut IFrameLoadInfoWithData) {
+    let params = &mut load_info.info.target_snapshot_params;
+    params.sandboxing_flags = stated_sandboxing_flags(params.sandboxing_flags);
+    let load_data = &mut load_info.load_data;
+    load_data.creation_sandboxing_flag_set =
+        stated_sandboxing_flags(load_data.creation_sandboxing_flag_set);
 }
 
 fn snapshot_self(iframe: &HTMLIFrameElement) -> TargetSnapshotParams {

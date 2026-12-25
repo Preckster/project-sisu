@@ -27,9 +27,6 @@ tests![
     test_frame_load_without_page_in_several_processes,
 ];
 
-/// What the server notes among the requests when it sends `/slow-image`.
-const IMAGE_SENT: &str = "image sent";
-
 /// A server on the loopback address. The last part of a path names the answer without a page:
 /// `/none/...` is always answered with it, and `/later/...` from the second request on.
 struct Server {
@@ -47,8 +44,11 @@ impl Server {
         let requests = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = requests.clone();
         std::thread::spawn(move || {
+            // The requests that are never answered.
+            let held = Arc::new(Mutex::new(Vec::new()));
             for mut stream in listener.incoming().flatten() {
                 let seen = seen.clone();
+                let held = held.clone();
                 std::thread::spawn(move || {
                     let mut request = [0; 4096];
                     let length = stream.read(&mut request).unwrap_or(0);
@@ -62,10 +62,9 @@ impl Server {
                         seen.push(path.to_owned());
                         before
                     };
-                    // An image that comes after a moment, noted before it is sent.
-                    if path == "/slow-image" {
-                        std::thread::sleep(Duration::from_millis(1500));
-                        seen.lock().unwrap().push(IMAGE_SENT.to_owned());
+                    if path == "/held" {
+                        held.lock().unwrap().push(stream);
+                        return;
                     }
                     let without_page =
                         path.starts_with("/none/") || (path.starts_with("/later/") && before > 0);
@@ -115,11 +114,8 @@ fn page(path: &str, port: u16) -> String {
              <body onload=\"document.title = 'loaded'\"><iframe src='{other}{frame}'></iframe>"
         )
     } else if let Some(kind) = path.strip_prefix("/goes-on/") {
-        // Still loading when the load that it starts is answered.
-        format!(
-            "<!DOCTYPE html><img src='/slow-image'>\
-             <script>location.href = '/none/{kind}'</script>"
-        )
+        // Never loaded itself, so that only the load it starts can end the wait around it.
+        format!("<!DOCTYPE html><img src='/held'><script>location.href = '/none/{kind}'</script>")
     } else {
         let kind = path.rsplit('/').next().unwrap_or_default();
         format!("<!DOCTYPE html><title>page</title><a href='/none/{kind}'>a link</a>")
@@ -285,8 +281,7 @@ fn test_tab_load_without_page_in_several_processes() {
 }
 
 /// The page around a frame of another site gets its `load` event when the frame's load is
-/// answered without a page: the load of its `src`, and one that the frame starts itself. In the
-/// second case the frame's page stays, and the page around it waits for that one to load.
+/// answered without a page: the load of its `src`, and one that the frame starts itself.
 fn test_frame_load_without_page(multiprocess: bool) {
     let servo_test = servo_test_with(multiprocess);
     let server = Server::new();
@@ -297,7 +292,6 @@ fn test_frame_load_without_page(multiprocess: bool) {
         "/around/goes-on/204",
         "/around/goes-on/205",
     ] {
-        let images_sent = server.requests_for(IMAGE_SENT);
         let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
             .url(server.url(path))
             .delegate(Rc::new(PendingLoads::default()))
@@ -310,12 +304,6 @@ fn test_frame_load_without_page(multiprocess: bool) {
             wait_for_title(&servo_test, &tab, "loaded"),
             "{path}: the page got no `load` event"
         );
-        if path.contains("goes-on") {
-            assert!(
-                server.requests_for(IMAGE_SENT) > images_sent,
-                "{path}: the page got its `load` event before the frame's page had loaded"
-            );
-        }
     }
 }
 

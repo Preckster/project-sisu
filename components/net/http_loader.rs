@@ -82,7 +82,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::async_runtime::spawn_task;
-use crate::connections;
+use crate::connections::{self, ASKER, Asker};
 use crate::connector::{
     CACertificates, CertificateErrorOverrideManager, ConnectionError, Distrust, HandshakeCutOff,
     RequestBoxedBody, Road, TlsHandshakeInfo, VerifierChoice, tls_config_with,
@@ -801,7 +801,10 @@ async fn obtain_response(
 
     let gate = road.gate.clone();
     let captured = capture_connection(&mut request);
-    let client_future = connections::track(road.client.request(request), captured)
+    let asker = Asker::of(&fetch_params.request, context.cancellation_listener.clone());
+    let response = connections::track(road.client.request(request), captured, asker.clone());
+    let client_future = ASKER
+        .scope(asker, response)
         .and_then(move |res| {
             // TODO(#21271) response_start: immediately after receiving first byte of response
             #[cfg(feature = "devtools")]
@@ -2875,9 +2878,12 @@ async fn handle_response_stream(
                 biased;
                 () = &mut cancelled => None,
                 () = &mut discarded => None,
-                chunk = body_stream.try_next() => match chunk? {
-                    Some(chunk) => Some(chunk),
-                    None => break,
+                chunk = body_stream.try_next() => match chunk {
+                    // A connection that was closed to make room ends like one that is done.
+                    _ if cancellation_listener.closed_for_room() => None,
+                    Ok(Some(chunk)) => Some(chunk),
+                    Ok(None) => break,
+                    Err(error) => return Err(error),
                 },
             };
             // `None`: cancelled or discarded while waiting.
