@@ -60,29 +60,30 @@ fn holds_one_answer(held: usize) -> (Url, Arc<AtomicUsize>) {
 }
 
 /// A tab with the entries `/first`, `/once` and `/third`, which it shows. The process of
-/// `/once` is gone, so that the history has to load it again. Returns the process of the other
-/// two pages.
+/// `/once` is gone, so that the history has to load it again. Returns the process of `/third`:
+/// the embedder's load of another site starts one, so it is not that of `/first`.
 fn tab_with_a_lost_page_in_the_middle(once: &Url) -> (Tab, Vec<u32>) {
     let tab = Tab::open();
-    let of_tab = content_processes(&tab.list);
     let of_once = tab.processes_started_by(|| {
         tab.webview.load(once.clone());
     });
     tab.shows("/once");
-    tab.webview.load(tab.url("localhost", "/third"));
+    let of_third = tab.processes_started_by(|| {
+        tab.webview.load(tab.url("localhost", "/third"));
+    });
     tab.shows("/third");
     tab.lose(&of_once);
     tab.settle();
-    (tab, of_tab)
+    (tab, of_third)
 }
 
 fn test_back_goes_one_entry_after_a_crash_while_back_loads() {
     let (once, asked) = holds_one_answer(2);
-    let (tab, of_tab) = tab_with_a_lost_page_in_the_middle(&once);
+    let (tab, of_third) = tab_with_a_lost_page_in_the_middle(&once);
     tab.webview.go_back(1);
     tab.until("the second request", || asked.load(Ordering::SeqCst) == 2);
 
-    tab.lose(&of_tab);
+    tab.lose(&of_third);
     tab.until("the crash", || tab.delegate.crashes.get() == 1);
     tab.shows_the_crash_page();
     // The crash page is that of the page that was shown, on the last entry.
