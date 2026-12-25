@@ -724,14 +724,8 @@ impl WebViewDelegate for Delegate {
         self.0.frame_ready.set(true);
     }
 
-    fn notify_crashed(&self, _webview: WebView, reason: String, _backtrace: Option<String>) {
-        // A system that cannot lock a content process down has a page of its own.
-        let reason = if reason.contains(preck_process::NO_PATH_RULE) {
-            NO_LOCKDOWN.to_owned()
-        } else {
-            reason
-        };
-        *self.0.crashed.borrow_mut() = Some(reason);
+    fn notify_crashed(&self, _webview: WebView, reason: String, backtrace: Option<String>) {
+        *self.0.crashed.borrow_mut() = Some(crash_reason(reason, backtrace.as_deref()));
         self.0.asked_after_crash.set(false);
         self.0.changed();
     }
@@ -752,6 +746,19 @@ impl WebViewDelegate for Delegate {
                 });
             }
         }
+    }
+}
+
+/// What [`PageState::crashed`] says for a crash that the engine reported. A system that cannot
+/// lock a content process down has a page of its own, which advises starting without
+/// `--sandbox`, so a content process must not be able to call it up. It writes the reason of its
+/// own panic itself, and such a report always comes with a backtrace; a process that could not be
+/// started is reported by the first process, without one.
+fn crash_reason(reason: String, backtrace: Option<&str>) -> String {
+    if backtrace.is_none() && reason.contains(preck_process::NO_PATH_RULE) {
+        NO_LOCKDOWN.to_owned()
+    } else {
+        reason
     }
 }
 
@@ -2231,6 +2238,21 @@ mod wheel_tests {
         assert!(!lines(0.5, 1.0));
         assert!(!lines(1.0, -1.5));
         assert!(!PageWheel::Pixels { x: 0.0, y: 40.0 }.is_a_step());
+    }
+}
+
+#[cfg(test)]
+mod crash_reason_tests {
+    use super::{NO_LOCKDOWN, crash_reason};
+
+    #[test]
+    fn only_a_report_without_a_backtrace_can_call_up_the_page_for_no_lockdown() {
+        let words = format!("No process: {}: why", preck_process::NO_PATH_RULE);
+        assert_eq!(crash_reason(words.clone(), None), NO_LOCKDOWN);
+        // A content process's own panic, whatever it says, has the ordinary crash page.
+        assert_eq!(crash_reason(words.clone(), Some("")), words);
+        assert_eq!(crash_reason(words.clone(), Some("at a frame")), words);
+        assert_eq!(crash_reason("another".to_owned(), None), "another");
     }
 }
 

@@ -89,7 +89,7 @@ impl Action {
     }
 }
 
-/// Which of the four pages of ours it is.
+/// Which of the pages of ours it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Which {
     /// A page for a load that failed (section 5).
