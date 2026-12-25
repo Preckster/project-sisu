@@ -32,8 +32,8 @@
 //! * **What is queued is bounded in bytes** ([`MOST_UNSENT_BYTES`], with what each answer costs
 //!   besides its size), except for [`MOST_LARGE_ANSWERS`] large answers, which wait besides that
 //!   whatever their size (issue #1617). An answer that does not fit is dropped **and the sender
-//!   it was for is closed**: the answers that were queued before it are written, and then the process sees the
-//!   channel close. A stream of answers has no piece missing in the middle. A process that has
+//!   it was for is closed**: the answers that were queued before it are written, and then the
+//!   process sees the channel close. A stream of answers has no piece missing in the middle. A process that has
 //!   not read what waits for it cannot use up the first process's memory. **A write that fails
 //!   closes its sender too**: on Windows a large answer that the process does not take in time is
 //!   given up (`preck_process::LARGE_SEND_LIMIT`), and nothing is written after it. Each copy of a
