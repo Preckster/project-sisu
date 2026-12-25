@@ -446,7 +446,7 @@ jobs:
         timeout-minutes: 10
         run: |
           log="$RUNNER_TEMP/preck-shell-windows.log"
-          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-windows 2>&1 | tee "$log"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-windows --screenshot "$RUNNER_TEMP/preck-shell-check-windows.png" 2>&1 | tee "$log"
           grep -q 'preck-shell: the check passed' "$log"
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a

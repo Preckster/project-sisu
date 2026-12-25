@@ -91,7 +91,8 @@ Options:
                        address sets a cookie for a page of the first window, \"New window\"
                        opens a second, whose page reads the cookie, and the windows are
                        closed one after the other. Cannot be combined with an address or
-                       another check.
+                       another check. With --screenshot FILE it saves pictures of the second
+                       window and of the menu beside FILE.
   --check-typing       Open two pages of the program's own and type in the address field, one
                        character at a time, with a bookmark and open tabs to suggest. Nothing may
                        be sent while typing; the automated checks watch that with strace. Needs
@@ -552,9 +553,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
     }
     if options.check_windows &&
-        (options.address.is_some() || options.welcome || options.screenshot.is_some() || {
+        (options.address.is_some() || options.welcome || {
             let mut alone = options.clone();
             alone.check_windows = false;
+            alone.screenshot = None;
             alone.has_time_limit()
         })
     {

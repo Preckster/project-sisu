@@ -28,6 +28,8 @@ pub(super) enum Routed {
     Closed(window::Id),
     /// The page test of a second window looks again.
     Check,
+    /// A picture that the page test asked for.
+    Picture(Screenshot),
 }
 
 /// The windows that are open.
@@ -75,9 +77,12 @@ pub(super) fn run(options: Options) -> iced::Result {
 }
 
 impl Windows {
-    fn boot(options: Options) -> (Windows, Task<Routed>) {
+    fn boot(mut options: Options) -> (Windows, Task<Routed>) {
         let settings = settings(&options);
-        let check = options.check_windows.then(check::Run::start);
+        // The pictures of the page test are its own, not those of a run for one picture.
+        let check = options
+            .check_windows
+            .then(|| check::Run::start(options.screenshot.take()));
         let (mut app, started) = App::boot(options);
         let (id, opened) = window::open(settings);
         app.access.window = Some(id);
@@ -147,6 +152,7 @@ impl Windows {
             Routed::Every(message) => self.every(&message),
             Routed::Closed(id) => self.closed(id),
             Routed::Check => self.check_step(),
+            Routed::Picture(picture) => self.check_picture(&picture),
         }
     }
 

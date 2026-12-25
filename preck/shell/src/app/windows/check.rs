@@ -7,10 +7,13 @@
 //! The page test of a second window, `preck-shell --check-windows` (rules WN1, WN2, WN7 and
 //! WN9 of `docs/design/ux/windows.md`), in real windows: a page of the first sets a cookie and
 //! is bookmarked, Ctrl+N opens a second window with one tab, whose page reads the cookie,
-//! Ctrl+Shift+W closes it, the first goes on, and Ctrl+Shift+W there ends the program.
+//! Ctrl+Shift+W closes it, the first goes on, and Ctrl+Shift+W there ends the program. With
+//! `--screenshot FILE` it saves a picture of the second window (`…-second.png`) and of the menu
+//! of the first (`…-menu.png`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::commands::{Key, Shortcut};
@@ -26,25 +29,32 @@ enum Step {
     Second,
     /// Its page has read the cookie.
     Read,
+    /// The picture of the second window is taken.
+    SecondPicture,
     /// The second window is gone.
     Closed,
     /// The first window loads a page after that.
     Still,
+    /// The picture of the menu is taken.
+    MenuPicture,
 }
 
 pub(super) struct Run {
     step: Step,
     /// The address of the server, ending with a slash.
     server: String,
+    /// What the names of the pictures are made of, if they are asked for.
+    pictures: Option<PathBuf>,
 }
 
 impl Run {
-    pub(super) fn start() -> Run {
+    pub(super) fn start(pictures: Option<PathBuf>) -> Run {
         // Every way of ending other than the last step is a failure.
         EXIT_CODE.store(1, Ordering::Relaxed);
         Run {
             step: Step::First,
             server: serve(),
+            pictures,
         }
     }
 }
@@ -108,6 +118,16 @@ fn titled(app: &App, title: &str) -> bool {
     app.tabs.active().page.title.as_deref() == Some(title)
 }
 
+/// The name of the picture `what`: `shell.png` gives `shell-second.png`.
+fn beside(path: &Path, what: &str) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{stem}-{what}.png"))
+}
+
+fn picture_of(id: window::Id) -> Task<Routed> {
+    window::screenshot(id).map(Routed::Picture)
+}
+
 fn ok(line: &str) {
     println!("ok: {line}");
     // Said for the time limit, which names the step that hung.
@@ -132,6 +152,49 @@ impl Windows {
     fn check_fails(&mut self, why: &str) -> Task<Routed> {
         eprintln!("preck-shell: the check failed: {why}");
         exit()
+    }
+
+    /// Ends the run: every step did what it should.
+    fn check_passes(&mut self) -> Task<Routed> {
+        println!("preck-shell: the check passed");
+        EXIT_CODE.store(0, Ordering::Relaxed);
+        self.check = None;
+        match self.first() {
+            Some((id, _)) => self.one(id, key('w', true)),
+            None => Task::none(),
+        }
+    }
+
+    fn wants_pictures(&self) -> bool {
+        self.check
+            .as_ref()
+            .is_some_and(|run| run.pictures.is_some())
+    }
+
+    pub(super) fn check_picture(&mut self, picture: &Screenshot) -> Task<Routed> {
+        let Some(run) = self.check.as_mut() else {
+            return Task::none();
+        };
+        let what = match run.step {
+            Step::SecondPicture => "second",
+            Step::MenuPicture => "menu",
+            _ => return Task::none(),
+        };
+        let Some(path) = run.pictures.as_deref() else {
+            return Task::none();
+        };
+        match save_screenshot(&beside(path, what), picture) {
+            Ok(line) => println!("ok: {line}"),
+            Err(why) => return self.check_fails(&why),
+        }
+        if what == "menu" {
+            return self.check_passes();
+        }
+        run.step = Step::Closed;
+        match self.open.last().map(|(id, _)| *id) {
+            Some(second) => self.one(second, key('w', true)),
+            None => Task::none(),
+        }
     }
 
     pub(super) fn check_step(&mut self) -> Task<Routed> {
@@ -174,7 +237,11 @@ impl Windows {
             (Step::Read, [_, (id, b)]) if titled(b, "read:a=1") => {
                 ok("a cookie set in the first window is read in the second");
                 let id = *id;
-                (Step::Closed, self.one(id, key('w', true)))
+                if self.wants_pictures() {
+                    (Step::SecondPicture, picture_of(id))
+                } else {
+                    (Step::Closed, self.one(id, key('w', true)))
+                }
             },
             (Step::Closed, [_]) => {
                 ok("Ctrl+Shift+W closed the second window, and the program goes on");
@@ -182,13 +249,12 @@ impl Windows {
             },
             (Step::Still, [(id, a)]) if titled(a, "read:a=1") => {
                 ok("the first window loads a page after that");
-                println!("preck-shell: the check passed");
-                EXIT_CODE.store(0, Ordering::Relaxed);
                 let id = *id;
-                (Step::Still, {
-                    self.check = None;
-                    self.one(id, key('w', true))
-                })
+                if !self.wants_pictures() {
+                    return self.check_passes();
+                }
+                let menu = self.one(id, Message::MenuButton);
+                (Step::MenuPicture, menu.chain(picture_of(id)))
             },
             _ => return Task::none(),
         };
