@@ -9,15 +9,20 @@
 //! that it is visible when the window comes back. A server on the loopback address serves one
 //! page, which notes what it is told. It needs no display.
 //!
+//! It is also the test of the screen wake lock in the window (issue #1152): the screen is kept on
+//! while the shown page holds a lock, and only then. A delegate that counts stands for the system.
+//!
 //! The engine starts once in a process, so this is one test.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use preck_shell::engine::Engine;
+use servo::{WakeLockDelegate, WakeLockType};
 use url::Url;
 
 const PAGE: &str = r#"<!doctype html>
@@ -31,6 +36,63 @@ addEventListener('resize', () => told.push('resize ' + innerWidth + 'x' + innerH
 /// this was last asked.
 const SAY: &str = "document.visibilityState + ' ' + innerWidth + 'x' + innerHeight + ' [' + \
                    told.splice(0).join() + ']'";
+
+/// What the engine asked of the system, in order.
+#[derive(Clone, Default)]
+struct System(Arc<Mutex<Vec<&'static str>>>);
+
+impl System {
+    fn asked(&self) -> String {
+        self.0.lock().unwrap().join(" ")
+    }
+}
+
+impl WakeLockDelegate for System {
+    fn acquire(&self, _: WakeLockType) -> Result<(), Box<dyn std::error::Error>> {
+        self.0.lock().unwrap().push("on");
+        Ok(())
+    }
+
+    fn release(&self, _: WakeLockType) -> Result<(), Box<dyn std::error::Error>> {
+        self.0.lock().unwrap().push("off");
+        Ok(())
+    }
+}
+
+/// Waits until the system has been asked `expected`. A request for a permission that comes
+/// meanwhile is allowed, as the window allows one for a wake lock.
+fn wait_for_system(engine: &Engine, system: &System, expected: &str) {
+    let started = Instant::now();
+    while system.asked() != expected {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the system was asked {:?}, not {expected:?}",
+            system.asked()
+        );
+        engine.spin();
+        for ask in engine.take_permission_asks() {
+            ask.allow();
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The page in front asks for a lock.
+fn lock(engine: &Engine) {
+    engine.read("navigator.wakeLock.request('screen').then(() => {}); 'asked'");
+    let started = Instant::now();
+    loop {
+        engine.spin();
+        for ask in engine.take_permission_asks() {
+            ask.allow();
+        }
+        if !engine.take_read().is_empty() {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "no answer");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
 
 fn serve(listener: TcpListener) {
     for stream in listener.incoming().flatten() {
@@ -95,8 +157,17 @@ fn a_page_in_a_minimised_window_is_hidden_and_keeps_its_size() {
     thread::spawn(move || serve(listener));
     let address = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
 
-    let mut engine = Engine::new(|| {}, PhysicalSize::new(800, 600), 1.0, address.clone())
-        .expect("the engine starts");
+    let system = System::default();
+    let mut engine = Engine::with_keeper(
+        || {},
+        PhysicalSize::new(800, 600),
+        1.0,
+        address.clone(),
+        None,
+        false,
+        Some(Box::new(system.clone())),
+    )
+    .expect("the engine starts");
     load(&engine);
     // What the page was told while it loaded does not count.
     say(&engine);
@@ -108,7 +179,7 @@ fn a_page_in_a_minimised_window_is_hidden_and_keeps_its_size() {
     assert_eq!(say(&engine), "hidden 800x600 []");
 
     // Another tab that comes to the front is not shown either.
-    let other = engine.open_tab(address);
+    let other = engine.open_tab(address.clone());
     engine.select_tab(other);
     load(&engine);
     let said = say(&engine);
@@ -121,4 +192,18 @@ fn a_page_in_a_minimised_window_is_hidden_and_keeps_its_size() {
     assert_eq!(say(&engine), "visible 800x600 [visible]");
     engine.set_minimised(false);
     assert_eq!(say(&engine), "visible 800x600 []");
+
+    // The screen is kept on for the shown page, and no longer once the window is minimised.
+    assert_eq!(system.asked(), "");
+    lock(&engine);
+    wait_for_system(&engine, &system, "on");
+    engine.set_minimised(true);
+    wait_for_system(&engine, &system, "on off");
+    engine.set_minimised(false);
+    lock(&engine);
+    wait_for_system(&engine, &system, "on off on");
+    // Nor once another tab is in front.
+    let other = engine.open_tab(address);
+    engine.select_tab(other);
+    wait_for_system(&engine, &system, "on off on off");
 }

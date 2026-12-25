@@ -14,17 +14,18 @@
 //! | `HandleValueArray` | `jsapi` | the same two fields, `length_` and `elements_` |
 //! | `EnterRealm`, `LeaveRealm` | `rust::wrappers2` | `Context::enter_realm`, which gives back the realm that was left |
 //! | `JS_WrapObject` | `rust::wrappers2` | nothing: Boa has no compartments, an object is the same in every realm |
-//! | `HideScriptedCaller`, `UnhideScriptedCaller` | `jsapi` | nothing: Boa has no scripted caller to hide |
+//! | `HideScriptedCaller`, `UnhideScriptedCaller` | `jsapi` | the number of calls of script at the time, which `GetScriptedCallerGlobal` leaves out |
 //!
 //! What is different, and why it does not matter to a callback, is in `script-bindings-callbacks.md`.
 //! [`EnterRealm`] on a function that script made enters the realm that the function was made in (`realm_of`;
 //! the fork's topic `function-realm`).
 
 pub mod jsapi {
-    use super::super::context::RawJSContext;
+    use super::super::context::{RawJSContext, with_thread_context};
     use super::super::jsapi::JSObject;
     use super::super::jsval::Value;
     use super::super::object::object_from_raw;
+    use super::HIDDEN;
 
     /// A list of values to call a function with: SpiderMonkey's `JS::HandleValueArray`. The values must be
     /// rooted for as long as the array is used.
@@ -73,19 +74,37 @@ pub mod jsapi {
         }
     }
 
-    /// Hides the scripted caller from the code that asks for it (SpiderMonkey uses it to find out who called
-    /// `window.open`, say). Boa keeps no scripted caller, so there is nothing to hide: this does nothing, and
-    /// so does [`UnhideScriptedCaller`].
+    /// Hides the calls of script that are running now from [`GetScriptedCallerGlobal`], until
+    /// [`UnhideScriptedCaller`]: HTML's "prepare to run a callback" does this, so that what the callback calls
+    /// is the incumbent, and the script around it is not.
     ///
     /// # Safety
     /// None needed; `unsafe` as on SpiderMonkey.
-    pub unsafe fn HideScriptedCaller(_cx: *mut RawJSContext) {}
+    ///
+    /// [`GetScriptedCallerGlobal`]: crate::boa::script::globals::jsapi::GetScriptedCallerGlobal
+    pub unsafe fn HideScriptedCaller(_cx: *mut RawJSContext) {
+        // SAFETY: the calls are counted; nothing runs script.
+        let calls = unsafe { with_thread_context(|ctx| ctx.stack_trace().count()) };
+        HIDDEN.with_borrow_mut(|hidden| hidden.push(calls.unwrap_or(0)));
+    }
 
     /// Ends what [`HideScriptedCaller`] began.
     ///
     /// # Safety
     /// None needed; `unsafe` as on SpiderMonkey.
-    pub unsafe fn UnhideScriptedCaller(_cx: *mut RawJSContext) {}
+    pub unsafe fn UnhideScriptedCaller(_cx: *mut RawJSContext) {
+        HIDDEN.with_borrow_mut(|hidden| hidden.pop());
+    }
+}
+
+thread_local! {
+    /// For each [`jsapi::HideScriptedCaller`] that has not ended, the number of calls of script that were running.
+    static HIDDEN: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many calls of script, the outermost first, are hidden now.
+pub(crate) fn hidden_calls() -> usize {
+    HIDDEN.with_borrow(|hidden| hidden.last().copied().unwrap_or(0))
 }
 
 pub mod wrappers2 {
