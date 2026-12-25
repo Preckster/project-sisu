@@ -230,6 +230,10 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
             &server,
             &options.load,
         ));
+        report(check_service_worker_font_channel_is_a_gate(
+            &server,
+            &options.load,
+        ));
         report(check_webxr_registry_is_a_gate(&server, &options.load));
         report(check_redirect_to_another_site(&server, &options.load));
         report(check_opaque_answers_of_another_site(&server, &options.load));
@@ -874,6 +878,64 @@ fn check_shared_worker_forgets_a_closed_page(
     if released != 1 {
         result.problems.push(format!(
             "expected the shared worker's manager to let go of the one page that connected (the frame) when it was closed, and the log says it {released} time(s): the constellation does not release a closed page from the managers' records (the manager's lines were {passes:?})"
+        ));
+    }
+    result
+}
+
+/// The font channel of a service worker manager's process is its own gate of the first process
+/// (issue #1307). Service workers are off by default, so the run switches them on. The worker
+/// loads a system font by its name. Without the gate nothing is refused either, so the line that
+/// the first process writes under the manager's name when the first request passes is what this
+/// check looks for.
+fn check_service_worker_font_channel_is_a_gate(
+    server: &Server,
+    options: &LoadOptions,
+) -> CheckResult {
+    let mut result = CheckResult {
+        name: "broker: a service worker manager's font channel is a gate of its own".to_owned(),
+        problems: Vec::new(),
+    };
+    let mut options = options.clone();
+    options.shell.preferences.extend([
+        "dom_serviceworker_enabled=true".to_owned(),
+        "dom_fontface_enabled=true".to_owned(),
+        // Without it there is no storage key, and `register` rejects before a worker starts.
+        "dom_indexeddb_enabled=true".to_owned(),
+    ]);
+    let url = server.url("/service-worker.html");
+    let _ = take_broker_passes();
+    let (page, refusals) = refusals_caused_by(|| {
+        Run::start(&options).and_then(|mut run| {
+            let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+                !page.text.contains("waiting")
+            });
+            run.finish();
+            page
+        })
+    });
+    match page {
+        Ok(page) if page.text.contains("worker: registered") => {},
+        Ok(page) => result.problems.push(format!(
+            "the page did not register its worker: it says {:?}",
+            page.text.trim()
+        )),
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
+    }
+    if !refusals.is_empty() {
+        result
+            .problems
+            .push(format!("the first process refused: {refusals:?}"));
+    }
+    let passes = take_broker_passes();
+    if !passes.iter().any(|line| {
+        line.starts_with("preck-broker: content process ServiceWorkerManager(http://127.0.0.1:") &&
+            line.ends_with(": first message passed on fonts")
+    }) {
+        result.problems.push(format!(
+            "no message passed on the fonts channel of the service worker's manager: it is not its own gate (the channel lines were {passes:?})"
         ));
     }
     result
@@ -2308,6 +2370,12 @@ fn check_heavy_frames_of_other_sites(
     let all_say = |text: &str| text.matches(&all).count() == totals.len();
     // (The load event has a bound of its own, `page_load_timeout`, set above.)
     let page = collect_text_when(&mut run, &url, HEAVY_PATIENCE, all_say);
+    if !page.as_ref().is_ok_and(|text| all_say(text)) {
+        let hits: Vec<Hit> = sites.iter().flat_map(Server::hits).collect();
+        result
+            .problems
+            .push(how_far(&hits, totals.iter().sum(), &mut run));
+    }
     let content = run.content_processes();
     run.finish();
     match page {
@@ -2352,7 +2420,7 @@ fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult>
     .map(|(what, query, total)| {
         let name = format!("multi-process: a page of {what} at once loads them all");
         let url = server.url(&format!("/gallery.html?{query}"));
-        check_all_arrive(options, name, &url, total, 1)
+        check_all_arrive(server, options, name, &url, total, 1)
     })
     .collect()
 }
@@ -2360,6 +2428,7 @@ fn check_heavy_pages(server: &Server, options: &LoadOptions) -> Vec<CheckResult>
 /// Load `url` and wait until it says `frames` times that all `total` arrived.
 #[cfg(target_os = "linux")]
 fn check_all_arrive(
+    server: &Server,
     options: &LoadOptions,
     name: String,
     url: &str,
@@ -2382,9 +2451,16 @@ fn check_all_arrive(
     let all = format!("{total} of {total} fetched, 0 failed");
     let all_say = |text: &str| text.matches(&all).count() == frames;
     // Up to 100 rounds, and the work of a debug build.
+    let before = server.hits().len();
     let started = Instant::now();
     let page = collect_text_when(&mut run, url, HEAVY_PATIENCE, all_say);
     println!("        {}: {} s", result.name, started.elapsed().as_secs());
+    if !page.as_ref().is_ok_and(|text| all_say(text)) {
+        let hits = server.hits().split_off(before);
+        result
+            .problems
+            .push(how_far(&hits, total * frames, &mut run));
+    }
     run.finish();
     match page {
         Ok(text) if all_say(&text) => {},
@@ -2397,6 +2473,37 @@ fn check_all_arrive(
             .push(format!("could not load the page: {error}")),
     }
     result
+}
+
+/// How far a heavy page that did not get everything came (issue #1656): what it says now (a load
+/// that timed out leaves the session, so the page can still be read), and what became of its
+/// requests.
+#[cfg(target_os = "linux")]
+fn how_far(hits: &[Hit], total: usize, run: &mut Run) -> String {
+    let says = match run.client.page_text() {
+        Ok(text) => format!("{:?}", text.lines().next().unwrap_or_default()),
+        Err(error) => format!("nothing ({error})"),
+    };
+    format!("{}; the page says {says}", request_counts(hits, total))
+}
+
+/// Of the `total` requests of a heavy page: how many the server has answered, how many are open
+/// (it got them and has not written its answer), and how many it never got, because they wait
+/// for their turn in the content process or were lost on the way.
+#[cfg(target_os = "linux")]
+fn request_counts(hits: &[Hit], total: usize) -> String {
+    let asked: Vec<&Hit> = hits
+        .iter()
+        .filter(|hit| matches!(hit.path.as_str(), "/data.json" | "/cross-site/pixel.png"))
+        .filter(|hit| hit.query.split('&').any(|part| part.starts_with("n=")))
+        .collect();
+    let answered = asked.iter().filter(|hit| hit.answered).count();
+    format!(
+        "of {total} requests {answered} were answered, {} are open and {} never reached the \
+         server",
+        asked.len() - answered,
+        total.saturating_sub(asked.len())
+    )
 }
 
 /// What the server saw of the 400 fetches of `gallery.html`: which of them never reached it, and
@@ -3088,6 +3195,31 @@ mod tests {
             ["media-reclaim", "media-reclaim-waits"]
         );
         assert!(named_pages(&pages, &["media-reclai".to_owned()]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_heavy_page_that_stops_says_what_became_of_its_requests() {
+        let hit = |path: &str, query: &str, answered| Hit {
+            run: 0,
+            path: path.to_owned(),
+            query: query.to_owned(),
+            answered,
+            conditional: false,
+            part_from: None,
+        };
+        let hits = [
+            hit("/data.json", "n=0", true),
+            hit("/cross-site/pixel.png", "delay=500&n=1", true),
+            hit("/cross-site/pixel.png", "delay=500&n=2", false),
+            // Not among the page's requests: the page itself, and the same file without a number.
+            hit("/gallery.html", "n=3", true),
+            hit("/data.json", "delay=500", true),
+        ];
+        assert_eq!(
+            request_counts(&hits, 5),
+            "of 5 requests 2 were answered, 1 are open and 2 never reached the server"
+        );
     }
 
     #[test]

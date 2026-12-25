@@ -64,7 +64,10 @@ impl App {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
             let after_the_clock = frame.after_the_clock;
-            self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
+            // With no pixels the window draws the shared texture.
+            self.frame = frame
+                .rgba
+                .map(|rgba| Handle::from_rgba(width, height, rgba));
             self.frames += 1;
             let image = started.elapsed();
             self.stats.record(timing, image, width, height);
@@ -306,7 +309,7 @@ impl App {
             },
             Action::Screenshot(path) => {
                 self.screenshot_path = Some(path);
-                screenshot_task()
+                self.screenshot_task()
             },
             Action::Finish(result) => {
                 // The tree the window describes itself with must have a node for each of its
@@ -342,7 +345,7 @@ impl App {
                         EXIT_CODE.store(1, Ordering::Relaxed);
                     },
                 }
-                if passed && self.options.stats && self.frame.is_some() {
+                if passed && self.options.stats && self.frames > 0 {
                     // Time some redraws of the whole window first; the report comes after.
                     limit::step("timing redraws of the window");
                     return self.bench_round(Bench::default(), None);
@@ -374,7 +377,7 @@ impl App {
         }
         bench.started = Some(Instant::now());
         self.bench = Some(bench);
-        screenshot_task()
+        self.screenshot_task()
     }
 
     pub(super) fn page_event(&mut self, event: PageEvent) -> Task<Message> {
@@ -386,9 +389,7 @@ impl App {
                 self.apply_size();
                 if first {
                     // The window is open now, so it can be asked for its scale.
-                    return window::oldest()
-                        .and_then(window::scale_factor)
-                        .map(Message::Scale);
+                    return self.window_task(|id| window::scale_factor(id).map(Message::Scale));
                 }
             },
             PageEvent::Moved(point) => {

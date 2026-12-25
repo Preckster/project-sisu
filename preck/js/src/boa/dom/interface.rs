@@ -998,9 +998,8 @@ pub struct Arguments {
 }
 
 impl Arguments {
-    /// The first `used` of `args` (or all of them, if there are fewer) as rooted values. A symbol or a big
-    /// integer, which the stand-in has no value for, is a `TypeError` that is left pending, and the result is
-    /// `None`.
+    /// The first `used` of `args` (or all of them, if there are fewer) as rooted values. Every value has a
+    /// `JSVal`, so the result is always `Some`.
     #[must_use]
     pub fn new(cx: &mut JSContext, args: &[JsValue], used: usize) -> Option<Arguments> {
         let undefined = Heap::default();

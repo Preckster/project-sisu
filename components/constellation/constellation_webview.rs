@@ -139,6 +139,10 @@ pub(crate) struct ConstellationWebView {
     /// the crash page or another page takes its place.
     pub lost_page: Option<LostPage>,
 
+    /// The crash page that is on its way for a load of the tab's page whose process is gone,
+    /// with the reason and backtrace that the embedder is told when it is there.
+    pub crash_to_report: Option<(PipelineId, String, Option<String>)>,
+
     /// What the tab was to be made with, when the load of its first page was given up (an answer
     /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
     /// The next address that the person asks for makes the page with it (issue #1508).
@@ -149,6 +153,8 @@ pub(crate) struct ConstellationWebView {
 pub(crate) struct LostPage {
     /// Its pipeline, which is gone.
     pub pipeline_id: PipelineId,
+    /// What had opened it, which an address of the same site keeps.
+    pub opener: Option<BrowsingContextId>,
     /// What loads it again.
     pub load_data: LoadData,
     /// What stands for it in the history entry that is shown. If the page had added entries of
@@ -188,6 +194,7 @@ impl ConstellationWebView {
             has_system_focus: true,
             accessibility_active: false,
             lost_page: None,
+            crash_to_report: None,
             first_page_given_up: None,
             screenshot_readiness_requests: Default::default(),
         }
@@ -771,6 +778,7 @@ pub(crate) struct OngoingHistoryTraversalRequest {
 mod tests {
     use std::time::Duration;
 
+    use content_security_policy::sandboxing_directive::SandboxingFlagSet;
     use embedder_traits::{
         EventLoopWaker, MouseMoveEvent, PaintHitTestResult, TouchAction, WebViewPoint,
     };
@@ -793,6 +801,40 @@ mod tests {
         }
 
         fn wake(&self) {}
+    }
+
+    /// Issue #1489: the gate of the process adds these to what the process states for a new frame.
+    #[test]
+    fn the_record_of_a_process_has_the_sandboxing_flags_that_its_page_was_made_with() {
+        let record = ProcessRecord::quiet("sandboxed");
+        let (event_loop, _script_port, _hang_monitor_port) = event_loop_of(record.clone());
+        let paint_proxy = PaintProxy {
+            sender: crossbeam_channel::unbounded().0,
+            cross_process_paint_api: CrossProcessPaintApi::dummy(),
+            event_loop_waker: Box::new(NoWaker),
+        };
+        let id = PipelineId {
+            namespace_id: PipelineNamespaceId(1),
+            index: Index::new(1).expect("an index"),
+        };
+        let url = ServoUrl::parse("about:blank").expect("an address");
+        let sandboxing = SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG;
+        let pipeline = Pipeline::new_already_spawned(
+            id,
+            TEST_BROWSING_CONTEXT_ID,
+            TEST_WEBVIEW_ID,
+            None,
+            Rc::new(event_loop),
+            paint_proxy,
+            false,
+            LoadData::new_for_new_unrelated_webview(url),
+            true,
+            true,
+            None,
+            sandboxing,
+        );
+        assert_eq!(pipeline.sandboxing_flags, sandboxing);
+        assert_eq!(record.sandboxing_of(id), sandboxing);
     }
 
     /// Whatever page painting names.
@@ -824,6 +866,7 @@ mod tests {
                 false,
                 true,
                 None,
+                SandboxingFlagSet::empty(),
             );
             (id, pipeline)
         };

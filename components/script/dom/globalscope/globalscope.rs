@@ -48,7 +48,9 @@ use net_traits::request::{
     InsecureRequestsPolicy, Origin as RequestOrigin, Referrer, RequestBuilder, RequestClient,
     UpgradeInsecureNavigations,
 };
-use net_traits::{CoreResourceMsg, CoreResourceThread, ReferrerPolicy, ResourceThreads};
+use net_traits::{
+    CoreResourceMsg, CoreResourceThread, ReferrerPolicy, ResourceThreads, keep_alive_bytes_of_page,
+};
 use profile_traits::{
     generic_callback as profile_generic_callback, generic_channel as profile_generic_channel,
     mem as profile_mem, time as profile_time,
@@ -144,6 +146,8 @@ use crate::dom::transformstream::CrossRealmTransform;
 #[cfg(feature = "devtools")]
 use crate::dom::types::DebuggerGlobalScope;
 use crate::dom::types::{AbortSignal, MessageEvent};
+#[cfg(feature = "webgl")]
+use crate::dom::webgl::webglobjectsender::WebGLObjectSender;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::gpudevice::GPUDevice;
 #[cfg(feature = "webgpu")]
@@ -199,6 +203,13 @@ pub(crate) struct GlobalScope {
 
     /// The blobs managed by this global, if any.
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
+
+    /// What the objects of this global's WebGL contexts send their commands with, for as long as
+    /// a context or one of its objects is there.
+    #[cfg(feature = "webgl")]
+    #[no_trace]
+    #[ignore_malloc_size_of = "A list of the contexts"]
+    webgl_object_senders: DomRefCell<Vec<Weak<WebGLObjectSender>>>,
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-registration-object-map>
     registration_map: DomRefCell<
@@ -472,6 +483,8 @@ impl GlobalScope {
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
+            #[cfg(feature = "webgl")]
+            webgl_object_senders: Default::default(),
             eventtarget: EventTarget::new_inherited(),
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             indexeddb: Default::default(),
@@ -809,6 +822,27 @@ impl GlobalScope {
         self.perform_a_blob_garbage_collection_checkpoint();
         self.perform_a_broadcast_channel_garbage_collection_checkpoint();
         self.perform_an_abort_signal_garbage_collection_checkpoint();
+        #[cfg(feature = "webgl")]
+        self.perform_a_webgl_garbage_collection_checkpoint();
+    }
+
+    #[cfg(feature = "webgl")]
+    pub(crate) fn track_webgl_object_sender(&self, sender: &Rc<WebGLObjectSender>) {
+        self.webgl_object_senders
+            .borrow_mut()
+            .push(Rc::downgrade(sender));
+    }
+
+    /// Delete what the WebGL objects held that the collector has freed (issue #1671).
+    #[cfg(feature = "webgl")]
+    fn perform_a_webgl_garbage_collection_checkpoint(&self) {
+        self.webgl_object_senders.borrow_mut().retain(|sender| {
+            let Some(sender) = sender.upgrade() else {
+                return false;
+            };
+            sender.send_waiting();
+            true
+        });
     }
 
     /// Remove the routers for ports and broadcast-channels.
@@ -1569,9 +1603,11 @@ impl GlobalScope {
         if let MessagePortState::UnManaged = &*current_state {
             // Setup a route for IPC, for messages from the constellation to our ports.
             let context = Trusted::new(self);
+            let router_id = MessagePortRouterId::new();
             let listener = MessageListener {
                 task_source: self.task_manager().port_message_queue().into(),
                 context,
+                router_id,
             };
 
             let port_control_callback = GenericCallback::new(move |message| match message {
@@ -1579,7 +1615,6 @@ impl GlobalScope {
                 Err(err) => warn!("Error receiving a MessagePortMsg: {:?}", err),
             })
             .expect("Could not create callback");
-            let router_id = MessagePortRouterId::new();
             *current_state = MessagePortState::Managed(router_id, HashMapTracedValues::new_fx());
             let _ = self.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::NewMessagePortRouter(
@@ -2489,12 +2524,16 @@ impl GlobalScope {
             .is_some_and(|window| !window.is_top_level())
     }
 
-    /// Obtain the size of in flight keep alive records from the resource thread.
-    /// If we can't communicate with the thread, we return u64::MAX to ensure
+    /// The bytes of the bodies of this global's `keepalive` requests that have not ended, for
+    /// `sendBeacon`. The fetch thread knows those that still wait for a turn (issue #1684); the
+    /// resource thread may hold one a moment longer than the fetch thread does. A request is in
+    /// both, so the larger of the two counts it once.
+    /// If we can't communicate with a thread, we return u64::MAX to ensure
     /// the limit is higher than what is allowed. This ensures that whenever
     /// we want to initiate a keep alive request and the thread doesn't communicate,
     /// we block additional keep alive requests.
     pub(crate) fn total_size_of_in_flight_keep_alive_records(&self) -> u64 {
+        let asked_for = keep_alive_bytes_of_page(self.pipeline_id());
         let (sender, receiver) = generic_channel::channel().unwrap();
         if self
             .core_resource_thread()
@@ -2506,7 +2545,7 @@ impl GlobalScope {
         {
             return u64::MAX;
         }
-        receiver.recv().unwrap_or(u64::MAX)
+        asked_for.max(receiver.recv().unwrap_or(u64::MAX))
     }
 
     /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>

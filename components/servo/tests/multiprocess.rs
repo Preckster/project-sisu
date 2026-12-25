@@ -54,6 +54,11 @@ use crate::common::{ServoTest, evaluate_javascript};
 /// process id. The content processes of a test are this program again, and they inherit it.
 const CONTENT_PROCESS_LIST_VARIABLE: &str = "SERVO_TEST_CONTENT_PROCESS_LIST";
 
+/// With a file of this name in the list of content processes, a content process reports its panics
+/// to the constellation through its log, as `servoshell`'s content processes do. (A content
+/// process is given only the environment variables on a written list, so it is told by a file.)
+const LOG_PANICS_FILE: &str = "log-panics";
+
 /// The process ids that the content processes started so far have written down (see
 /// [`write_down_content_process`]), in the order they were started.
 fn content_processes(list: &Path) -> Vec<u32> {
@@ -184,6 +189,13 @@ fn tests() -> Vec<(&'static str, fn())> {
 }
 
 fn main() {
+    // As the browser does it, for the tests that play media and for their content processes.
+    #[cfg(all(feature = "media-gstreamer", target_os = "linux"))]
+    // SAFETY: this is the start of the process, before anything makes a thread.
+    unsafe {
+        servo::choose_playback_pipeline()
+    };
+
     let mut token = None;
     let mut take_next = false;
     for arg in std::env::args() {
@@ -198,6 +210,15 @@ fn main() {
 
     if let Some(token) = token {
         write_down_content_process();
+        let logs_panics = std::env::var_os(CONTENT_PROCESS_LIST_VARIABLE)
+            .is_some_and(|list| Path::new(&list).join(LOG_PANICS_FILE).exists());
+        if logs_panics {
+            std::panic::set_hook(Box::new(|info| {
+                log::error!("{info}");
+                // The report goes before the news that the process has ended.
+                std::thread::sleep(Duration::from_millis(500));
+            }));
+        }
         return run_content_process(token, ContentProcessParameters::default());
     }
 
