@@ -166,6 +166,7 @@ async function storeToDamage() {
     await done(values(db, 'readwrite').put(image(), '2 without its objects'));
     await done(values(db, 'readwrite').put(bitmap, '3 pixels past the end'));
     await done(values(db, 'readwrite').put('long '.repeat(40), '4 engine bytes cut short'));
+    await done(values(db, 'readwrite').put(whole.blob, '5 a blob made a slice'));
     db.close();
 }
 
@@ -179,6 +180,7 @@ async function readDamaged() {
         '2 without its objects',
         '3 pixels past the end',
         '4 engine bytes cut short',
+        '5 a blob made a slice',
     ]) {
         for (const [how, reading] of [
             ['get', () => done(values(db).get(key))],
@@ -328,7 +330,15 @@ fn damage_records(storage: &Path) {
             (!records.is_empty()).then_some((connection, records))
         })
         .expect("the database with the records");
-    let [_, cut_short, without_objects, past_the_end, engine_bytes] = records.as_slice() else {
+    let [
+        _,
+        cut_short,
+        without_objects,
+        past_the_end,
+        engine_bytes,
+        slice,
+    ] = records.as_slice()
+    else {
         panic!("{} records", records.len());
     };
     let write = |key: &[u8], data: &[u8]| {
@@ -392,4 +402,21 @@ fn damage_records(storage: &Path) {
     let mut longer = data.clone();
     longer[*end_of_range] = 127;
     write(key, &longer);
+
+    // The blob holds its bytes: after its type the kind 1, their length and the bytes. It
+    // becomes the kind 2, a slice of a blob (1, 1) that is nowhere, from its start to its end.
+    let (key, data) = slice;
+    let held = b"\x0atext/plain\x01\x09blob text";
+    let starts: Vec<usize> = data
+        .windows(held.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == held)
+        .map(|(start, _)| start)
+        .collect();
+    let [start] = starts.as_slice() else {
+        panic!("the bytes of the blob were found {} times", starts.len());
+    };
+    let mut sliced = data.clone();
+    sliced.splice(start + 11..start + held.len(), [2, 1, 1, 0, 0]);
+    write(key, &sliced);
 }
