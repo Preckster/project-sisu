@@ -323,15 +323,18 @@ impl BlobMethods<crate::DomTypeHolder> for Blob {
 
         // If our parent is already a sliced blob then we reference the data from the grandparent instead,
         // to keep the blob ancestry chain short.
-        let (parent, range) = match *global.get_blob_data(&self.blob_id) {
-            BlobData::Sliced(grandparent, parent_range) => {
-                let range = RelativePos {
-                    start: parent_range.start + start.unwrap_or_default(),
-                    end: end.map(|end| end + parent_range.start).or(parent_range.end),
-                };
-                (grandparent, range)
+        let range = RelativePos::from_opts(start, end);
+        let sliced = match *global.get_blob_data(&self.blob_id) {
+            BlobData::Sliced(grandparent, parent_range) => Some((grandparent, parent_range)),
+            _ => None,
+        };
+        let (parent, range) = match sliced {
+            Some((grandparent, parent_range)) => {
+                // The new positions count within our own bytes, not within the grandparent's.
+                let size = global.get_blob_size(&grandparent) as usize;
+                (grandparent, parent_range.slice(range, size))
             },
-            _ => (self.blob_id, RelativePos::from_opts(start, end)),
+            None => (self.blob_id, range),
         };
 
         let blob_impl = BlobImpl::new_sliced(range, parent, type_string);

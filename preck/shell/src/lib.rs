@@ -140,6 +140,7 @@ pub mod pace;
 pub mod page;
 pub mod page_tree;
 pub mod panel;
+pub mod panics;
 pub mod permission;
 pub mod report_page;
 pub mod resting;

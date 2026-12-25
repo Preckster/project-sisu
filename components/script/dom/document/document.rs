@@ -2389,7 +2389,7 @@ impl Document {
         // Step 6.2. Set document's latest entry to entry.
         // TODO
         // Step 6.3. Restore the history object state given document and entry.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4. If documentIsNew is false, then:
         // TODO
         // Step 6.4.1. Assert: navigationType is not null.
@@ -2399,7 +2399,7 @@ impl Document {
         // Step 6.4.3. Fire an event named popstate at document's relevant global object, using PopStateEvent,
         // with the state attribute initialized to document's history object's state and hasUAVisualTransition
         // initialized to true if a visual transition, to display a cached rendered state of the latest entry, was done by the user agent.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4.4. Restore persisted state given entry.
         // TODO
 
@@ -2487,14 +2487,61 @@ impl Document {
             }));
     }
 
-    /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>
-    pub(crate) fn check_if_unloading_is_cancelled(
-        &self,
-        cx: &mut JSContext,
-        recursive_flag: bool,
-    ) -> bool {
+    /// <https://html.spec.whatwg.org/multipage/#checking-if-unloading-is-canceled>, for this
+    /// document and then its frames, each once. The frames that another script thread runs are
+    /// told by way of the constellation: nothing waits for them, and they cannot cancel.
+    pub(crate) fn check_if_unloading_is_cancelled(&self, cx: &mut JSContext) -> bool {
         // TODO: Step 1, increase the event loop's termination nesting level by 1.
         // Step 2
+        self.incr_ignore_opens_during_unload_counter();
+        // Step 3-7.
+        let mut can_unload = true;
+        let mut asked = false;
+        if self.fire_beforeunload(cx) {
+            asked = true;
+            can_unload = self.ask_to_unload();
+        }
+        // Step 9. Also when one has cancelled, every document gets the event, and the user is
+        // asked once.
+        let frames = self.local_descendant_documents();
+        for document in &frames {
+            if document.fire_beforeunload(cx) && !asked {
+                asked = true;
+                can_unload = document.ask_to_unload();
+            }
+            if !document.salvageable() {
+                self.salvageable.set(false);
+            }
+        }
+        if self.iframes().iter().next().is_some() {
+            self.window
+                .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
+        }
+        // Step 10
+        self.decr_ignore_opens_during_unload_counter();
+        can_unload
+    }
+
+    /// The documents of the frames of this document that this script thread runs, and of their
+    /// frames, in tree order. A frame below one of another thread is not among them.
+    fn local_descendant_documents(&self) -> Vec<DomRoot<Document>> {
+        let mut documents = Vec::new();
+        for iframe in self.iframes().iter() {
+            if let Some(document) = iframe.pipeline_id().and_then(ScriptThread::find_document) {
+                let below = document.local_descendant_documents();
+                documents.push(document);
+                documents.extend(below);
+            }
+        }
+        documents
+    }
+
+    /// Fires `beforeunload` at this document alone, and says whether it asks to stay.
+    pub(crate) fn fire_beforeunload(&self, cx: &mut JSContext) -> bool {
+        // A handler that ran before this one may have removed the frame.
+        if self.window_detached() {
+            return false;
+        }
         self.incr_ignore_opens_during_unload_counter();
         // Step 3-5.
         let beforeunload_event = BeforeUnloadEvent::new(
@@ -2514,44 +2561,20 @@ impl Document {
         if has_listeners {
             self.salvageable.set(false);
         }
-        let mut can_unload = true;
-        // TODO: Step 8, also check sandboxing modals flag.
-        let default_prevented = event.DefaultPrevented();
-        let return_value_not_empty = !event
-            .downcast::<BeforeUnloadEvent>()
-            .unwrap()
-            .ReturnValue()
-            .is_empty();
-        if default_prevented || return_value_not_empty {
-            let (chan, port) = generic_channel::channel().expect("Failed to create IPC channel!");
-            let msg = EmbedderMsg::AllowUnload(self.webview_id(), chan);
-            self.send_to_embedder(msg);
-            // This can be Err when the window is closing as a result of exiting a pipeline.
-            can_unload = port
-                .recv()
-                .ok()
-                .is_none_or(|allowed| allowed == AllowOrDeny::Allow);
-        }
-        // Step 9
-        if !recursive_flag {
-            // `check_if_unloading_is_cancelled` might cause futher modifications to the DOM so collecting here prevents
-            // a double borrow if the `IFrameCollection` needs to be validated again.
-            let iframes: Vec<_> = self.iframes().iter().collect();
-            for iframe in &iframes {
-                // TODO: handle the case of cross origin iframes.
-                let document = iframe.owner_document();
-                can_unload = document.check_if_unloading_is_cancelled(cx, true);
-                if !document.salvageable() {
-                    self.salvageable.set(false);
-                }
-                if !can_unload {
-                    break;
-                }
-            }
-        }
-        // Step 10
         self.decr_ignore_opens_during_unload_counter();
-        can_unload
+        // TODO: Step 8, also check sandboxing modals flag.
+        event.DefaultPrevented() || !beforeunload_event.ReturnValue().is_empty()
+    }
+
+    /// Asks the user whether the page may be left.
+    fn ask_to_unload(&self) -> bool {
+        let (chan, port) = generic_channel::channel().expect("Failed to create IPC channel!");
+        let msg = EmbedderMsg::AllowUnload(self.webview_id(), chan);
+        self.send_to_embedder(msg);
+        // This can be Err when the window is closing as a result of exiting a pipeline.
+        port.recv()
+            .ok()
+            .is_none_or(|allowed| allowed == AllowOrDeny::Allow)
     }
 
     /// Tells a frame that the page around it is left or closed: steps 10.1 to 10.3 of
