@@ -54,6 +54,7 @@ mod multiprocess {
     pub(crate) mod history_of_replaced_page;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
+    pub(crate) mod indexeddb_damaged;
     pub(crate) mod indexeddb_stored_values;
     pub(crate) mod large_glyphs;
     pub(crate) mod left_frame_of_another_site;

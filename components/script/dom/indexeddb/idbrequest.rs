@@ -527,7 +527,7 @@ impl IDBRequest {
         });
 
         // Step 4: Add request to the end of transaction’s request list.
-        transaction.add_request(&request);
+        transaction.add_request();
 
         // Step 5: Run the operation, and queue a returning task in parallel
         // the result will be put into `receiver`

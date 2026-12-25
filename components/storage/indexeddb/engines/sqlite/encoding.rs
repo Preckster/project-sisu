@@ -178,12 +178,17 @@ fn decode_stringy(buffer: &[u8], pos: &mut usize) -> Option<Vec<u16>> {
     Some(decoded)
 }
 
+/// How deep the arrays of a stored key may be nested. Reading takes a frame of the stack for
+/// each level, and a damaged key could name millions of them.
+const MAX_DEPTH: usize = 2000;
+
 fn internal_deserialize(
     buffer: &[u8],
     pos: &mut usize,
     mut type_offset: u8,
+    depth: usize,
 ) -> Option<IndexedDBKeyType> {
-    if *pos >= buffer.len() {
+    if *pos >= buffer.len() || depth > MAX_DEPTH {
         return None;
     }
     let key_type = buffer[*pos];
@@ -195,7 +200,7 @@ fn internal_deserialize(
             type_offset = 0;
         }
         while *pos < buffer.len() && buffer[*pos] != type_offset {
-            arr.push(internal_deserialize(buffer, pos, type_offset)?);
+            arr.push(internal_deserialize(buffer, pos, type_offset, depth + 1)?);
             type_offset = 0;
         }
         if *pos < buffer.len() {
@@ -230,7 +235,7 @@ fn internal_deserialize(
 
 pub fn deserialize(data: &[u8]) -> Option<IndexedDBKeyType> {
     let mut pos = 0;
-    internal_deserialize(data, &mut pos, 0)
+    internal_deserialize(data, &mut pos, 0, 0)
 }
 
 #[cfg(test)]
@@ -284,6 +289,18 @@ mod tests {
                 .expect(format!("Failed to deserialize key: {:?}", key).as_str());
             assert_eq!(key, &deserialized);
         }
+    }
+
+    #[test]
+    fn test_nesting_without_end_is_not_a_key() {
+        // Every third byte goes one more array deep.
+        assert_eq!(deserialize(&vec![0xf0; 1_000_000]), None);
+
+        let mut key = IndexedDBKeyType::Number(1.0);
+        for _ in 0..1000 {
+            key = IndexedDBKeyType::Array(vec![key]);
+        }
+        assert_eq!(deserialize(&serialize(&key)), Some(key));
     }
 
     #[test]

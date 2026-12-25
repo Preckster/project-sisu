@@ -147,7 +147,11 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
             .into_iter()
             .map(|store_name| {
                 let key_generator_snapshot = if mode == IndexedDBTxnMode::Readwrite {
+                    // A number that cannot be read is not restored: nothing can be written
+                    // to that store either.
                     self.key_generator_current_number(&store_name)
+                        .ok()
+                        .flatten()
                         .map(|current_number| KeyGeneratorSnapshot {
                             store_name: store_name.clone(),
                             current_number,
@@ -545,7 +549,9 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
         // key generator for each object store in the transaction’s scope is
         // reverted to the value it had before the transaction was started.
         let res = self.restore_key_generators_after_abort(&key_generator_snapshots);
-        debug_assert!(res.is_ok(), "Restoring key generators should not fail.");
+        if let Err(error) = res {
+            error!("Could not restore the key generators: {error}");
+        }
 
         // Keep scheduling metadata until script reports TransactionFinished.
         // https://w3c.github.io/IndexedDB/#transaction-lifetime
@@ -563,8 +569,10 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
         self.pending_commit_callbacks.remove(&txn);
     }
 
-    fn key_generator_current_number(&self, store_name: &str) -> Option<i64> {
-        self.engine.key_generator_current_number(store_name)
+    fn key_generator_current_number(&self, store_name: &str) -> DbResult<Option<i64>> {
+        self.engine
+            .key_generator_current_number(store_name)
+            .map_err(|err| format!("{err:?}"))
     }
 
     fn set_key_generator_current_number(
@@ -594,9 +602,9 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
     /// <https://w3c.github.io/IndexedDB/#key-generator-construct>
     fn object_store(&self, store_name: &str) -> DbResult<IndexedDBObjectStore> {
         // A key generator has a current number.
-        let key_generator_current_number = self.key_generator_current_number(store_name);
+        let key_generator_current_number = self.key_generator_current_number(store_name)?;
         Ok(IndexedDBObjectStore {
-            key_path: self.key_path(store_name),
+            key_path: self.key_path(store_name)?,
             has_key_generator: key_generator_current_number.is_some(),
             key_generator_current_number,
             indexes: self.indexes(store_name)?,
@@ -611,8 +619,10 @@ impl<E: KvsEngine> IndexedDBEnvironment<E> {
             .collect()
     }
 
-    fn key_path(&self, store_name: &str) -> Option<KeyPath> {
-        self.engine.key_path(store_name)
+    fn key_path(&self, store_name: &str) -> DbResult<Option<KeyPath>> {
+        self.engine
+            .key_path(store_name)
+            .map_err(|err| format!("{err:?}"))
     }
 
     fn object_store_names(&self) -> DbResult<Vec<String>> {
@@ -1471,14 +1481,16 @@ impl IndexedDBManager {
             return debug_assert!(false, "Db should have been created");
         };
         db.finish_transaction(upgrade.transaction);
-        let res = db.set_version(upgrade.old);
-        debug_assert!(res.is_ok(), "Setting a db version should not fail.");
+        if let Err(error) = db.set_version(upgrade.old) {
+            error!("Could not restore the database version: {error}");
+        }
 
         // Step 4. Set connection’s object store set to the set of object stores
         // in database if database previously existed, or the empty set if
         // database was newly created.
-        let res = db.restore_object_stores(&upgrade.object_stores);
-        debug_assert!(res.is_ok(), "Restoring object stores should not fail.");
+        if let Err(error) = db.restore_object_stores(&upgrade.object_stores) {
+            error!("Could not restore the object stores: {error}");
+        }
     }
 
     /// Aborting the current upgrade for an origin.
@@ -1669,14 +1681,42 @@ impl IndexedDBManager {
             .get_mut(&key)
             .expect("Db should have been opened.");
 
+        // What the steps below read is read first: a damaged database fails the open request
+        // and starts no transaction.
+        let stored = db.object_store_names().and_then(|scope| {
+            let old_version = db.version().map_err(|err| format!("{err:?}"))?;
+            let object_stores = db.object_stores()?;
+            Ok((scope, old_version, object_stores))
+        });
+
         // Step 2: Let transaction be a new upgrade transaction with connection used as connection.
         let transaction = self.serial_number_counter;
         self.serial_number_counter += 1;
 
+        // Step 8: Set db’s version to version. This change is considered part of the
+        // transaction, and so if the transaction is aborted, this change is reverted.
+        let stored = stored.and_then(|stored| {
+            db.set_version(new_version)?;
+            Ok(stored)
+        });
         // Step 3: Set transaction’s scope to connection’s object store set.
-        let scope = db
-            .object_store_names()
-            .expect("Fetching object store names should not fail.");
+        // Step 7: Let old version be db’s version.
+        let (scope, old_version, object_stores) = match stored {
+            Ok(stored) => stored,
+            Err(error) => {
+                *processed = true;
+                let id = *id;
+                if let Err(error) = sender.send(ConnectionMsg::DatabaseError {
+                    id,
+                    name: db_name.clone(),
+                    error: BackendError::DbErr(error),
+                }) {
+                    debug!("Script exit during indexeddb database open {error:?}");
+                }
+                self.remove_connection(&key, &id);
+                return;
+            },
+        };
 
         // Step 4: Set db’s upgrade transaction to transaction.
         // Backend tracks the active upgrade transaction in `pending_upgrade` below.
@@ -1686,17 +1726,6 @@ impl IndexedDBManager {
         // Step 6: Start transaction.
         // Backend transactions are started by the scheduler when requests are queued;
         // newly created upgrade transactions are therefore initially inactive.
-
-        // Step 7: Let old version be db’s version.
-        let old_version = db.version().expect("DB should have a version.");
-        let object_stores = db
-            .object_stores()
-            .expect("Fetching object stores should not fail.");
-
-        // Step 8: Set db’s version to version. This change is considered part of the
-        // transaction, and so if the transaction is aborted, this change is reverted.
-        db.set_version(new_version)
-            .expect("Setting the version should not fail");
 
         // Step 9: Set request’s processed flag to true.
         *processed = true;
@@ -2020,9 +2049,23 @@ impl IndexedDBManager {
         let object_store_names = self
             .databases
             .get(&key)
-            .and_then(|db| db.object_store_names().ok())
-            .unwrap_or_default();
+            .map_or_else(|| Ok(Vec::new()), |db| db.object_store_names());
         *processed = true;
+        let object_store_names = match object_store_names {
+            Ok(names) => names,
+            Err(error) => {
+                let id = *id;
+                if let Err(error) = sender.send(ConnectionMsg::DatabaseError {
+                    id,
+                    name: db_name.clone(),
+                    error: BackendError::DbErr(error),
+                }) {
+                    debug!("Script exit during indexeddb database open {error:?}");
+                }
+                self.remove_connection(&key, &id);
+                return;
+            },
+        };
         if sender
             .send(ConnectionMsg::Connection {
                 name: db_name.clone(),
@@ -2317,17 +2360,11 @@ impl IndexedDBManager {
             },
             SyncOperation::GetObjectStore(sender, origin, db_name, store_name) => {
                 // FIXME:(arihant2math) Should we error out more aggressively here?
-                let result = self.get_database(origin, db_name).map(|db| {
-                    let key_generator_current_number = db.key_generator_current_number(&store_name);
-                    IndexedDBObjectStore {
-                        key_path: db.key_path(&store_name),
-                        has_key_generator: key_generator_current_number.is_some(),
-                        key_generator_current_number,
-                        indexes: db.indexes(&store_name).unwrap_or_default(),
-                        name: store_name,
-                    }
-                });
-                let _ = sender.send(result.ok_or(BackendError::DbNotFound));
+                let result = match self.get_database(origin, db_name) {
+                    Some(db) => db.object_store(&store_name).map_err(BackendError::DbErr),
+                    None => Err(BackendError::DbNotFound),
+                };
+                let _ = sender.send(result);
             },
             SyncOperation::Commit(callback, origin, db_name, txn) => {
                 // https://w3c.github.io/IndexedDB/#commit-a-transaction
@@ -2620,7 +2657,7 @@ mod tests {
         let mut env = IndexedDBEnvironment::new(engine, sender);
 
         env.create_object_store("books", None, true).unwrap();
-        assert_eq!(env.key_generator_current_number("books"), Some(1));
+        assert_eq!(env.key_generator_current_number("books"), Ok(Some(1)));
 
         env.register_transaction(1, IndexedDBTxnMode::Readwrite, vec!["books".to_string()]);
         env.set_key_generator_current_number("books", 345680)
@@ -2628,6 +2665,6 @@ mod tests {
 
         env.abort_transaction(1);
 
-        assert_eq!(env.key_generator_current_number("books"), Some(1));
+        assert_eq!(env.key_generator_current_number("books"), Ok(Some(1)));
     }
 }

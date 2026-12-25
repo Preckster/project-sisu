@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use log::{info, warn};
 use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
+use rusqlite::types::Type;
 use rusqlite::{Connection, Error, OptionalExtension, params};
 use sea_query::{Condition, Expr, ExprTrait, IntoCondition, SqliteQueryBuilder};
 use sea_query_rusqlite::RusqliteBinder;
@@ -60,6 +61,24 @@ fn range_to_query(range: IndexedDBKeyRange) -> Condition {
         condition = condition.add(part);
     }
     condition
+}
+
+/// The error for stored data that does not have the form it was written in. A damaged file must
+/// give the request an error, not end the thread that serves every page.
+fn unreadable(what: &str) -> Error {
+    Error::FromSqlConversionFailure(
+        0,
+        Type::Blob,
+        format!("the stored {what} cannot be read").into(),
+    )
+}
+
+fn read_key(stored: &[u8]) -> Result<IndexedDBKeyType, Error> {
+    encoding::deserialize(stored).ok_or_else(|| unreadable("key"))
+}
+
+fn read_key_path(stored: &[u8]) -> Result<KeyPath, Error> {
+    postcard::from_bytes(stored).map_err(|_| unreadable("key path"))
 }
 
 pub struct SqliteEngine {
@@ -495,7 +514,7 @@ impl SqliteEngine {
         let object_store = connection.query_row(
             "SELECT * FROM object_store WHERE name = ?",
             params![store_name.to_string()],
-            |row| Ok(object_store_model::Model::try_from(row).unwrap()),
+            |row| object_store_model::Model::try_from(row),
         )?;
 
         // Delete the index if it exists
@@ -612,6 +631,15 @@ impl KvsEngine for SqliteEngine {
                     },
                 };
 
+                if !matches!(request.operation, AsyncOperation::Schema(_)) &&
+                    let Some(Err(error)) = object_store.key_path.as_deref().map(read_key_path)
+                {
+                    request
+                        .operation
+                        .notify_error(BackendError::DbErr(format!("{error:?}")));
+                    continue;
+                }
+
                 match request.operation {
                     AsyncOperation::ReadWrite(AsyncReadWriteOperation::PutItem {
                         callback,
@@ -677,11 +705,7 @@ impl KvsEngine for SqliteEngine {
                     }) => {
                         let _ = callback.send(
                             Self::get_all_keys(&connection, object_store, key_range, count)
-                                .map(|keys| {
-                                    keys.into_iter()
-                                        .map(|k| encoding::deserialize(&k).unwrap())
-                                        .collect()
-                                })
+                                .and_then(|keys| keys.iter().map(|k| read_key(k)).collect())
                                 .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
                         );
                     },
@@ -721,15 +745,18 @@ impl KvsEngine for SqliteEngine {
                     }) => {
                         let _ = callback.send(
                             Self::get_all_records(&connection, object_store, key_range, limit)
-                                .map(|records| {
+                                .and_then(|records| {
                                     records
                                         .into_iter()
-                                        .map(|(key, data)| IndexedDBRecord {
-                                            key: encoding::deserialize(&key).unwrap(),
-                                            primary_key: encoding::deserialize(&key).unwrap(),
-                                            value: data,
+                                        .map(|(key, data)| {
+                                            let key = read_key(&key)?;
+                                            Ok(IndexedDBRecord {
+                                                primary_key: key.clone(),
+                                                key,
+                                                value: data,
+                                            })
                                         })
-                                        .collect()
+                                        .collect::<Result<Vec<_>, Error>>()
                                 })
                                 .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
                         );
@@ -746,7 +773,7 @@ impl KvsEngine for SqliteEngine {
                     }) => {
                         let _ = callback.send(
                             Self::get_key(&connection, object_store, key_range)
-                                .map(|key| key.map(|k| encoding::deserialize(&k).unwrap()))
+                                .and_then(|key| key.map(|k| read_key(&k)).transpose())
                                 .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
                         );
                     },
@@ -802,18 +829,11 @@ impl KvsEngine for SqliteEngine {
         });
     }
 
-    fn key_generator_current_number(&self, store_name: &str) -> Option<i64> {
-        self.connection
-            .prepare("SELECT * FROM object_store WHERE name = ?")
-            .and_then(|mut stmt| {
-                stmt.query_row(params![store_name.to_string()], |r| {
-                    let object_store = object_store_model::Model::try_from(r).unwrap();
-                    Ok(object_store.auto_increment)
-                })
-            })
-            .optional()
-            .unwrap()
-            .and_then(|current_number| (current_number != 0).then_some(current_number))
+    fn key_generator_current_number(&self, store_name: &str) -> Result<Option<i64>, Self::Error> {
+        let object_store = Self::object_store_by_name(&self.connection, store_name).optional()?;
+        Ok(object_store
+            .map(|object_store| object_store.auto_increment)
+            .filter(|current_number| *current_number != 0))
     }
 
     fn set_key_generator_current_number(
@@ -842,21 +862,13 @@ impl KvsEngine for SqliteEngine {
         Ok(())
     }
 
-    fn key_path(&self, store_name: &str) -> Option<KeyPath> {
-        self.connection
-            .prepare("SELECT * FROM object_store WHERE name = ?")
-            .and_then(|mut stmt| {
-                stmt.query_row(params![store_name.to_string()], |r| {
-                    let object_store = object_store_model::Model::try_from(r).unwrap();
-                    Ok(object_store
-                        .key_path
-                        .map(|key_path| postcard::from_bytes(&key_path).unwrap()))
-                })
-            })
-            .optional()
-            .unwrap()
-            // TODO: Wrong, same issues as has_key_generator
-            .unwrap_or_default()
+    fn key_path(&self, store_name: &str) -> Result<Option<KeyPath>, Self::Error> {
+        // TODO: Wrong, same issues as has_key_generator
+        let object_store = Self::object_store_by_name(&self.connection, store_name).optional()?;
+        object_store
+            .and_then(|object_store| object_store.key_path)
+            .map(|key_path| read_key_path(&key_path))
+            .transpose()
     }
 
     fn object_store_names(&self) -> Result<Vec<String>, Self::Error> {
@@ -888,7 +900,7 @@ impl KvsEngine for SqliteEngine {
                 let model = object_store_index_model::Model::try_from(row)?;
                 Ok(IndexedDBIndex {
                     name: model.name,
-                    key_path: postcard::from_bytes(&model.key_path).unwrap(),
+                    key_path: read_key_path(&model.key_path)?,
                     unique: model.unique_index,
                     multi_entry: model.multi_entry_index,
                 })
@@ -1091,7 +1103,11 @@ mod tests {
         let create_result = result.unwrap();
         assert_eq!(create_result, CreateObjectResult::AlreadyExists);
         // Ensure store was not overwritten
-        assert!(db.key_generator_current_number(store_name).is_some());
+        assert!(
+            db.key_generator_current_number(store_name)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -1164,7 +1180,7 @@ mod tests {
         let result = db.create_store(store_name, Some(KeyPath::String("test".to_string())), true);
         assert!(result.is_ok());
         assert_eq!(
-            db.key_path(store_name),
+            db.key_path(store_name).unwrap(),
             Some(KeyPath::String("test".to_string()))
         );
     }
