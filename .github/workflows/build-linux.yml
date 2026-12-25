@@ -373,6 +373,9 @@ jobs:
           # The device is taken away under the window, which must go on with a new one.
           ICED_BACKEND=wgpu check --lose-card
           grep -q 'a new one draws the window' "$log"
+          # The engine on the system's adapter: Mesa's software renderer stands in.
+          check --card-for-pages
+          grep -q "pages are drawn on the system's graphics adapter" "$log"
 
       # The test of issue #78 that opening the new tab page and the welcome page causes no
       # network request (docs/shell.md). Both steps run the program as built, with its window, and
@@ -1104,6 +1107,15 @@ jobs:
           RUSTFLAGS: -D warnings
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test typing_page
+
+      # Issue #1251: the program exports none of zlib's names (etc/zlib-names-local.ver), so that the
+      # system's libraries keep to the system's zlib.
+      - name: The window exports no name of zlib (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test zlib_names
 
       # Issue #934: every page test of the window once more, with the pages in content processes
       # (preck/shell/tests/support/processes.rs). It includes crash_page, which ends one.
