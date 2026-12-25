@@ -46,6 +46,10 @@ enum Image {
     /// Nowhere, and never: the window is gone. Painting answers every request for a key of a
     /// window that is gone with the same number, so a key that is given twice is such a one.
     WindowGone,
+    /// Nowhere: the message that added it was refused, because the process's share of the
+    /// descriptors was used up (#744). The process does not know, so what it says of the image
+    /// later is left out and is no refusal.
+    Lost,
 }
 
 /// What may be done with a key that a canvas or a WebGL context is to be given.
@@ -122,7 +126,30 @@ impl Images {
         match self.images.get(&key) {
             Some(Image::Unused) => ForCanvas::Free,
             Some(Image::WindowGone) => ForCanvas::Late,
-            Some(Image::Added | Image::Drawn | Image::Deleted) | None => ForCanvas::No,
+            Some(Image::Added | Image::Drawn | Image::Deleted | Image::Lost) | None => {
+                ForCanvas::No
+            },
+        }
+    }
+
+    /// The message with `updates` was refused for the share: the images that it adds do not
+    /// come.
+    pub(crate) fn lose(&mut self, updates: &[ImageUpdate]) {
+        let mut lose = |key| {
+            if let Some(image @ Image::Unused) = self.images.get_mut(&key) {
+                *image = Image::Lost;
+            }
+        };
+        for update in updates {
+            match update {
+                ImageUpdate::AddImage(key, ..) => lose(*key),
+                ImageUpdate::AddImages(bundle) => {
+                    for (key, ..) in bundle.iter() {
+                        lose(key);
+                    }
+                },
+                _ => {},
+            }
         }
     }
 
@@ -171,7 +198,8 @@ impl Images {
                 },
                 ImageUpdate::DeleteImage(key) => {
                     let there = self.is_there(&plan, painter, *key)?;
-                    if there {
+                    // A lost one is deleted like one that is there, and painting hears nothing.
+                    if there || self.after(&plan, *key) == Some(Image::Lost) {
                         plan.images.insert(*key, Image::Deleted);
                     }
                     there
@@ -213,7 +241,7 @@ impl Images {
                 Ok(true)
             },
             Some(Image::WindowGone) => Ok(false),
-            Some(Image::Added | Image::Drawn | Image::Deleted) => {
+            Some(Image::Added | Image::Drawn | Image::Deleted | Image::Lost) => {
                 Err(refused(MESSAGE, key, "whose key it has used already"))
             },
             None => Err(refused(
@@ -231,7 +259,7 @@ impl Images {
         of_window(MESSAGE, painter, key)?;
         match self.after(plan, key) {
             Some(Image::Added) => Ok(true),
-            Some(Image::Deleted | Image::WindowGone) => Ok(false),
+            Some(Image::Deleted | Image::WindowGone | Image::Lost) => Ok(false),
             Some(Image::Unused) => Err(refused(MESSAGE, key, "which it has not added")),
             Some(Image::Drawn) => Err(refused(
                 MESSAGE,
@@ -267,7 +295,7 @@ impl Images {
             match self.images.get(&key) {
                 Some(_) if PainterId::from(key.0) != painter => {},
                 Some(Image::Unused | Image::Added | Image::Drawn) => there.push(key),
-                Some(Image::Deleted | Image::WindowGone) => {},
+                Some(Image::Deleted | Image::WindowGone | Image::Lost) => {},
                 None => {
                     return Err(refused(
                         MESSAGE,

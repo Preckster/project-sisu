@@ -33,21 +33,23 @@ use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
-    InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PixelFormat, PrefValue, Preferences, RefreshDriver,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
-    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
-    WebViewId, WheelDelta, WheelEvent, WheelMode,
+    InputMethodType, JSValue, KeyboardEvent, LinkLoad, LoadStatus, Modifiers, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts,
+    PermissionFeature, PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue,
+    Preferences, RefreshDriver, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::closed_tabs::ClosedTabs;
+use crate::counter::Document;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
+use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::settings::proxy;
@@ -207,7 +209,7 @@ struct Shared {
     middle_press: Cell<Option<u64>>,
     /// The links that were clicked with the middle button and that the window has not opened,
     /// each with the address of the document that holds it.
-    middle_links: RefCell<Vec<(Url, Url)>>,
+    middle_links: RefCell<Vec<(Url, Url, LinkLoad)>>,
     /// Counts the documents that have started to load. A reading of the page that was asked for
     /// in an earlier document is thrown away when it comes back.
     document: Cell<u64>,
@@ -224,11 +226,12 @@ struct Shared {
     /// What the window has to know for the site button, in the order it happened: a new document
     /// starts, and the blocker answers a request (`site_state.rs`).
     seen: RefCell<Vec<Seen>>,
-    /// The site's icon, and the site that it was given for.
-    icon: RefCell<Option<(SiteIcon, Site)>>,
+    /// The site's icon, and the site that it was given for. No site: the icon came before the
+    /// engine said the page's first address, which says it then.
+    icon: RefCell<Option<(SiteIcon, Option<Site>)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
-    permissions: RefCell<Vec<PermissionAsk>>,
+    permissions: RefCell<Waiting<PipelineId, PermissionAsk>>,
     /// Where the person is typing in the page, if a field of the page has the keyboard (the
     /// engine's request for an input method), so that the system's input method can be put
     /// beside it.
@@ -276,6 +279,16 @@ pub struct PermissionAsk {
     origin: String,
     is_frame: bool,
     reply: Reply,
+}
+
+/// The document that a request of the page itself waits for (`permission/waiting.rs`).
+fn waits_for(source: &PermissionSource) -> Option<PipelineId> {
+    (!source.is_frame).then_some(source.pipeline_id)
+}
+
+/// The engine's number of a document, as `site_state.rs` keeps it.
+fn document_of(id: PipelineId) -> Document {
+    (id.namespace_id.0, id.index.0.get())
 }
 
 /// How a request is answered: a permission of the engine's list, or a page's read of the
@@ -365,24 +378,28 @@ impl ClipboardDelegate for ClipboardGate {
         match request.reader().clone() {
             ClipboardReader::Person => DefaultClipboardDelegate.get_text(webview, request),
             ClipboardReader::Page(source) => {
-                self.0.permissions.borrow_mut().push(PermissionAsk {
+                let document = waits_for(&source);
+                let ask = PermissionAsk {
                     feature: None,
                     origin: source.origin,
                     is_frame: source.is_frame,
                     reply: Reply::Clipboard(webview, request),
-                });
+                };
+                self.0.permissions.borrow_mut().push(document, ask);
                 self.0.changed();
             },
         }
     }
 
     fn read_refused(&self, _webview: WebView, source: PermissionSource) {
-        self.0.permissions.borrow_mut().push(PermissionAsk {
+        let document = waits_for(&source);
+        let ask = PermissionAsk {
             feature: None,
             origin: source.origin,
             is_frame: source.is_frame,
             reply: Reply::Refused,
-        });
+        };
+        self.0.permissions.borrow_mut().push(document, ask);
         self.0.changed();
     }
 
@@ -476,10 +493,27 @@ fn site_of(url: &Url) -> Option<Site> {
 }
 
 /// The kept icon, if the page is still on the site that it was given for.
-fn icon_on(kept: Option<&(SiteIcon, Site)>, url: Option<&Url>) -> Option<SiteIcon> {
-    let site = url.and_then(site_of);
-    kept.filter(|(_, of)| site.as_ref() == Some(of))
+fn icon_on(kept: Option<&(SiteIcon, Option<Site>)>, url: Option<&Url>) -> Option<SiteIcon> {
+    let site = url.and_then(site_of)?;
+    kept.filter(|(_, of)| of.as_ref() == Some(&site))
         .map(|(icon, _)| icon.clone())
+}
+
+impl Shared {
+    /// Keeps the icon that the engine has now, for the site of the address it has said.
+    fn keep_icon(&self, icon: Option<SiteIcon>) {
+        let site = self.url.borrow().as_ref().and_then(site_of);
+        *self.icon.borrow_mut() = icon.map(|icon| (icon, site));
+    }
+
+    /// Keeps the page's address. The engine says it and the icon on two channels and reads
+    /// them in no fixed order, so the first page's icon may be here first (issue #1621).
+    fn keep_address(&self, url: Url) {
+        if let Some((_, site @ None)) = self.icon.borrow_mut().as_mut() {
+            *site = site_of(&url);
+        }
+        *self.url.borrow_mut() = Some(url);
+    }
 }
 
 /// The engine's picture as the window keeps it.
@@ -532,7 +566,7 @@ impl WebViewDelegate for Delegate {
         if self.0.url.borrow().as_ref() != Some(&url) {
             *self.0.crashed.borrow_mut() = None;
         }
-        *self.0.url.borrow_mut() = Some(url);
+        self.0.keep_address(url);
         self.0.changed();
     }
 
@@ -550,27 +584,40 @@ impl WebViewDelegate for Delegate {
     /// The engine has the icon of the tab's own page (never a frame's). It asks the page's own
     /// site for it, with or without this window.
     fn notify_favicon_changed(&self, webview: WebView) {
-        let icon = webview.favicon().and_then(|image| site_icon(&image));
-        let site = self.0.url.borrow().as_ref().and_then(site_of);
-        *self.0.icon.borrow_mut() = icon.zip(site);
+        self.0
+            .keep_icon(webview.favicon().and_then(|image| site_icon(&image)));
         self.0.changed();
     }
 
+    /// Told for every document, also for one after which the load status does not change.
+    fn notify_new_document(&self, webview: WebView, document: PipelineId) {
+        // The engine's page for a failure belongs to the document that it replaced.
+        self.0.document.set(self.0.document.get() + 1);
+        *self.0.failure.borrow_mut() = None;
+        *self.0.replaced_failure.borrow_mut() = None;
+        // The field of the old document has gone with it.
+        *self.0.input_method.borrow_mut() = None;
+        // A new document replaces the one on screen (the site button's rule SN3).
+        self.0
+            .seen
+            .borrow_mut()
+            .push(Seen::NewDocument(document_of(document)));
+        // What it asked for before this call is handed to the window now.
+        self.0.permissions.borrow_mut().announce(document);
+        // What the old document was told of the place goes with it (rule LQ3).
+        self.0.location.new_document(&webview, document);
+        // The status and the readings were the old document's too. A reload says nothing of
+        // its start, and a kept page that is shown again may say nothing at all: take the
+        // engine's status now, and read the page again if it is an engine's page (rule HI1).
+        self.0.status.set(Some(webview.load_status()));
+        self.0.failure_read_at.set(None);
+        self.0.failure_read_done.set(None);
+        self.0.changed();
+        read_failure(&self.0, &webview);
+    }
+
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
-        if status == LoadStatus::Started {
-            // The engine's page for a failure belongs to the document that it replaced.
-            self.0.document.set(self.0.document.get() + 1);
-            *self.0.failure.borrow_mut() = None;
-            *self.0.replaced_failure.borrow_mut() = None;
-            // The field of the old document has gone with it.
-            *self.0.input_method.borrow_mut() = None;
-            // A new document replaces the one on screen (the site button's rule SN3).
-            self.0.seen.borrow_mut().push(Seen::NewDocument);
-            // What the old document was told of the place goes with it (rule LQ3).
-            self.0.location.new_document(&webview);
-        }
-        // A document has arrived, so a reading that was put away is of a page that has gone. The
-        // engine's own page for a failure reports no `Started`, only these two.
+        // A document has arrived, so a reading that was put away is of a page that has gone.
         if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
             *self.0.replaced_failure.borrow_mut() = None;
         }
@@ -623,12 +670,14 @@ impl WebViewDelegate for Delegate {
     fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
         let feature = feature_of(request.feature());
         let source = request.source().clone();
-        self.0.permissions.borrow_mut().push(PermissionAsk {
+        let document = waits_for(&source);
+        let ask = PermissionAsk {
             feature: Some(feature),
             origin: source.origin,
             is_frame: source.is_frame,
             reply: Reply::Permission(request),
-        });
+        };
+        self.0.permissions.borrow_mut().push(document, ask);
         self.0.changed();
     }
 
@@ -715,8 +764,17 @@ impl WebViewDelegate for Delegate {
         self.0.changed();
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: Url, document_url: Url) {
-        self.0.middle_links.borrow_mut().push((url, document_url));
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: Url,
+        document_url: Url,
+        link: LinkLoad,
+    ) {
+        self.0
+            .middle_links
+            .borrow_mut()
+            .push((url, document_url, link));
         self.0.changed();
     }
 
@@ -737,8 +795,10 @@ impl WebViewDelegate for Delegate {
             // The tab's address is the page of a request whose referrer a referrer policy left
             // empty.
             let tab = webview.url().map(|url| url.to_string());
+            let document = load.request().pipeline_id.map(document_of);
             if let Some(asked) = hook.intercept_asked(load, tab.as_deref()) {
                 self.0.seen.borrow_mut().push(Seen::Answered {
+                    document,
                     cause: asked.cause,
                     answer: asked.answer,
                     kind: asked.question.kind,
@@ -1313,7 +1373,7 @@ impl Engine {
         };
         engine.set_less_motion(less_motion);
         limit::step("making the first page");
-        let first = engine.make_view(url);
+        let first = engine.make_view(url, None);
         // The first page is the one that is shown.
         first.webview.show();
         engine.views.push(first);
@@ -1336,10 +1396,14 @@ impl Engine {
     }
 
     /// A page of the engine that loads `url`, hidden: [`Engine::select_tab`] shows it.
-    fn make_view(&self, url: Url) -> View {
+    fn make_view(&self, url: Url, link: Option<LinkLoad>) -> View {
         let shared = Rc::new(Shared::default());
         shared.requested.borrow_mut().push(url.to_string());
-        let webview = WebViewBuilder::new(&self.servo, self.context.clone())
+        let mut builder = WebViewBuilder::new(&self.servo, self.context.clone());
+        if let Some(link) = link {
+            builder = builder.opened_by_link(link);
+        }
+        let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
             .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
@@ -1379,7 +1443,16 @@ impl Engine {
     /// engine does to keep sites apart (one process for each site, where it does so) is what it
     /// does for a tab; nothing here chooses.
     pub fn open_tab(&mut self, url: Url) -> usize {
-        let view = self.make_view(url);
+        self.add_view(url, None)
+    }
+
+    /// [`Engine::open_tab`] for a link of a page, with what [`Engine::take_middle_links`] gave.
+    pub fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> usize {
+        self.add_view(url, Some(link))
+    }
+
+    fn add_view(&mut self, url: Url, link: Option<LinkLoad>) -> usize {
+        let view = self.make_view(url, link);
         self.views.push(view);
         self.views.len() - 1
     }
@@ -1515,7 +1588,7 @@ impl Engine {
     pub fn take_permission_asks_of(&self, index: usize) -> Vec<PermissionAsk> {
         self.views
             .get(index)
-            .map(|view| view.shared.permissions.take())
+            .map(|view| view.shared.permissions.borrow_mut().take_ready())
             .unwrap_or_default()
     }
 
@@ -1534,7 +1607,7 @@ impl Engine {
     /// answered (`PermissionAsk::allow`, `deny`, `not_now`): the page goes on meanwhile, and a
     /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
-        self.view().shared.permissions.take()
+        self.view().shared.permissions.borrow_mut().take_ready()
     }
 
     /// The files that the navigations of any tab led to since the last call, in order (rule DL1
@@ -1875,7 +1948,7 @@ impl Engine {
 
     /// The links that were clicked with the middle button in the shown tab, each with the
     /// address of the document that it was in. Those of the other tabs are dropped.
-    pub fn take_middle_links(&self) -> Vec<(Url, Url)> {
+    pub fn take_middle_links(&self) -> Vec<(Url, Url, LinkLoad)> {
         let mut shown = Vec::new();
         for (index, view) in self.views.iter().enumerate() {
             let links = view.shared.middle_links.take();
@@ -2238,7 +2311,7 @@ mod icon_tests {
         let url = |address: &str| Url::parse(address).expect("an address");
         let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
         let site = site_of(&url("https://example.org/one")).expect("a site");
-        let kept = (icon.clone(), site);
+        let kept = (icon.clone(), Some(site));
         let on = |address: &str| icon_on(Some(&kept), Some(&url(address)));
         assert_eq!(on("https://example.org:443/two"), Some(icon));
         for other in [
@@ -2249,5 +2322,22 @@ mod icon_tests {
             assert_eq!(on(other), None, "{other}");
         }
         assert_eq!(icon_on(Some(&kept), None), None);
+    }
+
+    #[test]
+    fn an_icon_that_comes_before_the_address_is_shown_once_the_address_is_there() {
+        let url = |address: &str| Url::parse(address).expect("an address");
+        let icon = SiteIcon::new(1, 1, &[1, 2, 3, 4]).expect("an icon");
+        let shared = Shared::default();
+        let shown = || icon_on(shared.icon.borrow().as_ref(), shared.url.borrow().as_ref());
+
+        shared.keep_icon(Some(icon.clone()));
+        assert_eq!(shown(), None);
+        shared.keep_address(url("https://example.org/one"));
+        assert_eq!(shown(), Some(icon));
+
+        // It is that site's from then on, and of no site that comes later.
+        shared.keep_address(url("https://example.com/"));
+        assert_eq!(shown(), None);
     }
 }
