@@ -1,3 +1,9 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
 # Check 61: the answer of a script that the embedder asked for (#1600)
 
 `FinishJavaScriptEvaluation` names an evaluation by a number that the first process counts up, so a
