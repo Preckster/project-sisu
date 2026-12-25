@@ -66,6 +66,7 @@ mod multiprocess {
     pub(crate) mod loaded_again;
     pub(crate) mod lost_pages;
     pub(crate) mod many_workers;
+    pub(crate) mod media_broken_off;
     pub(crate) mod media_process;
     pub(crate) mod no_cors_body;
     pub(crate) mod no_cors_delete;
