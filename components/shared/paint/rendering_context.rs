@@ -27,6 +27,8 @@ use surfman::{
 };
 use webrender_api::units::{DeviceIntRect, DevicePixel};
 
+use crate::window_adapter::{self, AdapterLuid};
+
 /// The `RenderingContext` trait defines a set of methods for managing
 /// an OpenGL or GLES rendering context.
 /// Implementors of this trait are responsible for handling the creation,
@@ -103,6 +105,11 @@ pub trait RenderingContext {
     /// taken from the context before ([`Self::gleam_gl_api`], textures) is of no use then.
     fn renew(&self) -> Result<(), Error> {
         Err(Error::UnsupportedOnThisPlatform)
+    }
+    /// Whether the window has gone to another graphics adapter than the one that this
+    /// context's device was chosen for, so that [`Self::renew`] would follow it.
+    fn adapter_changed(&self) -> bool {
+        false
     }
 }
 
@@ -413,6 +420,8 @@ pub struct SoftwareRenderingContext {
 struct DrawnWith {
     surfman_rendering_info: SurfmanRenderingContext,
     swap_chain: SwapChain<Device>,
+    /// The window's adapter when this device was chosen.
+    asked: Option<AdapterLuid>,
 }
 
 impl DrawnWith {
@@ -423,6 +432,7 @@ impl DrawnWith {
         software: bool,
     ) -> Result<Self, Error> {
         let connection = Connection::new()?;
+        let asked = window_adapter::wanted();
         let adapter = choose_adapter(&connection)?;
         let surfman_rendering_info =
             SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
@@ -441,6 +451,7 @@ impl DrawnWith {
         Ok(DrawnWith {
             surfman_rendering_info,
             swap_chain,
+            asked,
         })
     }
 }
@@ -505,6 +516,7 @@ impl SoftwareRenderingContext {
 
     /// Like [`Self::new`], on the system's graphics adapter and not the software one: the card
     /// that saves power, or with `high_performance` the fast one. There is still no window.
+    /// Where [`Self::draw_beside`] has named the window's adapter, that one comes first.
     ///
     /// What is drawn with this context reaches the card's driver. The engine draws no more
     /// once that device is lost.
@@ -514,11 +526,49 @@ impl SoftwareRenderingContext {
         refresh_driver: Rc<dyn RefreshDriver>,
     ) -> Result<Self, Error> {
         let adapter = if high_performance {
-            Connection::create_hardware_adapter
+            window_adapter::or_hardware
         } else {
-            Connection::create_low_power_adapter
+            window_adapter::or_low_power
         };
         Self::new_with_optional_refresh_driver(size, Some(refresh_driver), adapter, false)
+    }
+
+    /// Names the graphics adapter that the embedder's window draws on, for every context on
+    /// a card in this process: new ones take it, and one that has another says so with
+    /// [`RenderingContext::adapter_changed`]. Only Windows with ANGLE can follow it.
+    pub fn draw_beside(adapter: Option<AdapterLuid>) {
+        window_adapter::want(adapter);
+    }
+
+    /// Whether this context was made to draw on a card, and not in software.
+    pub fn draws_on_card(&self) -> bool {
+        !self.software
+    }
+
+    /// The adapter of this context's device. `None` where the processor draws, and where the
+    /// system gives adapters no LUID.
+    #[cfg(all(windows, feature = "no-wgl"))]
+    #[expect(unsafe_code)]
+    pub fn adapter_luid(&self) -> Option<AdapterLuid> {
+        if self.software {
+            return None;
+        }
+        let drawn = self.drawn.borrow();
+        let native = drawn.surfman_rendering_info.device.borrow().native_device();
+        // SAFETY: the device comes with a reference for us.
+        unsafe { window_adapter::dxgi::adapter_of(native.d3d11_device) }
+    }
+
+    /// Only Windows with ANGLE names a context's adapter.
+    #[cfg(not(all(windows, feature = "no-wgl")))]
+    pub fn adapter_luid(&self) -> Option<AdapterLuid> {
+        None
+    }
+
+    /// The context of [`Self::new_on_system_adapter`] with nothing to time its pictures.
+    #[cfg(all(test, windows, feature = "no-wgl"))]
+    pub(crate) fn new_on_system_adapter_for_test(size: PhysicalSize<u32>) -> Result<Self, Error> {
+        Self::new_with_optional_refresh_driver(size, None, window_adapter::or_low_power, false)
     }
 
     fn new_with_optional_refresh_driver(
@@ -698,6 +748,14 @@ impl RenderingContext for SoftwareRenderingContext {
             .borrow()
             .surfman_rendering_info
             .make_no_context_current()
+    }
+
+    fn adapter_changed(&self) -> bool {
+        let wanted = window_adapter::wanted();
+        !self.software &&
+            wanted.is_some() &&
+            self.drawn.borrow().asked != wanted &&
+            self.adapter_luid() != wanted
     }
 
     /// The same kind of device again. On Windows the processor is taken if the card cannot be

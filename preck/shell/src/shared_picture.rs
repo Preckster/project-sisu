@@ -23,11 +23,12 @@ use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use iced_wgpu::graphics::Viewport;
 use iced_wgpu::wgpu::hal::api::Dx12;
 use iced_wgpu::{primitive, wgpu};
-use windows_d3d::Win32::Foundation::{HANDLE, LUID};
+use windows_d3d::Win32::Foundation::{HANDLE, LUID, S_OK};
 use windows_d3d::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_FENCE_FLAG_SHARED,
     D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC,
@@ -42,7 +43,7 @@ use windows_d3d::Win32::Graphics::Dxgi::{
     DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIDevice, IDXGIKeyedMutex,
     IDXGIResource1,
 };
-use windows_d3d::core::{Interface, PCWSTR};
+use windows_d3d::core::{HRESULT, Interface, PCWSTR};
 
 use crate::picture_slots::{SLOTS, Slots};
 
@@ -150,6 +151,16 @@ impl Picture {
     /// Whether the engine is to copy a picture although it has drawn nothing new. Says so once.
     pub fn take_wants_copy(&self) -> bool {
         std::mem::take(&mut self.state().wants_copy)
+    }
+
+    /// The engine has gone to another adapter: what failed before may work now.
+    pub fn try_again(&self) {
+        let mut state = self.state();
+        if matches!(state.way, Way::Copy(_)) {
+            state.way = Way::Untried;
+            state.slots = Slots::default();
+            state.wants_copy = false;
+        }
     }
 
     /// Sharing does not work: the copy is used from now on.
@@ -296,18 +307,25 @@ impl Device {
         let (slot, free_after) = picture.state().slots.to_write();
         // ANGLE's surfaces are under a keyed mutex, which the engine has let go of.
         let mutex = surface.cast::<IDXGIKeyedMutex>().ok();
+        // Waited for here and not on the card: a window that goes to a device which cannot
+        // open the textures never sets its fence, and a wait in the card's queue would then
+        // hang whatever reads from it.
+        wait_for_window(
+            free_after,
+            // SAFETY: a call that only reads.
+            || unsafe { ring.released.GetCompletedValue() },
+            Duration::from_secs(1),
+        )?;
         // SAFETY: all of these are objects of this device, which this thread alone uses (the
         // engine draws on it, and is not drawing now). The textures have one size and format.
         unsafe {
-            if free_after > 0 {
-                self.context
-                    .Wait(&ring.released, free_after)
-                    .map_err(|error| failed("the window's fence cannot be waited for", error))?;
-            }
             if let Some(mutex) = &mutex {
-                mutex
-                    .AcquireSync(0, 1000)
-                    .map_err(|error| failed("the engine's surface is not free", error))?;
+                // The call's own answer: a time-out is a success code, which `?` would pass.
+                lock_taken((Interface::vtable(mutex).AcquireSync)(
+                    Interface::as_raw(mutex),
+                    0,
+                    1000,
+                ))?;
             }
             self.context.CopyResource(&ring.textures[slot], &surface);
             if let Some(mutex) = &mutex {
@@ -420,6 +438,30 @@ impl Device {
     }
 }
 
+/// What `IDXGIKeyedMutex::AcquireSync` answered: the lock is held after `S_OK` only.
+fn lock_taken(answer: HRESULT) -> Result<(), String> {
+    if answer == S_OK {
+        Ok(())
+    } else {
+        Err(format!(
+            "the engine's surface is not free: {:#010x}",
+            answer.0
+        ))
+    }
+}
+
+/// Waits until `completed`, the value of the window's fence, has reached `value`.
+fn wait_for_window(value: u64, completed: impl Fn() -> u64, limit: Duration) -> Result<(), String> {
+    let asked = Instant::now();
+    while completed() < value {
+        if asked.elapsed() >= limit {
+            return Err("the window does not let go of a shared texture".to_string());
+        }
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
 fn identity(luid: LUID) -> (u32, i32) {
     (luid.LowPart, luid.HighPart)
 }
@@ -445,6 +487,10 @@ pub struct Pipeline {
     layout: wgpu::BindGroupLayout,
     /// One for each window's textures: the windows share this.
     opened: Vec<Opened>,
+    device: wgpu::Device,
+    /// The fences of textures that are gone, which the card's queue may still have a wait or
+    /// a signal on: kept until it has passed the value that was put behind them.
+    retired: Vec<(ID3D12Fence, ID3D12Fence)>,
 }
 
 const SHADER: &str = r"
@@ -521,7 +567,13 @@ impl primitive::Pipeline for Pipeline {
             pipeline,
             layout,
             opened: Vec::new(),
+            device: device.clone(),
+            retired: Vec::new(),
         }
+    }
+
+    fn trim(&mut self) {
+        self.retire_gone();
     }
 }
 
@@ -606,6 +658,37 @@ impl Pipeline {
         })
     }
 
+    /// Lets go of the textures of engines that no longer have them.
+    fn retire_gone(&mut self) {
+        let mut index = 0;
+        while index < self.opened.len() {
+            if self.opened[index].ring.strong_count() > 0 {
+                index += 1;
+                continue;
+            }
+            // `wgpu` keeps the textures for as long as the card reads them; the fences are ours.
+            let old = self.opened.swap_remove(index);
+            // SAFETY: the guard is only used for the queue, and `wgpu` is not called meanwhile.
+            let Some(dx12) = (unsafe { self.device.as_hal::<Dx12>() }) else {
+                continue;
+            };
+            // SAFETY: a fence that we opened; this thread alone submits to the queue.
+            if unsafe { dx12.raw_queue().Signal(&old.released, u64::MAX) }.is_ok() {
+                self.retired.push((old.written, old.released));
+            }
+        }
+        // A removed device answers with the same value.
+        // SAFETY: a call that only reads.
+        self.retired
+            .retain(|(_, released)| unsafe { released.GetCompletedValue() } != u64::MAX);
+    }
+
+    /// How many sets of textures are open, and how many old fences are still kept.
+    #[doc(hidden)]
+    pub fn held(&self) -> (usize, usize) {
+        (self.opened.len(), self.retired.len())
+    }
+
     fn of(&self, number: u64) -> Option<&Opened> {
         self.opened.iter().find(|opened| opened.number == number)
     }
@@ -614,10 +697,10 @@ impl Pipeline {
     /// the engine, and the engine waits for what was submitted before.
     fn take(&mut self, device: &wgpu::Device, picture: &Picture) -> Result<(), String> {
         let failed = |what, error: windows_d3d::core::Error| format!("{what}: {error}");
+        self.retire_gone();
         let Some(ring) = picture.state().ring.clone() else {
             return Ok(());
         };
-        self.opened.retain(|old| old.ring.strong_count() > 0);
         if self.of(ring.number).is_none() {
             let opened = self.open(device, &ring)?;
             // A device that was lost may have taken with it a value that the engine waits for.
@@ -695,5 +778,27 @@ impl primitive::Primitive for Drawing {
             pass.draw(0..3, 0..1);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_out_is_not_a_lock() {
+        use windows_d3d::Win32::Foundation::{WAIT_ABANDONED, WAIT_TIMEOUT};
+
+        assert_eq!(lock_taken(S_OK), Ok(()));
+        for answer in [WAIT_TIMEOUT.0, WAIT_ABANDONED.0] {
+            assert!(lock_taken(HRESULT(answer as i32)).is_err(), "{answer:#x}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_never_lets_go_is_given_up() {
+        let limit = Duration::from_millis(20);
+        assert_eq!(wait_for_window(2, || 2, limit), Ok(()));
+        assert!(wait_for_window(3, || 2, limit).is_err());
     }
 }

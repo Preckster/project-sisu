@@ -494,6 +494,21 @@ impl Painter {
         }
     }
 
+    /// The window has gone to another graphics adapter: draws on that one from now on (#1763),
+    /// by the way of a lost device. A page that draws with GL stays where it is, as it could
+    /// not be taken along.
+    pub(crate) fn follow_adapter(&mut self, paint: &Paint) {
+        if self.drawing.has_ended() ||
+            !self.rendering_context.adapter_changed() ||
+            self.record
+                .has_gl_images(&paint.webrender_external_image_id_manager())
+        {
+            return;
+        }
+        self.drawing.end();
+        self.renew(paint);
+    }
+
     /// After a loss of the device: makes the context and WebRender anew, and gives WebRender
     /// all that the old one held. If that cannot be done, drawing stays ended.
     pub(crate) fn renew(&mut self, paint: &Paint) {

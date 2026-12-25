@@ -928,6 +928,7 @@ impl Paint {
                     warn!("The graphics device is lost too often to go on");
                 }
             }
+            painter.follow_adapter(self);
             if painter.notice_end_of_drawing() {
                 self.drawing_stopped.set(true);
             }

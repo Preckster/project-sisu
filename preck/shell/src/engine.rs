@@ -1251,7 +1251,12 @@ pub struct Engine {
     gather_asked: Cell<Option<u64>>,
     /// A picture that was not drawn because the window is hidden is waited for.
     held: Arc<AtomicBool>,
+    /// The window's graphics adapter and the pages', as they were last said (issue #1763).
+    adapters: Cell<Option<Adapters>>,
 }
+
+/// The LUIDs of the window's adapter and of the pages'.
+type Adapters = (Option<(u32, i32)>, Option<(u32, i32)>);
 
 impl std::ops::Deref for Engine {
     type Target = Core;
@@ -1333,6 +1338,12 @@ fn page_context(
             "preck-shell: pages are drawn on the system's graphics adapter: {}",
             context.gleam_gl_api().get_string(GL_RENDERER)
         );
+        if !cfg!(windows) {
+            eprintln!(
+                "preck-shell: the pages' graphics adapter: {}",
+                crate::drawing::adapters_note(None, None, false)
+            );
+        }
     }
     Ok(Rc::new(context))
 }
@@ -1568,6 +1579,7 @@ impl Engine {
             minimised: Cell::new(false),
             clock,
             gather: RefCell::default(),
+            adapters: Cell::default(),
             gather_asked: Cell::new(None),
             held: Arc::default(),
         }
@@ -2315,6 +2327,58 @@ impl Engine {
         "copied through memory".to_string()
     }
 
+    /// What is said of the pages' graphics adapter and the window's, for `--check-smooth`.
+    /// `None` unless the pages are drawn on the card.
+    pub fn adapters_note(&self) -> Option<String> {
+        if !self.context.draws_on_card() {
+            return None;
+        }
+        let processor = crate::drawing::said() == Some(crate::drawing::Drawer::Processor);
+        let note = crate::drawing::adapters_note(
+            iced_wgpu::adapter_luid(),
+            self.context.adapter_luid(),
+            processor,
+        );
+        Some(note.to_string())
+    }
+
+    /// Takes the pages to the adapter that the window draws on, also after the window has gone
+    /// to another device (issue #1763), and says on standard error where the two stand.
+    fn follow_window_adapter(&self) {
+        let Some(pages) = self.context.adapter_luid() else {
+            return;
+        };
+        let window = iced_wgpu::adapter_luid();
+        let processor = crate::drawing::said() == Some(crate::drawing::Drawer::Processor);
+        // The window has no device yet.
+        if window.is_none() && !processor {
+            return;
+        }
+        if window.is_some() {
+            SoftwareRenderingContext::draw_beside(window);
+        }
+        let now = (window, Some(pages));
+        let before = self.adapters.replace(Some(now));
+        if before == Some(now) {
+            return;
+        }
+        eprintln!(
+            "preck-shell: the pages' graphics adapter: {}",
+            crate::drawing::adapters_note(window, Some(pages), processor)
+        );
+        // Sharing that was given up between two adapters can work again.
+        #[cfg(windows)]
+        if before.is_some_and(|(_, old)| old != Some(pages)) &&
+            let Some(shared) = &self.shared
+        {
+            shared.picture.try_again();
+        }
+        // The engine goes over when it next runs.
+        if self.context.adapter_changed() {
+            (self.wake)();
+        }
+    }
+
     /// Hands what was just drawn to the window as a shared texture. `true` if the window needs
     /// no copy of it.
     fn share(&self) -> bool {
@@ -2340,6 +2404,7 @@ impl Engine {
 
     /// The next picture of the page, if the engine has drawn something new since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
+        self.follow_window_adapter();
         // The window lost the shared picture: it gets one by a copy, though nothing is new.
         #[cfg(windows)]
         if self
