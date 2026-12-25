@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Selectors see only the copy that a use element shows, and nothing around its original</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .descendant, .child, .hidden { fill: #00aa00; }
+  .around .descendant { fill: red; }
+  .around > symbol > .child { fill: red; }
+  .inside { fill: red; }
+  .symbol .inside { fill: #00aa00; }
+  .only-in-copy { fill: red; }
+  .only-in-copy:not(.around *) { fill: #00aa00; }
+</style>
+<svg class="sprite around">
+  <symbol id="descendant" viewBox="0 0 10 10"><rect class="descendant" width="10" height="10"/></symbol>
+  <symbol id="child" viewBox="0 0 10 10"><rect class="child" width="10" height="10"/></symbol>
+  <symbol id="inside" class="symbol" viewBox="0 0 10 10"><rect class="inside" width="10" height="10"/></symbol>
+  <symbol id="only-in-copy" viewBox="0 0 10 10"><rect class="only-in-copy" width="10" height="10"/></symbol>
+</svg>
+<svg style="display: none"><symbol id="hidden" viewBox="0 0 10 10"><rect class="hidden" width="10" height="10"/></symbol></svg>
+
+<!-- An ancestor and a parent outside of the symbol. -->
+<svg viewBox="0 0 10 10"><use href="#descendant"/></svg>
+<svg viewBox="0 0 10 10"><use href="#child"/></svg>
+<!-- The symbol itself is in the copy. -->
+<svg viewBox="0 0 10 10"><use href="#inside"/></svg>
+<!-- A rule that matches the copy and not the original. -->
+<svg viewBox="0 0 10 10"><use href="#only-in-copy"/></svg>
+<!-- The original has no style, because it is in something with "display: none". -->
+<svg viewBox="0 0 10 10"><use href="#hidden"/></svg>
+<!-- A symbol of the same SVG. -->
+<svg class="around" viewBox="0 0 10 10"><symbol id="own" viewBox="0 0 10 10"><rect class="descendant" width="10" height="10"/></symbol><use href="#own"/></svg>

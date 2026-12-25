@@ -55,6 +55,7 @@ mod multiprocess {
     pub(crate) mod process_end;
     pub(crate) mod shown_in_tab;
     pub(crate) mod text_of_its_own;
+    pub(crate) mod typed_address;
     pub(crate) mod unbuilt_gates;
     pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;
