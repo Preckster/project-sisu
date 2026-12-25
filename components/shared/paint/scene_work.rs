@@ -25,7 +25,7 @@ const ITEM: usize = 32;
 /// The clips that hold for what is drawn next.
 #[derive(Clone, Copy, Debug, Default)]
 struct Clips {
-    /// The innermost clip chain, if there is one.
+    /// The innermost clip chain, if there is one whose clips need not be added again.
     chain: Option<usize>,
     /// How many clips there are, those of the stacking contexts outside with them.
     count: usize,
@@ -96,9 +96,14 @@ impl SceneWork {
         chain.map_or(0, |chain| self.chains[chain].clips)
     }
 
-    pub fn push_stacking_context(&mut self, chain: Option<usize>) {
+    /// If the stacking context has filters or blends (`has_effect`), WebRender adds the clips around
+    /// it once more to what is in it, wherever a chain has them.
+    pub fn push_stacking_context(&mut self, chain: Option<usize>, has_effect: bool) {
         self.outside.push(self.clips);
         self.clips = self.clips_with(chain);
+        if has_effect {
+            self.clips.chain = None;
+        }
         self.clip_work = self.clip_work.saturating_add(self.clips.count);
         self.walks = self.walks.saturating_add(1);
     }
@@ -245,7 +250,7 @@ mod tests {
             (Some(3), 6),
             (Some(4), 8),
         ] {
-            work.push_stacking_context(chain);
+            work.push_stacking_context(chain, false);
             counted += clips;
             assert_eq!(work.figures(), (counted, 0), "{chain:?}");
         }
@@ -256,7 +261,7 @@ mod tests {
         // The frame is a clip too.
         assert_eq!(work.embed_page(Some(2)), 6);
         assert_eq!(work.figures(), (counted + 6, 0));
-        work.push_stacking_context(None);
+        work.push_stacking_context(None, false);
         assert_eq!(work.figures(), (counted + 6, 0));
         assert_eq!(work.walks(), 10);
     }
@@ -274,17 +279,35 @@ mod tests {
             counted
         };
         draw_all(&mut work, 0);
-        work.push_stacking_context(None);
+        work.push_stacking_context(None, false);
         draw_all(&mut work, 0);
         work.pop_stacking_context();
         let counted = draw_all(&mut work, 0);
         assert_eq!(work.walks(), 13);
-        work.push_stacking_context(Some(4));
+        work.push_stacking_context(Some(4), false);
         work.draw_item(Some(2));
         assert_eq!(work.figures(), (counted + 2 + 2 + 5, 0));
         work.add_hit_test(Some(2));
         assert_eq!(work.figures(), (counted + 2 + 2 + 5 + 5, 0));
         assert_eq!(work.walks(), 15);
+    }
+
+    #[test]
+    fn an_effect_makes_the_clips_around_it_count_again() {
+        let mut work = with_chains();
+        let mut counted = 0;
+        for clips in [5, 10, 15] {
+            work.push_stacking_context(Some(2), true);
+            counted += clips;
+            assert_eq!(work.figures(), (counted, 0));
+        }
+        work.push_stacking_context(None, false);
+        counted += 15;
+        work.push_stacking_context(Some(2), false);
+        counted += 20;
+        work.push_stacking_context(Some(2), false);
+        counted += 20;
+        assert_eq!(work.figures(), (counted, 0));
     }
 
     #[test]
@@ -304,7 +327,7 @@ mod tests {
         assert_eq!(work.walks(), 3 + 3 + 2 + 3);
         work.pop_all_shadows();
         draw(&mut work, None, 100);
-        work.push_stacking_context(None);
+        work.push_stacking_context(None, false);
         assert_eq!(work.figures(), (0, counted));
     }
 
@@ -312,13 +335,13 @@ mod tests {
     #[test]
     fn both_ways_to_count_shadows_agree() {
         let mut layout = with_chains();
-        layout.push_stacking_context(Some(4));
+        layout.push_stacking_context(Some(4), false);
         assert_eq!(layout.take_shadows(3, Some(2), 2, 70), 3);
         draw(&mut layout, Some(2), 0);
         draw(&mut layout, Some(2), 70);
 
         let mut gate = with_chains();
-        gate.push_stacking_context(Some(4));
+        gate.push_stacking_context(Some(4), false);
         for _ in 0..3 {
             gate.push_shadow(Some(2));
         }
@@ -369,11 +392,11 @@ mod tests {
 
         let mut work = SceneWork::default();
         work.define_clip_chain(None, MOST_SCENE_WORK);
-        work.push_stacking_context(Some(0));
+        work.push_stacking_context(Some(0), false);
         assert!(!work.is_full());
-        work.push_stacking_context(None);
+        work.push_stacking_context(None, false);
         assert!(work.is_full() && !work.is_too_much());
-        work.push_stacking_context(None);
+        work.push_stacking_context(None, false);
         assert!(work.is_too_much());
     }
 }

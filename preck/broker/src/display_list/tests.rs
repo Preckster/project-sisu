@@ -885,6 +885,40 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
     assert_eq!(places, (nested(2, 4), vec![(OTHER_PAGE, around)]));
 }
 
+/// The clips around an embedded page in two stacking contexts with the same two clips.
+#[test]
+fn check_18_a_filter_or_a_blend_mode_makes_clips_count_again() {
+    use MixBlendMode::{Multiply, Normal};
+    let around = |blend_mode, filters: &[FilterOp]| {
+        let list = list(|builder| {
+            let [chain, _] = deep_chains(builder, 2);
+            for _ in 0..2 {
+                builder.push_stacking_context(
+                    root().spatial_id,
+                    PrimitiveFlags::default(),
+                    Some(chain),
+                    TransformStyle::Flat,
+                    blend_mode,
+                    filters,
+                    &[],
+                    RasterSpace::Screen,
+                    StackingContextFlags::empty(),
+                    None,
+                );
+            }
+            builder.push_iframe(bounds(), bounds(), &root(), OTHER_PAGE, true);
+            builder.pop_stacking_context();
+            builder.pop_stacking_context();
+        });
+        let depth = read(&list, PAGE, &|_| true, |_| ()).expect("a whole list");
+        depth.embedded[0].1.clips
+    };
+    // One is the frame's own.
+    assert_eq!(around(Normal, &[]), 2 + 1);
+    assert_eq!(around(Multiply, &[]), 2 + 2 + 1);
+    assert_eq!(around(Normal, &[FilterOp::Invert(1.0)]), 2 + 2 + 1);
+}
+
 /// What the gate says of the clips around an embedded page, and of all that they matter for.
 #[test]
 fn check_18_the_clips_around_an_embedded_page_are_counted() {

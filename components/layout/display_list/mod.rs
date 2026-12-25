@@ -615,7 +615,7 @@ impl DisplayListBuilder<'_> {
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
 
         self.scene_work
-            .push_stacking_context(clip_chain_id.and_then(number_of_chain));
+            .push_stacking_context(clip_chain_id.and_then(number_of_chain), false);
         self.wr().push_stacking_context(
             spatial_id,
             style.webrender_primitive_flags(),
@@ -645,7 +645,7 @@ impl DisplayListBuilder<'_> {
         }
 
         let spatial_id = self.spatial_id(scroll_tree_node_id);
-        self.scene_work.push_stacking_context(None);
+        self.scene_work.push_stacking_context(None, false);
         self.wr().push_stacking_context(
             spatial_id,
             PrimitiveFlags::default(),
@@ -760,8 +760,9 @@ impl DisplayListBuilder<'_> {
         });
         let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
 
+        let has_effect = !filters.is_empty() || mix_blend_mode != MixBlendMode::Normal;
         self.scene_work
-            .push_stacking_context(clip_chain_id.and_then(number_of_chain));
+            .push_stacking_context(clip_chain_id.and_then(number_of_chain), has_effect);
         self.wr().push_stacking_context(
             spatial_id,
             PrimitiveFlags::default(),
@@ -1008,7 +1009,7 @@ impl DisplayListBuilder<'_> {
         let clip_chain_id = Some(self.clip_chain_id(reference_frame_info.captured_clip_id));
         let spatial_id = self.spatial_id(reference_frame_info.parent_spatial_node_id);
         self.scene_work
-            .push_stacking_context(clip_chain_id.and_then(number_of_chain));
+            .push_stacking_context(clip_chain_id.and_then(number_of_chain), false);
         self.wr().push_stacking_context(
             spatial_id,
             PrimitiveFlags::default(),
@@ -2086,7 +2087,8 @@ impl<'a> BuilderForBoxFragment<'a> {
                                      flags: StackingContextFlags|
          -> bool {
             let spatial_id = builder.spatial_id(state.spatial_id);
-            builder.scene_work.push_stacking_context(None);
+            let has_effect = blend_mode != BackgroundBlendMode::Normal;
+            builder.scene_work.push_stacking_context(None, has_effect);
             builder.wr().push_stacking_context(
                 spatial_id,
                 PrimitiveFlags::default(),

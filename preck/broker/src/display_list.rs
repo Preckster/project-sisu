@@ -718,8 +718,11 @@ impl<'a> Reader<'a> {
                 }
                 let one_more = is_3d || context.mix_blend_mode != MixBlendMode::Normal;
                 let depth = self.deeper_context(1 + self.filters + usize::from(one_more))?;
-                self.work
-                    .push_stacking_context(context.clip_chain_id.and_then(number_of_chain));
+                let has_effect = self.filters > 0 || context.mix_blend_mode != MixBlendMode::Normal;
+                self.work.push_stacking_context(
+                    context.clip_chain_id.and_then(number_of_chain),
+                    has_effect,
+                );
                 self.open.push(Open::StackingContext(self.contexts));
                 self.contexts = Contexts {
                     depth,
