@@ -29,6 +29,7 @@ fn page(url: &str, title: &str, loaded: bool, loads: u64, changes: u64) -> PageS
         no_lockdown: false,
         failure: None,
         reading_failure: false,
+        failure_read: 0,
         icon: None,
     }
 }

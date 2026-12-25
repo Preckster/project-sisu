@@ -244,6 +244,8 @@ impl App {
                         crate::toolbar::rows_are_stacked(self.window_width),
                         crate::toolbar::is_low(self.window_height),
                         Message::QuestionScrolled,
+                        self.permissions.showing(),
+                        Message::QuestionSeen,
                     ),
                     way,
                     Origin::Above,
@@ -354,6 +356,20 @@ impl Drawn {
             &iced::Rectangle::with_size(room),
         );
         let asks = shell.redraw_request() != iced::window::RedrawRequest::Wait;
+        // A picture is drawn as well: the question asks for more of them until one has shown it.
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+            element.as_widget().draw(
+                &self.tree,
+                &mut self.renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style {
+                    text_color: iced::Color::BLACK,
+                },
+                iced::advanced::Layout::new(&node),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(room),
+            );
+        }
         (asks, said)
     }
 
