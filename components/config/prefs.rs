@@ -455,6 +455,10 @@ pub struct Preferences {
     /// associated with multiple IP addresses, this timeout will be divided equally among
     /// each IP address.
     pub network_connection_timeout: u64,
+    /// How long, in seconds, the process that writes the body of a request may say nothing of
+    /// it before the request ends as a network error. Each chunk starts the time again, so a
+    /// body that comes slowly is not ended.
+    pub network_request_body_timeout: u64,
     pub network_enforce_tls_enabled: bool,
     pub network_enforce_tls_localhost: bool,
     pub network_enforce_tls_onion: bool,
@@ -696,6 +700,8 @@ impl Preferences {
             media_process_enabled: false,
             media_testing_enabled: false,
             network_connection_timeout: 15,
+            // As Firefox's `network.http.response.timeout`.
+            network_request_body_timeout: 300,
             network_enforce_tls_enabled: false,
             network_enforce_tls_localhost: false,
             network_enforce_tls_onion: false,
