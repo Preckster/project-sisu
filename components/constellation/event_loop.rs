@@ -1086,7 +1086,8 @@ pub(crate) mod tests {
             let (stream, _) = ipc_channel::ipc::channel().expect("a channel");
             let mut body = RequestBody::new(stream, BodySource::Object, None);
             body.set_unreadable_report(report);
-            let mut load = LoadData::new_for_new_unrelated_webview(url.clone());
+            // A content process cannot say that the first process started a load.
+            let mut load = LoadData::new_for_no_page(url.clone());
             load.creator_pipeline_id = Some(page);
             load.data = Some(body);
             load
