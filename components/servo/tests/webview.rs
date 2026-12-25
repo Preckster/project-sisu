@@ -3871,11 +3871,7 @@ fn test_replace_state_of_an_entry_pushed_while_back_is_pending() {
 
     webview.go_back(2);
     slow.wait_for_requests(&servo_test, "/a", 2);
-    run_script(
-        &servo_test,
-        &webview,
-        "history.pushState(2, '', '/pushed')",
-    );
+    run_script(&servo_test, &webview, "history.pushState(2, '', '/pushed')");
     run_script(
         &servo_test,
         &webview,
