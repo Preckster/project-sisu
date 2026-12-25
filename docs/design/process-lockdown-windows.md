@@ -986,7 +986,7 @@ The price is that nothing in the program's import table shows what a content pro
 - **The network** has no rule of its own; an AppContainer would be one ([6.7](#67-an-appcontainer-later-and-on-top)).
 - **What runs before `enter`** runs with the starting token. No page has sent anything then.
 - **Windows 10** has not been tried.
-- **The window**, `preck-shell`, has no `--sandbox` option. Only its page tests ask for the lockdown.
+- **The window**, `preck-shell`, has `--sandbox` too, with `--multiprocess`. It is off by default. The checks run its self-check under it; its page tests run under the lockdown on Windows.
 
 #### How it is shown
 

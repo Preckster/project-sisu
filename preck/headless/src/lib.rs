@@ -28,5 +28,13 @@ pub mod signal;
 pub mod smoke;
 mod unending;
 pub mod webdriver;
+// The written list of the handles of a content process, and how a process's handles are asked
+// for: the same files as `preck-process`'s tests use (issue #945).
+#[cfg(windows)]
+#[path = "../../process/test-support/windows_handle_list.rs"]
+mod windows_handle_list;
+#[cfg(windows)]
+#[path = "../../process/test-support/windows_handles.rs"]
+mod windows_handles;
 
 pub use error::{Error, Result};
