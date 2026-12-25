@@ -4,17 +4,59 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Which pages a content process may name by their pipeline (`docs/design/process-broker.md`,
-//! check 17). The judgement is apart from the constellation so that it can be tested without one.
+//! The pages above a page (`docs/design/process-broker.md`, checks 15 and 17): which pages a
+//! content process may name by their pipeline, which list of the origins above a page is kept, and
+//! what is told of a page. The judgements are apart from the constellation so that they can be
+//! tested without one.
 
 use rustc_hash::FxHashSet;
 use servo_base::id::PipelineId;
+use servo_url::{ImmutableOrigin, MutableOrigin, OriginSnapshot};
+
+/// What a page's script thread says of its document: its origin and its internal ancestor origin
+/// objects list, the nearest page first.
+pub(crate) type OriginDetails = (OriginSnapshot, Vec<ImmutableOrigin>);
+
+/// The pages above `page`, the nearest first. Each page is looked at once.
+pub(crate) fn pages_above(
+    page: PipelineId,
+    parent_of: impl Fn(PipelineId) -> Option<PipelineId>,
+) -> Vec<PipelineId> {
+    let mut seen = FxHashSet::default();
+    seen.insert(page);
+    std::iter::successors(parent_of(page), |above| parent_of(*above))
+        .take_while(|above| seen.insert(*above))
+        .collect()
+}
+
+/// Whether the list of the origins above that a page says is one of the pages above it, whose
+/// recorded origins `above` holds, the nearest first: no longer than those pages, and each entry
+/// opaque or the origin of the page at its place. A shorter list, or an opaque entry, only hides.
+pub(crate) fn list_fits(said: &[ImmutableOrigin], above: &[Option<ImmutableOrigin>]) -> bool {
+    said.len() <= above.len() &&
+        said.iter().zip(above).all(|(said, recorded)| {
+            matches!(said, ImmutableOrigin::Opaque(_)) || recorded.as_ref() == Some(said)
+        })
+}
+
+/// What is told of a page: `page` is `None` for a page that the constellation does not know, and
+/// `Some(None)` for one that has said nothing. Such a page has an opaque origin: no answer would
+/// read as "no page is above".
+pub(crate) fn details_to_tell(page: Option<Option<&OriginDetails>>) -> Option<OriginDetails> {
+    page.map(|said| {
+        said.cloned().unwrap_or_else(|| {
+            let unknown = MutableOrigin::new(ImmutableOrigin::new_opaque());
+            (unknown.snapshot(), Vec::new())
+        })
+    })
+}
 
 /// Whether `asked` is one of `held`, the pages of a process, or a page above one of them.
 /// `parent_of` gives the page that a page is a frame of, whether that page is shown or was left.
 ///
 /// Each page is looked at once. A process numbers the frames that it makes, so what it says of
 /// them must not be able to lead this round in a circle.
+#[cfg(any(feature = "multiprocess", test))]
 pub(crate) fn is_held_or_above(
     asked: PipelineId,
     held: impl IntoIterator<Item = PipelineId>,
@@ -90,5 +132,59 @@ mod tests {
         let round = |asked: PipelineId| Some(if asked == page(1) { page(2) } else { page(1) });
         assert!(is_held_or_above(page(2), [page(1)], round));
         assert!(!is_held_or_above(page(3), [page(1)], round));
+    }
+
+    #[test]
+    fn check_15_the_pages_above_a_page_are_the_nearest_first() {
+        assert_eq!(pages_above(page(5), parent_of), [page(4), page(2), page(1)]);
+        assert!(pages_above(page(1), parent_of).is_empty());
+        let round = |asked: PipelineId| Some(if asked == page(1) { page(2) } else { page(1) });
+        assert_eq!(pages_above(page(1), round), [page(2)]);
+    }
+
+    fn origin(host: &str) -> ImmutableOrigin {
+        servo_url::ServoUrl::parse(&format!("https://{host}.example/"))
+            .expect("an address")
+            .origin()
+    }
+
+    #[test]
+    fn check_15_a_list_of_the_origins_above_is_kept_as_far_as_it_is_of_the_pages_above() {
+        let [a, b, c] = ["a", "b", "c"].map(origin);
+        let opaque = ImmutableOrigin::new_opaque;
+        // The page above is of `a`, the one above that has said nothing, and the top one of `b`.
+        let above = [Some(a.clone()), None, Some(b.clone())];
+        let fits = |said: &[&ImmutableOrigin]| {
+            list_fits(&said.iter().copied().cloned().collect::<Vec<_>>(), &above)
+        };
+
+        assert!(fits(&[&a, &opaque(), &b]));
+        assert!(fits(&[&opaque(), &opaque(), &opaque()]));
+        assert!(fits(&[&a]));
+        assert!(fits(&[]));
+        // Longer than the pages above.
+        assert!(!fits(&[&a, &opaque(), &b, &opaque()]));
+        assert!(!list_fits(std::slice::from_ref(&a), &[]));
+        // Not the origin of the page at that place, also when another page above has it.
+        assert!(!fits(&[&c]));
+        assert!(!fits(&[&b]));
+        assert!(!fits(&[&a, &b]));
+    }
+
+    #[test]
+    fn check_15_a_page_that_has_said_nothing_is_told_of_as_one_of_an_opaque_origin() {
+        let said = (
+            MutableOrigin::new(origin("a")).snapshot(),
+            vec![origin("b")],
+        );
+        let told = details_to_tell(Some(Some(&said))).expect("a page");
+        assert_eq!(told.0.immutable(), &origin("a"));
+        assert_eq!(told.1, [origin("b")]);
+
+        let told = details_to_tell(Some(None)).expect("a known page");
+        assert!(matches!(told.0.immutable(), ImmutableOrigin::Opaque(_)));
+        assert!(told.1.is_empty());
+
+        assert!(details_to_tell(None).is_none());
     }
 }
