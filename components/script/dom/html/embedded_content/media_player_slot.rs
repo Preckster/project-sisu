@@ -32,7 +32,7 @@ thread_local! {
 }
 
 /// Which of the two counts a player belongs to: that of its element.
-#[derive(Clone, Copy, MallocSizeOf)]
+#[derive(Clone, Copy, MallocSizeOf, PartialEq)]
 pub(crate) enum MediaPlayerKind {
     Audio,
     Video,

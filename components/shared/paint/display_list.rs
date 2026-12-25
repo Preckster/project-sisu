@@ -25,6 +25,10 @@ use webrender_api::{
     SpatialId, StickyOffsetBounds, TransformStyle,
 };
 
+/// The most color stops of one gradient, so that they fit into one row of WebRender's buffer.
+/// Layout makes no gradient with more.
+pub const MOST_GRADIENT_STOPS: usize = 720;
+
 /// A scroll type, describing whether what kind of action originated this scroll request.
 /// This is a bitflag as it is also used to track what kinds of [`ScrollType`]s scroll
 /// nodes are sensitive to.
@@ -65,45 +69,7 @@ pub struct AxesScrollSensitivity {
     pub y: ScrollType,
 }
 
-/// A simplified representation of the CSS `touch-action` property, used by the
-/// compositor to decide how a touch gesture may scroll a given node.
-///
-/// NOTE: Directional variants (`pan-left`/`pan-right`/...) are not supported in Stylo at all.
-/// Firefox also fails the parsing.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
-pub enum TouchAction {
-    /// `touch-action: auto` (and `manipulation`, `pan-x pan-y`). The compositor
-    /// applies the scroll-chaining axis lock: lock to the dominant axis only
-    /// when the hit node cannot scroll that axis.
-    Auto,
-    /// `touch-action: pan-x`. The vertical axis is excluded from input-event
-    /// scrolling (chains to ancestor); the gesture locks to its dominant axis.
-    PanX,
-    /// `touch-action: pan-y`. The horizontal axis is excluded from input-event
-    /// scrolling (chains to ancestor); the gesture locks to its dominant axis.
-    PanY,
-    /// `touch-action: none` (and `pinch-zoom` alone). No single-finger direct
-    /// manipulation: do not scroll.
-    None,
-}
-
-impl From<style::values::specified::TouchAction> for TouchAction {
-    fn from(stylo: style::values::specified::TouchAction) -> Self {
-        use style::values::specified::TouchAction as T;
-        if stylo.contains(T::NONE) {
-            return TouchAction::None;
-        }
-        if stylo.contains(T::AUTO) || stylo.contains(T::MANIPULATION) {
-            return TouchAction::Auto;
-        }
-        match (stylo.contains(T::PAN_X), stylo.contains(T::PAN_Y)) {
-            (true, true) => TouchAction::Auto,
-            (true, false) => TouchAction::PanX,
-            (false, true) => TouchAction::PanY,
-            (false, false) => TouchAction::None,
-        }
-    }
-}
+pub use embedder_traits::TouchAction;
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub enum SpatialTreeNodeInfo {
@@ -600,7 +566,7 @@ impl ScrollTree {
 
     /// Look up the [`TouchAction`] and the structurally scrollable axes
     /// for the scroll node with the given [`ExternalScrollId`].
-    /// Used by the compositor at pan-start to decide the axis-lock policy.
+    /// Used by the paint side at pan-start to decide the axis-lock policy.
     pub fn touch_action_and_scrollable_axes_for(
         &self,
         external_id: ExternalScrollId,
@@ -655,6 +621,29 @@ impl ScrollTree {
                 let to = info.clamped_offset(from, from + delta, context);
                 if to != from {
                     return Some((info.external_id, to));
+                }
+            }
+            next = node.parent;
+        }
+        None
+    }
+
+    /// The first node, from this one up, that a person can scroll, and whether sideways and
+    /// whether up and down. `None` if nothing there can move.
+    pub fn scrollable_node_or_ancestor(
+        &self,
+        external_id: ExternalScrollId,
+    ) -> Option<(ExternalScrollId, bool, bool)> {
+        let mut next = self.node_with_external_scroll_node_id(external_id);
+        while let Some(id) = next {
+            let node = self.get_node(id);
+            if let SpatialTreeNodeInfo::Scroll(ref info) = node.info {
+                let (min, max) = info.scroll_range();
+                let person = ScrollType::InputEvents;
+                let sideways = min.x != max.x && info.scroll_sensitivity.x.contains(person);
+                let up_and_down = min.y != max.y && info.scroll_sensitivity.y.contains(person);
+                if sideways || up_and_down {
+                    return Some((info.external_id, sideways, up_and_down));
                 }
             }
             next = node.parent;
