@@ -318,10 +318,13 @@ fn iframe(
 /// constellation then loads what the frame asked for, in the frame's name. So it must be a
 /// question that the constellation asked this process, for that iframe, and has not had an answer
 /// to: otherwise a process could say when a frame of another site loads.
+///
+/// The record keeps the questions of a limited number of iframes, and a page may have more that
+/// all ask at once. So a refusal is not held against the process (check 50).
 fn asked_frame_load(record: &ProcessRecord, load: &IFrameLoadInfoWithData) -> Result<(), Refused> {
     match load.info.frame_request {
         Some(request) if !record.expects_frame_load(load.info.browsing_context_id, request) => {
-            Err(Refused::new(
+            Err(Refused::asked_by_a_page(
                 "ScriptLoadedURLInIFrame",
                 format!(
                     "it answered for a load of the frame {:?} that nobody asked for",
@@ -416,12 +419,15 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         !placeholder &&
         !record.holds_pipeline_of(pipeline, webview)
     {
+        // Not held against the process if it had the page and the constellation closed it (check
+        // 50), as at painting's gate.
         return Err(Refused::new(
             variant_name(content),
             format!(
                 "it spoke for {pipeline:?} of {webview:?}, a page that the first process did not put in it"
             ),
-        ));
+        )
+        .asked_by_a_page_if(record.has_gone(pipeline)));
     }
 
     // A message that names another page (check 17 is the constellation's) is sent by a page that
@@ -467,6 +473,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
@@ -712,6 +719,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::ScriptNewIFrame(_) |
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
         M::LogEntry(..) |
         M::DiscardDocument |
@@ -980,6 +988,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ScriptLoadedURLInIFrame(_) |
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
         M::DiscardDocument |
         M::DiscardLeftPage |

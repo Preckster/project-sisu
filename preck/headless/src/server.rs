@@ -499,7 +499,21 @@ fn serve(
         return respond(&mut stream, 405, "text/plain", &[], b"method not allowed");
     }
     thread::sleep(pause);
+    // `?held`: not before the page that holds the frame has been left.
+    if asks(target, "held") {
+        wait_for(&LEFT_SCRIPTS_RELEASE);
+    }
     match path.as_str() {
+        "/left-release" => {
+            LEFT_SCRIPTS_RELEASE.store(true, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                b"released",
+            )
+        },
         "/isolation.html" | "/redirected.html" => respond(
             &mut stream,
             200,
@@ -558,28 +572,31 @@ fn serve(
         ),
         // A video that can be asked for in parts, as a media element does: the whole file from
         // `START` on (`Range: bytes=START-`).
-        CROSS_SITE_VIDEO_PATH | CROSS_SITE_CACHED_VIDEO_PATH => {
-            let length = CROSS_SITE_VIDEO.len();
-            let type_ = "video/webm";
-            let caching = if path == CROSS_SITE_VIDEO_PATH {
-                ("Cache-Control", "no-store")
+        CROSS_SITE_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "no-store", part_from)
+        },
+        CROSS_SITE_CACHED_VIDEO_PATH => {
+            respond_video(&mut stream, CROSS_SITE_VIDEO, "max-age=3600", part_from)
+        },
+        // A file that gets shorter while a page has it (issue #797): ten seconds, and two once
+        // `/shorter/now` was asked for, until `/shorter/reset` is.
+        "/shorter/clip.webm" => {
+            let video = if SHORTENED.load(Ordering::SeqCst) {
+                SHORT_VIDEO
             } else {
-                ("Cache-Control", "max-age=3600")
+                CROSS_SITE_VIDEO
             };
-            match part_from.filter(|&start| start < length) {
-                Some(start) => {
-                    let range = format!("bytes {start}-{}/{length}", length - 1);
-                    let headers = [caching, ("Content-Range", range.as_str())];
-                    respond(
-                        &mut stream,
-                        206,
-                        type_,
-                        &headers,
-                        &CROSS_SITE_VIDEO[start..],
-                    )
-                },
-                None => respond(&mut stream, 200, type_, &[caching], CROSS_SITE_VIDEO),
-            }
+            respond_video(&mut stream, video, "no-store", part_from)
+        },
+        "/shorter/now" | "/shorter/reset" => {
+            SHORTENED.store(path == "/shorter/now", Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/plain",
+                &[("Cache-Control", "no-store")],
+                b"ok",
+            )
         },
         "/cross-site-answers.html" => respond(
             &mut stream,
@@ -792,13 +809,16 @@ fn serve(
             &[("Cache-Control", "no-store")],
             LEVELS_PAGE.as_bytes(),
         ),
-        "/left-scripts.html" => respond(
-            &mut stream,
-            200,
-            "text/html; charset=utf-8",
-            &[("Cache-Control", "no-store")],
-            LEFT_SCRIPTS_PAGE.as_bytes(),
-        ),
+        "/left-scripts.html" => {
+            LEFT_SCRIPTS_RELEASE.store(false, Ordering::SeqCst);
+            respond(
+                &mut stream,
+                200,
+                "text/html; charset=utf-8",
+                &[("Cache-Control", "no-store")],
+                LEFT_SCRIPTS_PAGE.as_bytes(),
+            )
+        },
         "/left-big.html" => respond(
             &mut stream,
             200,
@@ -813,7 +833,9 @@ fn serve(
             &[("Cache-Control", "no-store")],
             LEFT_SCRIPTS_FRAME.as_bytes(),
         ),
-        "/left-scripts-split.html" => respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME),
+        "/left-scripts-split.html" => {
+            respond_in_two(&mut stream, LEFT_SCRIPTS_FRAME, asks(target, "held-rest"))
+        },
         "/left-scripts-big.html" => respond_left_big(&mut stream),
         "/left-big-dropped" => {
             // The page that the left page went to asks for this. It says that the left page is
@@ -1032,6 +1054,29 @@ fn serve(
 /// More bytes than the engine keeps of a response for a document that is not fully active (4 MB).
 const LARGER_THAN_KEPT: usize = 5 * 1024 * 1024;
 
+/// Whether `/shorter/clip.webm` is the short file now, and that file.
+static SHORTENED: AtomicBool = AtomicBool::new(false);
+const SHORT_VIDEO: &[u8] = include_bytes!("../tests/pages/media-red.webm");
+
+/// A video, whole or from `part_from` on (`Range: bytes=START-`), as a media element asks for it.
+fn respond_video(
+    stream: &mut TcpStream,
+    video: &[u8],
+    caching: &str,
+    part_from: Option<usize>,
+) -> std::io::Result<()> {
+    let length = video.len();
+    let caching = ("Cache-Control", caching);
+    match part_from.filter(|&start| start < length) {
+        Some(start) => {
+            let range = format!("bytes {start}-{}/{length}", length - 1);
+            let headers = [caching, ("Content-Range", range.as_str())];
+            respond(stream, 206, "video/webm", &headers, &video[start..])
+        },
+        None => respond(stream, 200, "video/webm", &[caching], video),
+    }
+}
+
 /// The requests for `/left-refused.html`.
 static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -1039,8 +1084,11 @@ static REFUSED_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// the connection of the frame's response.
 static LEFT_BIG_AWAY: AtomicBool = AtomicBool::new(false);
 static LEFT_BIG_DROPPED: AtomicBool = AtomicBool::new(false);
+/// Whether the page that the check of the scripts of frames went to has said that the answers
+/// held back for that check may be sent.
+static LEFT_SCRIPTS_RELEASE: AtomicBool = AtomicBool::new(false);
 
-/// The longest the check of a large frame waits for either of the two.
+/// The longest the checks of frames of a left page wait for any of these.
 const LEFT_BIG_PATIENCE: Duration = Duration::from_secs(8);
 
 /// Waits until `flag` is set, and says whether it was set in time.
@@ -1099,8 +1147,8 @@ fn respond_left_big(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 /// Answers with a page in two parts: up to its line `<!-- cut -->` at once, and the rest after a
-/// second and a half.
-fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
+/// second and a half, or, with `held_rest`, once the page that holds the frame has been left.
+fn respond_in_two(stream: &mut TcpStream, page: &str, held_rest: bool) -> std::io::Result<()> {
     let (first, rest) = page.split_once("<!-- cut -->").unwrap_or((page, ""));
     // The engine reads this much of a response before it parses any of it.
     let padding = " ".repeat(2000);
@@ -1111,9 +1159,20 @@ fn respond_in_two(stream: &mut TcpStream, page: &str) -> std::io::Result<()> {
          Content-Length: {length}\r\nConnection: close\r\n\r\n{first}{padding}"
     )?;
     stream.flush()?;
-    thread::sleep(Duration::from_millis(1500));
+    if held_rest {
+        wait_for(&LEFT_SCRIPTS_RELEASE);
+    } else {
+        thread::sleep(Duration::from_millis(1500));
+    }
     stream.write_all(rest.as_bytes())?;
     stream.flush()
+}
+
+/// Whether the query of a request's address holds the word `word`.
+fn asks(target: &str, word: &str) -> bool {
+    target
+        .split_once('?')
+        .is_some_and(|(_, query)| query.split('&').any(|part| part == word))
 }
 
 /// The longest pause a request may ask for with `?delay=`.
