@@ -1572,6 +1572,21 @@ mod kept_body_tests {
     use super::{BodySource, KEPT_BODY_LIMIT, RequestBody};
 
     #[test]
+    fn keep_takes_a_body_of_64_kib_and_not_one_byte_more() {
+        // Written out, so that a change of the constant is seen too.
+        for (length, is_kept) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+            let (writer, _reader) = ipc::channel().unwrap();
+            let body = RequestBody::new(writer, BodySource::Object, Some(length));
+            body.keep(&vec![0; length]);
+            assert_eq!(
+                body.kept().map(<[u8]>::len),
+                is_kept.then_some(length),
+                "{length} bytes"
+            );
+        }
+    }
+
+    #[test]
     fn a_kept_body_over_the_limit_is_not_kept_when_read_from_a_message() {
         for (length, is_kept) in [(KEPT_BODY_LIMIT, true), (KEPT_BODY_LIMIT + 1, false)] {
             let (writer, _reader) = ipc::channel().unwrap();

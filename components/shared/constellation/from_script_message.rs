@@ -34,7 +34,9 @@ use profile_traits::{mem, time as profile_time};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use servo_base::Epoch;
-use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, SendResult};
+use servo_base::generic_channel::{
+    GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, SendResult,
+};
 use servo_base::id::{
     BroadcastChannelRouterId, BrowsingContextId, HistoryStateId, MessagePortId,
     MessagePortRouterId, PipelineId, PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId,
@@ -131,6 +133,22 @@ pub enum ServiceWorkerState {
     Redundant,
 }
 
+/// What a form sent with `POST`, kept so that the person can send it again (issue #926).
+#[derive(Clone, Deserialize, Serialize)]
+pub struct FormPost {
+    /// The address that the form was sent to, before any redirect.
+    pub url: ServoUrl,
+    /// The bytes that were sent.
+    pub body: GenericSharedMemory,
+}
+
+impl fmt::Debug for FormPost {
+    /// Without the body: a form holds what a person typed, passwords among it.
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "FormPost({} bytes)", self.body.len())
+    }
+}
+
 /// can be passed to `LoadUrl` to load a page with GET/POST
 /// parameters or headers
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -157,6 +175,11 @@ pub struct LoadData {
     pub headers: HeaderMap,
     /// The data that will be used as the body of the request.
     pub data: Option<RequestBody>,
+    /// The form that this load sends, if it is one sent with `POST`. A load that has it and no
+    /// `data` makes its body from it.
+    pub form_post: Option<FormPost>,
+    /// Show that the form has to be sent again, with a button, and send nothing.
+    pub resubmission_notice: bool,
     /// <https://fetch.spec.whatwg.org/#concept-request-reload-navigation-flag>
     /// A request has an associated reload-navigation flag. Unless stated otherwise, it is unset.
     pub reload_navigation: bool,
@@ -227,6 +250,8 @@ impl LoadData {
             method: Method::GET,
             headers: HeaderMap::new(),
             data: None,
+            form_post: None,
+            resubmission_notice: false,
             reload_navigation: false,
             history_navigation: false,
             js_eval_result: None,
@@ -248,19 +273,68 @@ impl LoadData {
         }
     }
 
+    /// Whether making the request once more could do something a second time, as a second
+    /// order: every method but `GET` and `HEAD`.
+    pub fn is_unsafe_to_repeat(&self) -> bool {
+        !matches!(self.method, Method::GET | Method::HEAD)
+    }
+
+    /// Whether this load shows that a form has to be sent again. A crash of that page shows
+    /// as any crash does.
+    pub fn shows_resubmission_notice(&self) -> bool {
+        self.resubmission_notice && self.crash.is_none()
+    }
+
+    /// Make this the load of the page that says that the form has to be sent again. The page
+    /// is not the site's: it is sandboxed, so that no script reaches it or runs in it.
+    pub fn turn_into_resubmission_notice(&mut self) {
+        self.resubmission_notice = true;
+        self.data = None;
+        self.creation_sandboxing_flag_set = SandboxingFlagSet::all();
+        // The page that sent the form may be gone by the time the button is pressed.
+        self.creator_pipeline_id = None;
+    }
+
+    /// The request goes on as a `GET` with no body, as after a redirect that says so.
+    pub fn drop_body(&mut self) {
+        self.method = Method::GET;
+        self.data = None;
+        self.form_post = None;
+        self.headers.remove(http::header::CONTENT_TYPE);
+    }
+
     /// The load that brings this page back after a crash: the page as it was asked for, with its
     /// own limits. A page that came from a form is asked for with GET, and what the form sent is
-    /// not kept. Nor is what a `javascript:` address gave: the address of the page is asked for.
+    /// not kept. The notice about a form is the exception: it comes back as the notice, with what
+    /// its button sends. Nor is what a `javascript:` address gave kept: the address of the page
+    /// is asked for.
     pub fn for_reload_after_crash(&self) -> Self {
         let mut load_data = self.clone();
-        load_data.method = Method::GET;
-        load_data.data = None;
-        load_data.headers.remove(http::header::CONTENT_TYPE);
+        if !self.resubmission_notice {
+            load_data.drop_body();
+        }
         load_data.js_eval_result = None;
         load_data.is_initial_about_blank = false;
         load_data.history_navigation = false;
         load_data.reload_navigation = true;
         load_data
+    }
+
+    /// The load that the history makes once the page that this load made is gone: the address,
+    /// with a plain `GET` as for Reload of a living page, and none of this load's headers. The
+    /// answer to a form keeps its method, the form and the form's type, by which the person is
+    /// asked before any of it is sent (issue #926).
+    pub fn for_loading_again(mut self) -> Self {
+        let content_type = self.headers.remove(http::header::CONTENT_TYPE);
+        self.headers.clear();
+        self.data = None;
+        if !self.is_unsafe_to_repeat() {
+            self.method = Method::GET;
+        } else if let Some(content_type) = content_type {
+            self.headers
+                .insert(http::header::CONTENT_TYPE, content_type);
+        }
+        self
     }
 
     /// Create a new [`LoadData`] for a completely new top-level `WebView` that isn't created
@@ -928,6 +1002,11 @@ pub enum ScriptToConstellationMessage {
     TopLevelHeadParsed,
     /// Update the pipeline Url, which can change after redirections.
     SetFinalUrl(ServoUrl),
+    /// A redirect turned the `POST` that loads this page into a `GET`: loading the page once
+    /// more sends nothing.
+    PostRedirectedToGet,
+    /// The person pressed the button of the page that says that a form has to be sent again.
+    ResendForm,
     /// A log entry, with the top-level browsing context id and thread name
     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
     /// Discard the document.
