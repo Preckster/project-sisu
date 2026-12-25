@@ -1044,6 +1044,16 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test notification_page
 
+      # The page test of the picture clock (issue #1224, docs/checks.md): what waits of the pointer
+      # goes to the page before a button or another tab, and a hidden window is given no picture.
+      # It needs no display.
+      - name: A page on the window's picture clock (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test pace_page
+
       # The page test of permission questions (issue #322, docs/checks.md): a page asks for
       # notifications from a server on the loopback address, with no click first and refused, then
       # after a click and with the question; each of the three answers is kept as it should be,

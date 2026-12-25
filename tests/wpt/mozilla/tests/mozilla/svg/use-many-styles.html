@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html class="reftest-wait">
+<meta charset="utf-8">
+<meta name="timeout" content="long">
+<title>Use elements that lead to very many different copies</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .empty { position: absolute; }
+</style>
+<div id="levels"></div>
+
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<!-- There is nothing in these symbols to show. -->
+<svg class="empty" viewBox="0 0 10 10"><use href="#level-0"/></svg>
+<script>
+  // Each symbol uses the next one two times and passes another property on each time, so that there
+  // would be 2^40 different copies of the last one.
+  const symbols = Array.from({ length: 40 }, (_, i) => {
+    const use = value => `<use style="--level-${i}: ${value}" href="#level-${i + 1}"/>`;
+    return `<symbol id="level-${i}">${use(0)}${use(1)}</symbol>`;
+  });
+  document.getElementById("levels").innerHTML = `<svg class="sprite">${symbols.join("")}</svg>`;
+  window.onload = () => setTimeout(() => {
+    document.documentElement.classList.remove("reftest-wait");
+  }, 1000);
+</script>
+</html>

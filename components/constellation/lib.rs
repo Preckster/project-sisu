@@ -16,7 +16,6 @@ compile_error!(
      cargo test -p servo-constellation --features multiprocess"
 );
 
-#[cfg(any(feature = "multiprocess", test))]
 mod ancestors;
 mod broadcastchannel;
 mod browsingcontext;
