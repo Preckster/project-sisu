@@ -457,6 +457,23 @@ opt-level = 3
 # optimisation, drawing one window of 1100x800 pixels took more than half a second in a debug build.
 [profile.dev.package.tiny-skia]
 opt-level = 3
+# Boa is written in Rust, so unlike SpiderMonkey's C++ a debug build leaves it unoptimised unless it is named here.
+# Without optimisation, filling an array of ten million elements took 15 s, and tests of the web platform that
+# take a second on SpiderMonkey ran out of time (issue #634). Only a build with the feature `boa` has these crates.
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.regress]
+opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
 [profile.dev.package.iced_tiny_skia]
