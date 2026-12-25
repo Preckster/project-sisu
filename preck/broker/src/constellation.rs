@@ -483,6 +483,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ReportMemory(_) |
         M::FinishJavaScriptEvaluation(..) |
@@ -734,6 +735,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
@@ -1003,6 +1005,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::SetFinalUrl(_) |
         M::DiscardDocument |
         M::DiscardLeftPage |
+        M::FireBeforeUnloadInFrames |
         M::PipelineExited |
         M::ForwardDOMMessage(..) |
         M::MediaSessionEvent(..) |
