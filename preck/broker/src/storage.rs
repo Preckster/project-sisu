@@ -469,25 +469,27 @@ fn own_cache_handle(
 ) -> Result<GenericCallback<CacheStorageThreadResponse>, SendError> {
     let group = record.router_group();
     // Only the first process's cache thread writes into this one.
-    GenericCallback::new(move |response: Result<CacheStorageThreadResponse, SendError>| {
-        let Ok(mut response) = response else {
-            return;
-        };
-        if let CacheStorageThreadResponse::OpenCacheResult(Ok(cache)) = response {
-            let own = GenericCallback::new_in_group(
-                group,
-                move |operation: Result<CacheOperation, SendError>| {
-                    if let Ok(operation) = operation {
-                        let _ = cache.send(operation);
-                    }
-                },
-            );
-            response = CacheStorageThreadResponse::OpenCacheResult(
-                own.map_err(|error| format!("no channel for the cache: {error}")),
-            );
-        }
-        let _ = callback.send(response);
-    })
+    GenericCallback::new(
+        move |response: Result<CacheStorageThreadResponse, SendError>| {
+            let Ok(mut response) = response else {
+                return;
+            };
+            if let CacheStorageThreadResponse::OpenCacheResult(Ok(cache)) = response {
+                let own = GenericCallback::new_in_group(
+                    group,
+                    move |operation: Result<CacheOperation, SendError>| {
+                        if let Ok(operation) = operation {
+                            let _ = cache.send(operation);
+                        }
+                    },
+                );
+                response = CacheStorageThreadResponse::OpenCacheResult(
+                    own.map_err(|error| format!("no channel for the cache: {error}")),
+                );
+            }
+            let _ = callback.send(response);
+        },
+    )
 }
 
 pub fn cache_storage_rule(

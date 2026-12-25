@@ -28,6 +28,8 @@ use preck_broker::{ProcessRecord, admit_callback, admit_relay, storage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_config::opts::{self, Opts};
+// The list of public suffixes is read through the resource reader, as in the engine.
+use servo_default_resources as _;
 use servo_url::ServoUrl;
 use storage_traits::cache_storage::{
     CacheOperation, CacheStorageThreadMessage, CacheStorageThreadResponse,
