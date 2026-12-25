@@ -196,16 +196,34 @@ fn check_gaps(direction: &str, scale: f32) {
     );
 }
 
+// One test for each scale, because a process can start Servo only once.
+
 #[test]
-fn test_linear_gradient_to_the_right_has_no_gap() {
-    for scale in [1., 1.25, 1.5] {
-        check_gaps("to right", scale);
-    }
+fn test_linear_gradient_to_the_right_has_no_gap_at_1() {
+    check_gaps("to right", 1.);
 }
 
 #[test]
-fn test_linear_gradient_to_the_bottom_has_no_gap() {
-    for scale in [1., 1.25, 1.5] {
-        check_gaps("to bottom", scale);
-    }
+fn test_linear_gradient_to_the_right_has_no_gap_at_1_25() {
+    check_gaps("to right", 1.25);
+}
+
+#[test]
+fn test_linear_gradient_to_the_right_has_no_gap_at_1_5() {
+    check_gaps("to right", 1.5);
+}
+
+#[test]
+fn test_linear_gradient_to_the_bottom_has_no_gap_at_1() {
+    check_gaps("to bottom", 1.);
+}
+
+#[test]
+fn test_linear_gradient_to_the_bottom_has_no_gap_at_1_25() {
+    check_gaps("to bottom", 1.25);
+}
+
+#[test]
+fn test_linear_gradient_to_the_bottom_has_no_gap_at_1_5() {
+    check_gaps("to bottom", 1.5);
 }
