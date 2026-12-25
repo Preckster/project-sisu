@@ -10,10 +10,11 @@
 <title>A page that is left while the scripts of its frames are on their way</title>
 <!-- The smoke test's check of the scripts of frames that arrive while their page is away (issue
      #736). Two frames that run scripts are of this origin and two are of another site
-     (`localhost`). The answers are held back until the page has been left, except that of
-     `split-cross`, which gets the first script of its page at once and the rest later.
-     `split-held-same` gets the first part while the page is away and the rest while the next page
-     is busy going back.
+     (`localhost`). The server holds the answers back until the next page says that this one has
+     been left (issue #1261: a time on the clock is not enough on a busy machine). Only
+     `split-cross` gets the first script of its page at once, and the page is not left before
+     that script has run; the rest is held back. `split-held-same` gets the first part while the
+     page is away and the rest while the next page is busy going back.
      `left-refused.html` may not be shown in a frame, so nothing of it is kept, and it is
      asked for once. Then the next page goes back. Each frame says which of its scripts ran and
      when, and this page shows that. The test reads the text.
@@ -24,7 +25,20 @@
   const state = document.getElementById("state");
   const said = new Map();
   let done = false;
+  // The page is left after half a second, and not before `split-cross` has run its first script.
+  let parsed = false;
+  let due = false;
+  const leave = () => {
+    if (parsed && due) {
+      location.assign("/left-away.html?busy");
+    }
+  };
   window.addEventListener("message", function (event) {
+    if (event.data === "parsed") {
+      parsed = true;
+      leave();
+      return;
+    }
     said.set(event.data.who, event.data);
     // Which frames have spoken so far, for the log of a run that fails.
     if (!done) {
@@ -40,18 +54,21 @@
     sessionStorage.setItem("left", "yes");
     const other = "http://localhost:" + location.port;
     const frames = [
-      [location.origin, "left-scripts-frame.html?delay=1000&who=held-same"],
-      [other, "left-scripts-frame.html?delay=1000&who=held-cross"],
-      [other, "left-scripts-split.html?who=split-cross"],
-      [location.origin, "left-scripts-split.html?delay=1500&who=split-held-same"],
-      [location.origin, "left-refused.html?delay=1000"],
+      [location.origin, "left-scripts-frame.html?held&who=held-same"],
+      [other, "left-scripts-frame.html?held&who=held-cross"],
+      [other, "left-scripts-split.html?held-rest&who=split-cross"],
+      [location.origin, "left-scripts-split.html?held&who=split-held-same"],
+      [location.origin, "left-refused.html?held"],
     ];
     for (const [origin, page] of frames) {
       const frame = document.createElement("iframe");
       frame.src = origin + "/" + page;
       document.body.appendChild(frame);
     }
-    setTimeout(() => location.assign("/left-away.html?busy"), 500);
+    setTimeout(() => {
+      due = true;
+      leave();
+    }, 500);
     // The timers of a page that was left stand still until it is shown again.
     let ticks = 0;
     const timer = setInterval(function () {
@@ -69,7 +86,9 @@
           const whileAway = ran.filter(([, time]) => time > away && time < back);
           return who + " ran " + ordered.join(" ") +
             ", async " + (names.length - ordered.length) +
-            ", while away " + whileAway.length;
+            ", while away " + whileAway.length +
+            // For a run that fails: how long after the next page began each of them ran.
+            whileAway.map(([name, time]) => " [" + name + " after " + (time - away) + " ms]").join("");
         });
         fetch("/left-refused-count").then((response) => response.text()).then((count) => {
           state.textContent =

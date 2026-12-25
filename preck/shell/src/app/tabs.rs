@@ -43,10 +43,9 @@ pub(super) fn follow_pointer(pointer: &mut Option<f32>, message: &Message) {
     }
 }
 
-/// The room and the sizes of the row of tabs in a window of this width, inside a border of
-/// `edge` on each side.
-fn row_sizes(window_width: f32, own_buttons: bool, edge: f32) -> Sizes {
-    let width = window_width - 2.0 * (look::GAP + edge);
+/// The room and the sizes of the row of tabs in a window of this width.
+fn row_sizes(window_width: f32, own_buttons: bool) -> Sizes {
+    let width = window_width - 2.0 * look::GAP;
     // The window's own buttons take their room at the right of the row.
     let taken = if own_buttons {
         title_bar::BUTTONS_ROOM
@@ -88,7 +87,7 @@ impl App {
                 .find(|label| label.group == id)
                 .map(|label| (label.width, label.folded))
         });
-        let sizes = row_sizes(self.window_width, self.chrome.is_some(), self.window_edge());
+        let sizes = row_sizes(self.window_width, self.chrome.is_some());
         Strip::new(&entries, sizes)
     }
 
@@ -907,21 +906,18 @@ mod tests {
     }
 
     #[test]
-    fn a_full_row_leaves_room_for_the_windows_border() {
+    fn a_full_row_is_as_wide_as_the_window() {
         let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
-        for edge in [0.0, look::EDGE_WIDTH] {
-            let entries = group_row::entries((0..40).map(|_| None), |_| None);
-            let row = Strip::new(&entries, row_sizes(600.0, true, edge));
-            let used =
-                2.0 * (look::GAP + edge) + row.seen_width() + button + title_bar::BUTTONS_ROOM;
-            assert_eq!(used, 600.0, "{edge}");
-        }
+        let entries = group_row::entries((0..40).map(|_| None), |_| None);
+        let row = Strip::new(&entries, row_sizes(600.0, true));
+        let used = 2.0 * look::GAP + row.seen_width() + button + title_bar::BUTTONS_ROOM;
+        assert_eq!(used, 600.0);
     }
 
     #[test]
     fn the_windows_buttons_take_their_room_from_the_row() {
-        let with = row_sizes(600.0, true, 0.0).room;
-        let without = row_sizes(600.0, false, 0.0).room;
+        let with = row_sizes(600.0, true).room;
+        let without = row_sizes(600.0, false).room;
         assert_eq!(without - with, title_bar::BUTTONS_ROOM);
     }
 
