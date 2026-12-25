@@ -1057,28 +1057,28 @@ impl WindowProxy {
             // Substep 8.1. Set chosen to the result of creating a new top-level traversable given
             // currentNavigable's active browsing context, targetName, and currentNavigable.
             // TODO: instead of the boolean, pass the browsing context here
-            let chosen = current_navigable.creating_a_new_top_level_traversable(
+            current_navigable.creating_a_new_top_level_traversable(
                 cx,
                 false,
                 target_name,
                 &current_document,
                 new_sandboxing_flag_set,
-            );
-
-            // Substep 8.2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set,
-            // then set chosen's active browsing context's one permitted sandboxed navigator
-            // to currentNavigable's active browsing context.
-            if sandboxing_flag_set
-                .contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG) &&
-                let Some(ref chosen) = chosen
-            {
-                chosen
-                    .permitted_sandbox_navigator
-                    .set(Some(current_navigable));
-            }
-
-            chosen
+            )
         };
+
+        // Substep 8.2. If sandboxingFlagSet's sandboxed navigation browsing context flag is set,
+        // then set chosen's active browsing context's one permitted sandboxed navigator
+        // to currentNavigable's active browsing context.
+        // Also without an opener, as for a `target=_blank` link: the sandboxed page could not
+        // load anything into the new window otherwise.
+        if sandboxing_flag_set
+            .contains(SandboxingFlagSet::SANDBOXED_NAVIGATION_BROWSING_CONTEXT_FLAG) &&
+            let Some(ref chosen) = chosen
+        {
+            chosen
+                .permitted_sandbox_navigator
+                .set(Some(current_navigable));
+        }
 
         // Substep 10. Set chosen's is created by web content to true.
         if let Some(window_proxy) = chosen.as_ref() {

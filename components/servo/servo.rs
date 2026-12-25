@@ -814,9 +814,9 @@ impl ServoInner {
                         .notify_middle_clicked_link(webview, url, document_url, link);
                 }
             },
-            EmbedderMsg::SetFavicon(webview_id, image) => {
+            EmbedderMsg::SetFavicon(webview_id, favicon) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_favicon(image);
+                    webview.set_favicon(favicon);
                 }
             },
             EmbedderMsg::ClearCursors(webview_id, cursor_ids) => {
