@@ -61,6 +61,33 @@ pub fn variables(
         .collect()
 }
 
+/// Makes what the pages are drawn into on the card, and where that fails, on the processor. The
+/// second value says whether it is the card's.
+///
+/// A panic (surfman asserts on some failures of the driver) is caught and the processor is tried
+/// too, but that is not certain to work. surfman does not destroy a context while the thread
+/// panics, so the card's half-made one may stay alive (nothing draws into it). And a panic inside
+/// the making of the context itself poisons surfman's lock: the processor's attempt then panics
+/// as well, and the program ends, as it would without this.
+pub fn card_or_processor<T, E: std::fmt::Debug>(
+    card: impl FnOnce() -> Result<T, E>,
+    processor: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, bool), E> {
+    let why = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(card)) {
+        Ok(Ok(made)) => return Ok((made, true)),
+        Ok(Err(error)) => format!("{error:?}"),
+        Err(_) => "the driver failed".to_string(),
+    };
+    eprintln!("preck-shell: the card cannot draw the pages ({why}); the processor draws them");
+    processor().map(|made| (made, false))
+}
+
+/// Whether the system's graphics settings give this program the fast card.
+#[cfg(feature = "window")]
+pub fn fast_card_preferred() -> bool {
+    system_preference() == Preference::HighPerformance
+}
+
 /// Sets the environment for the window that is about to start.
 ///
 /// # Safety
@@ -265,6 +292,27 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn pages_are_drawn_on_the_processor_where_the_card_cannot_start() {
+        let processor = || Ok::<_, &str>("processor");
+        assert_eq!(
+            card_or_processor(|| Ok("card"), processor),
+            Ok(("card", true))
+        );
+        assert_eq!(
+            card_or_processor(|| Err("no adapter"), processor),
+            Ok(("processor", false))
+        );
+        assert_eq!(
+            card_or_processor(|| panic!("the driver"), processor),
+            Ok(("processor", false))
+        );
+        assert_eq!(
+            card_or_processor(|| Err::<&str, _>("no adapter"), || Err("nor this")),
+            Err("nor this")
+        );
     }
 
     #[test]
