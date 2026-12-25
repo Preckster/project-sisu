@@ -236,9 +236,18 @@ fn test_a_context_of_two_painters_is_renewed_once() {
     own.hide();
     // A page of another window brings its painter with it.
     let moved = open(refusing(), "yellow");
-    moved.move_to_rendering_context(context.clone());
     let moved_before = picture(&servo_test, &moved);
-    assert!(moved_before != own_before);
+    assert_eq!(own_before.get_pixel(150, 150).0, [0, 128, 128, 255], "own");
+    assert_eq!(
+        moved_before.get_pixel(150, 150).0,
+        [255, 255, 0, 255],
+        "moved"
+    );
+    moved.move_to_rendering_context(context.clone());
+    assert!(
+        picture(&servo_test, &moved) == moved_before,
+        "the page as it was moved"
+    );
     // Loses the device, noticed by one painter, and looks at both pages.
     let lose = || {
         context.inner.lose_for_testing();
