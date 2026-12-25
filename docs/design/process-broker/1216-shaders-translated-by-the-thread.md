@@ -10,7 +10,7 @@ A page writes its shaders in the languages of WebGL. ANGLE translates them for t
 
 Before, the script did this in the content process and sent the translation. The WebGL thread looked at the lines with a `#` only ([#1158](1158-shader-languages.md)), so it relied on the sender for the rest.
 
-**Now the script sends the page's own source, and the thread translates it.** The driver gets nothing that ANGLE did not write in the first process. A source that is not valid in the languages of WebGL is refused, whoever sends it.
+**Now the script sends the page's own source, and the thread translates it.** The driver gets nothing that ANGLE did not write in the first process. Since [#1579](1579-bounds-for-the-translation.md) a second thread beside it translates, so that no page waits for the shader of another. A source that is not valid in the languages of WebGL is refused, whoever sends it.
 
 ## How it works
 
