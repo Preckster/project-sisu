@@ -94,6 +94,16 @@ impl RelativePos {
             end: (start + span).to_usize().unwrap(),
         }
     }
+
+    /// The slice `inner` of the slice `self` of `size` bytes, as positions within those bytes.
+    pub fn slice(&self, inner: RelativePos, size: usize) -> RelativePos {
+        let outer = self.to_abs_range(size);
+        let part = inner.to_abs_range(outer.len());
+        RelativePos {
+            start: (outer.start + part.start) as i64,
+            end: Some((outer.start + part.end) as i64),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -105,10 +115,11 @@ pub enum FileManagerThreadMsg {
         GenericCallback<EmbedderControlResponse>,
     ),
 
-    /// Read FileID-indexed file in chunks, optionally check URL validity based on boolean flag
+    /// Read a part of a FileID-indexed file in chunks
     ReadFile(
         GenericCallback<FileManagerResult<ReadFileProgress>>,
         Uuid,
+        RelativePos,
         ImmutableOrigin,
     ),
 

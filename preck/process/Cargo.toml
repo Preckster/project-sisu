@@ -84,9 +84,10 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 tempfile = { workspace = true }
 
-# A window of the test's own, for a child to post a message to (issue #944).
+# A window of the test's own, for a child to post a message to (issue #944), and the clipboard,
+# which the test holds for a child to wait for (issue #1426).
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_System_DataExchange", "Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true

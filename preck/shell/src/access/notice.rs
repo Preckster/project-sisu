@@ -80,6 +80,11 @@ pub(super) fn notice_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(Node
         let mut document = Node::new(Role::Document);
         document.set_label(screen.heading.clone());
         document.set_description(screen.description());
+        // The page of a lost process comes by itself, and the tab's name does not change with it:
+        // a live region has a screen reader say its heading.
+        if screen.is_crash() {
+            document.set_live(Live::Polite);
+        }
         set_bounds(&mut document, layout, Part::Ours);
         let mut children = Vec::new();
         let mut text_id = OURS_TEXT;
