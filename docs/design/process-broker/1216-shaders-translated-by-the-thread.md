@@ -90,7 +90,7 @@ Taken out once, and a test failed each time:
 
 ## Conformance tests
 
-891 pages of WebGL 1 and 2, in an optimised build with Mesa's software renderer, without the change and with it. All of the 46,889 results are the same, but for those of two pages:
+891 pages of WebGL 1 and 2, in an optimised build with Mesa's software renderer, without the change, with it, and with it and the limit for macros. All of the 46,889 results are the same, but for those of two pages in each run:
 
 * **`out-of-bounds-uniform-array-access.html` ran out of time with the change.** It needs 9.3 of its 10 seconds without the change, for thousands of draws with one program. Repeated ten times each on a machine with other work, it passed every time with the change and ran out of time every time without it, so the load of the machine decides.
-* **`vertex-array-object-and-disabled-attributes.html`** (WebGL 2): the browser stopped answering before the page's script wrote its first line, and so before its first shader. It passed in ten repeats with the change. The cause is not known.
+* **`vertex-array-object-and-disabled-attributes.html`** in one run with the change, **`transform_feedback.html`** in the other (both WebGL 2): the browser had stopped answering before the page began. Repeated with the change, the WebGL thread was still inside the graphics driver, in a command of the page before. Without the change the browser could not be closed after that same page, and after no other, so the fault seems to be older than the change. There it was the last page of its browser, and no result shows it.
