@@ -98,6 +98,74 @@ pub fn load_error_line(failure: &LoadFailure, wanted: bool) -> Option<String> {
     })
 }
 
+/// Where the proxy's question is (rule XP9). It waits for the engine's page for the load that
+/// failed, and from then on it belongs to that failure: a later failure for the same reason,
+/// as of a site's own `407` that the proxy passes on, asks nothing.
+#[derive(Default)]
+pub(crate) struct ProxyQuestion {
+    waiting: Option<ProxyAsk>,
+    /// The document whose failure was read last, and the question that came with it.
+    of_failure: (u64, Option<ProxyAsk>),
+}
+
+impl ProxyQuestion {
+    pub(crate) fn ask(&mut self, ask: ProxyAsk) {
+        self.waiting = Some(ask);
+    }
+
+    /// A question that no failure has taken is answered by this.
+    pub(crate) fn password_given(&mut self) {
+        self.waiting = None;
+    }
+
+    /// The failure of this document has been read. One document can be read twice.
+    pub(crate) fn failure_read(&mut self, document: u64) {
+        let asked = self.waiting.take();
+        if asked.is_some() || self.of_failure.0 != document {
+            self.of_failure = (document, asked);
+        }
+    }
+
+    pub(crate) fn of_failure(&self) -> Option<&ProxyAsk> {
+        self.of_failure.1.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod proxy_question_tests {
+    use super::*;
+
+    fn ask() -> ProxyAsk {
+        ProxyAsk {
+            proxy: url::Url::parse("http://ana@proxy.invalid/").unwrap(),
+            user: "ana".to_owned(),
+            refused: false,
+        }
+    }
+
+    #[test]
+    fn the_question_belongs_to_one_failure() {
+        let mut question = ProxyQuestion::default();
+        question.ask(ask());
+        assert_eq!(question.of_failure(), None);
+        question.failure_read(1);
+        assert_eq!(question.of_failure(), Some(&ask()));
+        question.failure_read(1);
+        assert_eq!(question.of_failure(), Some(&ask()));
+        question.failure_read(2);
+        assert_eq!(question.of_failure(), None);
+    }
+
+    #[test]
+    fn a_password_that_is_given_answers_the_waiting_question() {
+        let mut question = ProxyQuestion::default();
+        question.ask(ask());
+        question.password_given();
+        question.failure_read(1);
+        assert_eq!(question.of_failure(), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -36,16 +36,22 @@ const STEP: Duration = Duration::from_secs(30);
 const RIGHT: &str = "Basic YW5hOnJpZ2h0";
 const WRONG: &str = "Basic YW5hOndyb25n";
 
+/// An address whose site wants a sign-in of the kind that only a proxy may ask for.
+const SITE_ASKS: &str = "http://site-asks.invalid/";
+
 /// Answers one request with a page of this title. With `wants`, it is a proxy that answers 407
-/// unless the request carries that login, and reports every login that it is sent.
+/// unless the request carries that login, and reports every login that it is sent. To a request
+/// for `SITE_ASKS` it passes on the site's own 407, whatever the login.
 fn answer(stream: TcpStream, title: &str, wants: Option<(&str, Sender<String>)>) {
     let mut reader = BufReader::new(stream.try_clone().expect("a second handle"));
     let mut login = None;
+    let mut site_asks = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
             return;
         }
+        site_asks |= line.starts_with("GET ") && line.contains(SITE_ASKS);
         if line.trim().is_empty() {
             break;
         }
@@ -60,7 +66,7 @@ fn answer(stream: TcpStream, title: &str, wants: Option<(&str, Sender<String>)>)
         if let Some(login) = &login {
             let _ = sent.send(login.clone());
         }
-        if login.as_deref() != Some(wanted) {
+        if login.as_deref() != Some(wanted) || site_asks {
             status = "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic";
         }
     }
@@ -167,6 +173,30 @@ fn the_proxys_refusal_asks_and_only_that_proxy_is_given_the_password() {
             now.title.as_deref() == Some("through the proxy")
     });
     assert!(logins.try_iter().any(|login| login == RIGHT));
+    assert_eq!(engine.page().proxy_asks, None);
+
+    // The proxy took the login: a 407 that it passes on now is the site's and asks nothing.
+    let before = engine.page().loads;
+    engine.load(Url::parse(SITE_ASKS).unwrap());
+    let page = until(&engine, "a site's own 407", |now| {
+        now.loads > before && now.failure.is_some()
+    });
+    assert!(
+        page.failure.unwrap().reason.contains("The proxy asks for"),
+        "the failure of a forwarded 407"
+    );
+    assert_eq!(page.proxy_asks, None);
+    assert!(logins.try_iter().any(|login| login == RIGHT));
+
+    // Another user has no password yet, so there is a question for the change below to take.
+    engine.set_proxy(&Preferences {
+        mode: "manual",
+        url: format!("http://bob@{proxy_address}"),
+        bypass: String::new(),
+    });
+    let before = engine.page().loads;
+    engine.load(Url::parse("http://destination.invalid/").unwrap());
+    refused(&engine, "another user of the proxy", before);
 
     engine.set_proxy(&Preferences {
         mode: "direct",

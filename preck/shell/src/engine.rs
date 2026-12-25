@@ -49,7 +49,9 @@ use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
-use crate::page::{LoadFailure, LoadFailureKind, PageState, ProxyAsk, Secret, load_error_line};
+use crate::page::{
+    LoadFailure, LoadFailureKind, PageState, ProxyAsk, ProxyQuestion, Secret, load_error_line,
+};
 use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
@@ -179,7 +181,7 @@ struct Shared {
     /// engine asks for that one. It is the window's: every tab holds the same one.
     proxy_password: Rc<RefCell<Option<(Url, Secret)>>>,
     /// The proxy wanted a password and the window had none.
-    proxy_asks: RefCell<Option<ProxyAsk>>,
+    proxy_question: RefCell<ProxyQuestion>,
     /// The proxy that a typed password was given to for this tab: a further question of the
     /// same one means that it refused it.
     proxy_password_given: RefCell<Option<Url>>,
@@ -719,18 +721,18 @@ impl WebViewDelegate for Delegate {
             .take_if(|(asked, _)| *asked == proxy);
         if let Some((_, password)) = typed {
             *self.0.proxy_password_given.borrow_mut() = Some(proxy);
+            self.0.proxy_question.borrow_mut().password_given();
             request.authenticate(user, password.0);
             return;
         }
-        // The question is kept past the new document: that of the engine's page for the failed
-        // load comes after the question.
+        // The question waits for the engine's page for the failed load, which comes after it.
         let refused = self
             .0
             .proxy_password_given
             .borrow_mut()
             .take_if(|given| *given == proxy)
             .is_some();
-        *self.0.proxy_asks.borrow_mut() = Some(ProxyAsk {
+        self.0.proxy_question.borrow_mut().ask(ProxyAsk {
             proxy,
             user,
             refused,
@@ -933,6 +935,9 @@ fn read_failure(shared: &Rc<Shared>, webview: &WebView) {
             {
                 eprintln!("{line}");
             }
+            if failure.is_some() {
+                shared.proxy_question.borrow_mut().failure_read(document);
+            }
             *shared.failure.borrow_mut() = failure;
             shared.failure_read.set(shared.failure_read.get() + 1);
             // It is of the page on screen, so a change of address before it says nothing of it.
@@ -1126,7 +1131,12 @@ impl View {
             reading_failure: self.reading_failure(),
             failure_read: self.shared.failure_read.get(),
             icon: self.icon(),
-            proxy_asks: self.shared.proxy_asks.borrow().clone(),
+            proxy_asks: self
+                .shared
+                .failure
+                .borrow()
+                .as_ref()
+                .and_then(|_| self.shared.proxy_question.borrow().of_failure().cloned()),
         }
     }
 
@@ -1836,7 +1846,7 @@ impl Engine {
         // What was asked and typed was for the proxy that was set.
         self.proxy_password.borrow_mut().take();
         for view in &self.views {
-            view.shared.proxy_asks.borrow_mut().take();
+            view.shared.proxy_question.take();
             view.shared.proxy_password_given.borrow_mut().take();
             view.shared.changed();
         }
