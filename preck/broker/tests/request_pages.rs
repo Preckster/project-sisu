@@ -15,7 +15,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{Referrer, RequestBuilder, RequestMode};
 use net_traits::{CoreResourceMsg, FetchChannels, FetchResponseMsg};
 use preck_broker::{ProcessRecord, RELEASED_GRACE, resource};
-use servo_base::generic_channel::GenericCallback;
+use servo_base::generic_channel::{self, GenericCallback};
 use servo_base::id::{
     Index, PainterId, PipelineId, PipelineNamespace, PipelineNamespaceId, WebViewId,
 };
@@ -111,20 +111,63 @@ fn check_19_a_keep_alive_request_names_a_page() {
     assert_eq!(record.refused(), 1, "{:?}", record.refusals());
 }
 
-/// A page that left long ago is still the one that a shared worker speaks for.
+/// The network keeps a short list of the pages that have gone, and gives no time limit to a
+/// request of one that has dropped off it. A page that left long ago, which a shared worker may
+/// still name, therefore does not count for itself.
 #[test]
-fn check_19_a_page_that_has_gone_still_counts_for_itself() {
+fn check_19_a_page_that_went_long_ago_counts_with_the_unknown_numbers() {
     let tab = tab();
     let record = content_process(tab);
+    record.hold_pipeline(page(GIVEN, 2), tab, &url());
     record.release_pipeline_at(
         page(GIVEN, 1),
         Instant::now() - RELEASED_GRACE - Duration::from_secs(1),
     );
+    record.release_pipeline_at(page(GIVEN, 2), Instant::now() - Duration::from_secs(1));
+    let unknown = passed_with(&record, tab, Some(page(OWN_NAMESPACE, 1)), true);
     assert_eq!(
         passed_with(&record, tab, Some(page(GIVEN, 1)), true),
+        unknown
+    );
+    // A late beacon of a page that has just left still counts for that page.
+    assert_eq!(
+        passed_with(&record, tab, Some(page(GIVEN, 2)), true),
+        Ok(Some(page(GIVEN, 2)))
+    );
+    // Only the bytes of `keepalive` requests are added up.
+    assert_eq!(
+        passed_with(&record, tab, Some(page(GIVEN, 1)), false),
         Ok(Some(page(GIVEN, 1)))
     );
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
+/// No pipeline of the constellation's stands for the page of the unknown numbers, so the close
+/// of the record is what tells the network that it is gone, whether or not the record still
+/// remembers a request that counts for it.
+#[test]
+fn check_19_the_network_hears_that_the_page_of_unknown_numbers_is_gone() {
+    let tab = tab();
+    for with_a_request in [false, true] {
+        let record = content_process(tab);
+        let (network, port) = generic_channel::channel().expect("a channel");
+        record.cancel_at_close(network);
+        if with_a_request {
+            assert_eq!(
+                passed_with(&record, tab, Some(page(OWN_NAMESPACE, 1)), true),
+                Ok(Some(record.page_of_unknown_numbers()))
+            );
+        }
+        record.close();
+        assert!(
+            matches!(
+                port.try_recv_timeout(Duration::from_secs(10)),
+                Ok(CoreResourceMsg::ForgetPreloadsOfPage(gone))
+                    if gone == record.page_of_unknown_numbers()
+            ),
+            "with a request: {with_a_request}"
+        );
+    }
 }
 
 /// The process makes the numbers of its frames itself, and may ask for a frame before the

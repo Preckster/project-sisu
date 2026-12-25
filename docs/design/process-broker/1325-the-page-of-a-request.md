@@ -12,13 +12,16 @@ A request names its page (`pipeline_id`). The network adds up the bytes of the `
 
 | What the request names | What happens |
 | --- | --- |
-| A page that the constellation put into the process, also one that has gone | It is passed on as it is. A shared worker goes on naming the page that made it. |
-| A number that the process made and that no page was given under | It is passed on. A `keepalive` request counts for one page that the first process keeps for all such numbers of the process. |
+| A page that the constellation put into the process and that is there, or went `RELEASED_GRACE` ago or less | It is passed on as it is. A late beacon counts for its page. |
+| A page that went longer ago | It is passed on. A `keepalive` request counts for one page that the first process keeps for the process (the stand-in). The network keeps a short list of pages that are gone, and gives no time limit to a request of one that has dropped off it. A shared worker goes on naming the page that made it. |
+| A number that the process made and that no page was given under | It is passed on. A `keepalive` request counts for the stand-in. |
 | Another number | Refused. |
 | No page | Refused if it is a `keepalive` request, else passed on. The engine's requests all name a page. |
 
 The process makes the numbers of its frames itself, and a frame may ask for something before the constellation has heard of it, so such a number cannot be refused. It cannot count for itself either: a process can make up any number of them. The frame's first `keepalive` requests may therefore count apart from its later ones.
 
-A worker's manager has no namespace of its own, and a service worker's manager is given no page at all (it names the page that registered the worker). No number of theirs is refused; a `keepalive` request for a page that the manager was not given counts for the manager's one page. The network ends that one when the manager's record is closed, not when the registering page is gone.
+A worker's manager has no namespace of its own, and a service worker's manager is given no page at all (it names the page that registered the worker). No number of theirs is refused; a `keepalive` request for a page that the manager was not given counts for the manager's stand-in, not for the registering page.
+
+No pipeline stands for a stand-in, so when a record is closed the first process tells the network that its stand-in is gone. The network then gives the requests that count for it the same time limit as those of any page that has gone, also the requests that the record no longer remembers.
 
 Tests: `preck/broker/tests/request_pages.rs`.

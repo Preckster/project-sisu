@@ -2105,8 +2105,8 @@ impl ProcessRecord {
     }
 
     /// The page that the `keepalive` requests count for which name no page that the process was
-    /// given.
-    pub(crate) fn page_of_unknown_numbers(&self) -> PipelineId {
+    /// given, or one that went longer ago than [`RELEASED_GRACE`].
+    pub fn page_of_unknown_numbers(&self) -> PipelineId {
         self.page_of_unknown_numbers
     }
 
@@ -3104,7 +3104,8 @@ impl ProcessRecord {
     /// `network` is where the process's requests are passed on to. When the record is closed,
     /// those that were passed on are cancelled there: the network would keep them, and their
     /// descriptors, for as long as their servers do, and the next process would start with a
-    /// share of its own.
+    /// share of its own. It is also told that
+    /// [`page_of_unknown_numbers`](ProcessRecord::page_of_unknown_numbers) is gone.
     pub fn cancel_at_close(&self, network: GenericSender<CoreResourceMsg>) {
         self.held().network = Some(network);
     }
@@ -3127,6 +3128,12 @@ impl ProcessRecord {
         if !now.is_empty() {
             let _ = network.send(CoreResourceMsg::Cancel(now));
         }
+        // No pipeline of the constellation's stands for this page, so nobody else says that it
+        // is gone. The network then ends its requests some time from now, also those that the
+        // record has forgotten and cannot name.
+        let _ = network.send(CoreResourceMsg::ForgetPreloadsOfPage(
+            self.page_of_unknown_numbers,
+        ));
         if later.is_empty() {
             return;
         }

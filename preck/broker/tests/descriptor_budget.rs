@@ -591,6 +591,11 @@ fn check_532_a_closed_record_passes_no_request() {
     let (record, gate, target, port) = with_the_rules("closed", &budget);
     record.cancel_at_close(target);
     record.close();
+    // The close itself says that the page of the unknown numbers is gone (#1325).
+    assert!(matches!(
+        port.try_recv_timeout(Duration::from_secs(10)),
+        Ok(CoreResourceMsg::ForgetPreloadsOfPage(_))
+    ));
     for _ in 0..200 {
         gate.send(CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch))
             .expect("the gate takes it");
@@ -627,6 +632,7 @@ fn check_532_a_request_passed_on_while_the_record_closes_is_cancelled() {
             .unwrap_or_else(|_| panic!("nothing more arrived"))
     };
     assert!(matches!(next(), CoreResourceMsg::Cancel(ids) if ids == [id]));
+    assert!(matches!(next(), CoreResourceMsg::ForgetPreloadsOfPage(_)));
     assert!(matches!(next(), CoreResourceMsg::Fetch(..)));
     assert!(matches!(next(), CoreResourceMsg::Cancel(ids) if ids == [id]));
 }

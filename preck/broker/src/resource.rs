@@ -988,8 +988,10 @@ fn a_page_of_the_process_asks(
 
 /// **Check 19, what a `keepalive` request counts for** (issue #1325). A number that no page was
 /// given under, one that the process made for a frame that the constellation has not heard of
-/// yet, say, is not taken as a page of its own: the process can make up any number of them. All
-/// such requests of one process count for one page, which is no page of the engine.
+/// yet, say, is not taken as a page of its own: the process can make up any number of them. Nor
+/// is a page that went longer ago than [`RELEASED_GRACE`](crate::RELEASED_GRACE): the network
+/// may have forgotten that it went, and would give the request no time limit. All such requests
+/// of one process count for one page, which is no page of the engine.
 fn count_for_a_page_that_is_known(record: &ProcessRecord, message: &mut CoreResourceMsg) {
     let (CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..)) =
         message
@@ -999,7 +1001,7 @@ fn count_for_a_page_that_is_known(record: &ProcessRecord, message: &mut CoreReso
     if builder.keep_alive &&
         builder
             .pipeline_id
-            .is_some_and(|page| !record.was_given_pipeline(page))
+            .is_some_and(|page| !record.was_given_pipeline(page) || record.has_gone(page))
     {
         builder.pipeline_id = Some(record.page_of_unknown_numbers());
     }
