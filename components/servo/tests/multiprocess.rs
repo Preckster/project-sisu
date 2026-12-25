@@ -36,6 +36,7 @@ mod common;
 /// The files of the tests. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for a
 /// file that is not named here, and for a test that its file does not name in `tests!`.
 mod multiprocess {
+    pub(crate) mod back_before_discard;
     pub(crate) mod back_over_pushed_state;
     pub(crate) mod back_while_loading;
     pub(crate) mod bitmaprenderer;
