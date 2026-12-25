@@ -331,7 +331,8 @@ class Server(linux.Server):
             return
         connection.sendall(
             f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n"
-            f"{more}Connection: close\r\n\r\n".encode() + body
+            f"{more}Connection: close\r\n\r\n".encode()
+            + body
         )
 
 
@@ -566,8 +567,7 @@ def self_test() -> int:
         ("only the DNS client's event 3006 is a question", queries == [Query(10, "ws.invalid")]),
         (
             "the capture is read, and a packet counts once",
-            packets
-            == [Packet(6, "192.0.2.7", 443, "", True), Packet(17, "192.0.2.7", 53, "ws.invalid", False)],
+            packets == [Packet(6, "192.0.2.7", 443, "", True), Packet(17, "192.0.2.7", 53, "ws.invalid", False)],
         ),
         ("a run that only uses the proxy is clean", leaks(clean, proxy) == []),
         ("a direct connection is a leak", len(leaks(with_(connections=[to_proxy, direct]), proxy)) == 1),
@@ -583,11 +583,15 @@ def self_test() -> int:
             "a program that connects elsewhere on this computer only",
             len(leaks(with_(connections=[Connection(10, PROGRAM, True, 6, "127.0.0.1", 9)]), proxy)) == 1,
         ),
-        ("a control that shows it all passes", control_failures(with_(queries=everything, packets=looked), "page") == []),
+        (
+            "a control that shows it all passes",
+            control_failures(with_(queries=everything, packets=looked), "page") == [],
+        ),
         ("a silent control fails", len(control_failures(clean, "page")) == len(MUST_BE_LOOKED_UP) + 1),
         (
             "a control of the real page",
-            control_failures(with_(connections=[direct], queries=[Query(10, REAL_HOST)], packets=opened), "https") == [],
+            control_failures(with_(connections=[direct], queries=[Query(10, REAL_HOST)], packets=opened), "https")
+            == [],
         ),
         ("a silent control of the real page fails", len(control_failures(clean, "https")) == 3),
     ]
