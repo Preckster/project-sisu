@@ -43,7 +43,11 @@ fn the_bytes_of_waiting_messages_are_bounded() {
     assert!(record.hold_port_message(usize::MAX, 0).is_none());
     assert!(record.hold_port_message(1, 0).is_some());
     drop(held);
-    assert!(record.hold_port_message(MOST_WAITING_PORT_BYTES, 0).is_some());
+    assert!(
+        record
+            .hold_port_message(MOST_WAITING_PORT_BYTES, 0)
+            .is_some()
+    );
 }
 
 /// Each picture is a descriptor of the first process, out of the budget of #532.

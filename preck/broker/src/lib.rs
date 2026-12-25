@@ -82,9 +82,7 @@ pub use crate::lifeline::{
 };
 pub use crate::media::admit as admit_media_process;
 pub use crate::page::PageAddress;
-pub use crate::ports::{
-    HeldPortMessage, MOST_WAITING_PORT_BYTES, MOST_WAITING_PORT_MESSAGES,
-};
+pub use crate::ports::{HeldPortMessage, MOST_WAITING_PORT_BYTES, MOST_WAITING_PORT_MESSAGES};
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, KEEPALIVE_AFTER_CLOSE, MOST_BOTTLES,
     MOST_FILE_TOKENS, MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS, MOST_HANG_ALERTS,
