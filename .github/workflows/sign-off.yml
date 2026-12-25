@@ -129,18 +129,28 @@ jobs:
             echo "Commits accepted by id in $exceptions_path (read from $exceptions_from): $(grep -c . <<<"$exceptions" || true)"
           fi
 
+          # One git command reads all the messages. The clone has no trees, and
+          # a command for each commit fetches from GitHub each time, more than
+          # a second for each. Every field ends in a NUL, which no message can
+          # hold. The messages go through a file, so that a git that fails
+          # stops the check.
+          messages="$(mktemp)"
+          git log --no-walk=unsorted --stdin -z --format='%H%x00%h  %s%x00%B' \
+            <<<"$commits" >"$messages"
+
           missing=0
-          for commit in $commits; do
-            if git show -s --format=%B "$commit" \
-                | grep -Eq '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$'; then
-              echo "ok       $(git show -s --format='%h  %s' "$commit")"
+          while IFS= read -r -d '' commit \
+              && IFS= read -r -d '' title \
+              && IFS= read -r -d '' message; do
+            if grep -Eq '^Signed-off-by: .+ <[^<> ]+@[^<> ]+>[[:space:]]*$' <<<"$message"; then
+              echo "ok       $title"
             elif grep -qxF -- "$commit" <<<"$exceptions"; then
-              echo "excepted $(git show -s --format='%h  %s' "$commit")  (listed in $exceptions_path)"
+              echo "excepted $title  (listed in $exceptions_path)"
             else
-              echo "MISSING  $(git show -s --format='%h  %s' "$commit")"
+              echo "MISSING  $title"
               missing=$((missing + 1))
             fi
-          done
+          done <"$messages"
 
           if [ "$missing" -ne 0 ]; then
             echo
