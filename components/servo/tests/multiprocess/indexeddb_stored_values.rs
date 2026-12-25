@@ -109,17 +109,29 @@ function throughCursor(db, query) {
     });
 }
 
+const task = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// Read a record in a transaction that has ended on return, so that nothing keeps the value.
+async function readAndDrop(db, key) {
+    const transaction = db.transaction('values');
+    const ended = new Promise(resolve => transaction.oncomplete = resolve);
+    const value = await done(transaction.objectStore('values').get(key));
+    await isWhole(value, `${key}, second reading`);
+    await ended;
+}
+
 async function readBothRecords(db) {
     for (const key of ['put', 'updated']) {
         const first = await done(values(db).get(key));
-        let second = await done(values(db).get(key));
         await isWhole(first, `${key}, first reading`);
-        await isWhole(second, `${key}, second reading`);
         // The first reading keeps its blobs when the second one is collected.
-        second = null;
+        await readAndDrop(db, key);
         for (let i = 0; i < 3; i++) {
+            await task();
             await TestUtils.gc();
         }
+        // The engine forgets collected blobs between two tasks.
+        await task();
         await isWhole(first, `${key}, after a collection`);
     }
     for (const [how, found] of [
@@ -175,6 +187,9 @@ async function storeToDamage() {
 }
 
 async function readDamaged() {
+    // An error of reading belongs to its request: the page's scripts do not get it.
+    const uncaught = [];
+    addEventListener('error', event => event.target === window && uncaught.push(event.message));
     const db = await open();
     for (const key of [
         '1 cut short',
@@ -199,6 +214,10 @@ async function readDamaged() {
         }
     }
     await isWhole(await done(values(db).get('0 kept whole')), 'the record that was left alone');
+    await task();
+    if (uncaught.length !== 0) {
+        throw new Error(`errors that no request got: ${uncaught.join()}`);
+    }
     db.close();
 }
 
