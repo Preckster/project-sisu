@@ -321,6 +321,16 @@ impl Manager {
         }
     }
 
+    /// A transfer of the row `id` whose file has arrived, for the next [`Manager::tick`].
+    #[cfg(test)]
+    pub(crate) fn end_transfer_of(&mut self, id: u64) {
+        use crate::download_transfer::{Incoming, Poll};
+
+        let job = self.job_for(id, 0, false, false);
+        let done = |_| Poll::Event(Incoming::Done);
+        self.transfers.insert(id, Transfer::spawn(job, done, || {}));
+    }
+
     /// Reads how far the transfers are, and the ones that ended. Answers whether anything
     /// changed that the window shows.
     pub fn tick(&mut self) -> bool {

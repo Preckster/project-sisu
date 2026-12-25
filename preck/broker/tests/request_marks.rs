@@ -205,7 +205,14 @@ fn check_43_a_request_with_a_mark_of_the_first_process_is_refused() {
         // The refusals used nothing up: the same requests without the mark go on.
         for (name, message) in every_way(&|builder| builder) {
             let builder = passed(&record, message).expect(name);
-            assert_eq!(builder.purpose, RequestPurpose::Normal, "{name}");
+            // A prefetch goes on with a sender of the first process (#532), which therefore
+            // marks it, as the network would have.
+            let marked = if name == "a prefetch" {
+                RequestPurpose::ReadingAhead
+            } else {
+                RequestPurpose::Normal
+            };
+            assert_eq!(builder.purpose, marked, "{name}");
         }
     }
 

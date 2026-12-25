@@ -54,6 +54,9 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use uuid::Uuid;
 use webrender_api::IdNamespace;
 
+#[path = "support/claim_on.rs"]
+mod claim_on;
+use claim_on::claim_on;
 #[path = "support/never_ends.rs"]
 mod never_ends;
 
@@ -440,8 +443,9 @@ fn check_12_the_numbers_of_kept_answers_go_with_the_process() {
     assert_eq!(record.kept_answers(), 1);
     record.close();
     assert_eq!(record.kept_answers(), 0);
-    assert!(names_passed_on(&record, &[&id]).is_empty());
-    assert_ne!(kept_as(&record, &id), id);
+    // Nothing is passed on for it any more (#532), and it notes nothing.
+    assert!(resource::rule(&record, preloading(&own(), Some(&id), &[&id])).is_none());
+    assert_ne!(record.keep_answer(&id), id);
     assert_eq!(record.kept_answers(), 0);
 }
 
@@ -1101,7 +1105,12 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
     vec![
         (
             "ReadFile",
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(read, id, o())),
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(
+                read,
+                id,
+                RelativePos::full_range(),
+                o(),
+            )),
             Box::new(move || {
                 matches!(
                     read_answer.recv_timeout(PATIENCE),
@@ -1196,33 +1205,6 @@ fn check_23_a_blob_of_an_origin_the_process_does_not_hold_is_not_its_to_name() {
         assert_eq!(record.refused(), refused);
         assert!(answered(), "{name} must be answered with an error");
     }
-}
-
-/// A claim on a blob address, made as a content process makes one (`BlobResolver`): the file
-/// manager answers with `token`, and the process writes `origin` into the claim.
-fn claim_on(address: &ServoUrl, origin: ImmutableOrigin, token: Uuid) -> UrlWithBlobClaim {
-    let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
-    thread::spawn(move || {
-        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
-            requests.recv()
-        {
-            let (revoke_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let (refresh_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let _ = reply.send(GetTokenForFileReply {
-                token: Some(token),
-                revoke_sender,
-                refresh_sender,
-            });
-        }
-    });
-    let resource_threads = ResourceThreads::new(to_the_file_manager);
-    let guard = BlobResolver {
-        origin,
-        resource_threads: &resource_threads,
-    }
-    .acquire_blob_token_for(address)
-    .expect("a token for a blob address");
-    UrlWithBlobClaim::new(address.clone(), Some(guard))
 }
 
 /// A `Fetch` of `claim`, made for `origin` in the mode of an image, and what the process is told
@@ -2038,18 +2020,25 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
     let (page_view, closed) = (webview(), pipeline(1));
     let own_namespace = PipelineNamespaceId(8);
     record.set_own_namespace(own_namespace);
-    let given_away = PipelineId {
+    let made = |index| PipelineId {
         namespace_id: own_namespace,
-        ..pipeline(2)
+        ..pipeline(index)
     };
+    let given_away = made(2);
     record.give_away_pipeline(given_away);
     // The window has another page of the process, so only the page itself is missing.
     record.hold_pipeline(pipeline(3), page_view, &own());
     record.hold_pipeline(closed, page_view, &own());
-    record.release_pipeline_at(closed, Instant::now() - RELEASED_GRACE * 2);
-    let refused = |pipeline_id| {
+    // A frame of the same site, whose number the process made, in a window with no other page of
+    // it (#1425).
+    let (frame_view, own_frame, never_a_page) = (webview(), made(3), made(4));
+    record.hold_pipeline_as(own_frame, frame_view, &own(), true, true);
+    let long_ago = Instant::now() - RELEASED_GRACE * 2;
+    record.release_pipeline_at(closed, long_ago);
+    record.release_pipeline_at(own_frame, long_ago);
+    let refused = |webview_id, pipeline_id| {
         let control = EmbedderControlId {
-            webview_id: page_view,
+            webview_id,
             pipeline_id,
             index: Epoch(1),
         };
@@ -2057,9 +2046,12 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
         assert!(resource::rule(&record, message).is_none());
     };
 
-    never_ends::never_ends(&record, || refused(closed));
-    for _ in 0..MOST_REFUSALS_IN_WINDOW {
-        refused(given_away);
+    never_ends::never_ends(&record, || refused(page_view, closed));
+    never_ends::never_ends(&record, || refused(frame_view, own_frame));
+    // Half of what ends the process for each of the two that count, so that both have to.
+    for _ in 0..MOST_REFUSALS_IN_WINDOW / 2 {
+        refused(page_view, given_away);
+        refused(frame_view, never_a_page);
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }

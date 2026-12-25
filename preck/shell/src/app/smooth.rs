@@ -16,15 +16,30 @@ use crate::smooth_probe::{Drawn, SAMPLE};
 /// The clock of the run where the screen does not say its own rate.
 const USUAL_RATE: u32 = 60;
 
-/// Set while a step of the clock is on its way: a slow window gets no queue of them.
-static STEP_PENDING: AtomicBool = AtomicBool::new(false);
-
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum SmoothEvent {
-    /// A step of the run's clock, sent at this time.
-    Tick(Instant),
+    /// A step of the run's clock.
+    Tick(Step),
     /// A timed picture is on the screen.
     Shown,
+}
+
+/// A step of the clock that is on its way.
+#[derive(Clone, Debug)]
+pub(super) struct Step {
+    sent: Instant,
+    /// Set while a step of this clock is on its way: a slow window gets no queue of them. Each
+    /// clock has its own, so that a step that never arrives stops no clock that comes after it
+    /// (issue #1554).
+    pending: Arc<AtomicBool>,
+}
+
+impl Step {
+    /// The step has arrived: its clock may send the next. Returns when it was sent.
+    fn arrived(self) -> Instant {
+        self.pending.store(false, Ordering::SeqCst);
+        self.sent
+    }
 }
 
 pub(super) struct Run {
@@ -32,7 +47,6 @@ pub(super) struct Run {
     script: SmoothScript,
     record: Recorder,
     pub(super) drawn: RefCell<Drawn>,
-    refresh: Option<u32>,
     page: (u32, u32),
 }
 
@@ -43,17 +57,23 @@ impl Run {
             script: SmoothScript::default(),
             record: Recorder::default(),
             drawn: RefCell::default(),
-            refresh: screen::refresh(),
             page: (0, 0),
         }
     }
 
     /// The engine has a new picture of the page of `size` pixels: it drew it in `paint`, and
     /// `copy` is what it took to get it into the window.
-    pub(super) fn page(&mut self, size: (u32, u32), paint: Duration, copy: Duration) {
+    pub(super) fn page(
+        &mut self,
+        size: (u32, u32),
+        paint: Duration,
+        copy: Duration,
+        after_the_clock: Option<Duration>,
+    ) {
         self.take_pictures();
         self.page = size;
         self.record.page(paint, copy);
+        self.record.after_the_clock(after_the_clock);
         self.drawn.get_mut().changes += 1;
     }
 
@@ -66,8 +86,9 @@ impl Run {
         }
     }
 
-    pub(super) fn subscription(&self) -> Subscription<Message> {
-        let rate = self.refresh.unwrap_or(USUAL_RATE);
+    /// The run turns the wheel `rate` times a second.
+    pub(super) fn subscription(&self, rate: Option<f64>) -> Subscription<Message> {
+        let rate = rate.map_or(USUAL_RATE, |rate| rate.round() as u32);
         Subscription::batch([
             Subscription::run_with(rate, clock),
             window::frames().filter_map(|_| {
@@ -84,22 +105,31 @@ impl Run {
 fn clock(rate: &u32) -> impl Stream<Item = Message> + use<> {
     let step = Duration::from_secs(1) / (*rate).max(1);
     iced::stream::channel(1, async move |mut output| {
-        let (sender, mut receiver) = mpsc::unbounded::<Instant>();
+        let (sender, mut receiver) = mpsc::unbounded::<Step>();
         std::thread::spawn(move || {
+            let pending = Arc::new(AtomicBool::new(false));
             let mut next = Instant::now();
             loop {
                 next += step;
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
-                if !STEP_PENDING.swap(true, Ordering::SeqCst) &&
-                    sender.unbounded_send(Instant::now()).is_err()
-                {
+                // The clock has ended: a new one has taken its place.
+                if sender.is_closed() {
                     break;
+                }
+                if !pending.swap(true, Ordering::SeqCst) {
+                    let step = Step {
+                        sent: Instant::now(),
+                        pending: pending.clone(),
+                    };
+                    if sender.unbounded_send(step).is_err() {
+                        break;
+                    }
                 }
             }
         });
-        while let Some(sent) = receiver.next().await {
+        while let Some(step) = receiver.next().await {
             if output
-                .send(Message::Smooth(SmoothEvent::Tick(sent)))
+                .send(Message::Smooth(SmoothEvent::Tick(step)))
                 .await
                 .is_err()
             {
@@ -123,9 +153,8 @@ impl App {
                 }
                 return Task::none();
             },
-            SmoothEvent::Tick(sent) => sent,
+            SmoothEvent::Tick(step) => step.arrived(),
         };
-        STEP_PENDING.store(false, Ordering::SeqCst);
         if self.engine.is_none() {
             eprintln!("preck-shell: the check failed: the engine did not start");
             EXIT_CODE.store(1, Ordering::Relaxed);
@@ -164,6 +193,11 @@ impl App {
             return Task::none();
         };
         let scale = self.scale;
+        let timing = self
+            .engine
+            .as_ref()
+            .map(|engine| engine.clock().timing())
+            .unwrap_or_default();
         let facts = Facts {
             version: crate::version::version().to_string(),
             release: !cfg!(debug_assertions),
@@ -175,8 +209,10 @@ impl App {
                 (self.window_height * scale).round() as u32,
             ),
             page: run.page,
-            refresh: run.refresh,
+            refresh: timing.rate.map(|rate| rate.round() as u32),
+            by_the_screen: timing.by_the_screen,
             window_drawer: crate::drawing::said(),
+            window_adapter: crate::drawing::adapter(),
         };
         print!("{}", smooth::report(&facts, &run.record));
         // The program's own page must move; a person's page may be too short to.
@@ -188,29 +224,61 @@ impl App {
     }
 }
 
-/// The screen's refresh rate.
-mod screen {
-    /// Pictures a second of the main screen, on Windows.
-    #[cfg(windows)]
-    pub(super) fn refresh() -> Option<u32> {
-        use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, VREFRESH};
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc as std_mpsc;
 
-        // SAFETY: asks for the drawing context of the whole screen, which needs no window.
-        let screen = unsafe { GetDC(None) };
-        if screen.is_invalid() {
-            return None;
-        }
-        // SAFETY: `screen` was just given and is not yet released.
-        let rate = unsafe { GetDeviceCaps(Some(screen), VREFRESH) };
-        // SAFETY: gives back what `GetDC` gave, once.
-        unsafe { ReleaseDC(None, screen) };
-        // 0 and 1 stand for "the hardware's own", which is no figure.
-        u32::try_from(rate).ok().filter(|rate| *rate > 1)
+    use iced::futures::executor::block_on;
+
+    use super::*;
+
+    /// Takes `count` steps of a new clock of `rate` steps a second, each handled as the window
+    /// does or else lost on its way, and returns how many came. The clock has ended by then.
+    fn steps(rate: u32, count: usize, handled: bool) -> usize {
+        let (sender, receiver) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let mut clock = Box::pin(clock(&rate));
+            for _ in 0..count {
+                let Some(Message::Smooth(SmoothEvent::Tick(step))) = block_on(clock.next()) else {
+                    return;
+                };
+                if handled {
+                    step.arrived();
+                }
+                let _ = sender.send(());
+            }
+            // Before the sender, so that the count ends only when the clock has.
+            drop(clock);
+        });
+        std::iter::from_fn(|| receiver.recv_timeout(Duration::from_secs(5)).ok()).count()
     }
 
-    /// Other systems are not asked.
-    #[cfg(not(windows))]
-    pub(super) fn refresh() -> Option<u32> {
-        None
+    #[test]
+    fn a_step_lost_with_its_clock_does_not_stop_the_clock_of_a_new_rate() {
+        assert_eq!(steps(60, 1, false), 1);
+        assert_eq!(steps(64, 3, true), 3);
+    }
+
+    #[test]
+    fn a_clock_that_ends_ends_its_thread_though_its_step_never_arrived() {
+        let mut clock = Box::pin(clock(&60));
+        let Some(Message::Smooth(SmoothEvent::Tick(step))) = block_on(clock.next()) else {
+            panic!("the clock sent no step");
+        };
+        drop(clock);
+        // The thread holds the other handle to what is pending, for as long as it runs.
+        let dropped = Instant::now();
+        while Arc::strong_count(&step.pending) > 1 {
+            assert!(dropped.elapsed() < Duration::from_secs(5), "it still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_clock_that_ends_between_two_steps_leaves_nothing_pending() {
+        assert_eq!(steps(60, 1, true), 1);
+        // Long enough for the old clock's thread to come to its next step.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(steps(64, 3, true), 3);
     }
 }

@@ -198,8 +198,6 @@ FAIL /dom/events/scrolling/scrollend-event-for-user-scroll.html "Tests that the 
 FAIL /dom/events/scrolling/scrollend-event-for-user-scroll.html "Tests that the target_div gets scrollend event when sending DOWN key to the target."
 FAIL /dom/events/scrolling/scrollend-event-for-user-scroll.html "Tests that the target_div gets scrollend event when touch dragging."
 TIMEOUT /dom/events/scrolling/scrollend-event-handler-content-attributes.html
-FAIL /dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html "No scrollend is received after removing parent div"
-FAIL /dom/events/scrolling/scrollend-event-not-fired-after-removing-scroller.tentative.html "No scrollend is received after removing scrolling element"
 ERROR /dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html
 FAIL /dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html "snap to fractional offset fires scrollend exactly once."
 ERROR /dom/events/scrolling/visibility-hidden-scrolls.html
@@ -503,9 +501,6 @@ FAIL /dom/nodes/moveBefore/moveBefore-into-disconnecting-subtree-iframe.html "mo
 FAIL /dom/nodes/moveBefore/moveBefore-into-disconnecting-subtree-iframe.html "moveBefore() uses updated document if disconnecting moved iframe adopts both nodes"
 ERROR /dom/nodes/moveBefore/moveBefore-legend-input-crash.html
 FAIL /dom/nodes/moveBefore/moveBefore-nodeiterator.html "moveBefore() runs NodeIterator pre-remove steps"
-FAIL /dom/nodes/moveBefore/moveBefore-radio-groups.html "A required radio moved into a group with a checked radio matches :valid"
-FAIL /dom/nodes/moveBefore/moveBefore-radio-groups.html "A required radio moved into a group without a checked radio matches :invalid"
-FAIL /dom/nodes/moveBefore/moveBefore-radio-groups.html "Required radio group validity is updated when the checked radio moves to another tree"
 ERROR /dom/nodes/moveBefore/moveBefore-range-iframe-crash.html
 FAIL /dom/nodes/moveBefore/moveBefore-shadow-root.html "moveBefore() of <slot> within the same shadow tree preserves state on the slot, fallback content, and assigned nodes"
 FAIL /dom/nodes/moveBefore/moveBefore-shadow-root.html "moveBefore() of a subtree across trees detaches assigned nodes only for slots in the source TreeScope"

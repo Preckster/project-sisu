@@ -28,7 +28,7 @@ use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, CredentialsMode, Destination, Initiator,
     InsecureRequestsPolicy, InternalRequest, Origin, ParserMetadata, RedirectMode, Referrer,
     Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
-    is_cors_safelisted_method, is_cors_safelisted_request_header,
+    is_cors_safelisted_method,
 };
 use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
 use net_traits::{
@@ -101,7 +101,7 @@ pub struct InFlightKeepAliveRecord {
 }
 
 /// How many pages that have gone are remembered for requests of theirs that arrive late.
-const MOST_GONE_PAGES: usize = 1024;
+pub(crate) const MOST_GONE_PAGES: usize = 1024;
 
 /// The `keepalive` requests that are under way, and the pages that are gone: such a request
 /// goes on without its page, for `network_keepalive_time_after_page_ms` at most.
@@ -203,6 +203,7 @@ pub type BackpressureListener = watch::Receiver<u64>;
 pub struct CancellationListener {
     cancelled: AtomicBool,
     session_ended: AtomicBool,
+    closed_for_room: AtomicBool,
     notify: Arc<Notify>,
     /// Set once the answer is a file that is downloaded: the page's end no longer ends it.
     kept_for_download: AtomicBool,
@@ -248,6 +249,10 @@ impl CancellationListener {
         self.kept_for_download.store(true, Ordering::Release);
     }
 
+    pub(crate) fn is_kept_for_download(&self) -> bool {
+        self.kept_for_download.load(Ordering::Acquire)
+    }
+
     /// A cancel that the page asked for, or that follows from its end.
     pub(crate) fn cancel_for_page(&self) {
         if !self.kept_for_download.load(Ordering::Acquire) {
@@ -267,8 +272,20 @@ impl CancellationListener {
         self.cancel();
     }
 
-    fn session_ended(&self) -> bool {
-        self.session_ended.load(Ordering::Relaxed)
+    /// Cancel because the connection of the request is closed to make room. The page may still
+    /// be there, so a body that is cut off by this ends in a network error.
+    pub(crate) fn close_for_room(&self) {
+        self.closed_for_room.store(true, Ordering::SeqCst);
+        self.cancel();
+    }
+
+    pub(crate) fn closed_for_room(&self) -> bool {
+        self.closed_for_room.load(Ordering::SeqCst)
+    }
+
+    /// Whether a body that was cut off must not be taken for a whole one.
+    fn cut_off_is_an_error(&self) -> bool {
+        self.session_ended.load(Ordering::Relaxed) || self.closed_for_room()
     }
 }
 
@@ -388,6 +405,13 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
             {
                 fetch_params.preload_response_candidate = candidate;
             }
+        }
+    }
+
+    // Remember which of the headers of steps 11 and 12 the page did not set itself.
+    for name in [header::ACCEPT, header::ACCEPT_LANGUAGE] {
+        if !request.headers.contains_key(&name) {
+            request.headers_added_by_fetch.push(name);
         }
     }
 
@@ -759,9 +783,7 @@ pub async fn main_fetch(
             } else if request.use_cors_preflight ||
                 (request.unsafe_request &&
                     (!is_cors_safelisted_method(&request.method) ||
-                        request.headers.iter().any(|(name, value)| {
-                            !is_cors_safelisted_request_header(&name, &value)
-                        })))
+                        !request.cors_unsafe_header_names().is_empty()))
             {
                 // Substep 1. Set request’s response tainting to "cors".
                 request.response_tainting = ResponseTainting::CorsTainting;
@@ -1081,7 +1103,7 @@ async fn wait_for_response(
                 },
                 Some(Data::Cancelled) => {
                     response.aborted.store(true, Ordering::Release);
-                    if context.cancellation_listener.session_ended() {
+                    if context.cancellation_listener.cut_off_is_an_error() {
                         response.set_network_error(NetworkError::LoadCancelled);
                     }
                     break;

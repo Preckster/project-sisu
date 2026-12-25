@@ -76,13 +76,14 @@ impl MixedMessage {
                 ScriptThreadMessage::SetVisiblePart(id, ..) => Some(*id),
                 ScriptThreadMessage::UnloadDocument(id) => Some(*id),
                 ScriptThreadMessage::HidePage(id, _) => Some(*id),
+                ScriptThreadMessage::CloseTab(..) => None,
+                ScriptThreadMessage::FireBeforeUnload(id) => Some(*id),
                 ScriptThreadMessage::ExitPipeline(_webview_id, id, ..) => Some(*id),
+                ScriptThreadMessage::SeverBrowsingContext(..) => None,
                 ScriptThreadMessage::ExitScriptThread => None,
                 ScriptThreadMessage::SendInputEvent(_, id, _) => Some(*id),
                 ScriptThreadMessage::RefreshCursor(id, ..) => Some(*id),
                 ScriptThreadMessage::GetTitle(id) => Some(*id),
-                ScriptThreadMessage::GetDocumentOrigin(id, _) => Some(*id),
-                ScriptThreadMessage::GetDocumentOriginDetails(id, _) => Some(*id),
                 ScriptThreadMessage::SetDocumentActivity(id, ..) => Some(*id),
                 ScriptThreadMessage::SetThrottled(id, ..) => Some(*id),
                 ScriptThreadMessage::SetWebViewHidden(id, ..) => Some(*id),
@@ -115,7 +116,7 @@ impl MixedMessage {
                 ScriptThreadMessage::SetConnectionIsDirect(..) => None,
                 ScriptThreadMessage::PreferencesUpdated(..) => None,
                 ScriptThreadMessage::NoLongerWaitingOnAsychronousImageUpdates(_) => None,
-                ScriptThreadMessage::ForwardKeyboardScroll(id, _) => Some(*id),
+                ScriptThreadMessage::ForwardKeyboardScroll(id, ..) => Some(*id),
                 ScriptThreadMessage::RequestScreenshotReadiness(_, id) => Some(*id),
                 ScriptThreadMessage::EmbedderControlResponse(id, _) => Some(id.pipeline_id),
                 ScriptThreadMessage::SetUserContents(..) => None,
@@ -290,31 +291,7 @@ pub(crate) enum ScriptEventLoopReceiver {
 }
 
 impl ScriptEventLoopReceiver {
-    pub(crate) fn recv(&self) -> Result<CommonScriptMsg, ()> {
-        match self {
-            Self::MainThread(receiver) => match receiver.recv() {
-                Ok(MainThreadScriptMsg::Common(script_msg)) => Ok(script_msg),
-                Ok(_) => panic!("unexpected main thread event message!"),
-                Err(_) => Err(()),
-            },
-            Self::SharedWorker(receiver) => match receiver.recv() {
-                Ok(SharedWorkerScriptMsg::CommonWorker(WorkerScriptMsg::Common(message))) => {
-                    Ok(message)
-                },
-                Ok(_) => panic!("unexpected shared worker event message!"),
-                Err(_) => Err(()),
-            },
-            Self::DedicatedWorker(receiver) => match receiver.recv() {
-                Ok(DedicatedWorkerScriptMsg::CommonWorker(_, WorkerScriptMsg::Common(message))) => {
-                    Ok(message)
-                },
-                Ok(_) => panic!("unexpected worker event message!"),
-                Err(_) => Err(()),
-            },
-        }
-    }
-
-    /// Like [`Self::recv`], but gives up once `deadline` has passed without receiving a message.
+    /// Waits for the next message, and gives up once `deadline` has passed without one.
     pub(crate) fn recv_deadline(
         &self,
         deadline: Instant,

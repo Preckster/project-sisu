@@ -214,4 +214,26 @@ Fetching a store took 16 to 144 s on Linux and 21 to 99 s on Windows.
 
 **The Windows `build` part on `dev` gained nothing from its store.** In the push runs 51667897611 and 51677264814 it fetched a store, and `.\mach build` took 950 and 1,104 s, against 877 s in run 51657287949, which had no store, and 298 to 485 s in the five pull requests, which had the store of that run. The report of these two runs covers only what was compiled after the smoke tests (about 700 requests of 2,500: the browser window and the tests of the crates); of that, 0.00% of the Rust compiles hit (491 misses each). A push to `dev` also builds the browser window there, so it writes more than a pull request does, and the folder ended at its limit of 2 GiB. The likely cause, read from this and not tried: `sccache` drops the files that were used longest ago first, which are the ones that the next build asks for first, so each miss drops what the next compile needs. A pull request has a wider limit and drops nothing: it missed only what the store had lost already (253 and 256 Rust compiles in the two whole reports). In all five the folder ended at 2.5 GiB, which is about what a push to `dev` needs. The limit of this part is now 3500 MiB. That it brings the hits back has not been run: a push to `dev` shows it from the second run after the change.
 
+**The Windows `build` part with the 3500 MiB limit** (25 December 2026). It gains from its store again. The first two push runs of `dev` that finished this part after the change:
+
+| Windows `build, smoke tests, crates` on `dev` | First: run 51700333036 (`de271b2e3d`) | Second: run 51715768816 (`79059590f7`) |
+| --- | --- | --- |
+| Store fetched | of run 51696055753, made under 2 GiB (2.2 GB, 91 s) | of the first run (3.7 GB, 149 s) |
+| Rust hits, of the whole job | 50.93% | 99.51% (6 misses in all, C and C++ included) |
+| `.\mach build` | 444 s | 125 s |
+
+So both figures that issue #592 expected of the second run hold: Rust hits well above 0, and `.\mach build` under 500 s instead of about 1,000. The first run hit less and built more slowly than the second; the merge of Servo in it changed `Cargo.lock`. The second is a favourable case, with no change to `Cargo.lock` since the first, and it is one run. The store it uploaded is 3.6 GB, about the limit, so there is little or no room to spare.
+
 **The longest Linux part now.** Medians of the same five runs. Of `build, smoke tests, window`, the three largest steps are `./mach build` (320 s), the three smoke runs side by side (295 s) and `./mach build -p preck-shell` (173 s); the check of what leaves past a proxy takes 165 s and the typing check about 60 s. Of the unit tests, which were the longest in two of the five runs, they are `./mach test-unit` (796 s), the tests of `preck-broker` (229 s) and `./mach bootstrap` (163 s). What could take time off the first, not tried: run the proxy and typing checks beside the smoke runs, at most about 3.7 minutes. Five minutes need a step moved to another part as well, and the check as a whole gets shorter by less when another part is then the longest.
+
+**The proxy and typing checks beside the smoke runs** (25 December 2026). They now run in one step with the three smoke runs, and the browser window is built before it.
+
+| Seconds, Linux `build, smoke tests, window` | Before: median of 14 jobs | After: run 51700247131 |
+| --- | --- | --- |
+| Check of what leaves past a proxy | 166 | with the next line |
+| The three smoke runs side by side | 342 | 357 for all five |
+| Typing check | 58 | with the line above |
+
+Before is the 14 jobs that passed in runs started from 00:29 to 01:14 UTC (51694271426 to 51700098712); the three steps together took about 566 s. So about 3.5 minutes less, as worked out above. After is one run. In it the smoke runs took 302 to 355 s each, the proxy check 172 s and the typing check 110 s, about twice its time alone, which costs nothing because it ends long before the smoke runs.
+
+In that run the longest step of the part is still this one (357 s), then fetching the store (189 s, unusually slow), `./mach build` (145 s) and `./mach bootstrap` (132 s). The longest Linux part is now the unit tests (1,187 s); `build, smoke tests, window` took 1,113 s, the Boa part 1,087 s, the engine tests 1,065 s and the page tests 973 s.

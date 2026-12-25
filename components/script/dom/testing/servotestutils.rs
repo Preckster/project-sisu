@@ -10,6 +10,8 @@ use layout_api::ReflowPhasesRun;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::root::DomRoot;
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_constellation_traits::{ScriptToConstellationChan, ScriptToConstellationMessage};
 use time::Duration;
 use webrender_api::ExternalScrollId;
 
@@ -18,6 +20,7 @@ use crate::dom::globalscope::GlobalScope;
 use crate::dom::layoutresult::LayoutResult;
 use crate::dom::node::Node;
 use crate::dom::types::AccessibilityUpdateResult;
+use crate::navigation::state_no_sandboxing_flags;
 
 pub(crate) struct ServoTestUtils;
 
@@ -71,8 +74,27 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         println!("Current Rust stack:\n{:?}", rust_stack);
     }
 
+    fn KeptBlobCount(global: &GlobalScope) -> u32 {
+        global.kept_blob_count() as u32
+    }
+
+    fn StateNoSandboxingFlags(_: &GlobalScope) {
+        state_no_sandboxing_flags();
+    }
+
     fn Panic(_: &GlobalScope) {
         panic!("explicit panic from script")
+    }
+
+    fn SpeakForAnotherPage(global: &GlobalScope, times: u32) {
+        let another = ScriptToConstellationChan {
+            sender: global.script_to_constellation_sender(),
+            webview_id: TEST_WEBVIEW_ID,
+            pipeline_id: TEST_PIPELINE_ID,
+        };
+        for _ in 0..times {
+            let _ = another.send(ScriptToConstellationMessage::ActivateDocument);
+        }
     }
 
     fn ScrollIdOf(_: &GlobalScope, node: &Node) -> u64 {
@@ -85,7 +107,13 @@ impl ServoTestUtilsMethods<crate::DomTypeHolder> for ServoTestUtils {
         window
             .Document()
             .event_handler()
-            .handle_embedder_scroll_event(scroll_id);
+            .handle_embedder_scroll_event(scroll_id, false);
+    }
+
+    fn FireBeforeUnloadInFrames(global: &GlobalScope) {
+        global
+            .as_window()
+            .send_to_constellation(ScriptToConstellationMessage::FireBeforeUnloadInFrames);
     }
 
     fn LcpCandidateCount(global: &GlobalScope) -> u32 {

@@ -19,9 +19,14 @@ pub(crate) mod favicon;
 pub(crate) mod focus;
 mod iframe_collection;
 mod interactive_element_command;
+mod name_filter;
+#[cfg(feature = "spidermonkey")]
+mod named_access;
 pub(crate) mod script_animations;
 mod tree_ordered_index_map;
 pub(crate) mod visibilitystateentry;
 pub(crate) mod websocket;
 
 pub(crate) use self::document::*;
+#[cfg(feature = "spidermonkey")]
+pub(crate) use self::named_access::document_shadow_check;

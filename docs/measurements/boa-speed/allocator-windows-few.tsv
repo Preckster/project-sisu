@@ -1,0 +1,541 @@
+run	allocator	file	milliseconds	ended
+1	base	prelude	1.234	ok
+1	base	react.js	2.377	ok
+1	base	react-dom.js	8.438	ok
+1	base	lodash.js	10.173	ok
+1	base	moment.js	5.003	ok
+1	base	vue.js	8.998	ok
+1	base	d3.js	20.513	ok
+1	base	chart.js	14.861	ok
+1	base	three.js	31.642	ok
+1	base	echarts.js	74.986	ok
+1	base	babel.js	183.149	ok
+1	base	typescript.js	1121.702	ok
+1	base	peak MiB, scripts	340.3	ok
+1	base	objects	1602.153	ok
+1	base	peak MiB, all	340.3	ok
+1	base-lists	prelude	1.094	ok
+1	base-lists	react.js	2.201	ok
+1	base-lists	react-dom.js	6.778	ok
+1	base-lists	lodash.js	8.000	ok
+1	base-lists	moment.js	3.884	ok
+1	base-lists	vue.js	7.221	ok
+1	base-lists	d3.js	16.369	ok
+1	base-lists	chart.js	11.959	ok
+1	base-lists	three.js	26.266	ok
+1	base-lists	echarts.js	62.365	ok
+1	base-lists	babel.js	158.566	ok
+1	base-lists	typescript.js	893.440	ok
+1	base-lists	peak MiB, scripts	331.0	ok
+1	base-lists	objects	1256.243	ok
+1	base-lists	peak MiB, all	389.6	ok
+1	few	prelude	1.180	ok
+1	few	react.js	2.389	ok
+1	few	react-dom.js	8.260	ok
+1	few	lodash.js	9.590	ok
+1	few	moment.js	4.862	ok
+1	few	vue.js	8.440	ok
+1	few	d3.js	20.123	ok
+1	few	chart.js	15.834	ok
+1	few	three.js	32.706	ok
+1	few	echarts.js	105.094	ok
+1	few	babel.js	185.356	ok
+1	few	typescript.js	1106.093	ok
+1	few	peak MiB, scripts	339.9	ok
+1	few	objects	1601.195	ok
+1	few	peak MiB, all	339.9	ok
+1	few-lists	prelude	1.323	ok
+1	few-lists	react.js	1.864	ok
+1	few-lists	react-dom.js	6.713	ok
+1	few-lists	lodash.js	8.103	ok
+1	few-lists	moment.js	3.909	ok
+1	few-lists	vue.js	7.282	ok
+1	few-lists	d3.js	16.786	ok
+1	few-lists	chart.js	12.233	ok
+1	few-lists	three.js	26.711	ok
+1	few-lists	echarts.js	66.518	ok
+1	few-lists	babel.js	176.311	ok
+1	few-lists	typescript.js	907.443	ok
+1	few-lists	peak MiB, scripts	331.3	ok
+1	few-lists	objects	1192.586	ok
+1	few-lists	peak MiB, all	389.5	ok
+2	base	prelude	0.542	ok
+2	base	react.js	1.679	ok
+2	base	react-dom.js	8.532	ok
+2	base	lodash.js	9.682	ok
+2	base	moment.js	4.829	ok
+2	base	vue.js	8.221	ok
+2	base	d3.js	19.785	ok
+2	base	chart.js	14.443	ok
+2	base	three.js	31.469	ok
+2	base	echarts.js	75.933	ok
+2	base	babel.js	182.895	ok
+2	base	typescript.js	1106.972	ok
+2	base	peak MiB, scripts	340.1	ok
+2	base	objects	1640.274	ok
+2	base	peak MiB, all	340.1	ok
+2	base-lists	prelude	0.463	ok
+2	base-lists	react.js	1.344	ok
+2	base-lists	react-dom.js	7.382	ok
+2	base-lists	lodash.js	7.586	ok
+2	base-lists	moment.js	3.763	ok
+2	base-lists	vue.js	6.939	ok
+2	base-lists	d3.js	16.024	ok
+2	base-lists	chart.js	11.808	ok
+2	base-lists	three.js	25.257	ok
+2	base-lists	echarts.js	60.583	ok
+2	base-lists	babel.js	157.136	ok
+2	base-lists	typescript.js	901.321	ok
+2	base-lists	peak MiB, scripts	331.0	ok
+2	base-lists	objects	1184.766	ok
+2	base-lists	peak MiB, all	389.8	ok
+2	few	prelude	0.548	ok
+2	few	react.js	1.901	ok
+2	few	react-dom.js	9.259	ok
+2	few	lodash.js	10.007	ok
+2	few	moment.js	4.889	ok
+2	few	vue.js	8.310	ok
+2	few	d3.js	25.852	ok
+2	few	chart.js	14.306	ok
+2	few	three.js	31.580	ok
+2	few	echarts.js	76.270	ok
+2	few	babel.js	180.451	ok
+2	few	typescript.js	1116.214	ok
+2	few	peak MiB, scripts	340.3	ok
+2	few	objects	1590.318	ok
+2	few	peak MiB, all	340.3	ok
+2	few-lists	prelude	0.460	ok
+2	few-lists	react.js	1.461	ok
+2	few-lists	react-dom.js	7.190	ok
+2	few-lists	lodash.js	7.747	ok
+2	few-lists	moment.js	3.861	ok
+2	few-lists	vue.js	6.941	ok
+2	few-lists	d3.js	16.001	ok
+2	few-lists	chart.js	11.893	ok
+2	few-lists	three.js	25.680	ok
+2	few-lists	echarts.js	60.657	ok
+2	few-lists	babel.js	160.171	ok
+2	few-lists	typescript.js	900.015	ok
+2	few-lists	peak MiB, scripts	330.6	ok
+2	few-lists	objects	1180.524	ok
+2	few-lists	peak MiB, all	389.6	ok
+3	base	prelude	0.559	ok
+3	base	react.js	1.903	ok
+3	base	react-dom.js	17.674	ok
+3	base	lodash.js	20.126	ok
+3	base	moment.js	8.977	ok
+3	base	vue.js	9.937	ok
+3	base	d3.js	20.917	ok
+3	base	chart.js	15.137	ok
+3	base	three.js	32.739	ok
+3	base	echarts.js	78.216	ok
+3	base	babel.js	183.044	ok
+3	base	typescript.js	1151.074	ok
+3	base	peak MiB, scripts	340.3	ok
+3	base	objects	1604.591	ok
+3	base	peak MiB, all	340.3	ok
+3	base-lists	prelude	0.475	ok
+3	base-lists	react.js	1.463	ok
+3	base-lists	react-dom.js	7.169	ok
+3	base-lists	lodash.js	7.843	ok
+3	base-lists	moment.js	4.083	ok
+3	base-lists	vue.js	7.033	ok
+3	base-lists	d3.js	16.210	ok
+3	base-lists	chart.js	11.827	ok
+3	base-lists	three.js	25.561	ok
+3	base-lists	echarts.js	61.551	ok
+3	base-lists	babel.js	161.338	ok
+3	base-lists	typescript.js	882.208	ok
+3	base-lists	peak MiB, scripts	331.0	ok
+3	base-lists	objects	1173.208	ok
+3	base-lists	peak MiB, all	389.6	ok
+3	few	prelude	0.549	ok
+3	few	react.js	1.697	ok
+3	few	react-dom.js	8.683	ok
+3	few	lodash.js	9.535	ok
+3	few	moment.js	4.829	ok
+3	few	vue.js	8.367	ok
+3	few	d3.js	19.449	ok
+3	few	chart.js	14.000	ok
+3	few	three.js	31.330	ok
+3	few	echarts.js	74.816	ok
+3	few	babel.js	181.819	ok
+3	few	typescript.js	1101.948	ok
+3	few	peak MiB, scripts	340.3	ok
+3	few	objects	1576.125	ok
+3	few	peak MiB, all	340.3	ok
+3	few-lists	prelude	0.589	ok
+3	few-lists	react.js	1.568	ok
+3	few-lists	react-dom.js	7.396	ok
+3	few-lists	lodash.js	7.793	ok
+3	few-lists	moment.js	3.777	ok
+3	few-lists	vue.js	6.687	ok
+3	few-lists	d3.js	16.330	ok
+3	few-lists	chart.js	11.750	ok
+3	few-lists	three.js	24.957	ok
+3	few-lists	echarts.js	60.564	ok
+3	few-lists	babel.js	161.500	ok
+3	few-lists	typescript.js	886.249	ok
+3	few-lists	peak MiB, scripts	330.5	ok
+3	few-lists	objects	1174.960	ok
+3	few-lists	peak MiB, all	389.1	ok
+4	base	prelude	0.449	ok
+4	base	react.js	1.633	ok
+4	base	react-dom.js	7.752	ok
+4	base	lodash.js	9.258	ok
+4	base	moment.js	4.651	ok
+4	base	vue.js	8.171	ok
+4	base	d3.js	18.629	ok
+4	base	chart.js	13.784	ok
+4	base	three.js	29.819	ok
+4	base	echarts.js	75.582	ok
+4	base	babel.js	180.782	ok
+4	base	typescript.js	1090.113	ok
+4	base	peak MiB, scripts	340.3	ok
+4	base	objects	1590.015	ok
+4	base	peak MiB, all	340.3	ok
+4	base-lists	prelude	0.473	ok
+4	base-lists	react.js	1.487	ok
+4	base-lists	react-dom.js	7.381	ok
+4	base-lists	lodash.js	7.745	ok
+4	base-lists	moment.js	3.836	ok
+4	base-lists	vue.js	6.874	ok
+4	base-lists	d3.js	16.291	ok
+4	base-lists	chart.js	11.920	ok
+4	base-lists	three.js	25.633	ok
+4	base-lists	echarts.js	61.266	ok
+4	base-lists	babel.js	161.927	ok
+4	base-lists	typescript.js	896.533	ok
+4	base-lists	peak MiB, scripts	331.0	ok
+4	base-lists	objects	1214.166	ok
+4	base-lists	peak MiB, all	389.9	ok
+4	few	prelude	0.556	ok
+4	few	react.js	1.892	ok
+4	few	react-dom.js	10.112	ok
+4	few	lodash.js	9.607	ok
+4	few	moment.js	4.853	ok
+4	few	vue.js	8.474	ok
+4	few	d3.js	19.987	ok
+4	few	chart.js	14.608	ok
+4	few	three.js	31.135	ok
+4	few	echarts.js	77.384	ok
+4	few	babel.js	179.148	ok
+4	few	typescript.js	1086.787	ok
+4	few	peak MiB, scripts	340.5	ok
+4	few	objects	1577.123	ok
+4	few	peak MiB, all	340.5	ok
+4	few-lists	prelude	0.460	ok
+4	few-lists	react.js	1.337	ok
+4	few-lists	react-dom.js	7.023	ok
+4	few-lists	lodash.js	7.646	ok
+4	few-lists	moment.js	3.802	ok
+4	few-lists	vue.js	6.879	ok
+4	few-lists	d3.js	15.895	ok
+4	few-lists	chart.js	11.553	ok
+4	few-lists	three.js	24.728	ok
+4	few-lists	echarts.js	60.499	ok
+4	few-lists	babel.js	159.591	ok
+4	few-lists	typescript.js	882.414	ok
+4	few-lists	peak MiB, scripts	330.5	ok
+4	few-lists	objects	1181.963	ok
+4	few-lists	peak MiB, all	390.7	ok
+5	base	prelude	0.464	ok
+5	base	react.js	1.531	ok
+5	base	react-dom.js	8.328	ok
+5	base	lodash.js	10.053	ok
+5	base	moment.js	4.996	ok
+5	base	vue.js	8.521	ok
+5	base	d3.js	20.242	ok
+5	base	chart.js	14.247	ok
+5	base	three.js	32.307	ok
+5	base	echarts.js	75.517	ok
+5	base	babel.js	181.102	ok
+5	base	typescript.js	1156.340	ok
+5	base	peak MiB, scripts	339.6	ok
+5	base	objects	1583.490	ok
+5	base	peak MiB, all	339.6	ok
+5	base-lists	prelude	0.538	ok
+5	base-lists	react.js	1.643	ok
+5	base-lists	react-dom.js	7.195	ok
+5	base-lists	lodash.js	8.166	ok
+5	base-lists	moment.js	3.892	ok
+5	base-lists	vue.js	6.830	ok
+5	base-lists	d3.js	16.312	ok
+5	base-lists	chart.js	11.933	ok
+5	base-lists	three.js	25.166	ok
+5	base-lists	echarts.js	62.168	ok
+5	base-lists	babel.js	161.195	ok
+5	base-lists	typescript.js	919.796	ok
+5	base-lists	peak MiB, scripts	330.5	ok
+5	base-lists	objects	1167.420	ok
+5	base-lists	peak MiB, all	389.2	ok
+5	few	prelude	0.541	ok
+5	few	react.js	1.726	ok
+5	few	react-dom.js	8.698	ok
+5	few	lodash.js	9.786	ok
+5	few	moment.js	4.879	ok
+5	few	vue.js	8.291	ok
+5	few	d3.js	19.649	ok
+5	few	chart.js	14.172	ok
+5	few	three.js	31.049	ok
+5	few	echarts.js	75.475	ok
+5	few	babel.js	180.727	ok
+5	few	typescript.js	1107.311	ok
+5	few	peak MiB, scripts	340.4	ok
+5	few	objects	1576.882	ok
+5	few	peak MiB, all	340.4	ok
+5	few-lists	prelude	0.528	ok
+5	few-lists	react.js	1.505	ok
+5	few-lists	react-dom.js	7.031	ok
+5	few-lists	lodash.js	7.701	ok
+5	few-lists	moment.js	3.771	ok
+5	few-lists	vue.js	6.914	ok
+5	few-lists	d3.js	16.428	ok
+5	few-lists	chart.js	11.856	ok
+5	few-lists	three.js	25.963	ok
+5	few-lists	echarts.js	62.916	ok
+5	few-lists	babel.js	160.972	ok
+5	few-lists	typescript.js	913.431	ok
+5	few-lists	peak MiB, scripts	330.8	ok
+5	few-lists	objects	1178.702	ok
+5	few-lists	peak MiB, all	389.6	ok
+6	base	prelude	0.473	ok
+6	base	react.js	1.532	ok
+6	base	react-dom.js	9.010	ok
+6	base	lodash.js	9.708	ok
+6	base	moment.js	4.994	ok
+6	base	vue.js	8.388	ok
+6	base	d3.js	20.094	ok
+6	base	chart.js	14.545	ok
+6	base	three.js	31.239	ok
+6	base	echarts.js	73.298	ok
+6	base	babel.js	181.828	ok
+6	base	typescript.js	1105.795	ok
+6	base	peak MiB, scripts	340.5	ok
+6	base	objects	1629.460	ok
+6	base	peak MiB, all	340.5	ok
+6	base-lists	prelude	0.459	ok
+6	base-lists	react.js	1.361	ok
+6	base-lists	react-dom.js	7.340	ok
+6	base-lists	lodash.js	7.814	ok
+6	base-lists	moment.js	3.845	ok
+6	base-lists	vue.js	6.987	ok
+6	base-lists	d3.js	16.291	ok
+6	base-lists	chart.js	11.864	ok
+6	base-lists	three.js	25.699	ok
+6	base-lists	echarts.js	62.394	ok
+6	base-lists	babel.js	160.156	ok
+6	base-lists	typescript.js	878.749	ok
+6	base-lists	peak MiB, scripts	330.6	ok
+6	base-lists	objects	1162.948	ok
+6	base-lists	peak MiB, all	388.8	ok
+6	few	prelude	0.464	ok
+6	few	react.js	1.504	ok
+6	few	react-dom.js	8.367	ok
+6	few	lodash.js	9.464	ok
+6	few	moment.js	4.828	ok
+6	few	vue.js	8.264	ok
+6	few	d3.js	19.315	ok
+6	few	chart.js	13.775	ok
+6	few	three.js	29.905	ok
+6	few	echarts.js	73.151	ok
+6	few	babel.js	184.015	ok
+6	few	typescript.js	1099.867	ok
+6	few	peak MiB, scripts	340.3	ok
+6	few	objects	1565.349	ok
+6	few	peak MiB, all	340.3	ok
+6	few-lists	prelude	0.541	ok
+6	few-lists	react.js	1.528	ok
+6	few-lists	react-dom.js	7.343	ok
+6	few-lists	lodash.js	7.824	ok
+6	few-lists	moment.js	4.174	ok
+6	few-lists	vue.js	6.975	ok
+6	few-lists	d3.js	16.272	ok
+6	few-lists	chart.js	11.843	ok
+6	few-lists	three.js	25.431	ok
+6	few-lists	echarts.js	60.855	ok
+6	few-lists	babel.js	160.927	ok
+6	few-lists	typescript.js	876.543	ok
+6	few-lists	peak MiB, scripts	330.9	ok
+6	few-lists	objects	1173.236	ok
+6	few-lists	peak MiB, all	389.7	ok
+7	base	prelude	0.473	ok
+7	base	react.js	1.523	ok
+7	base	react-dom.js	8.718	ok
+7	base	lodash.js	9.964	ok
+7	base	moment.js	4.977	ok
+7	base	vue.js	8.368	ok
+7	base	d3.js	19.618	ok
+7	base	chart.js	14.206	ok
+7	base	three.js	30.728	ok
+7	base	echarts.js	74.519	ok
+7	base	babel.js	185.575	ok
+7	base	typescript.js	1289.246	ok
+7	base	peak MiB, scripts	339.6	ok
+7	base	objects	1573.893	ok
+7	base	peak MiB, all	339.6	ok
+7	base-lists	prelude	0.541	ok
+7	base-lists	react.js	1.531	ok
+7	base-lists	react-dom.js	7.231	ok
+7	base-lists	lodash.js	7.553	ok
+7	base-lists	moment.js	3.777	ok
+7	base-lists	vue.js	6.876	ok
+7	base-lists	d3.js	15.933	ok
+7	base-lists	chart.js	11.769	ok
+7	base-lists	three.js	25.003	ok
+7	base-lists	echarts.js	60.437	ok
+7	base-lists	babel.js	157.811	ok
+7	base-lists	typescript.js	923.154	ok
+7	base-lists	peak MiB, scripts	331.0	ok
+7	base-lists	objects	1150.110	ok
+7	base-lists	peak MiB, all	390.8	ok
+7	few	prelude	0.551	ok
+7	few	react.js	1.766	ok
+7	few	react-dom.js	8.966	ok
+7	few	lodash.js	9.352	ok
+7	few	moment.js	4.981	ok
+7	few	vue.js	8.177	ok
+7	few	d3.js	20.122	ok
+7	few	chart.js	14.009	ok
+7	few	three.js	31.014	ok
+7	few	echarts.js	74.625	ok
+7	few	babel.js	179.232	ok
+7	few	typescript.js	1096.711	ok
+7	few	peak MiB, scripts	340.2	ok
+7	few	objects	1568.049	ok
+7	few	peak MiB, all	340.2	ok
+7	few-lists	prelude	0.460	ok
+7	few-lists	react.js	1.363	ok
+7	few-lists	react-dom.js	7.363	ok
+7	few-lists	lodash.js	7.831	ok
+7	few-lists	moment.js	3.922	ok
+7	few-lists	vue.js	6.949	ok
+7	few-lists	d3.js	16.392	ok
+7	few-lists	chart.js	11.987	ok
+7	few-lists	three.js	25.808	ok
+7	few-lists	echarts.js	61.902	ok
+7	few-lists	babel.js	161.274	ok
+7	few-lists	typescript.js	890.493	ok
+7	few-lists	peak MiB, scripts	330.4	ok
+7	few-lists	objects	1183.806	ok
+7	few-lists	peak MiB, all	389.1	ok
+8	base	prelude	0.549	ok
+8	base	react.js	1.881	ok
+8	base	react-dom.js	9.561	ok
+8	base	lodash.js	10.356	ok
+8	base	moment.js	4.837	ok
+8	base	vue.js	8.093	ok
+8	base	d3.js	19.652	ok
+8	base	chart.js	14.300	ok
+8	base	three.js	31.680	ok
+8	base	echarts.js	100.321	ok
+8	base	babel.js	186.433	ok
+8	base	typescript.js	1094.075	ok
+8	base	peak MiB, scripts	340.0	ok
+8	base	objects	1595.997	ok
+8	base	peak MiB, all	340.0	ok
+8	base-lists	prelude	0.458	ok
+8	base-lists	react.js	1.344	ok
+8	base-lists	react-dom.js	7.058	ok
+8	base-lists	lodash.js	7.659	ok
+8	base-lists	moment.js	3.772	ok
+8	base-lists	vue.js	6.964	ok
+8	base-lists	d3.js	16.031	ok
+8	base-lists	chart.js	11.994	ok
+8	base-lists	three.js	25.632	ok
+8	base-lists	echarts.js	60.785	ok
+8	base-lists	babel.js	159.619	ok
+8	base-lists	typescript.js	898.101	ok
+8	base-lists	peak MiB, scripts	330.9	ok
+8	base-lists	objects	1178.424	ok
+8	base-lists	peak MiB, all	389.6	ok
+8	few	prelude	0.554	ok
+8	few	react.js	1.733	ok
+8	few	react-dom.js	8.515	ok
+8	few	lodash.js	9.643	ok
+8	few	moment.js	4.901	ok
+8	few	vue.js	8.303	ok
+8	few	d3.js	19.848	ok
+8	few	chart.js	14.543	ok
+8	few	three.js	31.832	ok
+8	few	echarts.js	76.184	ok
+8	few	babel.js	179.060	ok
+8	few	typescript.js	1085.035	ok
+8	few	peak MiB, scripts	340.0	ok
+8	few	objects	1565.794	ok
+8	few	peak MiB, all	340.0	ok
+8	few-lists	prelude	0.456	ok
+8	few-lists	react.js	1.474	ok
+8	few-lists	react-dom.js	7.033	ok
+8	few-lists	lodash.js	7.826	ok
+8	few-lists	moment.js	3.941	ok
+8	few-lists	vue.js	6.920	ok
+8	few-lists	d3.js	16.730	ok
+8	few-lists	chart.js	12.058	ok
+8	few-lists	three.js	26.265	ok
+8	few-lists	echarts.js	62.458	ok
+8	few-lists	babel.js	160.731	ok
+8	few-lists	typescript.js	885.455	ok
+8	few-lists	peak MiB, scripts	330.4	ok
+8	few-lists	objects	1253.861	ok
+8	few-lists	peak MiB, all	389.1	ok
+9	base	prelude	0.536	ok
+9	base	react.js	1.655	ok
+9	base	react-dom.js	8.642	ok
+9	base	lodash.js	9.556	ok
+9	base	moment.js	4.776	ok
+9	base	vue.js	7.899	ok
+9	base	d3.js	19.403	ok
+9	base	chart.js	14.114	ok
+9	base	three.js	30.144	ok
+9	base	echarts.js	73.878	ok
+9	base	babel.js	183.573	ok
+9	base	typescript.js	1100.339	ok
+9	base	peak MiB, scripts	339.7	ok
+9	base	objects	1668.017	ok
+9	base	peak MiB, all	339.7	ok
+9	base-lists	prelude	0.463	ok
+9	base-lists	react.js	1.424	ok
+9	base-lists	react-dom.js	6.699	ok
+9	base-lists	lodash.js	7.715	ok
+9	base-lists	moment.js	3.834	ok
+9	base-lists	vue.js	6.959	ok
+9	base-lists	d3.js	16.091	ok
+9	base-lists	chart.js	11.760	ok
+9	base-lists	three.js	26.160	ok
+9	base-lists	echarts.js	60.117	ok
+9	base-lists	babel.js	158.548	ok
+9	base-lists	typescript.js	878.154	ok
+9	base-lists	peak MiB, scripts	330.8	ok
+9	base-lists	objects	1182.485	ok
+9	base-lists	peak MiB, all	389.5	ok
+9	few	prelude	0.479	ok
+9	few	react.js	1.682	ok
+9	few	react-dom.js	8.344	ok
+9	few	lodash.js	9.880	ok
+9	few	moment.js	4.939	ok
+9	few	vue.js	8.568	ok
+9	few	d3.js	19.678	ok
+9	few	chart.js	14.183	ok
+9	few	three.js	31.215	ok
+9	few	echarts.js	74.687	ok
+9	few	babel.js	178.397	ok
+9	few	typescript.js	1099.398	ok
+9	few	peak MiB, scripts	340.8	ok
+9	few	objects	1588.026	ok
+9	few	peak MiB, all	340.8	ok
+9	few-lists	prelude	0.549	ok
+9	few-lists	react.js	1.614	ok
+9	few-lists	react-dom.js	7.184	ok
+9	few-lists	lodash.js	7.675	ok
+9	few-lists	moment.js	3.846	ok
+9	few-lists	vue.js	6.788	ok
+9	few-lists	d3.js	16.224	ok
+9	few-lists	chart.js	11.846	ok
+9	few-lists	three.js	25.650	ok
+9	few-lists	echarts.js	60.922	ok
+9	few-lists	babel.js	161.768	ok
+9	few-lists	typescript.js	888.519	ok
+9	few-lists	peak MiB, scripts	331.0	ok
+9	few-lists	objects	1172.456	ok
+9	few-lists	peak MiB, all	389.9	ok

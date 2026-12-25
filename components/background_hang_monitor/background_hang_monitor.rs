@@ -22,6 +22,10 @@ use crate::sampler::Sampler;
 /// signalled. A page whose tab is closed runs its last handlers (`pagehide`, `unload`) in this time.
 pub const EXIT_COMPONENT_WAIT: Duration = Duration::from_secs(3);
 
+/// How often a component that has been signalled is signalled again while it is still there. A
+/// signal ends one script, and the next handler of the page may not end either.
+const EXIT_SIGNAL_REPEAT: Duration = Duration::from_secs(1);
+
 #[derive(Clone)]
 pub struct HangMonitorRegister {
     sender: MonitoredComponentSender,
@@ -330,7 +334,8 @@ impl BackgroundHangMonitorWorker {
         true
     }
 
-    /// Signals the components that were told to exit, have had their time and are still registered.
+    /// Signals the components that were told to exit, have had their time and are still
+    /// registered, and signals them again until they unregister.
     fn signal_due_components(&mut self) {
         let now = Instant::now();
         let components = &self.monitored_components;
@@ -342,7 +347,8 @@ impl BackgroundHangMonitorWorker {
                 return true;
             }
             component.exit_signal.signal_to_exit();
-            false
+            *due = now + EXIT_SIGNAL_REPEAT;
+            true
         });
     }
 

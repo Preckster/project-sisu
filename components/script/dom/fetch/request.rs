@@ -490,7 +490,8 @@ impl Request {
             }
 
             // Step 37.2. Set initBody to bodyWithType’s body.
-            let (net_body, stream) = body_with_type.into_net_request_body(cx);
+            let keep_alive = request.request.borrow().keep_alive;
+            let (net_body, stream) = body_with_type.into_net_request_body(cx, keep_alive);
             request.body_stream.set(Some(&*stream));
             init_body = Some(net_body);
         }
@@ -582,7 +583,8 @@ impl Request {
                     content_type: None,
                     blob: None,
                 }
-                .into_net_request_body(cx);
+                // Only a stream body comes here, which a `keepalive` request cannot have.
+                .into_net_request_body(cx, false);
                 request.request.borrow_mut().body = Some(net_body);
             }
         }
