@@ -45,6 +45,7 @@ mod multiprocess {
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
     pub(crate) mod file_bodies;
+    pub(crate) mod file_dates;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
     pub(crate) mod history_fragment_state;
