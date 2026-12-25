@@ -27,7 +27,7 @@ use crate::constellation::BrowsingContextGroup;
 use crate::pipeline::Pipeline;
 use crate::screenshot_readiness_request::{ScreenshotReadinessRequest, ScreenshotRequestState};
 use crate::session_history::{
-    JointSessionHistory, LoadAskedBy, SessionHistoryChange, SessionHistoryDiff,
+    JointSessionHistory, LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff,
 };
 
 /// The `Constellation`'s view of a `WebView` in the embedding layer. This tracks all of the
@@ -137,12 +137,23 @@ pub(crate) struct ConstellationWebView {
     /// The page that was last lost to a crash, with what loads it again. The top-level browsing
     /// context goes on naming it, although it is gone from the constellation's pipelines, until
     /// the crash page or another page takes its place.
-    pub lost_page: Option<(PipelineId, LoadData)>,
+    pub lost_page: Option<LostPage>,
 
     /// What the tab was to be made with, when the load of its first page was given up (an answer
     /// of 204 or 205, or a download), so that there is no browsing context and nothing pending.
     /// The next address that the person asks for makes the page with it (issue #1508).
     pub first_page_given_up: Option<(NewBrowsingContextInfo, ViewportDetails)>,
+}
+
+/// A page of a web view that a crash took.
+pub(crate) struct LostPage {
+    /// Its pipeline, which is gone.
+    pub pipeline_id: PipelineId,
+    /// What loads it again.
+    pub load_data: LoadData,
+    /// What stands for it in the history entry that is shown. If the page had added entries of
+    /// its own, this is not under `pipeline_id`, which the first of them kept.
+    pub entry: NeedsToReload,
 }
 
 impl ConstellationWebView {
@@ -570,6 +581,31 @@ impl ConstellationWebView {
         self.pending_changes
             .extract_if(.., |change| {
                 change.browsing_context_id == browsing_context_id
+            })
+            .collect()
+    }
+
+    /// As `remove_pending_changes_for_browsing_context_id`, without the crash page for a page
+    /// that is gone.
+    pub(crate) fn remove_pending_changes_that_can_end(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<SessionHistoryChange> {
+        self.pending_changes
+            .extract_if(.., |change| {
+                change.browsing_context_id == browsing_context_id && !change.in_place_of_lost_page
+            })
+            .collect()
+    }
+
+    /// Removes the crash page that is still pending for `browsing_context_id`, if there is one.
+    pub(crate) fn remove_pending_crash_pages(
+        &mut self,
+        browsing_context_id: BrowsingContextId,
+    ) -> Vec<SessionHistoryChange> {
+        self.pending_changes
+            .extract_if(.., |change| {
+                change.browsing_context_id == browsing_context_id && change.in_place_of_lost_page
             })
             .collect()
     }
