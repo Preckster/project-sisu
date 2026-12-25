@@ -41,13 +41,11 @@ enum Stands {
     Open(&'static str),
     /// It goes over a channel that belongs to one request of the sender, and names nothing.
     Own(&'static str),
-    /// It names nothing that another process has.
-    NamesNothing(&'static str),
     /// Another process reads it, not the first.
     NotToTheFirstProcess(&'static str),
 }
 
-use Stands::{Checked, NamesNothing, NotToTheFirstProcess, Open, Own, Partly, Refused};
+use Stands::{Checked, NotToTheFirstProcess, Open, Own, Partly, Refused};
 use servo_base::id::PipelineNamespaceRequest;
 
 /// One list: `ROWS`, and a function that does not compile if a variant is missing from it.
