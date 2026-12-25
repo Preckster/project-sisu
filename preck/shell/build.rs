@@ -51,7 +51,24 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets the output directory"));
     fs::write(out.join("palette.rs"), code).expect("the output directory can be written");
     write_version(&manifest, &out);
+    keep_zlib_names_local(&manifest);
     delay_the_window_system(&manifest);
+}
+
+/// On Linux the program exports none of zlib's names, which the system's libraries would take for
+/// the C zlib's (issue #1251, the file says why).
+fn keep_zlib_names_local(manifest: &Path) {
+    if env::var("CARGO_CFG_TARGET_OS").expect("cargo sets the target") != "linux" ||
+        env::var("CARGO_CFG_TARGET_ENV").expect("cargo sets the target") == "ohos"
+    {
+        return;
+    }
+    let script = manifest.join("../../etc/zlib-names-local.ver");
+    println!("cargo:rerun-if-changed={}", script.display());
+    println!(
+        "cargo:rustc-link-arg-bins=-Wl,--version-script={}",
+        script.display()
+    );
 }
 
 /// As a content process the program is not to load the window system, so on Windows the

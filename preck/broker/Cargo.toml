@@ -45,6 +45,7 @@ gamepad = ["embedder_traits/gamepad"]
 [dependencies]
 accesskit = { workspace = true }
 bytes = { workspace = true }
+content-security-policy = { workspace = true }
 crossbeam-channel = { workspace = true }
 embedder_traits = { workspace = true }
 euclid = { workspace = true }

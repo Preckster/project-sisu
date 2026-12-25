@@ -207,7 +207,9 @@ x 1.01 and x 1.31 on Windows, without three sites there:
 process did not hold the origin or address that it named: one visit to site 12 and three to site 22. One honest
 case follows from the code: `document.open()` gives a frame at `about:blank` the address of the page that wrote
 it, the first process is not told, and it then refuses the frame's `history.replaceState()`. Whether that is what
-these sites did is not known; `process-split/refusals.py` tries it, and has not run yet.
+these sites did is not known. `process-split/refusals.py` tried it (run 51622870398, Linux): the case was refused, and one
+site had the same kind of refusal in 4 of 10 visits. [#1410](../design/process-broker/1410-document-open.md) mends it:
+with it, nothing was refused in the case or in ten visits to site 22 (run 51699659964, Linux).
 
 ## What the figures do not say
 
