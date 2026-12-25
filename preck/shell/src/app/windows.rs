@@ -200,10 +200,10 @@ impl Windows {
 
     /// Opens the window that a command "New window" asked for (rule WN1).
     fn open_asked(&mut self) -> Task<Routed> {
-        let Some((_, asked)) = self
+        let Some(asked) = self
             .open
             .iter_mut()
-            .find(|(_, app)| std::mem::take(&mut app.wants_window))
+            .find_map(|(_, app)| std::mem::take(&mut app.wants_window).then_some(app))
         else {
             return Task::none();
         };

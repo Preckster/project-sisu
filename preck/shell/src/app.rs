@@ -1422,16 +1422,16 @@ impl App {
                 self.set_minimised(true)
             },
             Message::Minimised(minimised) => self.set_minimised(minimised),
-            // Linux says nothing of the size: the window is asked when it loses the keyboard.
-            // X11 reports the loss again when a window is mapped, so one that comes back
-            // without the keyboard is asked too, and both answers count. Wayland does not
-            // tell a window, and the answer there is nothing.
             Message::WindowFocused => {
                 self.focused = true;
                 // A question of this window appears again: its half second starts now (PQ10).
                 self.permissions.set_front(self.shows_a_site());
                 self.set_minimised(false)
             },
+            // Linux says nothing of the size: the window is asked when it loses the keyboard.
+            // X11 reports the loss again when a window is mapped, so one that comes back
+            // without the keyboard is asked too, and both answers count. Wayland does not
+            // tell a window, and the answer there is nothing.
             Message::WindowUnfocused => {
                 self.focused = false;
                 self.permissions.set_front(false);

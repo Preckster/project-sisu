@@ -336,7 +336,6 @@ pub enum Command {
     Version,
 }
 
-/// Reads the arguments that follow the program's name.
 impl Options {
     /// The options of a window that "New window" opens (rule WN1): those of the program, without
     /// what only its first window does: the address it was given, a check or a picture.
@@ -366,6 +365,7 @@ impl Options {
     }
 }
 
+/// Reads the arguments that follow the program's name.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut options = Options::default();
     let mut args = args.into_iter();
