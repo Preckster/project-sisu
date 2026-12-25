@@ -213,7 +213,7 @@ use crate::frame_request::{FrameLoad, load_for_parent, route_frame_load};
 use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
-use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page};
 #[cfg(feature = "multiprocess")]
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
@@ -1802,6 +1802,7 @@ where
         match request {
             MediaProcessRequest::Start {
                 event_loop,
+                page,
                 number,
                 reply,
             } => {
@@ -1815,19 +1816,35 @@ where
                 // after the process's `RemoveProcess`, which would leave a media process that
                 // no entry ends.
                 let record = record.filter(|record| record.media_start_wanted(number));
-                match (event_loop, record, &self.media_process) {
-                    (Some(event_loop), Some(record), Some(setup)) => self
+                // The page is one that the process holds, so that muting a page mutes it, and
+                // one that is open, so that its close ends what is started for it. A pipeline
+                // that is closing does not count: its exit ends what the process has for it.
+                let held = self
+                    .pipelines
+                    .values()
+                    .filter(|pipeline| Some(pipeline.event_loop.id()) == event_loop)
+                    .filter(|pipeline| !pipeline.event_loop.is_closing_pipeline(pipeline.id))
+                    .map(|pipeline| pipeline.webview_id);
+                let webview =
+                    web_view_of_page(page, held, |webview| self.webviews.contains_key(webview));
+                match (event_loop, record, webview, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(webview), Some(setup)) => self
                         .media_processes
-                        .start(event_loop, number, record, setup, reply),
-                    // The content process is gone meanwhile.
-                    _ => {
+                        .start(event_loop, webview, number, record, setup, reply),
+                    // The content process or the page is gone meanwhile.
+                    (_, record, ..) => {
+                        if let Some(record) = record {
+                            record.media_ended(number);
+                        }
                         let _ = reply.send(None);
                     },
                 }
             },
-            MediaProcessRequest::Lost { event_loop, .. } => {
+            MediaProcessRequest::Lost {
+                event_loop, number, ..
+            } => {
                 if let Some(event_loop) = event_loop {
-                    self.media_processes.end(event_loop);
+                    self.media_processes.end_lost(event_loop, number);
                 }
             },
         }
@@ -2035,6 +2052,15 @@ where
                 self.tell_event_loops_of_closed_tab(webview_id);
                 self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
+            },
+            EmbedderToConstellationMessage::SetWebViewMuted(webview_id, muted) => {
+                // Nothing is kept for a web view that is closed.
+                #[cfg(feature = "multiprocess")]
+                if self.webviews.contains_key(&webview_id) {
+                    self.media_processes.set_muted(webview_id, muted);
+                }
+                #[cfg(not(feature = "multiprocess"))]
+                let _ = (webview_id, muted);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
                 webview_id,
@@ -4630,6 +4656,16 @@ where
         self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
 
+        // The media process of a page ends when its content process holds the page no more.
+        #[cfg(feature = "multiprocess")]
+        if !self.pipelines.values().any(|other| {
+            other.webview_id == pipeline.webview_id &&
+                other.event_loop.id() == pipeline.event_loop.id()
+        }) {
+            self.media_processes
+                .end_page(pipeline.event_loop.id(), pipeline.webview_id);
+        }
+
         // The network keeps the answers of the page's preloads; no request will use them now.
         // Every way a page goes ends here, the loss of its process too.
         let resource_threads = if pipeline.event_loop.is_private() {
@@ -5569,6 +5605,10 @@ where
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
         debug!("{webview_id}: Closing");
+
+        // Here, so that a page that closes itself ends its media process too.
+        #[cfg(feature = "multiprocess")]
+        self.media_processes.close_webview(webview_id);
 
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         self.webdriver_load_status_senders.remove(&webview_id);
