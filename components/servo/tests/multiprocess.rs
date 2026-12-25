@@ -74,6 +74,7 @@ mod multiprocess {
     pub(crate) mod reload_after_crash;
     pub(crate) mod sandboxing_flags;
     pub(crate) mod scroll_after_back;
+    pub(crate) mod service_workers_off;
     pub(crate) mod shown_in_tab;
     pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;

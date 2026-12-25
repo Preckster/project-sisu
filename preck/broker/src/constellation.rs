@@ -52,6 +52,18 @@ pub fn variant_name(message: &ScriptToConstellationMessage) -> &'static str {
     message.into()
 }
 
+/// **Check 62.** The preference is the first process's own, whatever a content process says of
+/// it: no honest page asks for a service worker while it is off (`Navigator.webidl`).
+fn service_workers_are_on(message: &'static str) -> Result<(), Refused> {
+    if servo_config::pref!(dom_serviceworker_enabled) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        "service workers are switched off".to_owned(),
+    ))
+}
+
 fn own_pipeline(
     record: &ProcessRecord,
     message: &'static str,
@@ -496,7 +508,6 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         // Nothing but the sender is in it, or what is in it is the constellation's to check
         // against what it holds (a port, a worker, a router, an evaluation).
         M::ConnectSharedWorker(_) | // check 10, by the constellation (`may_start_worker_of`)
-        M::ServiceWorkerAlgorithm(_) |
         M::CompleteMessagePortTransfer(..) |
         M::MessagePortTransferResult(..) |
         M::NewMessagePort(..) |
@@ -556,6 +567,10 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::IFrameSizes(_) |
         M::ForwardKeyboardScroll(..) |
         M::DiscardTopLevelBrowsingContext => Ok(()),
+
+        // Check 62: no service worker is registered or started while they are switched off.
+        // Every one of these algorithms would start the manager of the origin's workers.
+        M::ServiceWorkerAlgorithm(_) => service_workers_are_on("ServiceWorkerAlgorithm"),
 
         // The sender's own pipeline.
         M::ServiceWorkerStateUpdateDone(_, named) => {
@@ -1165,11 +1180,8 @@ fn rule_as(
                 answer_refusal(message.2);
                 return None;
             }
-            // The worker goes on to speak for the page after it has closed (check 50). With
-            // service workers off, no honest engine registers one.
-            if servo_config::pref!(dom_serviceworker_enabled) &&
-                let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) =
-                    &message.2
+            // The worker goes on to speak for the page after it has closed (check 50).
+            if let M::ServiceWorkerAlgorithm(ServiceWorkerAlgorithm::StartRegister(_)) = &message.2
             {
                 record.note_service_worker_registration(message.1, message.0);
             }
