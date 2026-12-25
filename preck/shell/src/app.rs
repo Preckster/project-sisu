@@ -127,12 +127,15 @@ mod pump;
 #[cfg(test)]
 mod question_tests;
 mod report;
+#[cfg(test)]
+mod restart_tests;
 mod reveal;
 mod settings_page;
 mod sidebar;
 mod site_panel;
 mod smooth;
 mod startup;
+mod tab_drag;
 mod tab_menu;
 mod tabs;
 mod tree;
@@ -591,6 +594,8 @@ enum Message {
     TabsMiddle,
     /// The pointer left the row of tabs.
     TabsLeft,
+    /// A dragged tab has been held on another tab or a label for half a second (`app/tab_drag.rs`).
+    TabHeld(u64),
     /// The window's own title bar was used, or something about it changed (`chrome.rs`).
     Chrome(ChromeMessage),
     /// The left button was let go, wherever the pointer is (or over the row of tabs, which says
@@ -817,8 +822,10 @@ struct App {
     tabs_said: Option<String>,
     /// The window's own title bar, while it has one.
     chrome: Option<Chrome>,
-    /// The left button, and the tab it holds while it is down: perhaps being dragged.
+    /// The left button on the row: whether it is down, and whether that is a drag.
     hand: Hand,
+    /// What it holds, and what that is held on (`app/tab_drag.rs`).
+    drag: tab_drag::Drag,
     /// How far the row of tabs is scrolled.
     tab_scroll: f32,
     /// The tabs of last time and which of them the window started with (rules TB11 and GR11),
@@ -941,9 +948,9 @@ impl App {
             Content::Report | Content::Downloads => {
                 strings::window_title(Some(&tab.label(strings::NO_TITLE)))
             },
-            // A page of ours gives the tab its heading as its title (NA5).
-            Content::Web => match self.ours() {
-                Some(screen) => strings::window_title(Some(&screen.heading)),
+            // A page of ours gives the tab its heading as its title (NA5), if it has one to give.
+            Content::Web => match self.ours().as_ref().and_then(notice::Screen::title) {
+                Some(title) => strings::window_title(Some(title)),
                 None => strings::window_title(tab.page.title.as_deref()),
             },
         }
@@ -1156,9 +1163,14 @@ impl App {
             Message::TabsPressed => self.tabs_pressed(),
             Message::TabsReleased => self.tabs_released(),
             Message::TabsMiddle => self.tabs_middle(),
+            Message::TabHeld(hold) => {
+                self.tab_held(hold);
+                Task::none()
+            },
             // The pointer is no longer followed: `follow_pointer` has done that.
             Message::TabsLeft => {
                 self.label_pressed = None;
+                self.let_go_of_onto();
                 Task::none()
             },
             Message::Chrome(message) => self.chrome_message(message),
@@ -1526,6 +1538,9 @@ impl App {
                 self.system.contrast = contrast;
                 self.keyboard_cues = cues;
                 self.less_motion = less_motion;
+                if let Some(engine) = &self.engine {
+                    engine.set_system_less_motion(less_motion);
+                }
                 self.restyle();
                 let facts = self.settings_facts();
                 if let Some(page) = self.settings.as_mut() {
@@ -1551,6 +1566,14 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        // The window can be closed while a proxy server is being typed: it is written, and
+        // nothing else is done with it, because nothing loads any more.
+        if let Some(page) = self.settings.as_mut() &&
+            page.draft.is_some()
+        {
+            page.take_draft();
+            self.loaded.keep(&page.profile);
+        }
         self.downloads.stop_all();
         // The value at the close counts, so that a change during the run works.
         if let Some(engine) = &self.engine {

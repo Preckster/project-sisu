@@ -31,7 +31,7 @@ use crate::broken::warning::{
     self, CertificateInput, HostClass, Item, Met, Reason, Why, certificate_warning, host_class,
 };
 use crate::page::{LoadFailure, LoadFailureKind, PageState};
-use crate::strings::broken as words;
+use crate::strings::{broken as words, settings as settings_words};
 
 /// The kind of window this one is. There are no private windows yet.
 pub const WINDOW: WindowKind = WindowKind::Ordinary;
@@ -62,6 +62,8 @@ pub enum Action {
     /// "Report this site", while the report page exists ([`REPORT_PAGE_EXISTS`]): a press opens it
     /// in this tab, with the host of the page it is about.
     Report,
+    /// "Open settings", on the page of a load that the proxy made fail: Settings at the proxy.
+    OpenSettings,
 }
 
 impl Action {
@@ -77,6 +79,7 @@ impl Action {
             },
             Action::OpenAnyway(host) => warning::Button::GoOn(host.clone()).words(),
             Action::Report => words::FAIL_REPORT.to_owned(),
+            Action::OpenSettings => settings_words::OPEN_SETTINGS.to_owned(),
         }
     }
 
@@ -95,13 +98,16 @@ pub enum Which {
     Certificate,
     /// The page that asks before a page is opened without encryption (section 7).
     Ask,
+    /// A load that the proxy made fail (`docs/design/proxy.md`, section 6).
+    Proxy,
 }
 
 /// A page of ours, as the window shows it and describes it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Screen {
     pub which: Which,
-    /// Names the trouble and the host. It is also the tab's title and the window's (NA5).
+    /// Names the trouble and the host. It is also the tab's title and the window's (NA5), but for
+    /// a page whose process ended ([`Screen::title`]).
     pub heading: String,
     /// The sentences above the buttons, in order: what happened and what to try, or the lines of
     /// a warning.
@@ -116,6 +122,17 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// Whether the page is the one for a page whose process ended.
+    pub fn is_crash(&self) -> bool {
+        self.which == Which::Failure(Kind::Crash)
+    }
+
+    /// The title that the page gives the tab and the window (NA5): its heading. A page whose
+    /// process ended gives none, and the tab keeps the name it had.
+    pub fn title(&self) -> Option<&str> {
+        (!self.is_crash()).then_some(self.heading.as_str())
+    }
+
     /// Every sentence of the page, for the description that a screen reader is given (NA2).
     pub fn description(&self) -> String {
         self.sentences.join(" ")
@@ -215,6 +232,98 @@ pub fn screen_for(failure: &LoadFailure, typed_bare: bool, memory: &Memory, open
             from_warning(Which::Certificate, &closed, &full, open)
         },
     }
+}
+
+/// The page of ours for a page whose process ended, at `address`: "This page stopped working".
+/// It has no "Details".
+fn crash_screen(address: &str) -> Screen {
+    let host = Url::parse(address)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    let page = failure::page(
+        Kind::Crash,
+        &Facts {
+            host,
+            ..Facts::default()
+        },
+    );
+    Screen {
+        which: Which::Failure(Kind::Crash),
+        heading: page.heading,
+        sentences: vec![page.happened, page.to_try],
+        buttons: page
+            .buttons
+            .iter()
+            .filter_map(|button| match button {
+                failure::Button::TryAgain => Some(Action::TryAgain),
+                failure::Button::Report => REPORT_PAGE_EXISTS.then_some(Action::Report),
+                failure::Button::Details => None,
+            })
+            .collect(),
+        under: Vec::new(),
+        open: false,
+    }
+}
+
+/// What the settings say of the proxy, as far as the words of a failed load differ by it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProxyChoice {
+    #[default]
+    Other,
+    /// "The system's proxy settings".
+    System,
+    /// The settings cannot be read, and no value is chosen.
+    Unreadable,
+}
+
+/// The engine's words that begin every refusal of its door (`components/net/door.rs`).
+const REFUSED: &str = "Nothing was sent, because ";
+
+/// What a person is told of a load that the proxy made fail (section 6 of the design), by the
+/// engine's words for it; `None` for a failure that is not the proxy's.
+pub fn proxy_sentence(reason: &str, choice: ProxyChoice) -> Option<&'static str> {
+    // A site that asks the proxy's password of a forwarded request gets this one.
+    if reason.contains("The proxy asks for a user name and password") {
+        return Some(settings_words::PROXY_REFUSED);
+    }
+    let why = &reason[reason.find(REFUSED)? + REFUSED.len()..];
+    let says = |start: &str| why.starts_with(start);
+    Some(if says("a file on another computer") {
+        return None;
+    } else if says("an .onion name") {
+        settings_words::ONION_NO_PROXY
+    } else if says("the proxy did not accept") {
+        settings_words::PROXY_REFUSED
+    } else if says("the proxy did not answer") || says("the proxy could not be reached") {
+        settings_words::PROXY_DOWN
+    } else {
+        match choice {
+            ProxyChoice::Unreadable => settings_words::PROXY_UNREADABLE,
+            ProxyChoice::System => settings_words::SYSTEM_UNREADABLE,
+            ProxyChoice::Other => settings_words::PROXY_BAD,
+        }
+    })
+}
+
+/// The page of ours for a load that the proxy made fail, if this failure is one.
+fn proxy_screen(failure: &LoadFailure, choice: ProxyChoice, open: bool) -> Option<Screen> {
+    if failure.kind != LoadFailureKind::Error {
+        return None;
+    }
+    let sentence = proxy_sentence(&failure.reason, choice)?;
+    Some(Screen {
+        which: Which::Proxy,
+        heading: settings_words::PROXY_PAGE_HEADING.to_owned(),
+        sentences: vec![sentence.to_owned()],
+        under: if open {
+            vec![failure.reason.clone()]
+        } else {
+            Vec::new()
+        },
+        open,
+        buttons: vec![Action::TryAgain, Action::OpenSettings, Action::Details],
+    })
 }
 
 /// The page of ours for a warning. `closed` is the warning as it opens, `full` the same with
@@ -317,6 +426,8 @@ pub enum Pressed {
     Load(Url),
     /// Open the report page, about the site of the page of ours that is on screen (NR1).
     Report,
+    /// Open Settings at the choice of the proxy.
+    OpenSettings,
 }
 
 /// What a press of a button of the line asks the window to do.
@@ -370,9 +481,16 @@ pub struct State {
     memory: Memory,
     /// The tab that is shown.
     page: PageNotice,
+    /// What the settings say of the proxy, for the words of a load that it made fail.
+    proxy: ProxyChoice,
 }
 
 impl State {
+    /// The choice of the proxy was read or changed.
+    pub fn set_proxy(&mut self, proxy: ProxyChoice) {
+        self.proxy = proxy;
+    }
+
     /// The page of another tab is shown: what was kept for the tab that was shown is taken out
     /// and returned, and what the other tab kept is put in its place. What was closed and agreed
     /// to is the window's, and stays.
@@ -416,12 +534,20 @@ impl State {
         url
     }
 
-    /// The page of ours for the engine's page, if the engine's page is one for a failed load of
-    /// the address that is on screen.
+    /// The page of ours for the engine's page: the one for a page whose process ended, or, if the
+    /// engine's page is one for a failed load of the address that is on screen, the one for that.
     pub fn screen(&self, page: &PageState) -> Option<Screen> {
+        // The engine's reason is what the crash left behind, which is for no page (NR12).
+        if page.crashed.is_some() {
+            return Some(crash_screen(page.url.as_deref().unwrap_or_default()));
+        }
         let failure = page.failure.as_ref()?;
         if page.url.as_deref() != Some(failure.address.as_str()) {
             return None;
+        }
+        // Before everything else: a load that the proxy made fail never offers another way.
+        if let Some(screen) = proxy_screen(failure, self.proxy, self.page.open) {
+            return Some(screen);
         }
         let typed_bare = self.page.bare.as_deref() == Some(failure.address.as_str());
         Some(screen_for(
@@ -454,6 +580,7 @@ impl State {
                 Pressed::Load(without_encryption(&url))
             },
             Action::Report => Pressed::Report,
+            Action::OpenSettings => Pressed::OpenSettings,
             Action::OpenAnyway(_) => Pressed::Nothing,
         }
     }
@@ -513,6 +640,75 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    /// The engine's words for each way its door refuses, read from its own source, so that a
+    /// change of them cannot leave a failed load of the proxy unrecognised.
+    #[test]
+    fn a_load_that_the_proxy_made_fail_says_so_and_offers_the_settings() {
+        use super::*;
+        let door = include_str!("../../../components/net/door.rs");
+        for (words_of_door, choice, sentence) in [
+            (
+                "the proxy could not be reached",
+                ProxyChoice::Other,
+                Some(settings_words::PROXY_DOWN),
+            ),
+            (
+                "the proxy did not answer in time",
+                ProxyChoice::System,
+                Some(settings_words::PROXY_DOWN),
+            ),
+            (
+                "the proxy did not accept the user name and password",
+                ProxyChoice::Other,
+                Some(settings_words::PROXY_REFUSED),
+            ),
+            (
+                "the address of the proxy that is set cannot be read",
+                ProxyChoice::Other,
+                Some(settings_words::PROXY_BAD),
+            ),
+            (
+                "the system names a proxy, but none for this kind of address",
+                ProxyChoice::System,
+                Some(settings_words::SYSTEM_UNREADABLE),
+            ),
+            (
+                "the proxy setting says to send nothing",
+                ProxyChoice::Unreadable,
+                Some(settings_words::PROXY_UNREADABLE),
+            ),
+            (
+                "an .onion name is never looked up",
+                ProxyChoice::Other,
+                Some(settings_words::ONION_NO_PROXY),
+            ),
+            ("a file on another computer", ProxyChoice::Other, None),
+        ] {
+            assert!(door.contains(words_of_door), "{words_of_door}");
+            let failure = LoadFailure {
+                kind: LoadFailureKind::Error,
+                address: "https://example.org/".to_owned(),
+                reason: format!("{REFUSED}{words_of_door}."),
+            };
+            let screen = proxy_screen(&failure, choice, false);
+            assert_eq!(
+                screen.as_ref().map(|screen| screen.sentences[0].as_str()),
+                sentence,
+                "{words_of_door}"
+            );
+            if let Some(screen) = screen {
+                assert_eq!(
+                    screen.buttons,
+                    [Action::TryAgain, Action::OpenSettings, Action::Details]
+                );
+            }
+        }
+        assert_eq!(
+            proxy_sentence("error sending request", ProxyChoice::Other),
+            None
+        );
+    }
+
     use super::*;
     use crate::broken::keys::{self, Screen as Keys};
 
@@ -545,6 +741,37 @@ mod tests {
             failure,
             ..PageState::default()
         }
+    }
+
+    #[test]
+    fn a_page_whose_process_ended_has_the_page_for_a_crash_and_no_title_of_it() {
+        let mut state = State::default();
+        // The crash takes the place of what else is known of the page, and says nothing of what
+        // it left behind.
+        let mut page = page_at(
+            "https://example.org/form",
+            Some(error("https://example.org/form", CONNECT)),
+        );
+        page.crashed = Some("what the crash left".to_owned());
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(screen.which, Which::Failure(Kind::Crash));
+        assert_eq!(screen.heading, "This page stopped working");
+        assert_eq!(words_of(&screen), ["Try again", "Report this site"]);
+        assert!(screen.under.is_empty());
+        assert!(!format!("{screen:?}").contains("what the crash left"));
+        assert_eq!(screen.first_stop(), Some(0));
+        // The tab keeps the name it had.
+        assert_eq!(screen.title(), None);
+        assert_eq!(
+            state.press(&screen, 0, "https://example.org/form"),
+            Pressed::TryAgain
+        );
+
+        // Another failure's page gives its heading.
+        page.crashed = None;
+        let failed = state.screen(&page).expect("a page of ours");
+        assert!(!failed.is_crash());
+        assert_eq!(failed.title(), Some(failed.heading.as_str()));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::Sender;
 use embedder_traits::ViewportDetails;
 use embedder_traits::user_contents::UserContentManagerId;
-use http::header;
+use http::{Method, header};
 use js::context::JSContext;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
@@ -48,6 +48,7 @@ use crate::dom::node::node::NodeTraits;
 use crate::dom::window::Window;
 use crate::dom::windowproxy::WindowProxy;
 use crate::event_loop::script_thread::ScriptThread;
+use crate::fetch::body::in_memory_request_body;
 use crate::messaging::MainThreadScriptMsg;
 
 #[derive(Clone)]
@@ -180,6 +181,8 @@ pub(crate) struct InProgressLoad {
     pub(crate) target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub(crate) frame_name: Option<String>,
+    /// Whether a redirect turned the `POST` of this load into a `GET`.
+    pub(crate) post_became_get: bool,
 }
 
 impl InProgressLoad {
@@ -206,6 +209,7 @@ impl InProgressLoad {
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
+            post_became_get: false,
         }
     }
 
@@ -242,6 +246,13 @@ impl InProgressLoad {
             top_level_url: None,
         };
 
+        // A form that is sent again has its bytes and no body yet.
+        let body = self.load_data.data.clone().or_else(|| {
+            let form_post = self.load_data.form_post.as_ref()?;
+            (self.load_data.method == Method::POST)
+                .then(|| in_memory_request_body(form_post.body.clone()))
+        });
+
         let mut request_builder = RequestBuilder::new(
             Some(webview_id),
             UrlWithBlobClaim::from_url_without_having_claimed_blob(self.load_data.url.clone()),
@@ -256,7 +267,7 @@ impl InProgressLoad {
         .referrer_policy(self.load_data.referrer_policy)
         .policy_container(self.load_data.policy_container.clone().unwrap_or_default())
         .headers(self.load_data.headers.clone())
-        .body(self.load_data.data.clone())
+        .body(body)
         .redirect_mode(RedirectMode::Manual)
         .crash(self.load_data.crash.clone())
         .client(request_client)
@@ -354,6 +365,8 @@ fn navigate_to_fragment(
     doc.set_url(url.clone());
     // Step 14. Update document for history step application given navigable's active document,
     // historyEntry, true, scriptHistoryIndex, scriptHistoryLength, and historyHandling.
+    // The state is restored and `popstate` fired before `hashchange` is queued.
+    window.History(cx).activate_fragment_entry(cx);
     doc.update_document_for_history_step_application(&old_url, url);
     // Step 15. Scroll to the fragment given navigable's active document.
     let Some(fragment) = url.fragment() else {
@@ -592,6 +605,12 @@ pub(crate) fn navigate(
     // given navigable, "navigate", sourceSnapshotParams, targetSnapshotParams,
     // userInvolvement, navigationId, navigationParams, cspNavigationType,
     // with allowPOST set to true and completionSteps set to the following step:
+    let mut load_data = load_data;
+    let mut target_snapshot_params = target_snapshot_params;
+    load_data.creation_sandboxing_flag_set =
+        stated_sandboxing_flags(load_data.creation_sandboxing_flag_set);
+    target_snapshot_params.sandboxing_flags =
+        stated_sandboxing_flags(target_snapshot_params.sandboxing_flags);
     window.send_to_constellation(ScriptToConstellationMessage::LoadUrl(
         load_data,
         history_handling,
@@ -652,6 +671,27 @@ pub(crate) fn determine_iframe_element_referrer_policy(
         })
         // Step 2. Return the empty string.
         .unwrap_or(ReferrerPolicy::EmptyString)
+}
+
+#[cfg(feature = "testbinding")]
+thread_local! {
+    static STATES_NO_SANDBOXING_FLAGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For tests: from now on this script thread states no sandboxing flags to the constellation, as
+/// a process that was taken over could. The documents that it makes itself keep theirs.
+#[cfg(feature = "testbinding")]
+pub(crate) fn state_no_sandboxing_flags() {
+    STATES_NO_SANDBOXING_FLAGS.set(true);
+}
+
+/// Every place that states sandboxing flags to the constellation passes them through here.
+pub(crate) fn stated_sandboxing_flags(flags: SandboxingFlagSet) -> SandboxingFlagSet {
+    #[cfg(feature = "testbinding")]
+    if STATES_NO_SANDBOXING_FLAGS.get() {
+        return SandboxingFlagSet::empty();
+    }
+    flags
 }
 
 /// <https://html.spec.whatwg.org/multipage/#snapshotting-target-snapshot-params>

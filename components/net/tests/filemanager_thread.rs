@@ -15,7 +15,7 @@ use net::embedder::NetToEmbedderMsg;
 use net::filemanager_thread::FileManager;
 use net_traits::blob_url_store::{BlobTokenCommunicator, BlobURLStoreError};
 use net_traits::filemanager_thread::{
-    FileManagerThreadError, FileManagerThreadMsg, ReadFileProgress,
+    FileManagerThreadError, FileManagerThreadMsg, ReadFileProgress, RelativePos,
 };
 use profile_traits::generic_callback::GenericCallback;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
@@ -105,6 +105,7 @@ fn test_filemanager() {
             filemanager.handle(FileManagerThreadMsg::ReadFile(
                 tx2,
                 selected.id.clone(),
+                RelativePos::full_range(),
                 origin.clone(),
             ));
 
@@ -160,6 +161,7 @@ fn test_filemanager() {
             filemanager.handle(FileManagerThreadMsg::ReadFile(
                 tx2,
                 selected.id.clone(),
+                RelativePos::full_range(),
                 origin.clone(),
             ));
 

@@ -207,6 +207,7 @@ use crate::constellation_webview::{ConstellationWebView, OngoingHistoryTraversal
 use crate::event_loop::{EventLoop, place_page};
 use crate::frame_request::{FrameLoad, route_frame_load};
 use crate::left_page::left_page_to_discard;
+use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
 use crate::media_processes::{MediaProcessSetup, MediaProcesses};
 use crate::pipeline::{Pipeline, TabPage};
@@ -216,11 +217,12 @@ use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut,
 };
 use crate::sharedworker::{
-    SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
+    SharedWorkerManagerHandle, SharedWorkerManagerHost, SharedWorkerRecord,
+    SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
 use crate::ties::goes_to_another_site;
-use crate::{frame_load, sandbox_limits, webdriver_cookies};
+use crate::{frame_load, resubmission, sandbox_limits, webdriver_cookies};
 
 struct PendingApprovalNavigation {
     /// The request that the embedder was asked about.
@@ -550,10 +552,7 @@ pub struct Constellation<STF, SWF> {
     sw_managers: HashMap<ServiceWorkerManagerKey, GenericSender<ServiceWorkerMsg>>,
 
     /// <https://html.spec.whatwg.org/multipage/#shared-worker-manager>
-    shared_worker_managers: HashMap<
-        (ImmutableOrigin, bool),
-        (ScriptEventLoopId, GenericSender<SharedWorkerManagerMessage>),
-    >,
+    shared_worker_managers: HashMap<(ImmutableOrigin, bool), SharedWorkerManagerHandle>,
     shared_worker_manager_hosts: HashMap<ScriptEventLoopId, SharedWorkerManagerHost>,
     /// The channels that the first process gave each shared worker manager's process, with what
     /// it knows of the process (docs/design/process-broker.md, section 5.9). Empty unless the
@@ -1058,6 +1057,7 @@ where
             self.finish_completed_session_history_traversal_requests();
             self.report_pending_loads();
             self.update_shared_worker_lifetimes();
+            self.end_unneeded_shared_worker_managers();
             self.clean_up_finished_script_event_loops();
             self.retire_ended_private_sessions();
         }
@@ -1316,6 +1316,15 @@ where
             .get(&browsing_context_id)
             .and_then(|browsing_context| browsing_context.parent_pipeline_id);
         self.place_page(parent, new_pipeline_id, webview_id);
+        // A frame that is navigated to a blank page: its parent may `document.open()` it.
+        if let Some(parent) = parent {
+            event_loop.note_blank_page(
+                new_pipeline_id,
+                parent,
+                &load_data,
+                load_data.creation_sandboxing_flag_set | sandboxing_flags,
+            );
+        }
 
         // The process of this event loop now holds this page's site (and a file: page, if it is
         // one). It is recorded before the pipeline is sent, so that what the page asks for first
@@ -1588,7 +1597,7 @@ where
             Request::SharedWorkerManagerExited(manager_id) => {
                 if let Some(host) = self.shared_worker_manager_hosts.remove(&manager_id) {
                     self.shared_worker_managers
-                        .retain(|_, (id, _)| *id != manager_id);
+                        .retain(|_, manager| manager.id != manager_id);
                     self.forget_shared_worker_channels();
                     match host {
                         SharedWorkerManagerHost::Thread(handle) => {
@@ -1716,7 +1725,7 @@ where
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
-                        pipeline.url.origin() == origin &&
+                        pipeline.url().origin() == origin &&
                             pipeline.event_loop.is_private() == is_private &&
                             !pipeline
                                 .event_loop
@@ -1771,7 +1780,7 @@ where
                 self.pipelines
                     .values()
                     .filter(|pipeline| {
-                        pipeline.url.origin() == origin &&
+                        pipeline.url().origin() == origin &&
                             pipeline.event_loop.is_private() == is_private &&
                             !pipeline
                                 .event_loop
@@ -1791,10 +1800,10 @@ where
                     });
                 // For sharedworkers, that is to send a message to the manager for that particular origin,
                 // which then sends the message to each worker.
-                if let Some((_, manager)) = self
+                if let Some(manager) = self
                     .shared_worker_managers
                     .get(&(origin.clone(), is_private)) &&
-                    let Err(error) = manager.send(
+                    let Err(error) = manager.sender.send(
                         SharedWorkerManagerMessage::ServiceWorkerUpdateFound(registration_id),
                     )
                 {
@@ -1851,7 +1860,7 @@ where
                         LoadOrigin::Script(origin) => Some(origin.immutable()),
                         LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
                     };
-                    goes_to_another_site(&pipeline.url, shown_origin, &load_data.url)
+                    goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
                 });
                 // What the page that is left asked of the history does not follow the person.
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -2173,7 +2182,9 @@ where
         let Some(message) = self.named_pages_are_the_senders(message) else {
             return;
         };
-        let (webview_id, source_pipeline_id, content) = message;
+        let (webview_id, source_pipeline_id, mut content) = message;
+        // Whether a page is the notice about a form is not for a page's process to say.
+        resubmission::take_nothing_on_trust(&mut content);
         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
 
         if frame_load::uses_a_number_again(
@@ -2339,6 +2350,12 @@ where
                     .get(&browsing_context_id)
                     .is_some_and(|context| context.parent_pipeline_id == Some(source_pipeline_id))
                 {
+                    self.count_left_out_sandboxing_flags(
+                        source_pipeline_id,
+                        "SetFrameTargetSnapshotParams",
+                        target_snapshot_params.sandboxing_flags,
+                        self.sandboxing_flags_of(source_pipeline_id),
+                    );
                     self.set_target_snapshot_params(browsing_context_id, target_snapshot_params);
                 }
             },
@@ -2377,7 +2394,9 @@ where
                 history_handling,
                 target_snapshot_params,
             ) => {
-                if !self.was_asked_to_close(source_pipeline_id) {
+                if !self.was_asked_to_close(source_pipeline_id) &&
+                    self.may_load_in_place_of(source_pipeline_id, &load_data)
+                {
                     self.schedule_navigation(
                         webview_id,
                         source_pipeline_id,
@@ -2408,7 +2427,10 @@ where
             },
             // Handle a forward or back request
             ScriptToConstellationMessage::TraverseHistory(request) => {
-                self.handle_traverse_session_history_msg(request);
+                // Asked for before the page was stopped, and on the way since.
+                if !self.stopping.contains(&source_pipeline_id) {
+                    self.handle_traverse_session_history_msg(request);
+                }
             },
             // Handle a push history state request.
             ScriptToConstellationMessage::PushHistoryState(history_state_id, url) => {
@@ -2436,6 +2458,14 @@ where
                 } else {
                     warn!("constellation got set final url message for dead pipeline");
                 }
+            },
+            ScriptToConstellationMessage::PostRedirectedToGet => {
+                if let Some(pipeline) = self.pipelines.get_mut(&source_pipeline_id) {
+                    pipeline.load_data.drop_body();
+                }
+            },
+            ScriptToConstellationMessage::ResendForm => {
+                self.handle_resend_form(webview_id, source_pipeline_id);
             },
             ScriptToConstellationMessage::PostMessage {
                 target: browsing_context_id,
@@ -2690,7 +2720,7 @@ where
             ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
                 self.handle_finish_javascript_evaluation(evaluation_id, result)
             },
-            ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
+            ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll, repeat) => {
                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) &&
                     let Err(error) =
                         pipeline
@@ -2698,6 +2728,7 @@ where
                             .send(ScriptThreadMessage::ForwardKeyboardScroll(
                                 pipeline_id,
                                 scroll,
+                                repeat,
                             ))
                 {
                     warn!("Could not forward {scroll:?} to {pipeline_id}: {error:?}");
@@ -2924,10 +2955,23 @@ where
                 self.online,
             ));
             self.shared_worker_manager_hosts.insert(manager_id, host);
-            self.shared_worker_managers
-                .insert(key.clone(), (manager_id, sender));
+            self.shared_worker_managers.insert(
+                key.clone(),
+                SharedWorkerManagerHandle {
+                    id: manager_id,
+                    sender,
+                    owners: HashSet::new(),
+                    stays: false,
+                },
+            );
         }
-        let (_, manager) = &self.shared_worker_managers[&key];
+        let manager = self
+            .shared_worker_managers
+            .get_mut(&key)
+            .expect("The manager was there or has just been made");
+        manager.owners.insert(pipeline_id);
+        manager.stays |= request.creation.options.extended_lifetime;
+        let manager = &manager.sender;
         let failure_reply = request.reply.clone();
         let port_id = *request.port.message_port_id();
         let blob_transfer = request.creation.url.transfer_guard();
@@ -3124,19 +3168,60 @@ where
         (resource_threads.clone(), None)
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#permissible-worker>
+    /// "the user agent has a navigable whose active document is not completely loaded"
+    fn has_loading_document(&self) -> bool {
+        self.browsing_contexts.values().any(|context| {
+            self.pipelines
+                .get(&context.pipeline_id)
+                .is_some_and(|pipeline| !pipeline.completely_loaded)
+        })
+    }
+
+    /// End each shared worker manager whose last page is closed: without this its process, or
+    /// its thread, ran until the browser ended (issue #1210). Only the constellation sends a
+    /// manager connections, so none can be on its way to one that is ended here; the next page
+    /// that asks gets a new manager.
+    ///
+    /// While a page is loading the manager is left, so that the page after a reload can connect
+    /// to the worker that the page before it had. One that was asked for a worker with
+    /// `extendedLifetime` is left too: its worker goes on without a page.
+    fn end_unneeded_shared_worker_managers(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        let unneeded: Vec<_> = self
+            .shared_worker_managers
+            .iter()
+            .filter(|(_, manager)| {
+                !manager.stays &&
+                    !manager
+                        .owners
+                        .iter()
+                        .any(|id| self.pipelines.contains_key(id))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if unneeded.is_empty() || self.has_loading_document() {
+            return;
+        }
+        for key in unneeded {
+            if let Some(manager) = self.shared_worker_managers.remove(&key) &&
+                let Err(error) = manager.sender.send(SharedWorkerManagerMessage::Exit)
+            {
+                warn!("Failed to stop SharedWorker manager: {error}");
+            }
+        }
+        self.forget_shared_worker_channels();
+    }
+
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
         let fully_active = self
             .pipelines
             .keys()
             .map(|id| (*id, self.get_activity(*id) == DocumentActivity::FullyActive))
             .collect();
-        // <https://html.spec.whatwg.org/multipage/#permissible-worker>
-        // "the user agent has a navigable whose active document is not completely loaded"
-        let has_loading_document = self.browsing_contexts.values().any(|context| {
-            self.pipelines
-                .get(&context.pipeline_id)
-                .is_some_and(|pipeline| !pipeline.completely_loaded)
-        });
+        let has_loading_document = self.has_loading_document();
         SharedWorkerManagerMessage::UpdateOwners {
             fully_active,
             has_loading_document,
@@ -3159,11 +3244,14 @@ where
         {
             return;
         }
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) = manager.send(SharedWorkerManagerMessage::UpdateOwners {
-                fully_active: fully_active.clone(),
-                has_loading_document,
-            }) {
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager
+                .sender
+                .send(SharedWorkerManagerMessage::UpdateOwners {
+                    fully_active: fully_active.clone(),
+                    has_loading_document,
+                })
+            {
                 warn!("Failed to update SharedWorker owners: {error}");
             }
         }
@@ -3189,7 +3277,7 @@ where
             warn!("{source_pipeline_id}: ScriptMsg from closed pipeline");
             return None;
         };
-        let Some(host) = registered_domain_name(&source_pipeline.url) else {
+        let Some(host) = registered_domain_name(source_pipeline.url()) else {
             warn!("Invalid host url");
             return None;
         };
@@ -3741,7 +3829,7 @@ where
             return;
         };
 
-        if source_pipeline.url.origin() != origin {
+        if source_pipeline.url().origin() != origin {
             return warn!(
                 "Attempt to broadcast storage event from an origin not matching the source pipeline origin."
             );
@@ -3758,7 +3846,7 @@ where
         .filter_map(|interested_id| self.pipelines.get(interested_id));
 
         for pipeline in interested {
-            if pipeline.id == pipeline_id || pipeline.url.origin() != origin {
+            if pipeline.id == pipeline_id || pipeline.url().origin() != origin {
                 continue;
             }
 
@@ -3809,8 +3897,8 @@ where
         // A page cannot hold the browser open: see `run`.
         self.quit_deadline = Some(Instant::now() + QUIT_WAIT);
 
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager.sender.send(SharedWorkerManagerMessage::Exit) {
                 warn!("Failed to stop SharedWorker manager: {error}");
             }
         }
@@ -4151,8 +4239,11 @@ where
         // Also here: a page that is being closed may still have asked for a lock.
         self.release_screen_wake_lock(pipeline_id);
         self.release_pipeline_from_shared_worker_managers(pipeline_id);
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager
+                .sender
+                .send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id))
+            {
                 warn!("Failed to remove SharedWorker owner: {error}");
             }
         }
@@ -4336,7 +4427,7 @@ where
         let lost_pages: Vec<_> = browsing_context
             .pipelines
             .iter()
-            .filter_map(|id| Some((*id, self.load_data_of_lost_page(*id)?)))
+            .filter_map(|id| Some((*id, self.load_data_to_load_again(*id)?)))
             .collect();
 
         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
@@ -4345,7 +4436,7 @@ where
         let opener = pipeline.opener;
 
         let old_pipeline_id = pipeline_id;
-        let Some(old_load_data) = self.load_data_of_lost_page(pipeline_id) else {
+        let Some(old_load_data) = self.load_data_to_load_again(pipeline_id) else {
             return warn!("failed pipeline is missing");
         };
 
@@ -4388,9 +4479,14 @@ where
             before_crash: Some(Box::new(old_load_data.for_reload_after_crash())),
             // An initial `about:blank` is not parsed, and the crash page has to be.
             is_initial_about_blank: false,
+            // The page shown for a crash is the answer to no form.
+            method: Default::default(),
             // What the crashed page's load carried is not sent to the crash page's process.
             js_eval_result: None,
             data: None,
+            // What a form sent is not for the crash page's process either.
+            form_post: None,
+            resubmission_notice: false,
             ..old_load_data.clone()
         };
 
@@ -4822,8 +4918,10 @@ where
 
         // Workers.
         self.shared_worker_managers
-            .retain(|(_, is_private), (_, manager)| {
-                if *is_private && let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
+            .retain(|(_, is_private), manager| {
+                if *is_private &&
+                    let Err(error) = manager.sender.send(SharedWorkerManagerMessage::Exit)
+                {
                     warn!("Failed to stop SharedWorker manager: {error}");
                 }
                 !*is_private
@@ -5051,6 +5149,12 @@ where
             frame_request,
             ..
         } = load_info.info;
+        self.count_left_out_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptLoadedURLInIFrame",
+            target_snapshot_params.sandboxing_flags,
+            self.sandboxing_flags_of(parent_pipeline_id),
+        );
 
         // The gate dropped what it could. A message that passed it just before the page was
         // asked to close is dropped here (check 50).
@@ -5079,6 +5183,25 @@ where
             // The flags are those of the `<iframe>` in the parent's page, as for any
             // navigation of a frame, not what the frame could see of it (issue #925).
             load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        } else if load_data.js_eval_result.is_some() {
+            // What a frame asked for itself, above, was looked at when it asked. A parent
+            // runs a script in the frame's window itself, so the two share an event loop.
+            let shown = self
+                .browsing_contexts
+                .get(&browsing_context_id)
+                .map(|context| context.pipeline_id);
+            let event_loop = |page: PipelineId| {
+                self.pipelines
+                    .get(&page)
+                    .map(|pipeline| pipeline.event_loop.id())
+            };
+            if !shown.is_some_and(|shown| {
+                event_loop(shown) == event_loop(parent_pipeline_id) &&
+                    self.may_load_in_place_of(shown, &load_data)
+            }) {
+                self.settle_frame(browsing_context_id);
+                return;
+            }
         }
 
         // A frame has the kind of its parent, whatever the parent's process says.
@@ -5203,6 +5326,12 @@ where
             target_snapshot_params,
             ..
         } = load_info.info;
+        self.count_left_out_sandboxing_flags(
+            parent_pipeline_id,
+            "ScriptNewIFrame",
+            target_snapshot_params.sandboxing_flags,
+            self.sandboxing_flags_of(parent_pipeline_id),
+        );
 
         if self.was_asked_to_close(parent_pipeline_id) {
             return;
@@ -5348,6 +5477,35 @@ where
             .map(|pipeline| pipeline.sandboxing_flags)
     }
 
+    /// Counts against the process of `page` a statement in `message` that leaves out flags of
+    /// `floor`, which `page` passes on: an honest process never has fewer to state. What is
+    /// left out is added where the statement is used (`sandbox_limits.rs`).
+    fn count_left_out_sandboxing_flags(
+        &self,
+        page: PipelineId,
+        message: &'static str,
+        stated: SandboxingFlagSet,
+        floor: Option<SandboxingFlagSet>,
+    ) {
+        let Some(floor) = floor.filter(|floor| !stated.contains(*floor)) else {
+            return;
+        };
+        let reason = format!(
+            "it left out sandboxing flags of its page {page} ({:?}), which were kept",
+            floor.difference(stated)
+        );
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = self
+            .pipelines
+            .get(&page)
+            .and_then(|pipeline| pipeline.event_loop.process_record())
+        {
+            record.refuse(preck_broker::constellation::CHANNEL, message, reason);
+            return;
+        }
+        warn!("{message}: {reason}");
+    }
+
     fn set_target_snapshot_params(
         &mut self,
         browsing_context_id: BrowsingContextId,
@@ -5368,7 +5526,8 @@ where
             response_sender,
         } = load_info;
 
-        if self.was_asked_to_close(opener_pipeline_id) {
+        // A new window has no document whose place a script's result could take.
+        if self.was_asked_to_close(opener_pipeline_id) || load_data.js_eval_result.is_some() {
             let _ = response_sender.send(None);
             return;
         }
@@ -5445,11 +5604,27 @@ where
             new_webview_id,
             new_pipeline_id,
         );
+        self.count_left_out_sandboxing_flags(
+            opener_pipeline_id,
+            "CreateAuxiliaryWebView",
+            load_data.creation_sandboxing_flag_set,
+            // What the opener passes on: nothing, if its windows leave the sandbox.
+            self.sandboxing_flags_of(opener_pipeline_id).map(|flags| {
+                sandbox_limits::of_auxiliary_window(Some(flags), SandboxingFlagSet::empty())
+            }),
+        );
         // The window's popup sandboxing flag set, which it keeps whatever it loads. The
         // opener's process states it, and cannot state less than the opener passes on.
         let popup_sandboxing_flags = sandbox_limits::of_auxiliary_window(
             self.sandboxing_flags_of(opener_pipeline_id),
             load_data.creation_sandboxing_flag_set,
+        );
+        // The window begins blank, and its opener may `document.open()` it.
+        script_sender.note_blank_page(
+            new_pipeline_id,
+            opener_pipeline_id,
+            &load_data,
+            popup_sandboxing_flags,
         );
         let mut pipeline = Pipeline::new_already_spawned(
             new_pipeline_id,
@@ -5810,6 +5985,33 @@ where
         }
     }
 
+    /// Whether a load that a content process sends may take the place of the page of `shown`. A
+    /// load that is the result of a `javascript:` URL has the address that the document there
+    /// has (`load_checks::is_address_of_a_page`); any other load passes.
+    fn may_load_in_place_of(&self, shown: PipelineId, load_data: &LoadData) -> bool {
+        if load_data.js_eval_result.is_none() {
+            return true;
+        }
+        let Some(event_loop) = self
+            .pipelines
+            .get(&shown)
+            .map(|pipeline| pipeline.event_loop.id())
+        else {
+            return false;
+        };
+        let may = is_address_of_a_page(
+            &load_data.url,
+            self.pipelines
+                .values()
+                .filter(|pipeline| pipeline.event_loop.id() == event_loop)
+                .map(|pipeline| pipeline.url()),
+        );
+        if !may {
+            warn!("{shown}: Dropped a script's result that is not at the document's address");
+        }
+        may
+    }
+
     /// Schedule a navigation(via load_url).
     /// 1: Ask the embedder for permission.
     /// 2: Store the details of the navigation, pending approval from the embedder.
@@ -5822,7 +6024,8 @@ where
         history_handling: NavigationHistoryBehavior,
         target_snapshot_params: TargetSnapshotParams,
     ) {
-        if self.stopping.contains(&source_id) && !load_data.is_initial_about_blank {
+        let is_initial_about_blank = is_initial_about_blank(&load_data);
+        if self.stopping.contains(&source_id) && !is_initial_about_blank {
             return;
         }
         // The first reload that a page asks for after the person asked for one is the person's.
@@ -5855,8 +6058,7 @@ where
             },
         };
 
-        if load_data.is_initial_about_blank {
-            assert_eq!(load_data.url.as_str(), "about:blank");
+        if is_initial_about_blank {
             // The initial about:blank is not a navigation; the embedder only
             // cares about a navigation that follows it.
             self.handle_allow_navigation_response(source_id, number, true);
@@ -6066,7 +6268,7 @@ where
             let Some(before_crash) = self
                 .pipelines
                 .get(&source_id)
-                .and_then(|pipeline| pipeline.load_data.before_crash.as_deref())
+                .and_then(|pipeline| load_after_crash(&pipeline.load_data))
         {
             // Whether a person asked is a matter of this load, not of the one that is kept.
             let has_transient_activation = load_data.has_transient_activation;
@@ -6074,6 +6276,18 @@ where
             load_data.has_transient_activation = has_transient_activation;
             // The window's popup flags are added below, as for every load.
             target_snapshot_params = TargetSnapshotParams::default();
+        }
+
+        // A reload of the answer to a form, asked for by the person or by a script, does not
+        // send the form again either (issue #926).
+        if load_data.reload_navigation &&
+            load_data.crash.is_none() &&
+            let Some(shown) = self.refresh_load_data(source_id) &&
+            shown.crash.is_none() &&
+            shown.is_unsafe_to_repeat()
+        {
+            load_data = shown;
+            load_data.turn_into_resubmission_notice();
         }
 
         load_data.inherited_upgrade_insecure_navigations_set = upgrade_insecure_navigations_set;
@@ -6086,8 +6300,12 @@ where
             ));
         }
 
-        match parent_pipeline_id {
+        // The notice about a form is made here and nowhere else: also in a frame, it does not
+        // go through the page around it (issue #926).
+        match parent_pipeline_id.filter(|_| !load_data.shows_resubmission_notice()) {
             Some(parent_pipeline_id) => {
+                // The page around the frame has no use for a copy of the form's bytes.
+                load_data.form_post = None;
                 // Find the script thread for the pipeline containing the iframe
                 // and issue an iframe load through there.
                 let (Some(source), Some(parent_pipeline)) = (
@@ -6124,7 +6342,9 @@ where
                             history_handling: history_handling.clone(),
                         },
                     );
-                    let nothing = LoadData::new_for_new_unrelated_webview(
+                    // The parent's process sends this back in its answer, so it is a load that
+                    // a content process may state (#1138).
+                    let nothing = LoadData::new_for_no_page(
                         ServoUrl::parse("about:blank").expect("about:blank is a valid URL"),
                     );
                     (nothing, Some(request))
@@ -6191,14 +6411,16 @@ where
                     group: Default::default(),
                 });
                 // Report the navigation before creating the pipeline.
-                self.send_webdriver_load_status(webview_id, LoadStatus::Started);
+                if parent_pipeline_id.is_none() {
+                    self.send_webdriver_load_status(webview_id, LoadStatus::Started);
+                }
 
                 let new_pipeline_id = PipelineId::new();
                 self.new_pipeline(
                     new_pipeline_id,
                     browsing_context_id,
                     webview_id,
-                    None,
+                    parent_pipeline_id,
                     opener.filter(|_| cuts_ties.is_none()),
                     viewport_details,
                     load_data,
@@ -6325,11 +6547,6 @@ where
                     if load_data.url.scheme() == "about" {
                         load_data.load_origin = LoadOrigin::Constellation;
                     }
-                    // Nothing is sent a second time without the person.
-                    if !load_data.method.is_safe() {
-                        load_data.method = Default::default();
-                        load_data.data = None;
-                    }
                 });
         }
 
@@ -6363,10 +6580,17 @@ where
             return;
         };
 
+        // The `<iframe>` around a frame waits for this page and hears nothing else of its end.
+        // Told before the pipeline is closed, which is how the frame is found (issue #1388).
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.browsing_context_id != top_level {
+            self.handle_subframe_load_finished(new_pipeline_id, true, false);
+        }
+
         self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
 
-        if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+        if change.browsing_context_id == top_level && !self.webview_is_navigating(webview_id) {
+            self.end_load_of_tab(webview_id);
         }
 
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
@@ -6375,6 +6599,21 @@ where
                 &self.pipelines,
             );
         };
+    }
+
+    /// A page that was to take the place of the tab's page is given up: an answer of 204 or 205,
+    /// or a download. The embedder may take the tab to be loading (`WebView::reload` says so at
+    /// once), so it is told how far the load of the page that stays is (issue #1388). For
+    /// WebDriver the navigation it waited for is over.
+    fn end_load_of_tab(&mut self, webview_id: WebViewId) {
+        self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
+        // With no page shown, the tab has stopped.
+        let load_status = self
+            .browsing_contexts
+            .get(&BrowsingContextId::from(webview_id))
+            .and_then(|context| self.pipelines.get(&context.pipeline_id))
+            .map_or(LoadStatus::Stopped, |pipeline| pipeline.load_status);
+        self.set_embedder_load_status(webview_id, load_status);
     }
 
     fn is_top_level_pipeline_in_webview(
@@ -6390,6 +6629,10 @@ where
     /// The body of a tab's page has come. One that is put in after the load has ended does not
     /// start a load, and a page that is kept in the history says nothing of the tab.
     fn handle_top_level_head_parsed(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        // Stopping a page ends its parser, which puts a body in. That is not the page's own.
+        if self.stopping.contains(&pipeline_id) {
+            return;
+        }
         match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) if pipeline.load_status == LoadStatus::Started => {
                 pipeline.load_status = LoadStatus::HeadParsed;
@@ -6441,10 +6684,12 @@ where
     ) {
         let ended = history_handling != NavigationHistoryBehavior::Replace &&
             self.end_traversal_of_frames(pipeline_id);
-        let (webview_id, history_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+        let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_url = pipeline.set_url(new_url.clone());
-                (pipeline.webview_id, pipeline.history_state_id, old_url)
+                // The new entry has no state, as the document knows.
+                let old_state_id = pipeline.history_state_id.take();
+                (pipeline.webview_id, old_state_id, old_url)
             },
             None => {
                 return warn!("{}: Navigated to fragment after closure", pipeline_id);
@@ -6456,17 +6701,24 @@ where
         };
 
         match history_handling {
-            NavigationHistoryBehavior::Replace => {},
+            NavigationHistoryBehavior::Replace => {
+                webview
+                    .session_history
+                    .replace_history_state(pipeline_id, None, new_url);
+                self.notify_history_changed(webview_id);
+            },
             _ => {
                 let diff = SessionHistoryDiff::Hash {
                     pipeline_reloader: NeedsToReload::No(pipeline_id),
-                    new_url,
+                    old_history_state_id: old_state_id,
                     old_url: old_url.clone(),
+                    new_history_state_id: None,
+                    new_url,
                 };
 
                 let (_, ahead) = webview.add_history_entry(diff);
                 if ahead {
-                    self.put_back_when_shown_again(pipeline_id, history_state_id, old_url);
+                    self.put_back_when_shown_again(pipeline_id, old_state_id, old_url);
                 }
                 self.notify_history_changed(webview_id);
                 if ended {
@@ -6646,27 +6898,18 @@ where
                                 new_history_state_id,
                                 ref new_url,
                                 ..
-                            } => match *pipeline_reloader {
-                                NeedsToReload::No(pipeline_id) => {
-                                    pipeline_changes.insert(
-                                        pipeline_id,
-                                        (Some(new_history_state_id), new_url.clone()),
-                                    );
-                                },
-                                NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, new_url.clone());
-                                },
-                            },
+                            } |
                             SessionHistoryDiff::Hash {
                                 ref pipeline_reloader,
+                                new_history_state_id,
                                 ref new_url,
                                 ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
-                                    let state = pipeline_changes
-                                        .get(&pipeline_id)
-                                        .and_then(|change| change.0);
-                                    pipeline_changes.insert(pipeline_id, (state, new_url.clone()));
+                                    pipeline_changes.insert(
+                                        pipeline_id,
+                                        (new_history_state_id, new_url.clone()),
+                                    );
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(pipeline_id, new_url.clone());
@@ -6698,27 +6941,18 @@ where
                                 old_history_state_id,
                                 ref old_url,
                                 ..
+                            } |
+                            SessionHistoryDiff::Hash {
+                                ref pipeline_reloader,
+                                old_history_state_id,
+                                ref old_url,
+                                ..
                             } => match *pipeline_reloader {
                                 NeedsToReload::No(pipeline_id) => {
                                     pipeline_changes.insert(
                                         pipeline_id,
                                         (old_history_state_id, old_url.clone()),
                                     );
-                                },
-                                NeedsToReload::Yes(pipeline_id, ..) => {
-                                    url_to_load.insert(pipeline_id, old_url.clone());
-                                },
-                            },
-                            SessionHistoryDiff::Hash {
-                                ref pipeline_reloader,
-                                ref old_url,
-                                ..
-                            } => match *pipeline_reloader {
-                                NeedsToReload::No(pipeline_id) => {
-                                    let state = pipeline_changes
-                                        .get(&pipeline_id)
-                                        .and_then(|change| change.0);
-                                    pipeline_changes.insert(pipeline_id, (state, old_url.clone()));
                                 },
                                 NeedsToReload::Yes(pipeline_id, ..) => {
                                     url_to_load.insert(pipeline_id, old_url.clone());
@@ -6789,7 +7023,7 @@ where
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             } else if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
                 pipeline.history_state_id = history_state_id;
-                pipeline.url = url;
+                pipeline.set_url(url);
             }
         }
         if shows_the_tab_again {
@@ -7075,6 +7309,11 @@ where
                     load_data.creation_sandboxing_flag_set =
                         target_snapshot_params.sandboxing_flags;
                 }
+                // Loading the answer to a form once more would send the form once more, and
+                // nobody asked for that: the person is told, and decides (issue #926).
+                if load_data.crash.is_none() && load_data.is_unsafe_to_repeat() {
+                    load_data.turn_into_resubmission_notice();
+                }
                 let opener = match self.pipelines.get(&old_pipeline_id) {
                     Some(pipeline) => pipeline.opener,
                     None => None,
@@ -7155,13 +7394,13 @@ where
         if let Some(new_pipeline) = self.pipelines.get_mut(&new_pipeline_id) {
             #[cfg(feature = "devtools")]
             if let Some(ref chan) = self.devtools_sender {
-                let state = NavigationState::Start(new_pipeline.url.clone());
+                let state = NavigationState::Start(new_pipeline.url().clone());
                 let _ = chan.send(DevtoolsControlMsg::FromScript(
                     ScriptToDevtoolsControlMsg::Navigate(browsing_context_id, state),
                 ));
                 let page_info = DevtoolsPageInfo {
                     title: new_pipeline.title.clone(),
-                    url: new_pipeline.url.clone(),
+                    url: new_pipeline.url().clone(),
                     is_top_level_global: webview_id == browsing_context_id,
                     is_service_worker: false,
                 };
@@ -7259,7 +7498,7 @@ where
 
         let diff = SessionHistoryDiff::Pipeline {
             pipeline_reloader: NeedsToReload::No(pipeline_id),
-            new_history_state_id: history_state_id,
+            new_history_state_id: Some(history_state_id),
             new_url: url,
             old_history_state_id: old_state_id,
             old_url: old_url.clone(),
@@ -7288,7 +7527,7 @@ where
             return;
         };
         pipeline.history_state_id = history_state_id;
-        pipeline.url = url;
+        pipeline.set_url(url);
         if let Some(webview) = self.webviews.get_mut(&pipeline.webview_id) {
             webview.not_put_back.insert(pipeline_id);
         }
@@ -7306,7 +7545,7 @@ where
                 .get_mut(&webview_id)
                 .is_some_and(|webview| webview.not_put_back.remove(&pipeline_id));
             if waits && let Some(pipeline) = self.pipelines.get(&pipeline_id) {
-                let (history_state_id, url) = (pipeline.history_state_id, pipeline.url.clone());
+                let (history_state_id, url) = (pipeline.history_state_id, pipeline.url().clone());
                 self.update_pipeline_history_state(pipeline_id, history_state_id, url);
             }
         }
@@ -7396,7 +7635,7 @@ where
 
         webview
             .session_history
-            .replace_history_state(pipeline_id, history_state_id, url);
+            .replace_history_state(pipeline_id, Some(history_state_id), url);
         self.notify_history_changed(webview_id);
     }
 
@@ -7434,14 +7673,11 @@ where
         }
     }
 
-    /// What loads the page of `pipeline_id` again after a crash: its address, with a plain `GET`
-    /// as for Reload of a living page. A form is not sent again.
-    fn load_data_of_lost_page(&self, pipeline_id: PipelineId) -> Option<LoadData> {
-        let mut load_data = self.refresh_load_data(pipeline_id)?;
-        load_data.method = Default::default();
-        load_data.data = None;
-        load_data.headers.clear();
-        Some(load_data)
+    /// What loads the page of `pipeline_id` again after a crash.
+    /// See [`LoadData::for_loading_again`].
+    fn load_data_to_load_again(&self, pipeline_id: PipelineId) -> Option<LoadData> {
+        self.refresh_load_data(pipeline_id)
+            .map(LoadData::for_loading_again)
     }
 
     /// What loads `pipeline_id` again, if it is the page of the web view that a crash took.
@@ -7476,6 +7712,10 @@ where
         // sandboxed frame opened stays sandboxed.
         let target_snapshot_params = browsing_context.target_snapshot_params;
         load_data.creation_sandboxing_flag_set = target_snapshot_params.sandboxing_flags;
+        // The notice about a form is not the site's page: it keeps its own limits (issue #926).
+        if load_data.shows_resubmission_notice() {
+            load_data.turn_into_resubmission_notice();
+        }
 
         let new_pipeline_id = PipelineId::new();
         self.set_webview_load_status(webview_id, LoadStatus::Started);
@@ -7549,6 +7789,21 @@ where
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
 
+        // A traversal that waits for the one that is ended here would go on after it.
+        let waiting: Vec<_> = self
+            .webviews
+            .get_mut(&webview_id)
+            .map(|webview| {
+                webview
+                    .session_history_traversal_request_queue
+                    .drain(..)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for request in &waiting {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
         if !pipelines_to_close.is_empty() {
@@ -7592,7 +7847,7 @@ where
                 .rev()
                 .find(|change| change.browsing_context_id == top_level)
                 .and_then(|change| self.pipelines.get(&change.new_pipeline_id))
-                .map(|pipeline| pipeline.url.clone());
+                .map(|pipeline| pipeline.url().clone());
             if url != webview.reported_pending_load {
                 webview.reported_pending_load.clone_from(&url);
                 self.constellation_to_embedder_proxy.send(
@@ -7962,7 +8217,7 @@ where
         };
         webdriver_cookies::run(
             resource_threads,
-            pipeline.map(|pipeline| pipeline.url.clone()),
+            pipeline.map(|pipeline| pipeline.url().clone()),
             cmd,
         );
     }
@@ -8050,8 +8305,12 @@ where
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
     fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
-        if self.pipelines.contains_key(&pipeline_id) &&
-            self.screen_wake_lock_holders.insert(pipeline_id) &&
+        // A request that comes late from a page whose web view is hidden gets nothing.
+        if self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+            self.webviews
+                .get(&pipeline.webview_id)
+                .is_some_and(|webview| !webview.hidden())
+        }) && self.screen_wake_lock_holders.insert(pipeline_id) &&
             self.screen_wake_lock_holders.len() == 1 &&
             let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
         {
@@ -8093,7 +8352,7 @@ where
         };
 
         let current_url = match self.pipelines.get(&browsing_context.pipeline_id) {
-            Some(pipeline) => pipeline.url.clone(),
+            Some(pipeline) => pipeline.url().clone(),
             None => {
                 return warn!("{}: Refresh after closure", browsing_context.pipeline_id);
             },
@@ -8112,7 +8371,7 @@ where
                         let url = match *new_reloader {
                             NeedsToReload::No(pipeline_id) => {
                                 match self.pipelines.get(&pipeline_id) {
-                                    Some(pipeline) => pipeline.url.clone(),
+                                    Some(pipeline) => pipeline.url().clone(),
                                     None => previous_url.clone(),
                                 }
                             },
@@ -8141,7 +8400,7 @@ where
                 if browsing_context_id == webview_id {
                     let url = match *old_reloader {
                         NeedsToReload::No(pipeline_id) => match self.pipelines.get(&pipeline_id) {
-                            Some(pipeline) => pipeline.url.clone(),
+                            Some(pipeline) => pipeline.url().clone(),
                             None => previous_url.clone(),
                         },
                         NeedsToReload::Yes(_, ref load_data) => load_data.url.clone(),
@@ -8332,14 +8591,20 @@ where
                                 pipeline_reloader,
                                 new_history_state_id,
                                 ..
+                            } |
+                            SessionHistoryDiff::Hash {
+                                pipeline_reloader,
+                                new_history_state_id,
+                                ..
                             } => {
-                                if let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id() {
+                                if let Some(new_history_state_id) = new_history_state_id &&
+                                    let Some(pipeline_id) = pipeline_reloader.alive_pipeline_id()
+                                {
                                     let states =
                                         states_to_close.entry(pipeline_id).or_insert(Vec::new());
                                     states.push(new_history_state_id);
                                 }
                             },
-                            _ => {},
                         }
                     }
 
@@ -8534,8 +8799,14 @@ where
         {
             // A document that history loads again was asked for by no `<iframe>`, so none waits for
             // it: told as a navigation, the parent would drop it and keep the old document's id.
+            // The same holds for the notice about a form, which a reload gets (issue #926).
+            let is_notice = self
+                .pipelines
+                .get(&pipeline_id)
+                .is_some_and(|pipeline| pipeline.load_data.shows_resubmission_notice());
             let reason = match change.replace {
                 Some(NeedsToReload::Yes(..)) => UpdatePipelineIdReason::Reload,
+                _ if is_notice => UpdatePipelineIdReason::Reload,
                 _ => UpdatePipelineIdReason::Navigation,
             };
             let msg = ScriptThreadMessage::UpdatePipelineId(
@@ -8906,9 +9177,60 @@ where
     fn refresh_load_data(&self, pipeline_id: PipelineId) -> Option<LoadData> {
         self.pipelines.get(&pipeline_id).map(|pipeline| {
             let mut load_data = pipeline.load_data.clone();
-            load_data.url = pipeline.url.clone();
+            load_data.url = pipeline.url().clone();
             load_data
         })
+    }
+
+    /// Send the form of the page that says it has to be sent again, because the person pressed
+    /// its button. The answer takes the place of that page in the history.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_resend_form(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+        let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+            return warn!("{pipeline_id}: Form sent again after closure");
+        };
+        let browsing_context_id = pipeline.browsing_context_id;
+        let Some(context) = self.browsing_contexts.get(&browsing_context_id) else {
+            return warn!("{pipeline_id}: Form sent again in a closed frame");
+        };
+        // Only the notice that is shown may ask, and only the one of a tab: the page around a
+        // frame decides what of it is seen, and could get the press by a trick.
+        if context.pipeline_id != pipeline_id ||
+            context.parent_pipeline_id.is_some() ||
+            !pipeline.load_data.resubmission_notice
+        {
+            return warn!("{pipeline_id}: Asked to send a form that no notice stands for");
+        }
+        // One press sends the form once: not again while the answer is on the way.
+        let asked_by = LoadAskedBy::Page(Some(pipeline_id));
+        if self.webviews.get(&webview_id).is_some_and(|webview| {
+            webview.pending_changes.iter().any(|change| {
+                change.browsing_context_id == browsing_context_id && change.asked_by == asked_by
+            })
+        }) {
+            return;
+        }
+        let target_snapshot_params = context.target_snapshot_params;
+        let mut load_data = pipeline.load_data.clone();
+        let Some(form_post) = load_data.form_post.clone() else {
+            return;
+        };
+        load_data.url = form_post.url;
+        load_data.resubmission_notice = false;
+        load_data.history_navigation = false;
+        load_data.reload_navigation = false;
+        load_data.has_transient_activation = true;
+        load_data.creator_pipeline_id = Some(pipeline_id);
+        // `load_url` adds what the window that holds the page has now.
+        load_data.creation_sandboxing_flag_set = SandboxingFlagSet::empty();
+        // As any load that a page asks for: the embedder is asked, one at a time.
+        self.schedule_navigation(
+            webview_id,
+            pipeline_id,
+            load_data,
+            NavigationHistoryBehavior::Replace,
+            target_snapshot_params,
+        );
     }
 
     // Discard the pipeline for a given document, udpdate the joint session history.
@@ -9526,9 +9848,10 @@ where
             return;
         }
 
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) =
-                manager.send(SharedWorkerManagerMessage::SetNetworkOnlineState(online))
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager
+                .sender
+                .send(SharedWorkerManagerMessage::SetNetworkOnlineState(online))
             {
                 warn!("Failed to update SharedWorker network state: {error}");
             }

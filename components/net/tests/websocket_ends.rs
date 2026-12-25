@@ -39,7 +39,7 @@ use crate::create_generic_embedder_proxy_and_receiver;
 const WAIT: Duration = Duration::from_secs(10);
 
 /// A network thread with an embedder that lets every request go.
-fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
+pub(crate) fn network(directory: &TempDir) -> GenericSender<CoreResourceMsg> {
     // The network thread needs the async runtime of the test helpers, which this starts once.
     let _ = create_embedder_proxy();
     let (proxy, embedder) = create_generic_embedder_proxy_and_receiver();

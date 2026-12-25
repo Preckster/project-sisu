@@ -1102,7 +1102,12 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
     vec![
         (
             "ReadFile",
-            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(read, id, o())),
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::ReadFile(
+                read,
+                id,
+                RelativePos::full_range(),
+                o(),
+            )),
             Box::new(move || {
                 matches!(
                     read_answer.recv_timeout(PATIENCE),
@@ -2039,18 +2044,25 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
     let (page_view, closed) = (webview(), pipeline(1));
     let own_namespace = PipelineNamespaceId(8);
     record.set_own_namespace(own_namespace);
-    let given_away = PipelineId {
+    let made = |index| PipelineId {
         namespace_id: own_namespace,
-        ..pipeline(2)
+        ..pipeline(index)
     };
+    let given_away = made(2);
     record.give_away_pipeline(given_away);
     // The window has another page of the process, so only the page itself is missing.
     record.hold_pipeline(pipeline(3), page_view, &own());
     record.hold_pipeline(closed, page_view, &own());
-    record.release_pipeline_at(closed, Instant::now() - RELEASED_GRACE * 2);
-    let refused = |pipeline_id| {
+    // A frame of the same site, whose number the process made, in a window with no other page of
+    // it (#1425).
+    let (frame_view, own_frame, never_a_page) = (webview(), made(3), made(4));
+    record.hold_pipeline_as(own_frame, frame_view, &own(), true, true);
+    let long_ago = Instant::now() - RELEASED_GRACE * 2;
+    record.release_pipeline_at(closed, long_ago);
+    record.release_pipeline_at(own_frame, long_ago);
+    let refused = |webview_id, pipeline_id| {
         let control = EmbedderControlId {
-            webview_id: page_view,
+            webview_id,
             pipeline_id,
             index: Epoch(1),
         };
@@ -2058,9 +2070,12 @@ fn check_50_a_page_that_has_closed_and_still_asks_for_files_does_not_end_its_pro
         assert!(resource::rule(&record, message).is_none());
     };
 
-    never_ends::never_ends(&record, || refused(closed));
-    for _ in 0..MOST_REFUSALS_IN_WINDOW {
-        refused(given_away);
+    never_ends::never_ends(&record, || refused(page_view, closed));
+    never_ends::never_ends(&record, || refused(frame_view, own_frame));
+    // Half of what ends the process for each of the two that count, so that both have to.
+    for _ in 0..MOST_REFUSALS_IN_WINDOW / 2 {
+        refused(page_view, given_away);
+        refused(frame_view, never_a_page);
     }
     assert!(record.why_to_end(Duration::from_secs(60)).is_some());
 }

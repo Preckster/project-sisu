@@ -292,7 +292,36 @@ impl Resting {
             after: self.port.clone(),
         };
         let keep = largest(self.name.chars().count(), |keep| fits(&as_one(keep))).unwrap_or(0);
-        as_one(keep.max(2))
+        if keep >= 2 {
+            return as_one(keep);
+        }
+        self.cut_narrowest(fits)
+    }
+
+    /// The end of D12.4: not even the name's two ends and the port fit. Nothing is left to be
+    /// clipped without a mark, which would turn `:8188` into `:818`. The front of the name goes,
+    /// then the port is cut, with the mark, and the end of the name goes last.
+    fn cut_narrowest(&self, fits: impl Fn(&Shown) -> bool) -> Shown {
+        let last = format!("{CUT}{}", end(&self.name, 1));
+        let shown = |after: String| Shown {
+            before: self.lead.to_owned(),
+            strong: last.clone(),
+            after,
+        };
+        let port_whole = shown(self.port.clone());
+        if fits(&port_whole) {
+            return port_whole;
+        }
+        for count in (0..self.port.chars().count()).rev() {
+            let port_cut = shown(format!("{}{CUT}", start(&self.port, count)));
+            if fits(&port_cut) {
+                return port_cut;
+            }
+        }
+        Shown {
+            before: format!("{}{CUT}", self.lead),
+            ..Shown::default()
+        }
     }
 
     /// D12.6: an `about:` address is cut at its end only, and always begins with `about:`.
@@ -547,6 +576,53 @@ mod tests {
             assert!(shown.chars().count() <= width, "{width}: {shown}");
             assert!(shown.contains(CUT), "{width}: {shown}");
             assert!(shown.ends_with("end"), "{width}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_port_is_whole_or_marked_as_cut_at_every_width() {
+        let address = "http://localhost:8188/";
+        for (width, shown) in [
+            (14, "[localhost]:8188"),
+            (13, "[loca…ost]:8188"),
+            (8, "[l…t]:8188"),
+            (7, "[…t]:8188"),
+            (6, "[…t]:81…"),
+            (5, "[…t]:8…"),
+            (4, "[…t]:…"),
+            (3, "[…t]…"),
+            (2, "…[]"),
+            (1, "…[]"),
+        ] {
+            assert_eq!(cut(address, width), shown, "{width}");
+        }
+        // Without a port the end of the name stays as long as there is room for it.
+        assert_eq!(cut("http://localhost/", 3), "[l…t]");
+        assert_eq!(cut("http://localhost/", 2), "[…t]");
+        // Labels in front of the name, and the dot after it.
+        assert_eq!(cut("https://www.example.org.:8188/a", 8), "[…g].:8188");
+    }
+
+    #[test]
+    fn a_very_long_name_keeps_its_end_and_the_port_at_the_narrowest_widths() {
+        let name = format!("{}end", "a".repeat(60));
+        for (address, last) in [
+            (format!("http://{name}:65535/"), "d"),
+            (format!("http://www.{name}.test:65535/path"), "t"),
+        ] {
+            for width in 1..40 {
+                let shown = drawn(&address, width);
+                assert!(shown.chars().count() <= width, "{width}: {shown}");
+                assert!(shown.contains(CUT), "{width}: {shown}");
+                let port_whole = shown.ends_with(":65535");
+                let port_cut = shown
+                    .rsplit_once(last)
+                    .and_then(|(_, after)| after.strip_suffix(CUT))
+                    .is_some_and(|kept| ":65535".starts_with(kept));
+                assert!(width < 3 || port_whole || port_cut, "{width}: {shown}");
+                // Two marks at most, the last letter of the name and the whole port.
+                assert!(width < 9 || port_whole, "{width}: {shown}");
+            }
         }
     }
 
