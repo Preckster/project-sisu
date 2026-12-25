@@ -4510,16 +4510,16 @@ fn test_replace_state_after_a_second_back_passes_a_pushed_entry() {
 }
 
 /// A second Back that waits behind the one a new frame address ends is applied once the frame
-/// has its new page.
+/// has its new page. Both are asked for by the page: a person's Back does not wait.
 #[test]
 fn test_a_back_that_waits_is_applied_after_a_new_frame_address() {
     let servo_test = servo_test_without_kept_documents();
     let slow = HeldServer::new();
     let webview = page_whose_frame_went_through(&servo_test, &slow, ["/a2", "/a3"]);
 
-    webview.go_back(1);
+    run_script(&servo_test, &webview, "history.back()");
     slow.wait_for_requests(&servo_test, "/a2", 2);
-    webview.go_back(1);
+    run_script(&servo_test, &webview, "history.back()");
     spin_a_while(&servo_test);
     navigate_frame(&servo_test, &webview, &slow, 0, "/c");
 
@@ -4532,19 +4532,17 @@ fn test_a_back_that_waits_is_applied_after_a_new_frame_address() {
 }
 
 /// The person asks for something newer while a second Back waits for a frame's new page: that
-/// Back is not applied, and the embedder hears that it is over.
+/// Back is not applied. The page asks for both, as a person's Back does not wait.
 fn newer_wish_while_a_back_waits(
     wish: impl FnOnce(&ServoTest, &WebView, &HeldServer),
 ) -> (ServoTest, HeldServer, WebView) {
     let servo_test = servo_test_without_kept_documents();
     let slow = HeldServer::new();
-    let delegate = Rc::new(Traversals::default());
-    let webview =
-        page_whose_frame_went_through_with(&servo_test, &slow, ["/a2", "/a3"], delegate.clone());
+    let webview = page_whose_frame_went_through(&servo_test, &slow, ["/a2", "/a3"]);
 
-    let first = webview.go_back(1);
+    run_script(&servo_test, &webview, "history.back()");
     slow.wait_for_requests(&servo_test, "/a2", 2);
-    let second = webview.go_back(1);
+    run_script(&servo_test, &webview, "history.back()");
     spin_a_while(&servo_test);
     run_script(
         &servo_test,
@@ -4554,10 +4552,6 @@ fn newer_wish_while_a_back_waits(
     slow.wait_for_requests(&servo_test, "/c", 1);
 
     wish(&servo_test, &webview, &slow);
-    spin_for(&servo_test, "both traversals", || {
-        let completed = delegate.0.borrow();
-        completed.contains(&first) && completed.contains(&second)
-    });
     (servo_test, slow, webview)
 }
 

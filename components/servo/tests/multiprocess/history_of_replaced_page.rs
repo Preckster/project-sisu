@@ -113,9 +113,14 @@ fn replace_the_middle_entry(page: &Page) {
     page.run("history.forward()");
     page.wait_for("/b", "/b", "undefined");
 
-    // Across the new page at once, and back.
+    // Across the new page at once, and back. A frame has let the document go when it went on,
+    // and loads it again.
     page.run("history.go(-3)");
-    page.wait_for("/m", "/one", "loaded");
+    if page.in_frame {
+        page.wait_for("/one", "/one", "undefined");
+    } else {
+        page.wait_for("/m", "/one", "loaded");
+    }
     page.run("history.go(3)");
     page.wait_for("/b", "/b", "undefined");
 }
