@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Players after errors, and short sounds</title>
+<style>
+  .post { height: 150vh; }
+</style>
+<p id="out">waiting</p>
+<div id="stage"></div>
+<script src="media-reclaim.js"></script>
+<script>
+  // Issue #797: a page may hold 8 players for video and 16 for audio elements. When they are
+  // taken, a paused or ended element that is out of view gives its player to the one that needs
+  // it, and the page is not told.
+  // A network error in the middle of a video: the address is given up, and a seek asks again.
+  async function fatal(source) {
+    step = "a fatal error";
+    var held = await fill(source, VIDEOS - 1);
+    var gone = URL.createObjectURL(await (await fetch(source)).blob());
+    var broken = place(video(gone));
+    broken.scrollIntoView();
+    await broken.play();
+    await until("it has a picture", function () { return picture(broken) === "red"; });
+    URL.revokeObjectURL(gone);
+    var replacement = video();
+    var loaded = new Promise(function (resolve) {
+      replacement.onloadedmetadata = function () { resolve("loaded"); };
+      replacement.onerror = function () { resolve("error"); };
+    });
+    var failed = next(broken, "error");
+    broken.addEventListener("error", function () {
+      // The listener finds the place free, and takes it for what plays.
+      document.body.appendChild(replacement);
+      replacement.src = source;
+      replacement.loop = true;
+      replacement.play().catch(function () {});
+    });
+    broken.currentTime = 1.5;
+    await failed;
+    expect("the error", broken.error.code, 2);
+    expect("a replacement loaded by the listener", await loaded, "loaded");
+    expect("the width of the broken one", broken.videoWidth, 64);
+    expect("its last picture", picture(broken), "red");
+    clear();
+  }
+
+  // An element that was refused gets a player for a <source> that is added later: play() does
+  // not start that one over.
+  async function laterSource(source) {
+    step = "a later <source> gets the player";
+    var held = await fill(source, VIDEOS);
+    var element = place(video());
+    element.scrollIntoView();
+    var first = document.createElement("source");
+    first.src = source;
+    var refused = next(first, "error");
+    element.appendChild(first);
+    await refused;
+    await sleep(100);
+    held[0].pause();
+    var second = document.createElement("source");
+    second.src = source;
+    element.appendChild(second);
+    await until("the second one loads", function () { return element.readyState === 4; });
+    var seen = record(element);
+    await element.play();
+    element.pause();
+    await sleep(100);
+    expect("no new load", seen.indexOf("loadstart") + seen.indexOf("emptied"), -2);
+    clear();
+  }
+
+  async function sounds() {
+    step = "12 short sounds";
+    var samples = 1600;
+    var view = new DataView(new ArrayBuffer(44 + samples));
+    function text(at, s) {
+      for (var i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i));
+    }
+    text(0, "RIFF");
+    view.setUint32(4, 36 + samples, true);
+    text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 8000, true);
+    view.setUint32(28, 8000, true);
+    view.setUint16(32, 1, true);
+    view.setUint16(34, 8, true);
+    text(36, "data");
+    view.setUint32(40, samples, true);
+    for (var i = 0; i < samples; i++) view.setUint8(44 + i, 128);
+    var url = URL.createObjectURL(new Blob([view], { type: "audio/wav" }));
+    var all = [];
+    var ready = [];
+    for (var i = 0; i < 12; i++) {
+      var audio = new Audio();
+      ready.push(next(audio, "canplaythrough"));
+      audio.src = url;
+      all.push(audio);
+    }
+    await Promise.all(ready);
+    for (var i = 0; i < 12; i++) {
+      var end = next(all[i], "ended");
+      await all[i].play();
+      await end;
+    }
+  }
+
+  run("media reclaim errors", [fatal, laterSource, sounds]);
+</script>

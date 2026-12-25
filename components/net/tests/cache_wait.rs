@@ -508,15 +508,15 @@ fn test_a_load_that_fails_to_decompress_fails_who_waits_for_it() {
     assert_eq!(end(&later), Ok(b"again".to_vec()));
 }
 
-/// The server closes the connection before the length it gave. The first request gets what has
-/// arrived. That is not the answer: who waits for it, and who comes later, asks the server.
+/// The server closes the connection before the length it gave. The first request fails. What
+/// arrived is not the answer: who waits for it, and who comes later, asks the server.
 #[test]
 fn test_a_load_whose_connection_is_cut_is_not_kept() {
     let server = server(Answer { rest: b"", ..PLAIN });
     let context = new_fetch_context(None, None, None);
     let (first, waiting) = first_and_waiting(&server, request(&server.url).build(), &context);
     server.release.send(()).unwrap();
-    assert_eq!(end(&first), Ok(b"some".to_vec()));
+    assert_eq!(end(&first), Err(NetworkError::BrokenOff));
     assert_eq!(end(&waiting), Ok(b"again".to_vec()));
 }
 
@@ -526,7 +526,7 @@ fn test_a_request_after_a_cut_connection_asks_the_server() {
     let context = new_fetch_context(None, None, None);
     let first = start_stored(&server, request(&server.url).build(), &context);
     server.release.send(()).unwrap();
-    assert_eq!(end(&first), Ok(b"some".to_vec()));
+    assert_eq!(end(&first), Err(NetworkError::BrokenOff));
 
     let later = start(request(&server.url).build(), &context);
     assert_eq!(end(&later), Ok(b"again".to_vec()));
@@ -647,6 +647,18 @@ fn test_an_answer_with_its_whole_length_is_kept_without_close_notify() {
         ResponseBody::Done(b"somebody".to_vec())
     );
     assert_eq!(server.asked.load(Ordering::SeqCst), 1);
+}
+
+/// So are chunks that reached their last one.
+#[test]
+fn test_an_answer_with_its_last_chunk_is_whole_without_close_notify() {
+    let (server, context) = unclosed_server(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n",
+        "4\r\nsome\r\n0\r\n\r\n",
+    );
+    let first = start_stored(&server, request(&server.url).build(), &context);
+    server.release.send(()).unwrap();
+    assert_eq!(end(&first), Ok(b"some".to_vec()));
 }
 
 /// Chunks that end too early are a failure, not an answer of unknown end.

@@ -86,6 +86,8 @@ page of its own.
 );
 
 fn main() -> ExitCode {
+    // Before any child is started.
+    signal::default_child_signal();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
         print!("{USAGE}");

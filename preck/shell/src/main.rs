@@ -74,6 +74,10 @@ fn run() -> ExitCode {
         return code;
     }
 
+    // Before any child is started. Pages run in this process unless asked otherwise, and a
+    // library may then start one itself, such as the file window (issue #1269).
+    preck_process::take_back_child_signal();
+
     let options = match cli::parse(std::env::args().skip(1)) {
         Ok(Command::Run(options)) => options,
         Ok(Command::Help) => {

@@ -104,7 +104,7 @@ impl App {
         })
     }
 
-    /// How wide the border is that the window draws round itself now, or 0.
+    /// How wide the border is that the window draws over its own outermost pixels now, or 0.
     pub(super) fn window_edge(&self) -> f32 {
         edge_width(self.chrome, self.paint)
     }
@@ -114,7 +114,7 @@ impl App {
         if self.chrome.is_some() {
             let row = self.strip_now();
             let button = look::NEW_TAB_TARGET + 2.0 * look::RING_WIDTH;
-            let tabs_end = self.window_edge() + look::GAP + row.seen_width() + button;
+            let tabs_end = look::GAP + row.seen_width() + button;
             frame::set_row(tabs_end, self.pixel_scale());
         }
     }
