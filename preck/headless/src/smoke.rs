@@ -2182,12 +2182,12 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 }
 
 /// With `--sandbox` on Windows, the content processes must run under the pieces of the Windows
-/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md), or under
-/// the pieces that the environment names. The engine checks this itself when it starts a content
-/// process; here Windows is asked from outside, by a program that is no part of the engine, for
-/// what it tells anybody about a process: its integrity level, which must be that of the pieces
-/// and below servoshell's, which is what stops it from opening servoshell; and its mitigation
-/// policies, of which every one that a named piece turns on must be on.
+/// lockdown that are turned on (issue #270, docs/design/process-lockdown-windows.md). The engine
+/// checks this itself when it starts a content process; here Windows is asked from outside, by a
+/// program that is no part of the engine, for what it tells anybody about a process: its integrity
+/// level, which must be that of the pieces and below servoshell's, which is what stops it from
+/// opening servoshell; and its mitigation policies, of which every one that a piece turns on must
+/// be on.
 ///
 /// The job of a content process cannot be asked about from here: Windows gives a job's limits
 /// to the process itself or to whoever holds the job's handle. The probe of `preck-process` is
@@ -2198,8 +2198,8 @@ fn check_killed_engine(server: &Server, page: &str, options: &LoadOptions) -> Ch
 #[cfg(windows)]
 fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> CheckResult {
     use crate::shell::{
-        WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE, integrity_level, loaded_libraries,
-        policies_that_are_on, window_system_in, windows_level_under, windows_policies_under,
+        WINDOWS_PIECES_TURNED_ON, integrity_level, loaded_libraries, policies_that_are_on,
+        window_system_in, windows_level_under, windows_policies_under,
     };
 
     let mut result = CheckResult {
@@ -2208,19 +2208,9 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
             .to_owned(),
         problems: Vec::new(),
     };
-    // servoshell inherits the variable from this program, so the pieces are the same for both.
-    let pieces = match std::env::var(WINDOWS_PIECES_VARIABLE) {
-        Ok(named) => named,
-        Err(std::env::VarError::NotPresent) => WINDOWS_PIECES_TURNED_ON.to_owned(),
-        Err(error) => {
-            result
-                .problems
-                .push(format!("{WINDOWS_PIECES_VARIABLE} cannot be read: {error}"));
-            return result;
-        },
-    };
-    let expected_level = windows_level_under(&pieces);
-    let expected_policies = windows_policies_under(&pieces);
+    let pieces = WINDOWS_PIECES_TURNED_ON;
+    let expected_level = windows_level_under(pieces);
+    let expected_policies = windows_policies_under(pieces);
 
     let mut run = match Run::start(options) {
         Ok(run) => run,
@@ -2306,7 +2296,7 @@ fn check_windows_pieces(server: &Server, page: &str, options: &LoadOptions) -> C
     result
 }
 
-/// A page of text is drawn the same, to the byte, under the plainest piece and under the pieces
+/// A page of text is drawn the same, to the byte, without `--sandbox` and under the pieces
 /// that are turned on, in which the content process can open no file and load no library
 /// (issues #943 and #945). The page's rules must hold in both runs, so that two empty pictures
 /// do not pass, and each content process of the second run must be at untrusted integrity, so
@@ -2317,10 +2307,7 @@ fn check_text_under_the_lockdown(
     name: &str,
     options: &SmokeOptions,
 ) -> CheckResult {
-    use crate::shell::{
-        UNTRUSTED_INTEGRITY, WINDOWS_PIECES_TURNED_ON, WINDOWS_PIECES_VARIABLE,
-        WINDOWS_PLAINEST_PIECES, integrity_level, loaded_libraries, window_system_in,
-    };
+    use crate::shell::{UNTRUSTED_INTEGRITY, integrity_level, loaded_libraries, window_system_in};
 
     let mut result = CheckResult {
         name: format!("lockdown: {name}.html is drawn the same as without the lockdown"),
@@ -2337,13 +2324,9 @@ fn check_text_under_the_lockdown(
         },
     };
     let url = server.url(&format!("/{name}.html"));
-    let load = |shape: Option<&str>| -> Result<_> {
+    let load = |sandbox: bool| -> Result<_> {
         let mut load = options.load.clone();
-        if let Some(shape) = shape {
-            load.shell
-                .environment
-                .push((WINDOWS_PIECES_VARIABLE.to_owned(), shape.to_owned()));
-        }
+        load.shell.sandbox = sandbox;
         let mut run = Run::start(&load)?;
         let read = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
             expectation
@@ -2362,10 +2345,7 @@ fn check_text_under_the_lockdown(
         run.finish();
         read
     };
-    // Without the variable the second run has what the engine itself turns on. A variable that a
-    // person has set, to try other pieces, must not decide what this check compares with.
-    let shape = std::env::var_os(WINDOWS_PIECES_VARIABLE).map(|_| WINDOWS_PIECES_TURNED_ON);
-    let (plain, locked) = match (load(Some(WINDOWS_PLAINEST_PIECES)), load(shape)) {
+    let (plain, locked) = match (load(false), load(true)) {
         (Ok((plain, ..)), Ok((locked, levels, windows))) => {
             result.problems.extend(windows);
             if levels.is_empty() || levels.iter().any(|&level| level != UNTRUSTED_INTEGRITY) {
