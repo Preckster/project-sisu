@@ -45,6 +45,14 @@ use url::Url;
 /// The tests of this program, by the name `nextest` gives them.
 const TESTS: &[(&str, fn())] = &[
     (
+        "test_a_left_answer_sends_nothing_again_in_one_process",
+        history_of_replaced_page::test_a_left_answer_sends_nothing_again_in_one_process,
+    ),
+    (
+        "test_a_left_answer_sends_nothing_again_in_several_processes",
+        history_of_replaced_page::test_a_left_answer_sends_nothing_again_in_several_processes,
+    ),
+    (
         "test_history_after_replace_in_one_process",
         history_of_replaced_page::test_history_after_replace_in_one_process,
     ),

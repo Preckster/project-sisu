@@ -7,6 +7,8 @@
 //! `location.replace` replaces the current entry of the history alone: the other entries of
 //! the page before load that page again (issue #1570). A reload keeps them all.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -242,4 +244,57 @@ pub(crate) fn test_back_in_a_written_document_in_one_process() {
 
 pub(crate) fn test_back_in_a_written_document_in_several_processes() {
     back_in_a_written_document(true);
+}
+
+/// The answer to a form, left behind by `location.replace`, is asked for again without the form:
+/// nothing is sent a second time without the person.
+fn a_left_answer_sends_nothing_again(multiprocess: bool) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut opts = opts::Opts::default();
+        opts.multiprocess = multiprocess;
+        let mut preferences = servo::Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        builder.opts(opts).preferences(preferences)
+    });
+    let sent = Arc::new(AtomicUsize::new(0));
+    let server_sent = sent.clone();
+    let (_server, url) = make_server(
+        move |request: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            if request.method() == http::Method::POST {
+                server_sent.fetch_add(1, Ordering::SeqCst);
+            }
+            let body = match request.uri().path() {
+                "/form" => "<!DOCTYPE html><title>/form</title>\
+                            <form method=post action=/answer><input name=a value=1></form>"
+                    .to_owned(),
+                path => format!("<!DOCTYPE html><title>{path}</title>"),
+            };
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            *response.body_mut() = make_body(body.into_bytes());
+        },
+    );
+
+    let page = open(&servo_test, &url.join("/form").unwrap().into_url(), false);
+    page.wait_for("/form", "/form", "undefined");
+    page.run("document.forms[0].submit()");
+    page.wait_for("/answer", "/answer", "undefined");
+    page.run("location.hash = 'part'");
+    page.run("mark = 'first'");
+    page.wait_for("/answer", "/answer", "first");
+    page.run("location.replace('/two')");
+    page.wait_for("/two", "/two", "undefined");
+    page.run("history.back()");
+    page.wait_for("/answer", "/answer", "undefined");
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+}
+
+pub(crate) fn test_a_left_answer_sends_nothing_again_in_one_process() {
+    a_left_answer_sends_nothing_again(false);
+}
+
+pub(crate) fn test_a_left_answer_sends_nothing_again_in_several_processes() {
+    a_left_answer_sends_nothing_again(true);
 }
