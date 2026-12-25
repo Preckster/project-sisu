@@ -629,6 +629,7 @@ pub enum EmbedderMsg {
     /// Not a message. The gate of a content process puts it behind each message that it passes
     /// on, and reads no further until the window has taken it, or the queue is gone: either
     /// drops the sender (#719). It is never serialized, so no process can send one.
+    /// Keep this variant last.
     #[serde(skip)]
     TakenByTheWindow(Sender<()>),
 }

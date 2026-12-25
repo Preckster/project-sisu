@@ -405,6 +405,9 @@ where
 /// The process's own sender in place of `target`, a sender of the first process that has no rules
 /// of its own here: what the process writes is passed on as it is, by a route in the process's
 /// group (see [`admit_callback`]). Only when the engine runs in several processes.
+///
+/// Only for a `target` whose reader never waits: the send runs on the router's thread, which all
+/// processes share (#719).
 pub fn admit_relay<T>(record: &Arc<ProcessRecord>, target: GenericSender<T>) -> GenericSender<T>
 where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,

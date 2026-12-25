@@ -4050,8 +4050,10 @@ where
                     system_font_service_sender: self.system_font_service.to_sender(),
                     namespace_request_sender: self.namespace_ipc_sender.clone(),
                 };
-                // What a manager that is a process writes for painting and for namespaces is read
-                // in its own group of the router (#1450). No rules are applied to it (F21). Its
+                // What a manager that is a process writes for painting is read in its own group of
+                // the router (#1450), and no rules are applied to it (F21). Its namespace requests
+                // go through a gate with a thread of its own (check 31): the constellation's
+                // receiver waits (#719), so the router's thread must not send into it. Its
                 // channel to the constellation is the gate above.
                 #[cfg(feature = "multiprocess")]
                 let sw_senders = match &manager_record {
@@ -4069,7 +4071,7 @@ where
                             },
                         )
                         .expect("a channel for the content process"),
-                        namespace_request_sender: preck_broker::admit_relay(
+                        namespace_request_sender: preck_broker::admit_namespace_requests(
                             record,
                             sw_senders.namespace_request_sender,
                         ),

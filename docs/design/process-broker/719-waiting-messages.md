@@ -28,6 +28,10 @@ The readers above are shared: a process that floods one can slow the others' mes
 go on as the reader does. The constellation never sends into its own channels, and neither reader
 waits for a content process.
 
+**Nothing on the router's thread may send into these four channels of the constellation:** the
+send waits, and the thread is shared by all processes. A process's sender into one of them ends in
+a gate with a thread of its own, not in `admit_relay`.
+
 **Not covered yet** (#719 stays open):
 
 - a total across processes, and a budget of bytes or messages for each process;
