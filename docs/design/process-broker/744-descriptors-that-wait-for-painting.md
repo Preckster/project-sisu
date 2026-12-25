@@ -30,10 +30,10 @@ shared memory). It is not in the message that the router reads, but follows on t
 channel, and `Gate:paint` copies and drops it, one list at a time. On Linux the first process has no
 descriptor for it until then. On Windows the handle is in the first process from the moment it is
 sent: the fork counts it among the handles that the child has in transit
-(`MOST_IN_TRANSIT_FOR_A_CHILD`) until it is read, and a list that is dropped unread has it read and
-thrown away (`DisplayListDataReceiver`). Two limits: data written in the instant between that read
-and the closing of the channel stays until the child ends, and reading a message that is larger than
-the pipe waits for its sender, on the router thread too, as for the process's other messages.
+(`MOST_IN_TRANSIT_FOR_A_CHILD`) until it is read, and a list that is dropped unread has the handle
+closed (`DisplayListDataReceiver`, `IpcReceiver::discard` in the fork). That never waits for the
+sender: the data of a message larger than the pipe is not read. The limit: what arrives only in
+part, or in the instant of the drop, stays until the child ends.
 
 The count of a region goes with the region (`GenericSharedMemory::hold`), so it cannot be given
 back while the descriptor is open. **No copy is made before the message waits** any more; #713

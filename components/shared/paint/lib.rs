@@ -274,8 +274,8 @@ pub struct SerializableDisplayListPayload {
 ///
 /// The data of a long list is in shared memory. On Windows the handle of that memory is in the
 /// first process from the moment the data is sent, and if the message is never read it stays
-/// there until the sender ends. So a receiver that is dropped reads what has arrived and throws it
-/// away, without copying the shared memory.
+/// there until the sender ends. So a receiver that is dropped takes a message that has arrived and
+/// closes what it brought, without copying the shared memory and without waiting for more.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DisplayListDataReceiver(Option<GenericReceiver<SerializableDisplayListPayload>>);
 
@@ -321,8 +321,9 @@ impl DisplayListDataReceiver {
 impl Drop for DisplayListDataReceiver {
     fn drop(&mut self) {
         if let Some(receiver) = self.0.take().and_then(GenericReceiver::into_ipc) {
-            // Does not wait: what arrives later is not written, and its sender takes it back.
-            let _ = receiver.to_opaque().to::<()>().try_recv();
+            // Never waits for the sender: the gate drops lists on the thread that all processes
+            // share. `try_recv` would wait for the rest of a message that has begun.
+            receiver.discard();
         }
     }
 }
