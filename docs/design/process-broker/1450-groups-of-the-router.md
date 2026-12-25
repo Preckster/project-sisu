@@ -26,3 +26,5 @@ The relays of a service worker manager apply **no rules**: they set the group an
 **Tests** (Linux): `preck/broker/tests/router_groups.rs`. One process leaves more messages unfinished than a group may have, in callbacks, relayed senders and cache handles; the other process's three are still read. The answers to `open` and to a `has` after it come in that order. The check's `--self-test` plants routes without a group.
 
 **What this does not do.** A channel that a thread reads by itself has no group; the channel to the Bluetooth thread is the first process's own sender in every content process.
+
+See also [three small points on channels, fonts and file tokens (#1143)](1143-channels-fonts-and-tokens.md).

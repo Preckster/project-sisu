@@ -65,7 +65,7 @@ use wr_malloc_size_of::MallocSizeOfOps;
 use crate::Paint;
 use crate::drawing::DrawingWatch;
 use crate::embedded_pages::EmbeddedPages;
-use crate::font_resources::KnownFonts;
+use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
 use crate::paint::{RepaintReason, WebRenderDebugOption};
 use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
@@ -298,7 +298,7 @@ impl Painter {
                 namespace_alloc_by_client: true,
                 render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
                 scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing.clone()))),
-                shared_font_namespace: Some(painter_id.into()),
+                shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
                 ..Default::default()
             },
             None,
