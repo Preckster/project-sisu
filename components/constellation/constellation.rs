@@ -134,8 +134,8 @@ use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
 use net_traits::pub_domains::registered_domain_name;
-use net_traits::request::UpgradeInsecureNavigations;
-use net_traits::{self, AsyncRuntime, FetchThread, ResourceThreads};
+use net_traits::request::{Referrer, UpgradeInsecureNavigations};
+use net_traits::{self, AsyncRuntime, FetchThread, ReferrerPolicy, ResourceThreads};
 use paint_api::{
     PaintMessage, PaintProxy, PinchZoomInfos, PipelineExitSource, SendableFrameTree,
     WebRenderExternalImageIdManager,
@@ -1835,6 +1835,7 @@ where
             // It replaces a page of the tab that is still pending (self.pending_changes).
             EmbedderToConstellationMessage::LoadUrl(webview_id, url_request) => {
                 let mut load_data = LoadData::new_for_new_unrelated_webview(url_request.url);
+                load_data.user_navigation = true;
 
                 if !url_request.headers.is_empty() {
                     load_data.headers.extend(url_request.headers);
@@ -4765,11 +4766,27 @@ where
             viewport_details,
             user_content_manager_id,
             is_private,
+            link,
         }: NewWebViewDetails,
     ) {
         let pipeline_id = PipelineId::new();
         let browsing_context_id = BrowsingContextId::from(webview_id);
-        let load_data = LoadData::new_for_new_unrelated_webview(url);
+        let mut load_data = LoadData::new_for_new_unrelated_webview(url);
+        // The embedder's own new tab. One that a page opens is `handle_script_new_auxiliary`'s.
+        match link {
+            None => load_data.user_navigation = true,
+            // A tab for a link of a page is that page's doing, not the person's.
+            Some(link) if matches!(load_data.url.scheme(), "http" | "https") => {
+                if let Some(origin) = link.origin {
+                    load_data.load_origin = LoadOrigin::Script(origin);
+                }
+                load_data.referrer = link
+                    .referrer
+                    .map_or(Referrer::NoReferrer, Referrer::ReferrerUrl);
+                load_data.referrer_policy = ReferrerPolicy::from(link.referrer_policy.as_str());
+            },
+            Some(_) => {},
+        }
 
         // Register this new top-level browsing context id as a webview and set
         // its focused browsing context to be itself.
@@ -5577,6 +5594,7 @@ where
             user_content_manager_id,
             // A page that a page opened has its opener's kind, whatever the embedder says.
             is_private: _,
+            link: _,
         } = match webview_id_receiver.recv() {
             Ok(Some(new_webview_details)) => new_webview_details,
             Ok(None) | Err(_) => {
@@ -6654,7 +6672,15 @@ where
             _ => return,
         }
         if self.is_top_level_pipeline_in_webview(webview_id, pipeline_id) {
-            self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+            if self.is_crash_page(pipeline_id) {
+                self.report_load_status_of_crash_page(
+                    webview_id,
+                    pipeline_id,
+                    LoadStatus::HeadParsed,
+                );
+            } else {
+                self.set_webview_load_status(webview_id, LoadStatus::HeadParsed);
+            }
         }
     }
 
@@ -6681,6 +6707,16 @@ where
             // A link ended this load, and the embedder has not said yet whether it may be
             // followed. Its answer leads to a new page or to the end of the navigation.
             if aborted && self.pending_approval_navigations.contains_key(&pipeline_id) {
+                return;
+            }
+            if !aborted && self.is_crash_page(pipeline_id) {
+                if !self.webview_is_navigating(webview_id) {
+                    self.report_load_status_of_crash_page(
+                        webview_id,
+                        pipeline_id,
+                        LoadStatus::Complete,
+                    );
+                }
                 return;
             }
             self.finish_webview_navigation_if_idle(webview_id, aborted);
@@ -8363,12 +8399,15 @@ where
 
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-a-wake-lock>
     fn acquire_screen_wake_lock(&mut self, pipeline_id: PipelineId) {
-        // A request that comes late from a page whose web view is hidden gets nothing.
-        if self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-            self.webviews
-                .get(&pipeline.webview_id)
-                .is_some_and(|webview| !webview.hidden())
-        }) && self.screen_wake_lock_holders.insert(pipeline_id) &&
+        // A request that comes late from a page whose web view is hidden, or no longer shows it,
+        // gets nothing.
+        if self.belongs_to_its_tab(pipeline_id) &&
+            self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
+                self.webviews
+                    .get(&pipeline.webview_id)
+                    .is_some_and(|webview| !webview.hidden())
+            }) &&
+            self.screen_wake_lock_holders.insert(pipeline_id) &&
             self.screen_wake_lock_holders.len() == 1 &&
             let Err(e) = self.wake_lock_provider.acquire(WakeLockType::Screen)
         {
@@ -8882,7 +8921,9 @@ where
         // leaves it there (`PendingLoadChanged` tells of the wait). Said before the new
         // address is, so that this is not taken for loaded (issue #1112).
         if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.set_embedder_load_status(webview_id, LoadStatus::Started);
+            // The start of the page shown for a crash may not end a reload either (issue #1538).
+            let is_crash_page = self.is_crash_page(pipeline_id);
+            self.send_embedder_load_status(webview_id, LoadStatus::Started, is_crash_page);
         }
 
         self.change_session_history(change);
@@ -8900,7 +8941,47 @@ where
         self.set_embedder_load_status(webview_id, load_status);
     }
 
+    fn is_crash_page(&self, pipeline_id: PipelineId) -> bool {
+        self.pipelines
+            .get(&pipeline_id)
+            .is_some_and(|pipeline| pipeline.load_data.crash.is_some())
+    }
+
+    /// Tells how far the load of the page shown for a crash is. It is not what a reload asked
+    /// for: once something has been asked for in its place it says nothing more, and what it
+    /// has said before may not end a reload that the embedder asked for meanwhile (issue #1538).
+    fn report_load_status_of_crash_page(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        load_status: LoadStatus,
+    ) {
+        let top_level = BrowsingContextId::from(webview_id);
+        let is_being_left = self.reloads_asked_for.contains(&pipeline_id) ||
+            self.pending_approval_navigations.contains_key(&pipeline_id) ||
+            self.webviews.get(&webview_id).is_some_and(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .any(|change| change.browsing_context_id == top_level)
+            });
+        if is_being_left {
+            return;
+        }
+        self.send_webdriver_load_status(webview_id, load_status);
+        self.send_embedder_load_status(webview_id, load_status, true /* may_be_outdated */);
+    }
+
     fn set_embedder_load_status(&mut self, webview_id: WebViewId, load_status: LoadStatus) {
+        self.send_embedder_load_status(webview_id, load_status, false /* may_be_outdated */);
+    }
+
+    fn send_embedder_load_status(
+        &mut self,
+        webview_id: WebViewId,
+        load_status: LoadStatus,
+        may_be_outdated: bool,
+    ) {
         let Some(webview) = self.webviews.get_mut(&webview_id) else {
             return;
         };
@@ -8919,7 +9000,7 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
-                false, /* shown_again */
+                may_be_outdated,
             ));
     }
 
@@ -8945,7 +9026,7 @@ where
             .send(EmbedderMsg::NotifyLoadStatusChanged(
                 webview_id,
                 load_status,
-                true, /* shown_again */
+                true, /* may_be_outdated */
             ));
     }
 
@@ -9670,7 +9751,10 @@ where
     ///
     /// Call it before a page is told that it is active again, so that what the page asks for then
     /// is for its web view.
-    fn tell_processes_what_the_tab_shows(&self, webview_id: WebViewId) {
+    ///
+    /// A page that the web view no longer shows also loses its screen wake lock here: it is told to
+    /// release it, but may be busy, or not do it.
+    fn tell_processes_what_the_tab_shows(&mut self, webview_id: WebViewId) {
         for (pipeline_id, pipeline) in &self.pipelines {
             if pipeline.webview_id != webview_id {
                 continue;
@@ -9684,6 +9768,16 @@ where
             } else {
                 self.tell_processes_that_a_page_left_its_tab(pipeline);
             }
+        }
+
+        let left: Vec<PipelineId> = self
+            .screen_wake_lock_holders
+            .iter()
+            .copied()
+            .filter(|pipeline_id| !self.belongs_to_its_tab(*pipeline_id))
+            .collect();
+        for pipeline_id in left {
+            self.release_screen_wake_lock(pipeline_id);
         }
     }
 

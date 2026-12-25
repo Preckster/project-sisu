@@ -16,6 +16,7 @@
 //! another tab is shown.
 
 use iced::widget::scrollable::AbsoluteOffset;
+use servo::LinkLoad;
 
 use super::*;
 use crate::group_row::{self, Hit, Sizes, Strip};
@@ -290,6 +291,15 @@ impl App {
     /// Opens a tab after the last, and shows it if `show` (rule TB4). `web` is the address that it
     /// loads; without one it shows the new tab page.
     pub(super) fn open_tab(&mut self, web: Option<Url>, show: bool) -> Task<Message> {
+        self.add_tab(web, None, show)
+    }
+
+    /// Opens a tab behind for the link `url` of a page, which the request says.
+    pub(super) fn open_link_tab(&mut self, url: Url, link: LinkLoad) -> Task<Message> {
+        self.add_tab(Some(url), Some(link), false)
+    }
+
+    fn add_tab(&mut self, web: Option<Url>, link: Option<LinkLoad>, show: bool) -> Task<Message> {
         let Some(engine) = &mut self.engine else {
             return Task::none();
         };
@@ -308,7 +318,10 @@ impl App {
                     .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address"))
             },
         };
-        engine.open_tab(load);
+        match link {
+            Some(link) => engine.open_link_tab(load, link),
+            None => engine.open_tab(load),
+        };
         let place = self.tabs.open(tab);
         if let Some(id) = self.tabs.get(place).map(|tab| tab.id) {
             self.permissions.open_tab(id);

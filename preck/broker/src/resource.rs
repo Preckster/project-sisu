@@ -657,7 +657,9 @@ fn every_field_is_known(builder: &RequestBuilder) {
         // Looked at by a rule: the request's number (19), its addresses (4, 8, 23, 40), its origin
         // and its client (7), its mode (8, 12), its redirect mode and its page (8), the number that
         // its answer is kept under (12, `number_kept_answers`), the sender in its body (39,
-        // `replace_body_stream`), and its tab (42).
+        // `replace_body_stream`), its tab (42), and whether a person made it (8,
+        // `only_a_person_says_a_person_asked`).
+        user_navigation: _,
         id: _,
         url: _,
         url_list: _,
@@ -866,6 +868,31 @@ fn nothing_that_the_first_process_says(
     }
 }
 
+/// **Check 8, who asked.** A navigation that says the person made it is sent with
+/// `Sec-Fetch-Site: none`, which a server takes to be no page's doing. Only a navigation of a page
+/// that the constellation put into the process with such a load may say so.
+fn only_a_person_says_a_person_asked(
+    record: &ProcessRecord,
+    message: &'static str,
+    builder: &RequestBuilder,
+) -> Result<(), Refused> {
+    if !builder.user_navigation ||
+        (builder.mode == RequestMode::Navigate &&
+            builder
+                .pipeline_id
+                .is_some_and(|page| record.is_user_navigation(page)))
+    {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it asked for {} as if a person had, which the first process did not say",
+            fetched_address(builder)
+        ),
+    ))
+}
+
 /// **Check 47, preflights.** A server of another site is asked first (a preflight) before it gets
 /// a method or a header that not every page may send. The network does that only in mode `cors`,
 /// and only if the request says so (`use_cors_preflight`, `unsafe_request`), which the content
@@ -952,6 +979,7 @@ fn request_rules(
     made_for_a_held_origin(record, message, builder)?;
     blob_of_a_held_site(record, message, builder)?;
     a_navigation_names_no_kept_answer(message, builder)?;
+    only_a_person_says_a_person_asked(record, message, builder)?;
     websocket_mode_is_a_websockets(message, builder, channels)?;
     tab_of_the_process(record, message, builder)?;
     a_page_of_the_process_asks(record, message, builder)

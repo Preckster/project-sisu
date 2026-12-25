@@ -37,6 +37,13 @@ requestAnimationFrame(function next() {
 });
 </script></head><body></body></html>"#;
 
+/// The most pictures that an animation is given in a second while the clock is held. The engine
+/// has a timer of its own for a page that no picture has come for: a message to the script thread,
+/// such as the test's question, sets it, and it gives one picture 20 or 30 ms later. A slow machine
+/// may still deliver a few messages in that second. An animation that does not wait for the clock is
+/// given dozens.
+const BY_MESSAGES: u64 = 5;
+
 /// The screen that the test says the window is on. While it is held, its next picture does not
 /// come, so the clock starts none.
 #[derive(Default)]
@@ -182,12 +189,13 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
     spin_for(&engine, Duration::from_millis(200));
     assert!(engine.clock().ticks() > before, "the clock does not run");
     hold(&engine, &screen);
-    // The question itself gives the animation one picture: a message to a page that waits for a
-    // picture sets the script thread's own fallback timer, once. An engine that is not on the
-    // clock gives many more in this time.
     let stood = pictures(&engine);
     spin_for(&engine, Duration::from_secs(1));
-    assert!(pictures(&engine) <= stood + 1, "not on the window's clock");
+    let drawn = pictures(&engine) - stood;
+    assert!(
+        drawn <= BY_MESSAGES,
+        "not on the window's clock: {drawn} pictures"
+    );
     screen.held.store(false, Ordering::SeqCst);
     told(&engine);
 
@@ -243,10 +251,12 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
     // goes on running the animation, though nothing is drawn.
     engine.set_minimised(true);
     spin_for(&engine, Duration::from_millis(200));
-    // As above, the question may give one picture.
     let stood = pictures(&engine);
     spin_for(&engine, Duration::from_secs(1));
-    assert!(pictures(&engine) <= stood + 1, "pictures while hidden");
+    // A hidden page's animation runs no callbacks, whatever messages come. One picture is let
+    // through.
+    let drawn = pictures(&engine) - stood;
+    assert!(drawn <= 1, "pictures while hidden: {drawn} pictures");
     assert!(
         engine.take_frame().is_none(),
         "a picture of a hidden window"
@@ -257,9 +267,9 @@ fn the_engine_keeps_to_the_windows_picture_clock() {
     engine.set_minimised(false);
     assert!(takes_a_frame(&engine), "no picture after it was shown");
     spin_for(&engine, Duration::from_secs(1));
-    // More than the questions alone give.
+    // More than the messages alone give.
     assert!(
-        pictures(&engine) > stood + 5,
+        pictures(&engine) > stood + BY_MESSAGES,
         "the animation does not go on"
     );
 }

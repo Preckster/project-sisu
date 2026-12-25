@@ -530,7 +530,7 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         // Without one it is dropped like a late message: an honest page that was busy for longer
         // says it late too. The window opens a file only from a file, so a document that says it
         // is one must have been put at that address.
-        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document) => {
+        EmbedderMsg::MiddleClickedLink(webview, pipeline, link, document, load) => {
             let timing = window_shows_it(record, name, *webview)
                 .map_err(not_counted_if_closed(record, *pipeline))?;
             if timing == Timing::TooLate {
@@ -544,6 +544,19 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
                     ),
                 )
                 .asked_by_a_page_if(record.has_gone(*pipeline)));
+            }
+            // The constellation passes the origin on to the process of the new tab, which may make
+            // the request for it (check 7), so it is not the sender's to choose.
+            if let Some(origin) = &load.origin &&
+                !record.holds_site_of_origin(origin.immutable())
+            {
+                return Err(Refused::new(
+                    name,
+                    format!(
+                        "it named the origin {}, whose site it does not hold",
+                        origin.immutable().ascii_serialization()
+                    ),
+                ));
             }
             if document.scheme() == "file" {
                 // A page that was closed lately is not known any more: its link is dropped.
