@@ -86,7 +86,7 @@ inventory! {
     Partly("11, 26", "F28") => [RequestPermission],
     Partly("26, 29", "F28") => [RequestGeolocationPosition, StartGeolocationWatch, ShowNotification],
     Partly("26", "F30") => [AccessibilityTreeUpdate],
-    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection],
+    Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, NotifyNewDocument, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection],
 }
 
 // The constellation: `ScriptToConstellationMessage`.
@@ -219,7 +219,7 @@ inventory! {
 inventory! {
     painting: paint_api::PaintMessage;
     Refused("18") => [ChangeRunningAnimationsState, SetFrameTreeForWebView, SetThrottled, NewWebRenderFrameReady, CollectMemoryReport, ScreenshotReadinessReponse, GenerateFontKeys, AddSystemFont, DisplayListReceived],
-    Partly("18, 44", "F45") => [SendDisplayList],
+    Checked("18, 44, 59") => [SendDisplayList],
     Checked("18, 44") => [SendInitialTransaction, ScrollNodeByDelta, ScrollNodeByKey, SmoothScrollNode, StopScrollGlide, ScrollViewportByKey, GenerateFrame],
     Checked("18") => [PipelineExited, UpdateEpoch, GenerateImageKey, GenerateImageKeysForPipeline, UpdateImages, DelayNewFrameForCanvas, AddFont, AddFontInstance, RemoveFonts, Viewport],
 }
