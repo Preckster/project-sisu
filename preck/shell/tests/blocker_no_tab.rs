@@ -279,6 +279,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
         1.0,
         address("/blank"),
         Some(hook.clone()),
+        None,
         false,
     )
     .expect("the engine starts");
