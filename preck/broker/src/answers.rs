@@ -339,14 +339,14 @@ impl Outbox {
         // apart, under their own bound, and take no place for a large answer.
         let port_messages = port_regions.is_some();
         let waiting = self.counters.waiting_bytes(port_messages);
+        // Places are taken only here, under the lock of the queue, so none is taken between the
+        // look and the count. The writer only gives places back.
         let large = !port_messages &&
             bytes > self.unsent_bytes_bound / LARGE_ANSWER_SHARE &&
-            self.counters
-                .large
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |large| {
-                    (large < MOST_LARGE_ANSWERS).then(|| large + 1)
-                })
-                .is_ok();
+            self.counters.large.load(Ordering::Relaxed) < MOST_LARGE_ANSWERS;
+        if large {
+            self.counters.large.fetch_add(1, Ordering::Relaxed);
+        }
         if !large {
             let (under_bound, bound) = if port_messages {
                 (waiting, MOST_UNSENT_PORT_BYTES)
