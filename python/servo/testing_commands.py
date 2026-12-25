@@ -210,6 +210,7 @@ class MachCommands(CommandBase):
             "servo-canvas",
             "servo-constellation",
             "servo-devtools",
+            "servo-devtools-traits",
             "servo-fonts",
             "servo-hyper-serde",
             "servo-layout",

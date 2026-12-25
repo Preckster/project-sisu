@@ -133,6 +133,7 @@ use layout_api::{LayoutFactory, ScriptThreadFactory};
 use log::{debug, error, info, trace, warn};
 use media::WindowGLContext;
 use net::image_cache::ImageCacheFactoryImpl;
+use net_traits::blob_url_store::BlobUrlTransferGuard;
 use net_traits::pub_domains::registered_domain_name;
 use net_traits::request::{Referrer, UpgradeInsecureNavigations};
 use net_traits::response::PendingRedirect;
@@ -3148,6 +3149,10 @@ where
                 Ok(manager) => manager,
                 Err(error) => {
                     warn!("Failed to start SharedWorker manager: {error}");
+                    self.take_back_shared_worker_claim(
+                        &key,
+                        &request.creation.url.transfer_guard(),
+                    );
                     self.forget_shared_worker_channels();
                     self.reject_shared_worker_connection(*request);
                     return;
@@ -3185,6 +3190,9 @@ where
             Err(error) => {
                 warn!("Failed to send SharedWorker connection: {error}");
                 self.shared_worker_managers.remove(&key);
+                // Before the manager's record is closed: the request is gone, and its claim
+                // with a blob URL is revoked when `blob_transfer` is dropped.
+                self.take_back_shared_worker_claim(&key, &blob_transfer);
                 self.forget_shared_worker_channels();
                 let _ = failure_reply.send(SharedWorkerClientMessage::Error);
                 if let Some(port) = self.message_ports.get(&port_id) {
@@ -3334,6 +3342,21 @@ where
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = pipeline_id;
+    }
+
+    /// The manager of `key` did not start, or cannot be sent to: a claim on a blob URL that was
+    /// handed to its process is taken back, so that dropping it revokes the token (#1143).
+    fn take_back_shared_worker_claim(
+        &self,
+        key: &(ImmutableOrigin, bool),
+        claim: &BlobUrlTransferGuard,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(channels) = self.shared_worker_channels.get(key) {
+            preck_broker::files::take_back_claim(&channels.admitted.record, claim);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (key, claim);
     }
 
     /// Let go of the channels of the shared worker managers that are gone, so that their gates end.

@@ -6,7 +6,7 @@
 
 # When the engine's graphics device is lost
 
-A design note for issue #1416. **Parts 1 and 2 of section 6 are built**: a loss is noticed, and the software context and WebRender are made anew. What happens on the card is in [shell.md](../shell.md#the-engine-on-the-card).
+A design note for issue #1416. **Parts 1, 2 and 4 of section 6 are built**: a loss is noticed, the context and WebRender are made anew, and the processor takes over from a card that cannot be had. What happens on the card is in [shell.md](../shell.md#the-engine-on-the-card).
 
 With `--card-for-pages` the engine draws the pages on the graphics card. A driver update, sleep or a reset can take the card's device away, and WebRender stays on the device it was made with. The window has a device of its own and already replaces it.
 
@@ -58,7 +58,7 @@ The painter keeps a record of what its WebRender holds. The new instance gets th
 | Display lists | the last one of each pipeline, until it is removed or the pipeline ends | **a second copy**; to be measured before and after |
 | Scroll offsets, zoom, animated properties | already held by `WebViewRenderer` | none |
 
-**As built so far.** The painter tries once for each loss; trying again at later frames, and going on with WARP after too many losses, are part 4, and so more than 6 losses in 2 minutes end the drawing. Until part 3, a window with a WebGL canvas (or video drawn with GL) is not renewed either. The old WebRender is taken down with its own context current, or with none, never with another one.
+**As built so far.** For each loss the painter asks three times, a second apart, for a device of the same kind, then once for one that draws on the processor (`renew_in_software`, which only Windows can give, and only in place of a card). After more than 6 losses in 2 minutes it asks for the processor at once. A loss of a device that is older than a loss already counted is the same loss: each window notices a reset in turn. The window is told once that the processor draws now (`ServoError::PagesDrawnByProcessor`). The limit of 3 for WebGL is part 3's. Until part 3, a window with a WebGL canvas (or video drawn with GL) is not renewed either. The old WebRender is taken down with its own context current, or with none, never with another one.
 
 Order: fonts, instances, images, the embedded pages' display lists, the root display list, scroll offsets and properties, one frame. Then waiting screenshots are asked for again. Frames of the old WebRender that had not been reported never will be, so the count of frames that wait starts at zero with the new one. A report of the old one may still be queued, and taking it off the new count would take 1 from 0: `NewWebRenderFrameReady` carries the number of the painter's WebRender (one higher at each renewal), and the painter ignores a report with another number. Paint timings that were reported are not reported twice.
 

@@ -16,6 +16,9 @@ impl App {
             return Task::none();
         };
         engine.spin();
+        if engine.take_pages_on_processor() {
+            self.card_said = Some(strings::PAGES_BY_PROCESSOR);
+        }
         // What the blocker stopped, and the documents that began, for the site button's count.
         for seen in engine.take_seen() {
             // A new document ends what the engine said of the last one, for the line (NM5): on a

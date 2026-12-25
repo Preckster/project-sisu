@@ -127,6 +127,10 @@ pub struct Paint {
     /// When graphics devices were lost, for all windows: they share a driver.
     device_losses: RefCell<Vec<Instant>>,
 
+    /// Whether the processor has taken over from a lost device: `Some(true)` until the
+    /// embedder has been told, which happens once.
+    moved_to_processor: Cell<Option<bool>>,
+
     /// All of the [`Painters`] for this [`Paint`]. Each [`Painter`] handles painting to
     /// a single [`RenderingContext`].
     painters: Vec<Rc<RefCell<Painter>>>,
@@ -249,6 +253,7 @@ impl Paint {
         Rc::new(RefCell::new(Paint {
             painters: Default::default(),
             device_losses: Default::default(),
+            moved_to_processor: Default::default(),
             pending_callbacks: Default::default(),
             drawing_stopped: Default::default(),
             paint_proxy: state.paint_proxy,
@@ -921,12 +926,13 @@ impl Paint {
 
         for painter in &self.painters {
             let mut painter = painter.borrow_mut();
-            if painter.take_renewal_due() {
-                if note_loss(&mut self.device_losses.borrow_mut(), Instant::now()) {
-                    painter.renew(self);
-                } else {
-                    warn!("The graphics device is lost too often to go on");
-                }
+            if painter.go_on_with_renewal(self, &mut self.device_losses.borrow_mut()) &&
+                self.moved_to_processor.get().is_none()
+            {
+                self.moved_to_processor.set(Some(true));
+            }
+            if painter.is_renewing() {
+                continue;
             }
             if painter.notice_end_of_drawing() {
                 self.drawing_stopped.set(true);
@@ -935,6 +941,15 @@ impl Paint {
         }
 
         self.shutdown_state() != ShutdownState::FinishedShuttingDown
+    }
+
+    /// Whether the processor has taken over from a lost device and this has not been said.
+    pub fn take_moved_to_processor(&self) -> bool {
+        let untold = self.moved_to_processor.get() == Some(true);
+        if untold {
+            self.moved_to_processor.set(Some(false));
+        }
+        untold
     }
 
     /// Whether drawing has ended since this was asked the last time.
@@ -1161,16 +1176,20 @@ impl Paint {
     }
 }
 
-/// More losses of the graphics device than this within [`LOSSES_COUNTED_FOR`] end the drawing:
-/// a page may be bringing them about.
+/// More losses of the graphics device than this within [`LOSSES_COUNTED_FOR`] and the
+/// processor is asked to draw: a page may be bringing them about.
 const MOST_LOSSES: usize = 6;
 const LOSSES_COUNTED_FOR: Duration = Duration::from_secs(120);
 
-/// Notes a loss at `now` among the earlier ones. Says whether the device is to be made anew.
-fn note_loss(losses: &mut Vec<Instant>, now: Instant) -> bool {
+/// Notes, at `now`, the loss of a device that was taken at `device_since`. A device that is
+/// older than a loss already counted went with it: one reset of a driver is noticed by each
+/// window in turn. Says whether there have been too many losses.
+pub(crate) fn note_loss(losses: &mut Vec<Instant>, device_since: Instant, now: Instant) -> bool {
     losses.retain(|loss| now.duration_since(*loss) < LOSSES_COUNTED_FOR);
-    losses.push(now);
-    losses.len() <= MOST_LOSSES
+    if losses.iter().all(|loss| *loss <= device_since) {
+        losses.push(now);
+    }
+    losses.len() > MOST_LOSSES
 }
 
 #[cfg(test)]
@@ -1180,11 +1199,27 @@ mod loss_tests {
     #[test]
     fn the_seventh_loss_in_two_minutes_is_one_too_many() {
         let start = Instant::now();
+        let at = |second| start + Duration::from_secs(second);
         let mut losses = Vec::new();
-        for second in 0..6 {
-            assert!(note_loss(&mut losses, start + Duration::from_secs(second)));
+        // Each device is taken after the loss before it.
+        for loss in 0..6 {
+            assert!(!note_loss(&mut losses, at(2 * loss), at(2 * loss + 1)));
         }
-        assert!(!note_loss(&mut losses, start + Duration::from_secs(6)));
-        assert!(note_loss(&mut losses, start + Duration::from_secs(300)));
+        assert!(note_loss(&mut losses, at(12), at(13)));
+        assert!(!note_loss(&mut losses, at(299), at(300)));
+    }
+
+    #[test]
+    fn one_reset_with_many_windows_counts_once() {
+        let start = Instant::now();
+        let at = |second| start + Duration::from_secs(second);
+        let mut losses = Vec::new();
+        for window in 0..20 {
+            assert!(!note_loss(&mut losses, at(0), at(10 + window)));
+        }
+        assert_eq!(losses.len(), 1);
+        // The device that one of them took afterwards is lost: that is another loss.
+        assert!(!note_loss(&mut losses, at(11), at(40)));
+        assert_eq!(losses.len(), 2);
     }
 }
