@@ -117,6 +117,9 @@ fn run() -> ExitCode {
     if options.multiprocess {
         preck_shell::engine::run_pages_in_content_processes(None);
     }
+    if options.sandbox {
+        preck_shell::engine::lock_down_content_processes();
+    }
 
     // `--check-location` starts the engine with no window and prints what each step showed.
     if options.check_location {

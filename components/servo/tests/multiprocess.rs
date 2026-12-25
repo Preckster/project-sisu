@@ -45,8 +45,10 @@ mod multiprocess {
     pub(crate) mod ends_with_last_page;
     pub(crate) mod file_bodies;
     pub(crate) mod fonts_that_go;
+    pub(crate) mod form_resubmission;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_replace_state;
+    pub(crate) mod images_of_its_own;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;
     pub(crate) mod left_page_frames;
@@ -68,6 +70,7 @@ mod multiprocess {
     pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
+    pub(crate) mod unanswered_script;
     pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;

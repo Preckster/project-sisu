@@ -34,6 +34,7 @@ use background_hang_monitor_api::{
     HangAnnotation, MonitoredComponentId, MonitoredComponentType,
 };
 use bytes::Bytes;
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use crossbeam_channel::unbounded;
 use data_url::mime::Mime;
 #[cfg(feature = "devtools")]
@@ -41,6 +42,7 @@ use devtools_traits::{
     CSSError, DevtoolScriptControlMsg, DevtoolsPageInfo, NavigationState,
     ScriptToDevtoolsControlMsg,
 };
+use embedder_traits::resources::{self, Resource};
 use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScript};
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
@@ -51,6 +53,7 @@ use encoding_rs::Encoding;
 use euclid::Rect;
 use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
+use http::Method;
 use http::header::REFRESH;
 use hyper_serde::Serde;
 use jiff::ZonedDateTime;
@@ -4101,6 +4104,10 @@ impl ScriptThread {
         let final_url = metadata.final_url.clone();
         let _ = script_to_constellation_chan
             .send(ScriptToConstellationMessage::SetFinalUrl(final_url.clone()));
+        if incomplete.post_became_get {
+            let _ = script_to_constellation_chan
+                .send(ScriptToConstellationMessage::PostRedirectedToGet);
+        }
 
         debug!(
             "ScriptThread: loading {} on pipeline {:?}",
@@ -4163,12 +4170,16 @@ impl ScriptThread {
                 .recv()
                 .expect("Failed to get the activity of the parent from constellation.")
         });
+        // Asked here, before parts of the load data are moved away.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+
         // What is not fetched (`about:blank`, `about:srcdoc`, `javascript:`) is parsed here and
         // now, and would skip its scripts for good in a document that was not fully active.
         let is_fetched = !matches!(
             incomplete.load_data.url.as_str(),
             "about:blank" | "about:srcdoc"
-        ) && incomplete.load_data.js_eval_result.is_none();
+        ) && incomplete.load_data.js_eval_result.is_none() &&
+            !is_resubmission_notice;
         if is_fetched &&
             parent_is_fully_active == Some(false) &&
             incomplete.activity == DocumentActivity::FullyActive
@@ -4340,6 +4351,9 @@ impl ScriptThread {
         // A frame below this page may ask for its origin before the list is set, and for good
         // where nothing is parsed (an initial `about:blank`).
         document.tell_constellation_origin_details();
+        if is_resubmission_notice {
+            document.set_resubmission_notice();
+        }
 
         // A page that is loaded in a hidden `WebView` is hidden before its first script runs.
         window.set_webview_hidden(incomplete.webview_hidden);
@@ -4724,6 +4738,13 @@ impl ScriptThread {
             Some((creator.origin().clone(), creator.cookie_url()))
         };
 
+        // Nothing is fetched for the notice, and it takes nothing from the page that sent the
+        // form.
+        if incomplete.load_data.shows_resubmission_notice() {
+            self.start_synchronous_page_load(cx, incomplete, None, None);
+            return;
+        }
+
         let url_str = incomplete.load_data.url.as_str();
         // The page shown for a crash is fetched, whatever the page that crashed was made of:
         // what is parsed here and now is that page's own content.
@@ -4940,6 +4961,11 @@ impl ScriptThread {
             return;
         };
 
+        let status = metadata
+            .status
+            .try_code()
+            .map(|code| code.as_u16())
+            .unwrap_or(200);
         // Update the `url_list` of the incomplete load to track all redirects. This will be reflected
         // in the new `RequestBuilder` as well.
         incomplete_load
@@ -4973,12 +4999,21 @@ impl ScriptThread {
             location_url: metadata.location_url.clone(),
             headers,
             referrer: metadata.referrer.clone(),
-            status_code: metadata
-                .status
-                .try_code()
-                .map(|code| code.as_u16())
-                .unwrap_or(200),
+            status_code: status,
         });
+
+        // The network makes a `GET` of this request, and so must a request that is built for a
+        // later redirect, and whoever loads the page once more.
+        // <https://fetch.spec.whatwg.org/#http-redirect-fetch>, step 12.
+        let drops_body = match status {
+            301 | 302 => incomplete_load.load_data.method == Method::POST,
+            303 => incomplete_load.load_data.is_unsafe_to_repeat(),
+            _ => false,
+        };
+        if drops_body {
+            incomplete_load.load_data.drop_body();
+            incomplete_load.post_became_get = true;
+        }
 
         // Nobody reads the rest of the redirect's answer, and it may never come (#743).
         self.end_navigation_fetch(id);
@@ -5003,6 +5038,13 @@ impl ScriptThread {
         source_origin: Option<MutableOrigin>,
         inherited_cookie_url: Option<ServoUrl>,
     ) {
+        // A document's limits are those of the frame or window that holds it, not the ones
+        // that its load states, so the notice sets its own here. Without the flag for scripts:
+        // the page has none, and the embedder's may run.
+        if incomplete.load_data.shows_resubmission_notice() {
+            incomplete.target_snapshot_params.sandboxing_flags = SandboxingFlagSet::all() -
+                SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG;
+        }
         let mut context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
@@ -5019,12 +5061,25 @@ impl ScriptThread {
 
         // If this page load is the result of a javascript scheme url, map
         // the evaluation result into a response.
+        let is_resubmission_notice = incomplete.load_data.shows_resubmission_notice();
+        // The notice in a frame has no button.
+        let notice = if incomplete.parent_info.is_some() {
+            Resource::ResubmitFormInFrameHTML
+        } else {
+            Resource::ResubmitFormHTML
+        };
         let chunk = match incomplete.load_data.js_eval_result {
+            _ if is_resubmission_notice => resources::read_string(notice),
             Some(ref mut content) => std::mem::take(content),
             None => String::new(),
         };
 
-        let policy_container = incomplete.load_data.policy_container.clone();
+        // The notice is ours: the policy of the site does not hold for it.
+        let policy_container = incomplete
+            .load_data
+            .policy_container
+            .clone()
+            .filter(|_| !is_resubmission_notice);
         let about_base_url = incomplete.load_data.about_base_url.clone();
         self.incomplete_loads.borrow_mut().push(incomplete);
 
