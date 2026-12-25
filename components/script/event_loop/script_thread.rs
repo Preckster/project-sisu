@@ -394,7 +394,6 @@ pub struct ScriptThread {
     closed_tabs: RefCell<FxHashMap<WebViewId, Instant>>,
 
     /// The end of the time of the closed tab whose last handlers run now, if any.
-    #[no_trace]
     last_handlers_end: Cell<Option<Instant>>,
 
     /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
