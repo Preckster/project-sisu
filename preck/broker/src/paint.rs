@@ -415,6 +415,22 @@ pub fn variant_name(message: &PaintMessage) -> &'static str {
     message.into()
 }
 
+/// Each region of shared memory is a descriptor of the first process while it is held, and the
+/// messages for painting wait in a queue that has no end. So the bytes are copied out of the
+/// regions before a message waits there (#532).
+fn release_memory(message: PaintMessage) -> PaintMessage {
+    match message {
+        PaintMessage::UpdateImages(painter, updates) => PaintMessage::UpdateImages(
+            painter,
+            updates.into_iter().map(ImageUpdate::into_heap).collect(),
+        ),
+        PaintMessage::AddFont(painter, key, data, index) => {
+            PaintMessage::AddFont(painter, key, Arc::new(data.to_heap()), index)
+        },
+        message => message,
+    }
+}
+
 /// How long the data of a display list may take to arrive, each of its two parts. A process that
 /// keeps to the rules sends them right after the message; one that does not send them loses the
 /// display list, and what it sends afterwards waits, and nothing else does.
@@ -800,10 +816,7 @@ fn may_embed(
 ///
 /// An update of an image that the process has deleted was on its way: it is taken out of its
 /// message, and is no refusal. So is a deleted image that painting is asked to wait for.
-pub fn rule(
-    record: &std::sync::Arc<ProcessRecord>,
-    mut message: PaintMessage,
-) -> Option<PaintMessage> {
+pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<PaintMessage> {
     if let Err(refused) = check(record, &message) {
         record.turn_away(CHANNEL, &refused);
         return None;
@@ -820,11 +833,21 @@ pub fn rule(
     }
     match message {
         PaintMessage::GenerateImageKey(view, reply) => {
+            // The router read the message, so nothing has counted the sender that it carries,
+            // which is held until the answer is there (#532). `interpose` counts its own channel.
+            let held = match record.answers().hold_descriptors(1) {
+                Ok(held) => held,
+                Err(reason) => {
+                    record.refuse_asked(CHANNEL, "GenerateImageKey", reason);
+                    return None;
+                },
+            };
             match interpose(
                 record,
                 "GenerateImageKey",
                 reply,
-                |record, key: ImageKey| {
+                move |record, key: ImageKey| {
+                    let _held = held;
                     record.hold_image_keys([key]);
                     Some(key)
                 },
@@ -844,7 +867,7 @@ pub fn rule(
                     let mut passes = passes.into_iter();
                     updates.retain(|_| passes.next().unwrap_or(false));
                     record.note_passed(CHANNEL);
-                    Some(PaintMessage::UpdateImages(painter, updates))
+                    Some(release_memory(PaintMessage::UpdateImages(painter, updates)))
                 },
                 Err(refused) => {
                     record.refuse(CHANNEL, refused.message, refused.reason);
@@ -904,7 +927,7 @@ pub fn rule(
                 _ => {},
             }
             record.note_passed(CHANNEL);
-            Some(message)
+            Some(release_memory(message))
         },
     }
 }
