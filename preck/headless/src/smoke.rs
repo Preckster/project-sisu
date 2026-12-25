@@ -137,11 +137,9 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
-    // Only on Linux is the engine built with a media library, and only under `--sandbox` for now.
+    // Only on Linux is the engine built with a media library.
     #[cfg(target_os = "linux")]
-    if options.load.shell.sandbox {
-        report(check_video_plays(&server, &options.load));
-    }
+    report(check_video_plays(&server, &options.load));
     report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
@@ -1117,9 +1115,10 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
 
 /// A short clip begins to play, with the events and the size that it should have, and its frame
 /// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
-/// report it (issue #1270). It plays in a media process, under `--sandbox`. Without the lockdown
-/// the content process now and then ends with a memory fault while the video plays (issue #1487),
-/// so the check does not run there until that is mended.
+/// report it (issue #1270). It asks for a media process, which `--single-process` does not have.
+/// The playback pipeline is the window's: servoshell calls `servo::choose_playback_pipeline()` as
+/// each of its processes starts, the media process too (issue #1487). This program only starts
+/// servoshell and has no media library of its own.
 #[cfg(target_os = "linux")]
 fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
     let mut result = CheckResult {
