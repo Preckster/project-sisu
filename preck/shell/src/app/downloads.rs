@@ -160,7 +160,10 @@ impl App {
             if let Some(engine) = &app.engine {
                 for offered in engine.take_downloads() {
                     let view = offered.view;
-                    app.downloads.borrow_mut().accept(offered);
+                    let mut downloads = app.downloads.borrow_mut();
+                    let id = downloads.accept(offered);
+                    downloads.belongs_to(id, app.number);
+                    drop(downloads);
                     // The tab stays on its page (rule DL1): what an address that turned out to
                     // be a file left in the field goes.
                     if let Some(tab) = app.tabs.get_mut(view) {
@@ -172,7 +175,7 @@ impl App {
         });
         // The announcements for a screen reader are the line at the foot of the page, which the
         // tree reads as the status.
-        if let Some(said) = self.downloads.borrow_mut().take_said().pop() {
+        if let Some(said) = self.downloads.borrow_mut().take_said(self.number).pop() {
             self.downloads_said = Some(said);
         }
     }
