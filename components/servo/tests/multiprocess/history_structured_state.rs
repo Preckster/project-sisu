@@ -43,7 +43,7 @@ const KINDS: &[&str] = &[
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
 // A state as text: 'none' if there is none.
-const shown = state => state == null ? 'none' : JSON.stringify(state);
+window.shown = state => state == null ? 'none' : JSON.stringify(state);
 window.popped = '';
 onpopstate = event => popped = shown(event.state);
 
