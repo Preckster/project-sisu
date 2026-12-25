@@ -991,7 +991,7 @@ fn be_the_first_process(secret: &str) {
         let (name, error) = if run.log.contains("held by a mount namespace") {
             ("a mount namespace", libc::ENOENT)
         } else {
-            assert!(run.log.contains("held by Landlock"), "{}", run.log);
+            assert!(run.log.contains("held by Landlock)"), "{}", run.log);
             ("Landlock", libc::EACCES)
         };
         for place in PLACES {
