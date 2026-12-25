@@ -1612,7 +1612,7 @@ fn write_smooth_page() -> std::io::Result<(TempDir, Url)> {
     Ok((directory, url))
 }
 
-fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
+pub(crate) fn save_screenshot(path: &Path, screenshot: &Screenshot) -> Result<String, String> {
     let (width, height) = (screenshot.size.width, screenshot.size.height);
     let pixels = image::RgbaImage::from_raw(width, height, screenshot.rgba.to_vec())
         .ok_or_else(|| "the screenshot has the wrong number of bytes".to_string())?;

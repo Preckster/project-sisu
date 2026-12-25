@@ -10,7 +10,9 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::{Dom, DomRoot};
 
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::types::{EventTarget, HTMLSlotElement, MutationObserver, MutationRecord};
+use crate::event_loop::script_thread::ScriptThread;
 use crate::runtime::job_queue::NotifyMutationObserversMicrotask;
 
 /// A helper struct for mutation observers used in `ScriptThread`
@@ -68,7 +70,12 @@ impl ScriptMutationObservers {
 
             // Step 6.4 If records is not empty, then invoke mo’s callback with « records,
             // mo » and "report", and with callback this value mo.
-            if !queue.is_empty() {
+            // Not for a closed tab whose time is over: an observer that changes the page again
+            // would be called without end, a native one without a check for the interrupt
+            // (issue #1391).
+            if !queue.is_empty() &&
+                !ScriptThread::closed_tab_is_out_of_time(mo.global().webview_id())
+            {
                 let _ = mo
                     .callback()
                     .Call_(cx, &**mo, queue, mo, ExceptionHandling::Report);
