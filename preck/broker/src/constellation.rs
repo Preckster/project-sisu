@@ -479,6 +479,7 @@ fn check_what_it_names(record: &ProcessRecord, message: &Message) -> Result<(), 
         M::Stopped |
         M::JointSessionHistoryLength(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::LogEntry(..) |
         M::DiscardDocument |
         M::DiscardLeftPage |
@@ -717,6 +718,7 @@ pub fn named(message: &ScriptToConstellationMessage) -> Vec<Named> {
         M::ScriptNewIFrame(_) |
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
         M::LogEntry(..) |
         M::DiscardDocument |
@@ -985,6 +987,7 @@ pub fn worker_may_send(message: &ScriptToConstellationMessage) -> bool {
         M::ScriptLoadedURLInIFrame(_) |
         M::CreateAuxiliaryWebView(_) |
         M::ActivateDocument |
+        M::TopLevelHeadParsed |
         M::SetFinalUrl(_) |
         M::DiscardDocument |
         M::DiscardLeftPage |

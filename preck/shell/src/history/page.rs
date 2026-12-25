@@ -66,6 +66,43 @@ pub enum Key {
     Down,
 }
 
+fn local(zone: &TimeZone, seconds: u64) -> ZonedDateTime {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .unwrap_or(Timestamp::UNIX_EPOCH)
+        .to_zoned_datetime(zone.clone())
+}
+
+/// The day of `seconds` as the lists head it, seen at `now` in `zone` (the history and the
+/// downloads).
+pub fn day_at(zone: &TimeZone, now: u64, seconds: u64) -> Day {
+    let day = local(zone, seconds).date();
+    let today = local(zone, now).date();
+    let date = if day.year() == today.year() {
+        day.strftime("%A %-d %B").to_string()
+    } else {
+        day.strftime("%A %-d %B %Y").to_string()
+    };
+    let word = if day == today {
+        Some(words::TODAY)
+    } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
+        Some(words::YESTERDAY)
+    } else {
+        None
+    };
+    match word {
+        Some(word) => Day {
+            heading: word.to_owned(),
+            date: Some(date),
+        },
+        None => Day {
+            heading: date,
+            date: None,
+        },
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Page {
     pub history: History,
@@ -215,38 +252,11 @@ impl Page {
     /// The day of the latest visit, as the heading over its rows: "Today" and "Yesterday" with
     /// the date beside them, and any other day by its date alone.
     pub fn day_of(&self, entry: &Entry) -> Day {
-        let day = self.local(entry.last()).date();
-        let today = self.local(self.now).date();
-        let date = if day.year() == today.year() {
-            day.strftime("%A %-d %B").to_string()
-        } else {
-            day.strftime("%A %-d %B %Y").to_string()
-        };
-        let word = if day == today {
-            Some(words::TODAY)
-        } else if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
-            Some(words::YESTERDAY)
-        } else {
-            None
-        };
-        match word {
-            Some(word) => Day {
-                heading: word.to_owned(),
-                date: Some(date),
-            },
-            None => Day {
-                heading: date,
-                date: None,
-            },
-        }
+        day_at(&self.zone, self.now, entry.last())
     }
 
     fn local(&self, seconds: u64) -> ZonedDateTime {
-        i64::try_from(seconds)
-            .ok()
-            .and_then(|seconds| Timestamp::from_second(seconds).ok())
-            .unwrap_or(Timestamp::UNIX_EPOCH)
-            .to_zoned_datetime(self.zone.clone())
+        local(&self.zone, seconds)
     }
 
     /// Every stop of the keyboard, in the order of Tab.

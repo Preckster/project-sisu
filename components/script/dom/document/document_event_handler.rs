@@ -3620,7 +3620,8 @@ impl DocumentEventHandler {
             LoadData::new_for_new_unrelated_webview(url)
         };
         let task = task!(open_link_in_new_webview: move |cx| {
-            navigate(cx, &target.root(), NavigationHistoryBehavior::Replace, false, load_data);
+            let window = target.root();
+            let _ = navigate(cx, &window, Some(&*window.Document()), NavigationHistoryBehavior::Replace, false, load_data);
         });
         target_document
             .owner_global()

@@ -348,8 +348,8 @@ impl WebView {
         self.inner().load_status
     }
 
-    /// What a page says of its load. A page that was shown again repeats its status, which may
-    /// arrive after a reload of it has been asked for and must not end that (issue #1245).
+    /// What the engine says of the load of the page shown. The status of one that is shown again
+    /// may arrive after a reload of it has been asked for and must not end that (issue #1245).
     pub(crate) fn page_says_load_status(self, status: LoadStatus, shown_again: bool) {
         if shown_again && self.inner().reload_unanswered {
             return;

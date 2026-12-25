@@ -476,7 +476,14 @@ pub(crate) fn follow_hyperlink(
             history_handling == NavigationHistoryBehavior::Replace,
         );
         debug!("following hyperlink to {}", load_data.url);
-        navigate(cx, target_window, history_handling, false, load_data);
+        let _ = navigate(
+            cx,
+            target_window,
+            Some(&*document),
+            history_handling,
+            false,
+            load_data,
+        );
     };
 }
 
