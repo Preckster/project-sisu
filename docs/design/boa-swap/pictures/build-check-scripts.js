@@ -6,8 +6,9 @@
 
 // The external script of build-check-scripts.html.
 log("external ran: 6 x 7 = " + 6 * 7);
-// The string is a script with this file's URL, which its error names.
-setTimeout("log('timer ran'); null.x;", 0);
+// No error in the string: the engines differ there. The specification does not mute it, nor does SpiderMonkey. The
+// Boa build goes by the file, which a string of a timer shares with the script that set it, and mutes it.
+setTimeout("log('timer ran');", 0);
 setTimeout(() => more(), 20);
 // Muted: the page is not told of this.
 Promise.reject("muted rejection");
