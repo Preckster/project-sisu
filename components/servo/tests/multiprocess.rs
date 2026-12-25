@@ -43,6 +43,7 @@ mod multiprocess {
     pub(crate) mod blob_slices_collected;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
+    pub(crate) mod crash_while_loading;
     pub(crate) mod ends_with_last_page;
     pub(crate) mod file_bodies;
     pub(crate) mod file_dates;
