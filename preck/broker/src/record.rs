@@ -2607,6 +2607,13 @@ impl ProcessRecord {
         true
     }
 
+    /// Whether the process has been found to break the rules, and is to be ended (check 50).
+    /// From that moment nothing that it sends, or has sent, is looked at (issue #1334): every
+    /// gate drops it, and nothing more is counted.
+    pub(crate) fn broke_the_rules(&self) -> bool {
+        self.held().broke_the_rules
+    }
+
     /// Whether one more request of a record that is closed may be passed on, and if so counts
     /// it (#1061): none for a process that was ended for breaking the rules (check 50).
     pub(crate) fn admit_after_close(&self) -> bool {
@@ -3361,11 +3368,12 @@ impl ProcessRecord {
             message,
             reason,
         };
-        if crate::trail::is_kept() {
-            crate::trail::note_refusal(refusal.line());
-        }
         let number = {
             let mut held = self.held();
+            // It is to be ended already: nothing more is counted, kept or logged (#1334).
+            if held.broke_the_rules {
+                return;
+            }
             held.refused += 1;
             if breaks_a_rule {
                 held.note_refusal_at(Instant::now());
@@ -3375,6 +3383,9 @@ impl ProcessRecord {
             }
             held.refused
         };
+        if crate::trail::is_kept() {
+            crate::trail::note_refusal(refusal.line());
+        }
         if !self.log || number > MOST_REFUSALS_LOGGED + 1 {
             return;
         }

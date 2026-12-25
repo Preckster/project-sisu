@@ -337,6 +337,11 @@ where
                         },
                         Err(error) => Err(error),
                     };
+                    // The process is to be ended (check 50): what it sends is read, so that
+                    // what it holds is let go of, and dropped (#1334).
+                    if record.broke_the_rules() {
+                        continue;
+                    }
                     match (received, scope.turned_away()) {
                         (Ok(mut message), Some(why)) => {
                             // Only what was turned away because the process has ended: a
@@ -369,6 +374,10 @@ where
                 let Some(message) = rule(&record, message) else {
                     continue;
                 };
+                // The rule may have waited, or have counted the last refusal itself.
+                if record.broke_the_rules() {
+                    continue;
+                }
                 // The message is written again to be passed on. A claim on a blob URL in it is
                 // then the next one's: dropped here, this copy would revoke its token.
                 let claim = claim_of.and_then(|claim_of| claim_of(&message));

@@ -480,6 +480,10 @@ pub(crate) fn gate(
         let record = Arc::clone(record);
         let waiting = Arc::clone(&waiting);
         CrossProcessPaintApi::new_checked(queue, waker.clone_box(), group, move |message| {
+            // As in `gate.rs` (#1334).
+            if record.broke_the_rules() {
+                return None;
+            }
             let message = match message {
                 Ok(message) => message,
                 Err(error) => {
@@ -537,6 +541,11 @@ fn serve(
         let Some(message) = message else {
             continue;
         };
+        // What waited in the queue is dropped once the process is to be ended (#1334), also if
+        // the decision fell while its data was read, or because of it.
+        if record.broke_the_rules() {
+            continue;
+        }
         if painting.send(Ok(message)).is_err() {
             // Painting has gone: the first process is shutting down.
             break;

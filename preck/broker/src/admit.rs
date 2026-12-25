@@ -82,7 +82,13 @@ pub fn admit_with(
         embedder_chan,
         waker,
         record.answers().scope_of(EMBEDDER_CHANNEL),
-        move |message| embedder::rule(&checked, message),
+        move |message| {
+            // As in `gate.rs` (#1334).
+            if checked.broke_the_rules() {
+                return None;
+            }
+            embedder::rule(&checked, message)
+        },
     );
 
     Admitted {

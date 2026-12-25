@@ -1554,3 +1554,40 @@ fn figures() {
         );
     }
 }
+
+/// A display list that is the last thing held against its process (check 50) is not painted,
+/// though it would pass without its text (issue #1334).
+#[test]
+fn a_display_list_that_breaks_the_rules_for_the_last_time_is_not_painted() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    for _ in 1..preck_broker::MOST_REFUSALS_IN_WINDOW {
+        process
+            .record
+            .refuse("test", "test", "on purpose".to_owned());
+    }
+    let list = text_list(process.page, &[(instance_key(4), 1, false)]);
+    let (payload, descriptor) = list.into_data();
+    let (info_sender, info_receiver) = generic_channel::channel().expect("a channel");
+    let (data_sender, data_receiver) = generic_channel::channel().expect("a channel");
+    raw(&process.api)
+        .send(PaintMessage::SendDisplayList {
+            webview_id: process.webview,
+            display_list_descriptor: descriptor,
+            display_list_info_receiver: info_receiver,
+            display_list_data_receiver: data_receiver,
+        })
+        .expect("sending");
+    info_sender.send(info(&process, 1)).expect("sending");
+    data_sender
+        .send(SerializableDisplayListPayload {
+            items_data: payload.items_data,
+            spatial_tree: payload.spatial_tree,
+        })
+        .expect("sending");
+    assert!(painted.recv_timeout(Duration::from_secs(1)).is_err());
+    assert_eq!(
+        process.record.refused(),
+        preck_broker::MOST_REFUSALS_IN_WINDOW
+    );
+}
