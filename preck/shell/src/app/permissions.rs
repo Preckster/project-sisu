@@ -87,14 +87,16 @@ impl App {
     /// allowance that is not used lasts (section 16), and the answers that the profile holds.
     /// What has gone unused for long enough is taken back at once (rule PU4).
     pub(super) fn apply_permission_settings(&mut self) {
-        let _taken = self.permissions.start(&self.loaded.profile, &self.context);
+        let _taken = self
+            .permissions
+            .start(&self.loaded.borrow().profile, &self.context);
         self.keep_permissions();
     }
 
     /// Writes the answers into the profile if they changed (rule PA8). "Allow this time" changes
     /// nothing that is written.
     pub(super) fn keep_permissions(&mut self) {
-        self.permissions.keep(&mut self.loaded);
+        self.permissions.keep(&mut self.loaded.borrow_mut());
         self.settings_follow();
     }
 
