@@ -41,7 +41,8 @@ use servo_base::generic_channel::GenericCallback;
 use servo_base::generic_channel::{GenericReceiver, GenericSender};
 use servo_base::id::{
     BrowsingContextId, HistoryStateId, LCPCandidateID, PipelineId, PipelineNamespaceId,
-    PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId, WebViewId,
+    PipelineNamespaceRequest, ScriptEventLoopId, ServiceWorkerId, ServiceWorkerRegistrationId,
+    WebViewId,
 };
 #[cfg(feature = "bluetooth")]
 use servo_bluetooth_traits::BluetoothRequest;
@@ -175,6 +176,13 @@ pub struct LeftPage {
 pub enum ScriptThreadMessage {
     /// Whether no proxy is set, said again when that changes (XP12).
     SetConnectionIsDirect(bool),
+    /// Fire an updatefound event on a service worker registration.
+    ServiceWorkerUpdateFound {
+        /// The identity of the service worker registration.
+        registration_id: ServiceWorkerRegistrationId,
+        /// The pipeline.
+        pipeline_id: PipelineId,
+    },
     /// Update the state of a service worker.
     UpdateServiceWorkerState {
         /// The identity of the service worker.
@@ -333,7 +341,7 @@ pub enum ScriptThreadMessage {
     ReportCSSError(PipelineId, String, u32, u32, String),
     /// Reload the given page.
     Reload(PipelineId),
-    /// Stop loading the given page, because the person asked to.
+    /// Stop the given page.
     Stop(PipelineId),
     /// Notifies the script thread about a new recorded paint metric.
     PaintMetric(PipelineId, PaintMetricEvent),
@@ -384,12 +392,6 @@ pub enum ScriptThreadMessage {
     /// may be split across multiple script threads, and the pipelines in a script thread may belong
     /// to multiple webviews. So the simplest approach is to activate it for one pipeline at a time.
     SetAccessibilityActive(PipelineId, bool, Epoch),
-    /// The page says the load status of its tab once more. With `true` it has become the page
-    /// of its web view: a page that was kept in the history would otherwise not say its status
-    /// again (issue #1245). It is sent after the first process has been told of the change,
-    /// which until then drops what the page says of the tab. With `false` the page that was to
-    /// take its place is given up, and what it says also ends a reload (issue #1388).
-    ReportLoadStatus(PipelineId, bool),
     /// Forward the given [`accesskit::ActionRequest`] to the given pipeline.
     ForwardAccessibilityAction(PipelineId, ActionRequest),
     /// Force a garbage collection in this script thread.

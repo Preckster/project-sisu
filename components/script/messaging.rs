@@ -60,6 +60,9 @@ impl MixedMessage {
     pub(crate) fn pipeline_id(&self) -> Option<PipelineId> {
         match self {
             MixedMessage::FromConstellation(inner_msg) => match inner_msg {
+                ScriptThreadMessage::ServiceWorkerUpdateFound { pipeline_id, .. } => {
+                    Some(*pipeline_id)
+                },
                 ScriptThreadMessage::UpdateServiceWorkerState { pipeline_id, .. } => {
                     Some(*pipeline_id)
                 },
@@ -100,7 +103,7 @@ impl MixedMessage {
                 #[cfg(feature = "devtools")]
                 ScriptThreadMessage::ReportCSSError(id, ..) => Some(*id),
                 ScriptThreadMessage::Reload(id, ..) => Some(*id),
-                ScriptThreadMessage::Stop(id) => Some(*id),
+                ScriptThreadMessage::Stop(id, ..) => Some(*id),
                 ScriptThreadMessage::PaintMetric(id, ..) => Some(*id),
                 ScriptThreadMessage::ExitFullScreen(id, ..) => Some(*id),
                 ScriptThreadMessage::MediaSessionAction(..) => None,
@@ -119,7 +122,6 @@ impl MixedMessage {
                 ScriptThreadMessage::DestroyUserContentManager(..) => None,
                 ScriptThreadMessage::UpdatePinchZoomInfos(id, _) => Some(*id),
                 ScriptThreadMessage::SetAccessibilityActive(..) => None,
-                ScriptThreadMessage::ReportLoadStatus(id, _) => Some(*id),
                 ScriptThreadMessage::ForwardAccessibilityAction(id, _) => Some(*id),
                 ScriptThreadMessage::TriggerGarbageCollection => None,
                 ScriptThreadMessage::SetNetworkOnlineState(_) => None,

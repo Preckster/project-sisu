@@ -142,6 +142,7 @@ fn report_compile_error(cx: &mut CurrentRealm, parse_error: Option<js::rust::Err
             filename: parse_error.filename,
             lineno: parse_error.line,
             column: parse_error.col,
+            muted: false,
         };
         GlobalScope::from_current_realm(cx).report_an_error(cx, error_info, value.handle());
     }
