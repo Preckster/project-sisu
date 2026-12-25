@@ -316,7 +316,7 @@ On your own computer, from the folder of a download or build, run `.\preck-shell
 It scrolls a page for ten seconds with the wheel's steps, opens and closes a tab and the menu twenty times each, prints a report and ends.
 Send the lines from `=== smoothness report` to `=== to here ===`: they hold the version, what draws, the number of processor cores, the sizes, the screen's rate and the figures, and no address and nothing about you.
 
-What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The refresh rate is asked of Windows only; elsewhere the wheel turns 60 times a second. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
+What the figures mean: a *picture* is a redraw of the window that shows something new. The time *from an input to the picture of it* runs from a step of the wheel to the first picture with a page that the engine drew after it, or from opening or closing to the window's next picture, and includes the drawing of the window. A step of the wheel glides (issue #1222) and the next one comes before it has ended, so that first picture may show only the way of an earlier step: read the figure for scrolling as the shortest the answer can be. With less motion the steps jump. *The copy* is reading the page's pixels out of the engine and making them the window's image. The window's drawing is timed for one picture in four. The screen's rate is the one the [picture clock](#what-times-the-pictures) knows; where it knows none, the wheel turns 60 times a second. While scrolling the report also counts the pictures of the screen that had no new one, and says how long after the clock started a picture the engine began to draw it: a long time there means that the window's thread was busy with something else. The script and the arithmetic are in `preck/shell/src/smooth.rs`.
 
 First figures, from a release build on a GitHub Linux runner (4 cores, no graphics card: the processor draws both the page and the window). They were measured before wheel steps glided (issue #1222) and before the window was drawn with `wgpu` (#1283). Times are in milliseconds, median / slowest 1%.
 
@@ -669,6 +669,20 @@ With `--card-for-pages` the engine draws on the system's graphics adapter (`Soft
 **Where the card's driver runs.** In the first process, the one with the window and the profile (cookies, passwords, every site's data), also with `--multiprocess`, which moves only script and layout into content processes. So a fault of the driver that a page reaches is a fault of the whole browser: at the least every tab and the window end, and nothing stands between it and the profile. A card's driver is its maker's own large program, in part inside the system's kernel, and is updated apart from the browser.
 
 **Why it is not the default yet.** The engine does not survive a lost card. WebRender stays on the device it was made with, so after a driver update or reset the pages may stop being drawn, or the program may end; the window's own recovery covers only the window's device. None of that has been tried.
+
+### What times the pictures
+
+One clock starts the pictures (issue #1224): the engine is given it as its `RefreshDriver`, in place of its own timer of 8 ms (`src/pace.rs`, `src/screen.rs`). A thread waits for the screen only while the engine or the input asks for a next picture, so a page that stands still costs nothing.
+
+| System | The rate | The start of a picture |
+| --- | --- | --- |
+| Windows | The monitor that the window is on, asked again at least once a second, so it follows the window to another screen | The monitor's own vertical blank (DXGI `WaitForVBlank`); a timer at that rate where DXGI gives no output for the monitor |
+| Linux with X11 | `RandR`'s mode of the screen under the middle of the window, the same way | A timer at that rate, which is not in step with the screen |
+| Linux with Wayland, and others | Not asked: 120 a second, as before | A timer |
+
+- **A minimised or hidden window** is given no picture: what the engine asked for is held until the window is shown again, so nothing is drawn. A minimised window also hides the page that is shown (issue #990), and its animations stand; where the clock alone sees that the window is not shown, the page's script goes on at about 30 pictures a second, none of them drawn. On Wayland the window cannot tell, and goes on drawing.
+- **The pointer and the wheel** are taken together for each picture (`pace::Gather`). The first of a picture goes to the page at once; what follows it before the next picture is kept, and then given as one: the newest place of the pointer, and the sum of the wheel's turns. A button, a key, the input method or another tab first gives the page what waits.
+- **Not looked at:** a window that other windows cover entirely is drawn as if it were seen.
 
 ### What the copy costs
 

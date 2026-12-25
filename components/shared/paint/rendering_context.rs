@@ -322,13 +322,14 @@ impl SoftwareRenderingContext {
     pub fn new_on_system_adapter(
         size: PhysicalSize<u32>,
         high_performance: bool,
+        refresh_driver: Rc<dyn RefreshDriver>,
     ) -> Result<Self, Error> {
         let adapter = if high_performance {
             Connection::create_hardware_adapter
         } else {
             Connection::create_low_power_adapter
         };
-        Self::new_with_optional_refresh_driver(size, None, adapter)
+        Self::new_with_optional_refresh_driver(size, Some(refresh_driver), adapter)
     }
 
     fn new_with_optional_refresh_driver(

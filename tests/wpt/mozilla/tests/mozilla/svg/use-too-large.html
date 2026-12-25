@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html>
+<meta charset="utf-8">
+<meta name="timeout" content="long">
+<title>Use elements that show more than fits into a picture</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { display: none; }
+  .green { color: #00aa00; }
+  .red { color: red; }
+</style>
+<svg class="sprite">
+  <symbol id="half" viewBox="0 0 10 10"><rect fill="currentColor" width="10" height="10"/></symbol>
+  <symbol id="too-large" viewBox="0 0 10 10"><rect fill="red" width="10" height="10"/></symbol>
+</svg>
+
+<!-- One copy of the symbol fits, and a second one with other styles does not. The first one can still
+     be shown again, over the red. -->
+<svg viewBox="0 0 10 10"><use class="green" href="#half"/><rect fill="red" width="10" height="10"/><use class="green" href="#half"/><use class="red" href="#half"/></svg>
+<!-- The symbol never fits. Its styles are not computed for each of the use elements, which would take
+     minutes. -->
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/><g id="uses"></g></svg>
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg>
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/></svg>
+<script>
+  // A picture has room for 16 MB of copies. The sprite is not displayed, so it has no picture itself.
+  const megabytes = count => "x".repeat(count * 1024 * 1024);
+  document.getElementById("half").setAttribute("data-size", megabytes(9));
+  const tooLarge = document.getElementById("too-large");
+  tooLarge.setAttribute("data-size", megabytes(17));
+  tooLarge.insertAdjacentHTML("beforeend", "<g></g>".repeat(5000));
+
+  const uses = Array.from({ length: 3000 }, (_, i) => `<use style="--number: ${i}" href="#too-large"/>`);
+  document.getElementById("uses").innerHTML = uses.join("");
+</script>
+</html>
