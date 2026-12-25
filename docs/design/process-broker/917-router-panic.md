@@ -19,11 +19,14 @@ Part of [the checks of the first process](../process-broker.md), and the second 
 | Callback | What is left, and what then does not happen |
 | --- | --- |
 | A WebSocket's actions | The connection's task sees its actions end and closes the connection, **without telling the page** that it failed or closed. |
-| A request body's chunks | The sender that says whether the body failed is dropped without saying so, and the network takes that with a warning. **A streamed body that was cut off can look whole** to the server, and the page can get the answer. A body that is collected first is not sent. |
+| A request body's chunks | The body is given up: a streamed one ends in an error, so the server can tell that it did not get all of it, and a body that is collected first is not sent. The sender that says whether the body failed is dropped without saying so, and the network takes that with a warning: **an answer that the server gave early can still reach the page.** |
+| A service worker manager's channel for namespaces (`admit_relay`) | The sender towards the constellation is dropped, and that manager's later requests get no answer. The thread that asks waits for ever, as its installer holds a sender of the answer's channel itself, and so does every thread of that process that asks after it. |
+| The handle of a cache | The handle's reference to the cache is let go. What the page asks through this handle is not answered: the sender for the answer is closed, and the promise does not settle. |
+| The handle for the body of an opaque response | The handle's way to the body is dropped, and who asks through it gets no answer. Nothing in the engine asks today. |
 | Painting's channel of a content process | Everything that this process says to painting is dropped: its pages are no longer drawn. A sender in a dropped message is closed. A count in the process's record can stay one off, which affects that process only. |
 | The embedder's callback with one process | Nothing that a page says to the embedder arrives. |
 | A storage connection | The connection is destroyed and the backend is told, as when a page goes away. |
-| The developer tools' channel | One route for every event loop: the developer tools hear nothing more from any page. |
+| The developer tools' channels | Each content process and each shared worker manager has a channel of its own: the developer tools hear nothing more from that one. The script threads of the first process share one: the developer tools hear nothing more from any of their pages. |
 | A shared worker manager's lifeline, a thread | The constellation takes the manager as ended. |
 | `route_preserving_errors` | The receiving queue is closed. Its reader may take that as the end of its source; the constellation treats it as a fault that ends its thread. The callback only passes a value on. |
 | Painting's own channel | Messages to painting through this channel are dropped. |
@@ -36,6 +39,6 @@ Part of [the checks of the first process](../process-broker.md), and the second 
 | The fetch thread's answers | One route for every fetch of the process: none of them gets an answer any more. |
 | A request body made from a string | That body is never sent, and its request waits. |
 
-None of these leaves a lock held or poisoned that another process's work needs. The rows in bold are answers that a page or a server could take as right; a route that can panic there should be mended in the callback, as #835 did.
+None of these leaves a lock held or poisoned that another process's work needs. In the rows in bold a page can take what it sees as right: a WebSocket that says nothing as one that is open, and an early answer as one to the whole body. A route that can panic there should be mended in the callback, as #835 did.
 
 **Tests.** The fork's `src/router_tests.rs`, which the Windows checks run at the pinned commit. Linux runs them with the mutants in a job by hand.
