@@ -27,13 +27,14 @@ use servo::{
 
 use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
-/// A canvas and a picture in colour, a line of text and a field.
+/// A canvas, a picture and a WebGL canvas in colour, a line of text and a field.
 const PAGE: &str = "<!DOCTYPE html><meta charset=utf-8>\
 <style>body { margin: 0; background: white; font: 40px serif }\
   canvas, img, div, input { position: absolute; left: 0 }\
   canvas { top: 0 } img { top: 0; left: 120px; width: 100px; height: 100px }\
-  div { top: 120px } input { top: 240px; font: 20px serif }</style>\
-<canvas width=100 height=100></canvas><img><div>Text that stays</div><input>\
+  #gl { left: 240px } div { top: 120px } input { top: 240px; font: 20px serif }</style>\
+<canvas width=100 height=100></canvas><img><canvas id=gl width=100 height=100></canvas>\
+<div>Text that stays</div><input>\
 <script>\
   window.kept = 'the same document';\
   const canvas = document.querySelector('canvas');\
@@ -46,6 +47,9 @@ const PAGE: &str = "<!DOCTYPE html><meta charset=utf-8>\
   other.fillStyle = 'rgb(200, 0, 0)';\
   other.fillRect(0, 0, 8, 8);\
   document.querySelector('img').src = source.toDataURL();\
+  const gl = document.getElementById('gl').getContext('webgl');\
+  gl.clearColor(0, 1, 1, 1);\
+  gl.clear(gl.COLOR_BUFFER_BIT);\
 </script>";
 
 fn software_context(width: u32, height: u32) -> Rc<dyn RenderingContext> {
@@ -139,6 +143,22 @@ fn new_text(test: &ServoTest, webview: &WebView, size: u32) -> RgbaImage {
     painted(test, webview)
 }
 
+/// Writes text in more sizes than there are keys given out ahead of time (40), so that the
+/// text written after this takes keys that are asked for now.
+fn use_up_font_keys(test: &ServoTest, webview: &WebView) {
+    run(
+        test,
+        webview,
+        "{ const many = document.body.appendChild(document.createElement('p'));\
+         many.id = 'many'; many.style.cssText = 'position: absolute; top: 300px';\
+         for (let size = 101; size <= 145; size++) {\
+             const letter = many.appendChild(document.createElement('span'));\
+             letter.textContent = 'M'; letter.style.fontSize = size + 'px' } }",
+    );
+    painted(test, webview);
+    run(test, webview, "document.getElementById('many').remove()");
+}
+
 /// A page moves between rendering contexts: it keeps what was typed into it, it is asked of its
 /// server once, and it is drawn as before, with what changes afterwards.
 #[test]
@@ -182,6 +202,7 @@ fn test_a_page_moves_to_another_rendering_context_without_loading_again() {
     let before = painted(&test, &moves);
     assert_eq!(colour_at(&before, 50, 50), [0, 128, 0, 255]);
     assert_eq!(colour_at(&before, 170, 50), [200, 0, 0, 255]);
+    assert_eq!(colour_at(&before, 290, 50), [0, 255, 255, 255]);
     assert!(dark_in_the_text(&before) > 100);
     assert_eq!(requests.load(Ordering::SeqCst), 2);
 
@@ -208,6 +229,7 @@ fn test_a_page_moves_to_another_rendering_context_without_loading_again() {
         "context.fillStyle = 'rgb(0, 0, 255)'; context.fillRect(0, 0, 100, 100)",
     );
     assert_eq!(colour_at(&painted(&test, &moves), 50, 50), [0, 0, 255, 255]);
+    use_up_font_keys(&test, &moves);
     assert!(dark_in_the_text(&new_text(&test, &moves, 50)) > 100);
 
     // The page takes the size of the window that it is in.
@@ -223,10 +245,37 @@ fn test_a_page_moves_to_another_rendering_context_without_loading_again() {
     let stayed = painted(&test, &stays);
     assert_eq!(stayed.dimensions(), (500, 500));
     assert_eq!(colour_at(&stayed, 50, 50), [0, 128, 0, 255]);
+    // What changes in it still reaches the first window.
+    run(
+        &test,
+        &stays,
+        "context.fillStyle = 'rgb(255, 255, 0)'; context.fillRect(0, 0, 100, 100)",
+    );
+    assert_eq!(
+        colour_at(&painted(&test, &stays), 50, 50),
+        [255, 255, 0, 255]
+    );
 
-    // The first window closes. The moved page still gets fonts.
+    // The first window closes. The moved page still gets fonts, and draws with WebGL.
     drop(stays);
     assert!(dark_in_the_text(&new_text(&test, &moves, 55)) > 100);
+    run(
+        &test,
+        &moves,
+        "gl.clearColor(1, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT)",
+    );
+    assert_eq!(
+        colour_at(&painted(&test, &moves), 290, 50),
+        [255, 0, 255, 255]
+    );
+    assert_eq!(
+        run(
+            &test,
+            &moves,
+            "!!document.createElement('canvas').getContext('webgl')"
+        ),
+        JSValue::Boolean(true)
+    );
 
     // To a third window, and animation frames are still asked for there.
     let third_context = software_context(500, 500);
@@ -235,6 +284,7 @@ fn test_a_page_moves_to_another_rendering_context_without_loading_again() {
     let moved_again = painted(&test, &moves);
     assert_eq!(colour_at(&moved_again, 50, 50), [0, 0, 255, 255]);
     assert_eq!(colour_at(&moved_again, 170, 50), [200, 0, 0, 255]);
+    assert_eq!(colour_at(&moved_again, 290, 50), [255, 0, 255, 255]);
     assert!(dark_in_the_text(&new_text(&test, &moves, 60)) > 100);
     run(
         &test,
