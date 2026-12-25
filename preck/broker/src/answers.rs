@@ -21,7 +21,7 @@
 //!  thread of the first process --send--> [ the first process's sender ]
 //!        (never waits for the process)          |  read at once by the process's own router
 //!                                               v
-//!                       [ queue of MOST_UNSENT_BYTES, never waited for ]
+//!       [ queue: MOST_UNSENT_BYTES and MOST_LARGE_ANSWERS, never waited for ]
 //!                                               |  the process's own writer thread
 //!                                               v
 //!                          [ the sender that the content process wrote ]
@@ -30,8 +30,9 @@
 //! * **What waits is one thread for each process**, the writer: a process that does not read
 //!   stops its own answers and nobody else's.
 //! * **What is queued is bounded in bytes** ([`MOST_UNSENT_BYTES`], with what each answer costs
-//!   besides its size). An answer that does not fit is dropped **and the sender it was for is
-//!   closed**: the answers that were queued before it are written, and then the process sees the
+//!   besides its size), except for [`MOST_LARGE_ANSWERS`] large answers, which wait besides that
+//!   whatever their size (issue #1617). An answer that does not fit is dropped **and the sender
+//!   it was for is closed**: the answers that were queued before it are written, and then the process sees the
 //!   channel close. A stream of answers has no piece missing in the middle. A process that has
 //!   not read what waits for it cannot use up the first process's memory. **A write that fails
 //!   closes its sender too**: on Windows a large answer that the process does not take in time is
@@ -91,6 +92,16 @@ pub const MOST_ANSWER_CHANNELS: usize = 1024;
 /// 64 KiB, are written without a drop.
 pub const MOST_UNSENT_BYTES: usize = 32 * 1024 * 1024;
 
+/// How many large answers (more than an eighth of the queue's bound) may
+/// wait **besides** that bound, whatever their size (issue #1617): an answer and what comes right
+/// behind it. A `data:` address of 100 MiB is answered with two such messages, the response (which
+/// names the address) and the body, and the second is made while the first is still being written.
+/// A process that does not read makes the first process keep these and the bound, no more.
+pub const MOST_LARGE_ANSWERS: usize = 2;
+
+/// An answer of more than this share of the queue's bound is a large one.
+const LARGE_ANSWER_SHARE: usize = 8;
+
 /// The bounds of one process's answers: [`MOST_ANSWER_CHANNELS`] and [`MOST_UNSENT_BYTES`], unless
 /// the first process's limit on descriptors is lower, or a test asks for fewer, so that it does
 /// not have to fill what an engine's process may fill.
@@ -146,6 +157,10 @@ struct Counters {
     unsent: AtomicUsize,
     /// Bytes of answers in the queue or being written.
     unsent_bytes: AtomicUsize,
+    /// The part of those bytes that is under the queue's bound: all but the large answers.
+    bounded_bytes: AtomicUsize,
+    /// Large answers in the queue or being written that wait besides the bound.
+    large: AtomicUsize,
     /// Answers dropped because the queue was full.
     dropped: AtomicUsize,
     /// Answers that the writer has written (or found nobody to read).
@@ -182,6 +197,8 @@ impl Drop for Open {
 struct Charge {
     counters: Arc<Counters>,
     bytes: usize,
+    /// One of the [`MOST_LARGE_ANSWERS`], and not under the bound.
+    large: bool,
 }
 
 impl Drop for Charge {
@@ -190,6 +207,13 @@ impl Drop for Charge {
         self.counters
             .unsent_bytes
             .fetch_sub(self.bytes, Ordering::Relaxed);
+        if self.large {
+            self.counters.large.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            self.counters
+                .bounded_bytes
+                .fetch_sub(self.bytes, Ordering::Relaxed);
+        }
     }
 }
 
@@ -259,13 +283,28 @@ impl AnswerOutbox for Outbox {
         let Some(queue) = queue.as_ref() else {
             return false;
         };
-        // An answer that comes to an empty queue is taken whatever its size: a process that has
-        // read all it was sent must be able to receive one answer, large as it is (the first
-        // process made it, and holds it already). What is bounded is what waits behind it.
-        let held = self.counters.unsent_bytes.load(Ordering::Relaxed);
-        if held != 0 && held.saturating_add(bytes) > self.unsent_bytes_bound {
-            self.note_dropped();
-            return false;
+        // A large answer takes one of the places for large ones, if one is free. Every other
+        // answer is under the bound. An answer that comes to an empty queue is taken whatever its
+        // size: a process that has read all it was sent must be able to receive one answer, large
+        // as it is (the first process made it, and holds it already).
+        let large = bytes > self.unsent_bytes_bound / LARGE_ANSWER_SHARE &&
+            self.counters
+                .large
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |large| {
+                    (large < MOST_LARGE_ANSWERS).then(|| large + 1)
+                })
+                .is_ok();
+        if !large {
+            let held = self.counters.bounded_bytes.load(Ordering::Relaxed);
+            if self.counters.unsent.load(Ordering::Relaxed) != 0 &&
+                held.saturating_add(bytes) > self.unsent_bytes_bound
+            {
+                self.note_dropped();
+                return false;
+            }
+            self.counters
+                .bounded_bytes
+                .fetch_add(bytes, Ordering::Relaxed);
         }
         self.counters.unsent.fetch_add(1, Ordering::Relaxed);
         self.counters
@@ -274,6 +313,7 @@ impl AnswerOutbox for Outbox {
         let charge = Charge {
             counters: Arc::clone(&self.counters),
             bytes,
+            large,
         };
         let counters = Arc::clone(&self.counters);
         let sent = queue.try_send(Box::new(move || {

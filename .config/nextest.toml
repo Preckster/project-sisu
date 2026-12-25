@@ -50,6 +50,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(late_keepalive_fetches_are_cancelled)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# They send addresses and bodies of up to 100 MiB through debug builds (issue #1617).
+[[profile.default.overrides]]
+filter = 'test(check_1617_) | test(test_a_large_data_address)'
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 [profile.ci.junit]
 path = "junit.xml"
 

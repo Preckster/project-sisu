@@ -797,8 +797,8 @@ fn check_f31_one_gate_cannot_take_all_the_senders_of_a_process() {
 /// Round 2 of the second review (A): an answer in shared memory costs its **length**, not the
 /// index that the message holds. The writer is stopped by an answer of 4 MiB into a sender that
 /// is never read, and 48 answers of 16 MiB of shared memory follow into senders that are never
-/// read either: the bound of 32 MiB lets one of them wait behind the first, and the others are
-/// dropped, **and what the first process holds does not grow with them** (it held 768 MiB while
+/// read either: one of them takes the second place for a large answer (the stopper has the first,
+/// #1617) and the bound of 32 MiB lets one more wait, and the others are dropped, **and what the first process holds does not grow with them** (it held 768 MiB while
 /// the queue said 4 MiB).
 #[test]
 fn check_f31_an_answer_in_shared_memory_is_counted_by_its_length() {
@@ -837,7 +837,7 @@ fn check_f31_an_answer_in_shared_memory_is_counted_by_its_length() {
         unsent + dropped == asks + 1 && unsent == answers.unsent()
     });
     assert!(
-        answers.dropped() >= asks - 1,
+        answers.dropped() >= asks - 2,
         "{} of {asks} answers of 16 MiB were dropped: they were counted at a few bytes each",
         answers.dropped()
     );
@@ -847,13 +847,13 @@ fn check_f31_an_answer_in_shared_memory_is_counted_by_its_length() {
         answers.unsent_bytes()
     );
     assert!(
-        answers.unsent_bytes() <= answers.bounds().unsent_bytes + size,
+        answers.unsent_bytes() <= answers.bounds().unsent_bytes + 2 * size,
         "{} bytes wait",
         answers.unsent_bytes()
     );
     let grown = resident().saturating_sub(before);
     assert!(
-        grown < 64 << 20,
+        grown < 96 << 20,
         "the first process holds {} MiB more for a process that reads nothing",
         grown >> 20
     );
@@ -867,7 +867,7 @@ fn check_f31_an_answer_in_shared_memory_is_counted_by_its_length() {
             )
         })
         .count();
-    assert!(closed >= asks - 1, "{closed} senders were closed");
+    assert!(closed >= asks - 2, "{closed} senders were closed");
 }
 
 /// Round 2 of the review (P2 of the Reviewer): measuring an answer must not take what it carries
