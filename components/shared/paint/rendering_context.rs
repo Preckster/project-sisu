@@ -288,6 +288,63 @@ impl SurfmanRenderingContext {
     }
 }
 
+/// Whether the GL library is Mesa's, as on Linux and FreeBSD. Mesa chooses between a card and
+/// its software renderer when a display is initialised, by what the environment says then.
+const ON_MESA: bool = cfg!(all(
+    unix,
+    not(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_env = "ohos"
+    ))
+));
+
+/// Where GLVND lists Mesa's EGL library. Beside another maker's library, naming this file takes
+/// Mesa, the one that has a software renderer to ask for.
+const MESA_EGL_LIST: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
+const EGL_LISTS_VARIABLE: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+
+/// The variables that have the system's GL draw in software. A list of EGL libraries that is
+/// set already is left as it is.
+fn software_variables(
+    on_mesa: bool,
+    mesa_egl_listed: bool,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
+    if !on_mesa {
+        return Vec::new();
+    }
+    let mut variables = vec![("LIBGL_ALWAYS_SOFTWARE", "1")];
+    if mesa_egl_listed && !is_set(EGL_LISTS_VARIABLE) {
+        variables.push((EGL_LISTS_VARIABLE, MESA_EGL_LIST));
+    }
+    variables
+}
+
+/// Whether `GL_RENDERER` names one of Mesa's renderers that run on the processor.
+fn is_software_renderer(renderer: &str) -> bool {
+    ["llvmpipe", "softpipe", "SWR", "Software Rasterizer"]
+        .iter()
+        .any(|name| renderer.starts_with(name)) ||
+        (renderer.starts_with("zink ") && renderer.contains("(llvmpipe"))
+}
+
+/// On Mesa, refuses a context that was asked for in software and is drawn by something else.
+fn require_software(on_mesa: bool, renderer: &str) -> Result<(), Error> {
+    if !on_mesa || is_software_renderer(renderer) {
+        return Ok(());
+    }
+    // On standard error too: not every program that embeds the engine has a logger.
+    let message = format!(
+        "The software renderer was asked for, but \"{renderer}\" answers. The engine does not \
+         draw with it. On Linux, LIBGL_ALWAYS_SOFTWARE=1 has to be set before the program starts \
+         a thread."
+    );
+    log::error!("{message}");
+    eprintln!("{message}");
+    Err(Error::DeviceOpenFailed)
+}
+
 /// A software rendering context that uses a software OpenGL implementation to render
 /// Servo. This will generally have bad performance, but can be used in situations where
 /// it is more convenient to have consistent, but slower display output.
@@ -300,8 +357,49 @@ pub struct SoftwareRenderingContext {
 }
 
 impl SoftwareRenderingContext {
+    /// Has the system's GL draw in software, on Linux and FreeBSD; elsewhere it does nothing,
+    /// as the software adapter is asked for when the context is made. Call it first of all in a
+    /// program that draws in software: once a display has been initialised it changes nothing
+    /// for that display, and the context is then refused if a card answers.
+    ///
+    /// The choice is for the whole process, also for GL that is not the engine's, and programs
+    /// that it starts inherit it.
+    ///
+    /// # Safety
+    ///
+    /// No other thread may be running: this changes the environment of the process.
+    #[expect(unsafe_code)]
+    pub unsafe fn ask_for_software_rendering() {
+        let mesa_egl_listed = std::path::Path::new(MESA_EGL_LIST).exists();
+        let variables = software_variables(ON_MESA, mesa_egl_listed, |name| {
+            std::env::var_os(name).is_some()
+        });
+        for (name, value) in variables {
+            // SAFETY: the caller says that no other thread is running.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+
+    /// Whether a context can be made on the system's graphics adapter. On Linux this
+    /// initialises the display for the card, after which the same process may not be able to
+    /// draw in software: ask in a process of its own.
+    pub fn try_system_adapter() -> Result<(), Error> {
+        Self::new_with_optional_refresh_driver(
+            PhysicalSize::new(1, 1),
+            None,
+            Connection::create_low_power_adapter,
+            false,
+        )
+        .map(drop)
+    }
+
     pub fn new(size: PhysicalSize<u32>) -> Result<Self, Error> {
-        Self::new_with_optional_refresh_driver(size, None, Connection::create_software_adapter)
+        Self::new_with_optional_refresh_driver(
+            size,
+            None,
+            Connection::create_software_adapter,
+            true,
+        )
     }
 
     pub fn new_with_refresh_driver(
@@ -312,6 +410,7 @@ impl SoftwareRenderingContext {
             size,
             Some(refresh_driver),
             Connection::create_software_adapter,
+            true,
         )
     }
 
@@ -329,13 +428,14 @@ impl SoftwareRenderingContext {
         } else {
             Connection::create_low_power_adapter
         };
-        Self::new_with_optional_refresh_driver(size, Some(refresh_driver), adapter)
+        Self::new_with_optional_refresh_driver(size, Some(refresh_driver), adapter, false)
     }
 
     fn new_with_optional_refresh_driver(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
         choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        software: bool,
     ) -> Result<Self, Error> {
         if size.width == 0 || size.height == 0 {
             log::error!(
@@ -348,6 +448,10 @@ impl SoftwareRenderingContext {
         let adapter = choose_adapter(&connection)?;
         let surfman_rendering_info =
             SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
+        if software {
+            let renderer = surfman_rendering_info.gleam_gl.get_string(gl::RENDERER);
+            require_software(ON_MESA, &renderer)?;
+        }
 
         let surfman_size = Size2D::new(size.width as i32, size.height as i32);
         let surface =
@@ -1014,7 +1118,10 @@ mod test {
     use surfman::{Connection, ContextAttributeFlags, ContextAttributes, Error, GLApi, GLVersion};
 
     use super::Framebuffer;
-    use crate::rendering_context::SoftwareRenderingContext;
+    use crate::rendering_context::{
+        EGL_LISTS_VARIABLE, MESA_EGL_LIST, SoftwareRenderingContext, require_software,
+        software_variables,
+    };
 
     #[test]
     #[expect(unsafe_code)]
@@ -1072,5 +1179,45 @@ mod test {
             Err(surfman::Error::Failed) => (),
             _ => panic!("Expected {:?}", surfman::Error::Failed),
         }
+    }
+
+    #[test]
+    fn mesa_is_asked_for_software_and_for_its_own_egl_library() {
+        let none_set = |_: &str| false;
+        assert_eq!(
+            software_variables(true, true, none_set),
+            [
+                ("LIBGL_ALWAYS_SOFTWARE", "1"),
+                (EGL_LISTS_VARIABLE, MESA_EGL_LIST),
+            ]
+        );
+        let always = [("LIBGL_ALWAYS_SOFTWARE", "1")];
+        assert_eq!(software_variables(true, false, none_set), always);
+        assert_eq!(software_variables(true, true, |_| true), always);
+        assert!(software_variables(false, true, none_set).is_empty());
+    }
+
+    #[test]
+    fn a_card_that_answers_instead_of_the_software_renderer_is_refused() {
+        for software in [
+            "llvmpipe (LLVM 19.1.7, 256 bits)",
+            "softpipe",
+            "Software Rasterizer",
+            "zink Vulkan 1.3(llvmpipe (LLVM 19.1.7, 256 bits) (MESA_LLVMPIPE))",
+        ] {
+            assert!(require_software(true, software).is_ok(), "{software}");
+        }
+        for card in [
+            "Mesa Intel(R) UHD Graphics 620 (KBL GT2)",
+            "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 19.1.7)",
+            "NVIDIA GeForce RTX 3060/PCIe/SSE2",
+            "zink Vulkan 1.3(NVIDIA GeForce RTX 3060 (NVIDIA_PROPRIETARY))",
+            "virgl (llvmpipe)",
+            "",
+        ] {
+            assert!(require_software(true, card).is_err(), "{card}");
+        }
+        // Windows and macOS ask for the software adapter by name.
+        assert!(require_software(false, "ANGLE (Microsoft Basic Render Driver)").is_ok());
     }
 }

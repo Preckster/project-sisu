@@ -403,6 +403,15 @@ jobs:
         timeout-minutes: 10
         run: xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-start-pages --screenshot "$RUNNER_TEMP/preck-shell-start-pages.png"
 
+      # The first-run screen (issue #553, docs/design/first-run.md): a server of the script's own
+      # on the loopback address counts the connections. While the screen is open, and until it is
+      # finished, there must be none, and no profile folder; the control is the same start on a
+      # folder with a record of the screen, which does ask for the page.
+      - name: Nothing is sent before the first-run screen is finished (check_first_run.py)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" python3 etc/ci/check_first_run.py target/debug/preck-shell
+
       # The page test of the tabs (issue #344, docs/design/ux/tabs.md, docs/checks.md): in a real
       # window, three tabs are opened on three pages with the keys that Firefox and Chrome share
       # (Ctrl+T, and the address typed), switched (Ctrl+1, Ctrl+Tab, Ctrl+9, Ctrl+Shift+Tab),
