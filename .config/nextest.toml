@@ -23,6 +23,12 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'package(servo) & binary(=multiprocess) & test(=test_a_process_cannot_state_fewer_sandboxing_flags)'
 slow-timeout = { period = "20s", terminate-after = 4 }
 
+# It waits 11 s for the watch over the threads on top of starting 100 workers (issue #1236): one run
+# took 11.6 s on 32 cores, and the runners are slower.
+[[profile.default.overrides]]
+filter = 'test(test_sandboxed_page_with_many_workers)'
+slow-timeout = { period = "15s", terminate-after = 4 }
+
 [profile.ci.junit]
 path = "junit.xml"
 
