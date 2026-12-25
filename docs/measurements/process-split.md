@@ -239,7 +239,7 @@ turns on features that our browser keeps off (WebXR, service workers), as Servo'
 | Tests that did not run (SKIP, by Servo's settings) | 2,095 | 2,095 | 2,095 |
 
 **314 tests differed** (0.5 %). All six results of each are in
-[`wpt-differing.tsv`](process-split/wpt-differing.tsv). After the second run:
+[`wpt-differing.tsv`](process-split/results/wpt-differing.tsv). After the second run:
 
 | | Tests | Of these WebXR |
 | --- | ---: | ---: |
