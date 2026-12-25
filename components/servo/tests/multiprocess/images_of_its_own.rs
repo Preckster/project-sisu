@@ -28,7 +28,10 @@ tests![test_an_honest_page_keeps_its_pictures_in_several_processes];
 
 /// An image, a repeating one, a border of one, a mask, a 2D canvas, a WebGL canvas, a video and
 /// a frame of another site. Then, frame after frame, pictures are added and taken away again, so
-/// that lists are on their way while their images are let go. The title is `done` after that.
+/// that lists are on their way while their images are let go. The title is `done` after that,
+/// or says that the video never played.
+/// The WebGL canvas does not ask for `preserveDrawingBuffer`: on Windows that ends the WebGL
+/// thread.
 const PAGE: &str = "<!DOCTYPE html><title>loading</title>\
     <style>body { margin: 0; background: white } div, img, canvas, video, iframe { \
     display: block; float: left; width: 40px; height: 40px; border: 0 }</style>\
@@ -47,12 +50,13 @@ const PAGE: &str = "<!DOCTYPE html><title>loading</title>\
     const flat = document.getElementById('flat').getContext('2d');\
     flat.fillStyle = '#808000';\
     flat.fillRect(0, 0, 40, 40);\
-    const gl = document.getElementById('gl').getContext('webgl', { preserveDrawingBuffer: true });\
+    const gl = document.getElementById('gl').getContext('webgl');\
     gl.clearColor(0, 1, 1, 1);\
     gl.clear(gl.COLOR_BUFFER_BIT);\
     const video = document.querySelector('video');\
-    const played = new Promise(done => { video.onplaying = video.onerror = done; \
-        video.play().catch(done); setTimeout(done, 5000); });\
+    let playing = false;\
+    const played = new Promise(done => { video.onplaying = () => { playing = true; done(); }; \
+        video.onerror = done; video.play().catch(done); setTimeout(done, 5000); });\
     const frame = document.querySelector('iframe');\
     const framed = new Promise(done => { frame.onload = done; });\
     frame.src = `http://127.0.0.1:${location.port}/frame.html`;\
@@ -67,7 +71,8 @@ const PAGE: &str = "<!DOCTYPE html><title>loading</title>\
             flat.fillStyle = '#808000';\
             flat.fillRect(0, 0, 40, 40);\
             if (++count < 60) { requestAnimationFrame(step); }\
-            else { churn.replaceChildren(); document.title = 'done'; }\
+            else { churn.replaceChildren(); \
+                document.title = playing ? 'done' : 'done, but the video did not play'; }\
         };\
         step();\
     });\
@@ -170,7 +175,9 @@ fn test_an_honest_page_keeps_its_pictures_in_several_processes() {
         .build();
     webview.show();
     spin_for_at_most(&servo_test, Duration::from_secs(25), || {
-        webview.page_title().as_deref() != Some("done")
+        !webview
+            .page_title()
+            .is_some_and(|title| title.starts_with("done"))
     });
     assert_eq!(webview.page_title().as_deref(), Some("done"));
 
