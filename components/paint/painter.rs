@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::{Cell, LazyCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -65,8 +65,8 @@ use wr_malloc_size_of::MallocSizeOfOps;
 use crate::Paint;
 use crate::drawing::{DrawingWatch, catch_drawing_panic};
 use crate::embedded_pages::EmbeddedPages;
-use crate::font_resources::KnownFonts;
-use crate::paint::{RepaintReason, WebRenderDebugOption};
+use crate::font_resources::{KnownFonts, SHARED_FONT_NAMESPACE};
+use crate::paint::{RepaintReason, WebRenderDebugOption, note_loss};
 use crate::refresh_driver::{
     AnimationRefreshDriverObserver, BaseRefreshDriver, TimerRefreshDriver,
 };
@@ -77,6 +77,22 @@ use crate::web_content_animation::WebContentAnimator;
 #[cfg(feature = "webgl")]
 use crate::webrender_external_images::WebGLExternalImages;
 use crate::webview_renderer::{PinchZoomResult, ScrollResult, UnknownWebView, WebViewRenderer};
+
+/// How often a device of the same kind as the lost one is asked for, and how long apart,
+/// before the processor is asked to draw the pages.
+const RENEWAL_ATTEMPTS: u32 = 3;
+const RENEWAL_PAUSE: Duration = Duration::from_secs(1);
+
+/// A loss of the device that has not been answered with a new WebRender or with the end yet.
+#[derive(Clone, Copy)]
+struct Renewal {
+    /// The attempts that have failed.
+    failed: u32,
+    /// The next one is not made before this.
+    not_before: Instant,
+    /// Whether there have been too many losses, asked once for each loss.
+    too_many_losses: Option<bool>,
+}
 
 /// A WebRender instance on the device of a rendering context.
 struct WebRenderInstance {
@@ -99,7 +115,8 @@ pub(crate) struct TakenWebView {
     embedded_pages: EmbeddedPages,
 }
 
-/// Makes the WebRender of the painter `painter_id`, the `generation`th after its first.
+/// Makes the WebRender of the painter `painter_id`, numbered `generation` among all of them
+/// ([`next_generation`]).
 fn create_webrender(
     paint: &Paint,
     rendering_context: &Rc<dyn RenderingContext>,
@@ -200,7 +217,7 @@ fn create_webrender(
             namespace_alloc_by_client: true,
             render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
             scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing))),
-            shared_font_namespace: Some(painter_id.into()),
+            shared_font_namespace: Some(SHARED_FONT_NAMESPACE),
             ..Default::default()
         },
         None,
@@ -304,10 +321,14 @@ pub(crate) struct Painter {
     /// Drawing has ended because the graphics device is lost.
     device_lost: Cell<bool>,
 
-    /// A loss that has not been answered with a new WebRender or with the end yet.
-    renewal_due: Cell<bool>,
+    /// The loss that is being answered.
+    renewal: Cell<Option<Renewal>>,
 
-    /// How often this painter's WebRender has been made anew. Its reports carry the number.
+    /// When the device that this painter draws with was taken.
+    device_since: Instant,
+
+    /// Which of all WebRenders this painter's is ([`next_generation`]). Its reports carry the
+    /// number.
     pub(crate) webrender_generation: u32,
 
     /// The number of the last image key. It goes on over a renewal of WebRender, so that no
@@ -419,7 +440,8 @@ impl Painter {
             fonts: Default::default(),
             drawing,
             device_lost: Cell::default(),
-            renewal_due: Cell::default(),
+            renewal: Cell::default(),
+            device_since: Instant::now(),
             webrender_generation: generation,
             last_image_key: Rc::default(),
             record: Default::default(),
@@ -488,7 +510,11 @@ impl Painter {
             return false;
         }
         if !self.device_lost.replace(true) {
-            self.renewal_due.set(true);
+            self.renewal.set(Some(Renewal {
+                failed: 0,
+                not_before: Instant::now(),
+                too_many_losses: None,
+            }));
         }
         self.drawing.end();
         true
@@ -501,9 +527,83 @@ impl Painter {
         ImageKey::new(self.webrender_api.get_namespace_id(), number)
     }
 
-    /// Whether the device has been lost since this was asked the last time.
-    pub(crate) fn take_renewal_due(&self) -> bool {
-        self.renewal_due.take()
+    /// Whether a lost device is still to be replaced. There is no WebRender to call then.
+    pub(crate) fn is_renewing(&self) -> bool {
+        self.renewal.get().is_some()
+    }
+
+    /// Makes the next attempt to replace the lost device of a rendering context, if one is due:
+    /// up to [`RENEWAL_ATTEMPTS`] with a device of the same kind, then, or at once after too
+    /// many `losses`, one that draws on the processor. If that fails too, drawing stays ended.
+    /// Says whether the processor has just taken over.
+    ///
+    /// `painters` are all that draw into that context. A loss that one of them has noticed is
+    /// theirs together: it is counted once, and so are the attempts and the pauses.
+    pub(crate) fn go_on_with_renewal(
+        painters: &[Rc<RefCell<Painter>>],
+        paint: &Paint,
+        losses: &mut Vec<Instant>,
+    ) -> bool {
+        // The record that has got furthest: the others have only just noticed the loss.
+        let Some(mut renewal) = painters
+            .iter()
+            .filter_map(|painter| painter.borrow().renewal.get())
+            .max_by_key(|renewal| (renewal.failed, renewal.too_many_losses.is_some()))
+        else {
+            return false;
+        };
+        let wait = |renewal: Option<Renewal>| {
+            for painter in painters {
+                painter.borrow().await_renewal(renewal);
+            }
+        };
+        wait(Some(renewal));
+        let now = Instant::now();
+        if now < renewal.not_before {
+            return false;
+        }
+        if !painters
+            .iter()
+            .all(|painter| painter.borrow().may_renew(paint))
+        {
+            wait(None);
+            return false;
+        }
+
+        let device_since = painters
+            .iter()
+            .map(|painter| painter.borrow().device_since)
+            .min()
+            .unwrap_or(now);
+        let too_many = *renewal
+            .too_many_losses
+            .get_or_insert_with(|| note_loss(losses, device_since, now));
+        let by_processor = too_many || renewal.failed >= RENEWAL_ATTEMPTS;
+        let Err(why) = Self::renew(painters, paint, by_processor) else {
+            return by_processor;
+        };
+        warn!("{why}");
+        if by_processor {
+            wait(None);
+            return false;
+        }
+        renewal.failed += 1;
+        renewal.not_before = Instant::now() + RENEWAL_PAUSE;
+        wait(Some(renewal));
+        // Nothing else may happen in the meantime.
+        let waker = paint.event_loop_waker.clone_box();
+        std::thread::spawn(move || {
+            std::thread::sleep(RENEWAL_PAUSE);
+            waker.wake();
+        });
+        false
+    }
+
+    /// Ends drawing for a lost device, until it is replaced as `renewal` says, or for good.
+    fn await_renewal(&self, renewal: Option<Renewal>) {
+        self.renewal.set(renewal);
+        self.device_lost.set(true);
+        self.drawing.end();
     }
 
     /// Stops the threads of WebRender and frees what its renderer holds, without touching the
@@ -542,9 +642,8 @@ impl Painter {
         }
     }
 
-    /// After a loss of the device: makes the context and WebRender anew, and gives WebRender
-    /// all that the old one held. If that cannot be done, drawing stays ended.
-    pub(crate) fn may_renew(&self, paint: &Paint) -> bool {
+    /// Whether the device can be replaced without leaving anything of this painter behind.
+    fn may_renew(&self, paint: &Paint) -> bool {
         // WebGL contexts, and video that is drawn with GL, would be left on the old device.
         if self
             .record
@@ -556,41 +655,65 @@ impl Painter {
         true
     }
 
-    /// The first half of a renewal. The rendering context is renewed after this, and then
-    /// [`Self::rebuild_webrender`] is called.
-    pub(crate) fn take_down_for_renewal(&mut self) {
-        // What was due is being done.
-        self.renewal_due.set(false);
-        self.take_down_webrender();
+    /// Makes the context of `painters` and the WebRender of each of them anew, and gives each
+    /// all that its old one held. A driver that has just lost a device may fail, or panic, at
+    /// any step of this.
+    fn renew(
+        painters: &[Rc<RefCell<Painter>>],
+        paint: &Paint,
+        by_processor: bool,
+    ) -> Result<(), String> {
+        // All of them, before the context that they draw into goes.
+        for painter in painters {
+            painter.borrow_mut().take_down_webrender();
+        }
+        let context = painters[0].borrow().rendering_context.clone();
+        catch_drawing_panic(|| {
+            if by_processor {
+                context.renew_in_software()
+            } else {
+                context.renew()
+            }
+        })
+        .map_err(|()| "the driver failed to give a new graphics device".to_string())?
+        .map_err(|error| format!("no new graphics device: {error:?}"))?;
+        for painter in painters {
+            let mut painter = painter.borrow_mut();
+            painter
+                .rebuild_webrender(paint)
+                .map_err(|why| format!("{}: {why}", painter.painter_id))?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn rebuild_webrender(&mut self, paint: &Paint) {
+    /// The second half of [`Self::renew`], on the new device.
+    fn rebuild_webrender(&mut self, paint: &Paint) -> Result<(), String> {
         if !paint.replace_surfman_details(self.painter_id, &self.rendering_context) {
             warn!("{}: WebGL will be unavailable", self.painter_id);
         }
 
         let generation = next_generation();
         let drawing = DrawingWatch::new(paint.event_loop_waker.clone_box());
-        let instance = match create_webrender(
-            paint,
-            &self.rendering_context,
-            self.painter_id,
-            generation,
-            drawing.clone(),
-        ) {
-            Ok(instance) => instance,
-            Err(error) => {
-                warn!("{}: no new WebRender: {error:?}", self.painter_id);
-                return;
-            },
-        };
+        let instance = catch_drawing_panic(|| {
+            create_webrender(
+                paint,
+                &self.rendering_context,
+                self.painter_id,
+                generation,
+                drawing.clone(),
+            )
+        })
+        .map_err(|()| "making a new WebRender panicked".to_string())?
+        .map_err(|error| format!("no new WebRender: {error:?}"))?;
         self.webrender_gl = self.rendering_context.gleam_gl_api();
         self.webrender_renderer = Some(instance.renderer);
         self.webrender_api = instance.api;
         self.webrender_document = instance.document;
         self.webrender_generation = generation;
         self.drawing = drawing;
+        self.renewal.set(None);
         self.device_lost.set(false);
+        self.device_since = Instant::now();
         self.drawing_end_noticed = false;
         // The frames of the old WebRender that had not been reported never will be.
         self.pending_frames.set(0);
@@ -599,12 +722,17 @@ impl Painter {
             webview_renderer.set_webrender(self.webrender_document, self.drawing.clone());
         }
         self.clear_background();
+        // Lost again already. The caller writes this attempt over the loss just noted.
+        if self.device_lost.get() {
+            return Err("the new graphics device is lost already".to_string());
+        }
 
         self.replay_resources();
         self.send_root_pipeline_display_list();
+        Ok(())
     }
 
-    /// Gives WebRender the fonts, images and display lists that this painter holds.
+    /// Gives WebRender the fonts and images that this painter holds.
     fn replay_resources(&mut self) {
         for transaction in self.fonts.replay() {
             self.send_transaction(transaction);
@@ -2131,7 +2259,7 @@ impl Painter {
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
         // A request between a loss and the renewal waits for the new WebRender.
-        if self.drawing.has_ended() && !self.renewal_due.get() {
+        if self.drawing.has_ended() && !self.is_renewing() {
             self.screenshot_taker.fail_new_request(callback);
             // Nothing else may happen for a long time, and the callback waits for a turn.
             self.drawing.wake();

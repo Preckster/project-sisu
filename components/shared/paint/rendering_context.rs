@@ -89,8 +89,10 @@ pub trait RenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         None
     }
-    /// Whether making the context current has said that its graphics device is lost. It stays
-    /// lost until [`Self::renew`]. A loss that only `glGetError` reports is not seen here.
+    /// Whether the graphics device is lost, by what making the context current has said or,
+    /// where the context reports resets (ANGLE), by its reset status. Asking may make the
+    /// context current. It stays lost until [`Self::renew`]. A loss that only `glGetError`
+    /// reports is not seen here.
     fn is_device_lost(&self) -> bool {
         false
     }
@@ -104,7 +106,16 @@ pub trait RenderingContext {
     fn renew(&self) -> Result<(), Error> {
         Err(Error::UnsupportedOnThisPlatform)
     }
+    /// Like [`Self::renew`], with a device that draws on the processor in place of a card
+    /// that cannot be had or keeps being lost. Fails if this context draws on the processor
+    /// already, or cannot be made to.
+    fn renew_in_software(&self) -> Result<(), Error> {
+        Err(Error::UnsupportedOnThisPlatform)
+    }
 }
+
+/// Which of a connection's adapters a context takes its device from.
+type ChooseAdapter = fn(&Connection) -> Result<Adapter, Error>;
 
 /// A rendering context that uses the Surfman library to create and manage
 /// the OpenGL context and surface. This struct provides the default implementation
@@ -121,7 +132,12 @@ struct SurfmanRenderingContext {
     context: RefCell<Context>,
     refresh_driver: Option<Rc<dyn RefreshDriver>>,
     device_lost: Cell<bool>,
+    /// `glGetGraphicsResetStatus`, where the context was asked to report resets.
+    reset_status: Option<ResetStatus>,
 }
+
+/// The signature of `glGetGraphicsResetStatus`.
+type ResetStatus = unsafe extern "system" fn() -> u32;
 
 /// Call this before surfman destroys a surface of `context`: it deletes the framebuffer in
 /// whatever context is current, and another context gives out the same names, so a renewed one
@@ -149,10 +165,14 @@ impl SurfmanRenderingContext {
     ) -> Result<Self, Error> {
         let device = connection.create_device(adapter)?;
 
-        let flags = ContextAttributeFlags::ALPHA |
+        let mut flags = ContextAttributeFlags::ALPHA |
             ContextAttributeFlags::DEPTH |
             ContextAttributeFlags::STENCIL;
         let gl_api = connection.gl_api();
+        // Without this ANGLE shows no sign of a lost context at all (#1416). Mesa is not
+        // asked: what it then does is untried.
+        let reports_resets = cfg!(windows) && matches!(gl_api, GLApi::GLES);
+        flags.set(ContextAttributeFlags::RESET_NOTIFICATION, reports_resets);
         let version = match &gl_api {
             GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
             GLApi::GL => surfman::GLVersion { major: 3, minor: 2 },
@@ -192,6 +212,15 @@ impl SurfmanRenderingContext {
             })
         };
 
+        // SAFETY: the signature of `GL_EXT_robustness`.
+        #[expect(unsafe_code)]
+        let reset_status = reports_resets
+            .then(|| device.get_proc_address(&context, "glGetGraphicsResetStatusEXT"))
+            .filter(|address| !address.is_null())
+            .map(|address| unsafe {
+                std::mem::transmute::<*const std::ffi::c_void, ResetStatus>(address)
+            });
+
         Ok(SurfmanRenderingContext {
             gleam_gl,
             glow_gl: Arc::new(glow_gl),
@@ -199,7 +228,44 @@ impl SurfmanRenderingContext {
             context: RefCell::new(context),
             refresh_driver,
             device_lost: Cell::new(false),
+            reset_status,
         })
+    }
+
+    /// See [`RenderingContext::is_device_lost`].
+    fn is_device_lost(&self) -> bool {
+        // The reset status is that of the current context, so it is asked as this one is
+        // made current.
+        if self.reset_status.is_some() {
+            let _ = self.make_current();
+        }
+        self.device_lost.get()
+    }
+
+    /// Has the driver lose the context, with ANGLE's `GL_CHROMIUM_lose_context`. `false`
+    /// where that cannot be done, or would not be noticed.
+    fn lose_by_driver(&self) -> bool {
+        if self.reset_status.is_none() || self.make_current().is_err() {
+            return false;
+        }
+        let address = self
+            .device
+            .borrow()
+            .get_proc_address(&self.context.borrow(), "glLoseContextCHROMIUM");
+        if address.is_null() {
+            return false;
+        }
+        // SAFETY: the signature of GL_CHROMIUM_lose_context.
+        #[expect(unsafe_code)]
+        let lose: unsafe extern "system" fn(u32, u32) = unsafe { std::mem::transmute(address) };
+        const GUILTY_CONTEXT_RESET: u32 = 0x8253;
+        const INNOCENT_CONTEXT_RESET: u32 = 0x8254;
+        // SAFETY: the context that the function was taken from is current.
+        #[expect(unsafe_code)]
+        unsafe {
+            lose(GUILTY_CONTEXT_RESET, INNOCENT_CONTEXT_RESET)
+        };
+        true
     }
 
     fn create_surface(&self, surface_type: SurfaceType<NativeWidget>) -> Result<Surface, Error> {
@@ -293,6 +359,19 @@ impl SurfmanRenderingContext {
             Err(Error::MakeCurrentFailed(WindowingApiError::ContextLost))
         ) {
             self.device_lost.set(true);
+        }
+        // ANGLE makes a lost context current like any other: only the reset status tells.
+        if result.is_ok() &&
+            let Some(reset_status) = self.reset_status
+        {
+            // SAFETY: the context that the function was taken from is current.
+            #[expect(unsafe_code)]
+            let status = unsafe { reset_status() };
+            if status != gl::NO_ERROR {
+                warn!("The graphics device was reset (status {status:#x})");
+                self.device_lost.set(true);
+                return Err(Error::MakeCurrentFailed(lost));
+            }
         }
         result
     }
@@ -405,8 +484,8 @@ pub struct SoftwareRenderingContext {
     size: Cell<PhysicalSize<u32>>,
     /// Replaced as a whole when the device is lost.
     drawn: RefCell<DrawnWith>,
-    choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
-    software: bool,
+    choose_adapter: Cell<ChooseAdapter>,
+    software: Cell<bool>,
 }
 
 /// What of a [`SoftwareRenderingContext`] belongs to one graphics device.
@@ -419,7 +498,7 @@ impl DrawnWith {
     fn new(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
-        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        choose_adapter: ChooseAdapter,
         software: bool,
     ) -> Result<Self, Error> {
         let connection = Connection::new()?;
@@ -506,8 +585,8 @@ impl SoftwareRenderingContext {
     /// Like [`Self::new`], on the system's graphics adapter and not the software one: the card
     /// that saves power, or with `high_performance` the fast one. There is still no window.
     ///
-    /// What is drawn with this context reaches the card's driver. The engine draws no more
-    /// once that device is lost.
+    /// What is drawn with this context reaches the card's driver. Once that device is lost the
+    /// engine asks for a new one with [`RenderingContext::renew`].
     pub fn new_on_system_adapter(
         size: PhysicalSize<u32>,
         high_performance: bool,
@@ -524,7 +603,7 @@ impl SoftwareRenderingContext {
     fn new_with_optional_refresh_driver(
         size: PhysicalSize<u32>,
         refresh_driver: Option<Rc<dyn RefreshDriver>>,
-        choose_adapter: fn(&Connection) -> Result<Adapter, Error>,
+        choose_adapter: ChooseAdapter,
         software: bool,
     ) -> Result<Self, Error> {
         if size.width == 0 || size.height == 0 {
@@ -542,9 +621,52 @@ impl SoftwareRenderingContext {
                 choose_adapter,
                 software,
             )?),
+            choose_adapter: Cell::new(choose_adapter),
+            software: Cell::new(software),
+        })
+    }
+
+    fn renew_with(&self, choose_adapter: ChooseAdapter, software: bool) -> Result<(), Error> {
+        let new = DrawnWith::new(
+            self.size.get(),
+            self.refresh_driver(),
             choose_adapter,
             software,
-        })
+        )?;
+        drop(self.drawn.replace(new));
+        // Taking the old context down can leave no context current.
+        self.make_current()
+    }
+
+    /// For handing the picture to other Direct3D code without copying it through memory
+    /// (issue #1225). Calls `take` with the Direct3D 11 device of the context, an
+    /// `ID3D11Device` with a reference that `take` releases, and the DXGI share handle of the
+    /// surface that is being drawn into. The surface is not bound meanwhile, so what was drawn
+    /// is in it and nothing more is drawn until `take` has returned.
+    #[cfg(all(windows, feature = "no-wgl"))]
+    pub fn with_unbound_surface(
+        &self,
+        take: &mut dyn FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void),
+    ) -> Result<(), Error> {
+        let drawn = self.drawn.borrow();
+        let rendering = &drawn.surfman_rendering_info;
+        rendering.make_current()?;
+        rendering.gleam_gl.flush();
+        let device = rendering.device.borrow();
+        let mut context = rendering.context.borrow_mut();
+        let Some(mut surface) = device.unbind_surface_from_context(&mut context)? else {
+            return Err(Error::Failed);
+        };
+        let share = surface.share_handle();
+        if let Some(share) = share {
+            take(device.native_device().d3d11_device.cast(), share.cast());
+        }
+        if let Err((error, returned)) = device.bind_surface_to_context(&mut context, surface) {
+            surface = returned;
+            let _ = device.destroy_surface(&mut context, &mut surface);
+            return Err(error);
+        }
+        share.map(drop).ok_or(Error::Failed)
     }
 
     /// Makes the context answer as one whose device is lost, until it is renewed. The device
@@ -556,6 +678,13 @@ impl SoftwareRenderingContext {
             .surfman_rendering_info
             .device_lost
             .set(true);
+    }
+
+    /// Has the driver lose the context, which is then noticed as a driver's loss is. This is
+    /// only possible with ANGLE (Windows): `false` elsewhere.
+    #[doc(hidden)]
+    pub fn lose_by_driver_for_testing(&self) -> bool {
+        self.drawn.borrow().surfman_rendering_info.lose_by_driver()
     }
 }
 
@@ -659,7 +788,7 @@ impl RenderingContext for SoftwareRenderingContext {
     }
 
     fn is_device_lost(&self) -> bool {
-        self.drawn.borrow().surfman_rendering_info.device_lost.get()
+        self.drawn.borrow().surfman_rendering_info.is_device_lost()
     }
 
     fn make_no_context_current(&self) -> Result<(), Error> {
@@ -669,32 +798,21 @@ impl RenderingContext for SoftwareRenderingContext {
             .make_no_context_current()
     }
 
-    /// The same kind of device again. On Windows the processor is taken if the card cannot be
-    /// had; Mesa's choice of the card stays with the display, so there is no such way on Linux.
+    /// The same kind of device again.
     fn renew(&self) -> Result<(), Error> {
-        let size = self.size.get();
-        let refresh_driver = self.refresh_driver();
-        let new = DrawnWith::new(
-            size,
-            refresh_driver.clone(),
-            self.choose_adapter,
-            self.software,
-        )
-        .or_else(|error| {
-            if self.software || ON_MESA {
-                return Err(error);
-            }
-            warn!("No new device on the card ({error:?}): drawing in software");
-            DrawnWith::new(
-                size,
-                refresh_driver,
-                Connection::create_software_adapter,
-                true,
-            )
-        })?;
-        drop(self.drawn.replace(new));
-        // Taking the old context down can leave no context current.
-        self.make_current()
+        self.renew_with(self.choose_adapter.get(), self.software.get())
+    }
+
+    /// Windows only in effect: Mesa's choice of the card stays with the display, so there is
+    /// no such way on Linux.
+    fn renew_in_software(&self) -> Result<(), Error> {
+        if ON_MESA || self.software.get() {
+            return Err(Error::UnsupportedOnThisPlatform);
+        }
+        self.renew_with(Connection::create_software_adapter, true)?;
+        self.choose_adapter.set(Connection::create_software_adapter);
+        self.software.set(true);
+        Ok(())
     }
 }
 
@@ -893,7 +1011,7 @@ impl RenderingContext for WindowRenderingContext {
     }
 
     fn is_device_lost(&self) -> bool {
-        self.surfman_context.device_lost.get()
+        self.surfman_context.is_device_lost()
     }
 
     fn make_no_context_current(&self) -> Result<(), Error> {
@@ -1391,6 +1509,30 @@ mod test {
             .read_to_image(DeviceIntRect::from_size(Size2D::new(16, 16)))
             .expect("a picture");
         assert_eq!(whole.dimensions(), (16, 16));
+        assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+    }
+
+    /// A loss that the driver itself brings about, not one that the context is told to claim.
+    /// The whole build takes ANGLE on Windows through this feature.
+    #[cfg(all(windows, feature = "no-wgl"))]
+    #[test]
+    fn a_context_that_the_driver_lost_says_so() {
+        let context = SoftwareRenderingContext::new(PhysicalSize::new(8, 8)).expect("a context");
+        assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
+        assert!(!context.is_device_lost());
+
+        assert!(context.lose_by_driver_for_testing());
+        // Asked first, with nothing in between: a loss while a frame is drawn is found so.
+        assert!(context.is_device_lost());
+        assert!(matches!(
+            context.make_current(),
+            Err(surfman::Error::MakeCurrentFailed(
+                surfman::WindowingApiError::ContextLost
+            ))
+        ));
+
+        context.renew().expect("a new device");
+        assert!(!context.is_device_lost());
         assert_eq!(draw(&context, 1.0), Rgba([255, 0, 0, 255]));
     }
 

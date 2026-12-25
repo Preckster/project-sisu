@@ -20,7 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -56,6 +56,8 @@ use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::settings::proxy;
+#[cfg(windows)]
+use crate::shared_picture::{Picture, Sender, Way};
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
@@ -158,8 +160,9 @@ impl PageWheel {
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    /// `width * height * 4` bytes, RGBA, top row first.
-    pub rgba: Vec<u8>,
+    /// `width * height * 4` bytes, RGBA, top row first. None where the window has the picture
+    /// as a shared texture (`--share-picture`).
+    pub rgba: Option<Vec<u8>>,
     pub timing: FrameTiming,
     /// From the start of the clock's last picture to the start of the engine's drawing.
     pub after_the_clock: Option<Duration>,
@@ -491,12 +494,16 @@ struct NoTab(
     Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// Set when the engine says that it draws no more.
     Rc<Cell<bool>>,
+    /// Set when the engine says that the processor draws the pages from now on.
+    Rc<Cell<bool>>,
 );
 
 impl ServoDelegate for NoTab {
     fn notify_error(&self, error: ServoError) {
-        if matches!(error, ServoError::DrawingStopped) {
-            self.2.set(true);
+        match error {
+            ServoError::DrawingStopped => self.2.set(true),
+            ServoError::PagesDrawnByProcessor => self.3.set(true),
+            _ => {},
         }
     }
 
@@ -1200,6 +1207,8 @@ impl View {
 /// cookies, storage, the cache and the preferences (rule WN2 of `docs/design/ux/windows.md`).
 pub struct Core {
     servo: Servo,
+    /// Set until a window has taken note that the processor draws the pages now.
+    pages_on_processor: Rc<Cell<bool>>,
     blocker: Option<Hook>,
     /// The pages of the tabs that have been closed, for the blocker.
     closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
@@ -1230,6 +1239,9 @@ pub struct Engine {
     active: usize,
     core: Rc<Core>,
     context: Rc<SoftwareRenderingContext>,
+    /// With `--share-picture`: what hands this window's picture to it as a shared texture.
+    #[cfg(windows)]
+    shared: Option<SharedPicture>,
     /// What every page is given when it is made: the scale, the zoom, and whether the page of the
     /// window has the keyboard.
     scale: Cell<f32>,
@@ -1245,6 +1257,8 @@ pub struct Engine {
     gather_asked: Cell<Option<u64>>,
     /// A picture that was not drawn because the window is hidden is waited for.
     held: Arc<AtomicBool>,
+    /// The pictures taken of this window, counted for [`lose_pages_card`].
+    frames_taken: Cell<u32>,
 }
 
 impl std::ops::Deref for Engine {
@@ -1286,6 +1300,41 @@ static CARD_FOR_PAGES: OnceLock<bool> = OnceLock::new();
 /// that cannot start, the processor draws them. Call it before the engine is started.
 pub fn draw_pages_on_the_card(high_performance: bool) {
     let _ = CARD_FOR_PAGES.set(high_performance);
+}
+
+/// Set if the picture is to be handed to the window as a shared texture.
+static SHARE_PICTURE: OnceLock<()> = OnceLock::new();
+
+/// Has the engine hand its picture to the window as a shared texture and not as a copy through
+/// memory (`--share-picture`, issue #1225; Windows only). Where that cannot be done, the
+/// picture is copied. Call it before the engine is started.
+pub fn share_the_picture() {
+    let _ = SHARE_PICTURE.set(());
+}
+
+#[cfg(windows)]
+struct SharedPicture {
+    sender: RefCell<Sender>,
+    picture: Arc<Picture>,
+}
+
+/// Where `--lose-card` is with the pages' device.
+static PAGES_CARD: AtomicU8 = AtomicU8::new(PAGES_CARD_LEFT_ALONE);
+const PAGES_CARD_LEFT_ALONE: u8 = 0;
+const PAGES_CARD_TO_LOSE: u8 = 1;
+const PAGES_CARD_LOST: u8 = 2;
+const PAGES_CARD_REPLACED: u8 = 3;
+
+/// Has the engine's graphics device taken away once two pictures have been taken
+/// (`--lose-card` with `--card-for-pages`, issue #1416). The device itself is left as it is:
+/// the engine is only told that it is lost. Call it before the engine is started.
+pub fn lose_pages_card() {
+    PAGES_CARD.store(PAGES_CARD_TO_LOSE, Ordering::SeqCst);
+}
+
+/// Whether a picture has been taken from a device that replaced the one taken away.
+pub fn pages_card_replaced() -> bool {
+    PAGES_CARD.load(Ordering::SeqCst) == PAGES_CARD_REPLACED
 }
 
 /// What the engine draws the pages into: in software, unless the card was asked for. Either way
@@ -1344,6 +1393,24 @@ fn options() -> Opts {
 }
 
 impl Engine {
+    /// The part of `--lose-card` for the pages' device, after a picture has been taken.
+    fn lose_or_find_pages_card(&self) {
+        match PAGES_CARD.load(Ordering::SeqCst) {
+            PAGES_CARD_TO_LOSE if self.frames_taken.get() >= 2 => {
+                eprintln!("preck-shell: the pages' graphics device is taken away");
+                PAGES_CARD.store(PAGES_CARD_LOST, Ordering::SeqCst);
+                self.context.lose_for_testing();
+                // The engine notices a loss when it next draws.
+                self.view().webview.paint();
+            },
+            PAGES_CARD_LOST if !self.context.is_device_lost() => {
+                eprintln!("preck-shell: a new graphics device draws the pages");
+                PAGES_CARD.store(PAGES_CARD_REPLACED, Ordering::SeqCst);
+            },
+            _ => {},
+        }
+    }
+
     /// Starts the engine with one page, at `size` physical pixels, showing `url`.
     ///
     /// `wake` is called, on any thread, whenever the engine wants [`Engine::spin`] to be called.
@@ -1475,10 +1542,12 @@ impl Engine {
         servo.setup_logging();
         let closed: Rc<RefCell<ClosedTabs<WebViewId>>> = Rc::default();
         let drawing_stopped: Rc<Cell<bool>> = Rc::default();
+        let pages_on_processor: Rc<Cell<bool>> = Rc::default();
         servo.set_delegate(Rc::new(NoTab(
             blocker.clone(),
             closed.clone(),
             drawing_stopped.clone(),
+            pages_on_processor.clone(),
         )));
         // The engine hands the window no request for a permission unless these are on (issue
         // #322): the window takes each request (`PermissionAsk`) and asks the person.
@@ -1504,6 +1573,7 @@ impl Engine {
             blocker,
             closed,
             drawing_stopped,
+            pages_on_processor,
             place: Rc::default(),
             source: Rc::default(),
             backend: Rc::new(RefCell::new(location::Backend::of_this_system())),
@@ -1524,7 +1594,17 @@ impl Engine {
         scale: f32,
         zoom: f32,
     ) -> Engine {
+        #[cfg(windows)]
+        let shared = SHARE_PICTURE.get().map(|()| {
+            let wake = core.wake.clone();
+            SharedPicture {
+                sender: RefCell::default(),
+                picture: Picture::new(move || wake()),
+            }
+        });
         Engine {
+            #[cfg(windows)]
+            shared,
             proxy_password: Rc::default(),
             views: Vec::new(),
             active: 0,
@@ -1538,6 +1618,7 @@ impl Engine {
             gather: RefCell::default(),
             gather_asked: Cell::new(None),
             held: Arc::default(),
+            frames_taken: Cell::new(0),
         }
     }
 
@@ -1889,6 +1970,18 @@ impl Engine {
     /// (issue #968).
     pub fn drawing_stopped(&self) -> bool {
         self.drawing_stopped.get()
+    }
+
+    /// Whether the processor has just taken over the drawing of the pages from a graphics
+    /// card that is lost (issue #1416). True once.
+    pub fn take_pages_on_processor(&self) -> bool {
+        self.pages_on_processor.take()
+    }
+
+    /// Makes the engine say that the processor draws the pages, for the test of the window.
+    #[doc(hidden)]
+    pub fn say_pages_on_processor_for_testing(&self) {
+        self.pages_on_processor.set(true);
     }
 
     /// Ends the thread that draws the shown page, for the test of what follows.
@@ -2263,8 +2356,60 @@ impl Engine {
         (!name.is_empty()).then_some(name)
     }
 
+    /// The picture that the window draws from the graphics card, where it is shared.
+    #[cfg(windows)]
+    pub fn shared_picture(&self) -> Option<Arc<Picture>> {
+        let shared = self.shared.as_ref()?;
+        (!matches!(shared.picture.way(), Way::Copy(_))).then(|| shared.picture.clone())
+    }
+
+    /// How the picture reaches the window, for `--check-smooth`.
+    pub fn picture_way(&self) -> String {
+        #[cfg(windows)]
+        if let Some(shared) = &self.shared {
+            match shared.picture.way() {
+                Way::Shared => return "shared on the graphics card".to_string(),
+                Way::Copy(why) => return format!("copied through memory ({why})"),
+                Way::Untried => {},
+            }
+        }
+        "copied through memory".to_string()
+    }
+
+    /// Hands what was just drawn to the window as a shared texture. `true` if the window needs
+    /// no copy of it.
+    fn share(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(shared) = &self.shared {
+            match crate::drawing::said() {
+                Some(crate::drawing::Drawer::Card) => {
+                    let sent = shared
+                        .sender
+                        .borrow_mut()
+                        .send(&*self.context, &shared.picture);
+                    return sent && shared.picture.way() == Way::Shared;
+                },
+                Some(crate::drawing::Drawer::Processor) => shared
+                    .picture
+                    .give_up("the window is drawn by the processor".to_string()),
+                // The window has not drawn the page yet.
+                None => {},
+            }
+        }
+        false
+    }
+
     /// The next picture of the page, if the engine has drawn something new since the last call.
     pub fn take_frame(&self) -> Option<Frame> {
+        // The window lost the shared picture: it gets one by a copy, though nothing is new.
+        #[cfg(windows)]
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| shared.picture.take_wants_copy())
+        {
+            self.view().shared.frame_ready.set(true);
+        }
         if !self.view().shared.frame_ready.get() {
             return None;
         }
@@ -2294,16 +2439,29 @@ impl Engine {
         let size = self.context.size();
         let area =
             DeviceIntRect::from_size(DeviceIntSize::new(size.width as i32, size.height as i32));
-        let image = self.context.read_to_image(area);
+        let image = if self.share() {
+            None
+        } else {
+            Some(self.context.read_to_image(area))
+        };
         // Servo wants the buffers swapped after every frame it draws.
         self.context.present();
-        let image = image?;
+        let (width, height, rgba) = match image {
+            Some(image) => {
+                let image = image?;
+                (image.width(), image.height(), Some(image.into_raw()))
+            },
+            None => (size.width, size.height, None),
+        };
         let read = Instant::now();
+        self.frames_taken
+            .set(self.frames_taken.get().saturating_add(1));
+        self.lose_or_find_pages_card();
 
         Some(Frame {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.into_raw(),
+            width,
+            height,
+            rgba,
             timing: FrameTiming {
                 paint: painted - started,
                 read_back: read - painted,

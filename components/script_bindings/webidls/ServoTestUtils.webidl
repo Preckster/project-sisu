@@ -31,6 +31,11 @@ namespace ServoTestUtils {
   [Exposed=Window]
   undefined stateNoSandboxingFlags();
 
+  // Switches service workers on in this process only, not in the first one. Pages that are
+  // made after the call have them.
+  [Exposed=Window]
+  undefined turnOnServiceWorkersHere();
+
   undefined ensureAccessibilityActive();
 
   // How many blobs and files this global keeps the data of.

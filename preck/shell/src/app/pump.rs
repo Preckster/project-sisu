@@ -16,6 +16,9 @@ impl App {
             return Task::none();
         };
         engine.spin();
+        if engine.take_pages_on_processor() {
+            self.card_said = Some(strings::PAGES_BY_PROCESSOR);
+        }
         // What the blocker stopped, and the documents that began, for the site button's count.
         for seen in engine.take_seen() {
             // A new document ends what the engine said of the last one, for the line (NM5): on a
@@ -64,7 +67,10 @@ impl App {
             let started = Instant::now();
             let (width, height, timing) = (frame.width, frame.height, frame.timing);
             let after_the_clock = frame.after_the_clock;
-            self.frame = Some(Handle::from_rgba(width, height, frame.rgba));
+            // With no pixels the window draws the shared texture.
+            self.frame = frame
+                .rgba
+                .map(|rgba| Handle::from_rgba(width, height, rgba));
             self.frames += 1;
             let image = started.elapsed();
             self.stats.record(timing, image, width, height);
@@ -342,7 +348,7 @@ impl App {
                         EXIT_CODE.store(1, Ordering::Relaxed);
                     },
                 }
-                if passed && self.options.stats && self.frame.is_some() {
+                if passed && self.options.stats && self.frames > 0 {
                     // Time some redraws of the whole window first; the report comes after.
                     limit::step("timing redraws of the window");
                     return self.bench_round(Bench::default(), None);

@@ -27,7 +27,7 @@ use net_traits::{
 };
 use script_bindings::error::{Error, ErrorResult};
 use script_bindings::inheritance::Castable;
-use script_traits::{DocumentActivity, NewPipelineInfo, WebViewState};
+use script_traits::{DocumentActivity, NewPipelineInfo, RestoredHistoryState, WebViewState};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{
@@ -182,6 +182,9 @@ pub(crate) struct InProgressLoad {
     pub(crate) target_snapshot_params: TargetSnapshotParams,
     /// Name of this iframe, if any
     pub(crate) frame_name: Option<String>,
+    /// The state of the history entry, for a page that history loads again.
+    #[no_trace]
+    pub(crate) history_state: Option<RestoredHistoryState>,
     /// A redirect to another site that another process's navigation was answered with, to follow
     /// in place of fetching the address (issue #941).
     #[no_trace]
@@ -214,6 +217,7 @@ impl InProgressLoad {
             user_content_manager_id: new_pipeline_info.user_content_manager_id,
             target_snapshot_params: new_pipeline_info.target_snapshot_params,
             frame_name: new_pipeline_info.frame_name,
+            history_state: new_pipeline_info.history_state,
             redirect: new_pipeline_info.redirect,
             post_became_get: false,
         }

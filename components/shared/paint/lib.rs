@@ -112,7 +112,7 @@ pub enum PaintMessage {
     /// WebRender has produced a new frame. This message informs `Paint` that
     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-    /// The last is the number of the painter's WebRender instance, one higher at each renewal.
+    /// The last is the number of the painter's WebRender instance. No two have the same.
     NewWebRenderFrameReady(PainterId, DocumentId, bool, u32),
     /// Script or the Constellation is notifying the renderer that a Pipeline has finished
     /// shutting down. The renderer will not discard the Pipeline until both report that

@@ -97,6 +97,13 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
+    // For every process of the browser: pages can run in this one and in those it starts.
+    #[cfg(all(feature = "window", feature = "media-gstreamer", target_os = "linux"))]
+    // SAFETY: this is the start of the process, before anything makes a thread.
+    unsafe {
+        servo::choose_playback_pipeline()
+    };
+
     // Before anything else: a program that was started to run pages for another one opens no
     // window and no profile, and reads no other argument (`content_process.rs`).
     if let Some(code) = content_process::run_if_asked() {
@@ -166,6 +173,9 @@ fn run() -> ExitCode {
         });
     if on_the_card {
         preck_shell::engine::draw_pages_on_the_card(drawing::fast_card_preferred());
+    }
+    if options.share_picture {
+        preck_shell::engine::share_the_picture();
     }
 
     // A check of the window, and a run for a picture, ends by itself if it hangs, and says
@@ -295,6 +305,10 @@ fn run() -> ExitCode {
         preck_shell::panics::card_is_lost_on_purpose();
         iced_wgpu::loss::lose_after(2);
     }
+    let lose_pages_card = lose_card && options.card_for_pages;
+    if lose_pages_card {
+        preck_shell::engine::lose_pages_card();
+    }
 
     limit::step("starting the window");
     if let Err(error) = preck_shell::app::run(options) {
@@ -305,6 +319,10 @@ fn run() -> ExitCode {
     let code = preck_shell::app::exit_code() as u8;
     if lose_card && code == 0 && !iced_wgpu::loss::recovered() {
         eprintln!("preck-shell: no frame was shown after the graphics card was lost");
+        return ExitCode::from(1);
+    }
+    if lose_pages_card && code == 0 && !preck_shell::engine::pages_card_replaced() {
+        eprintln!("preck-shell: no page was drawn after its graphics device was lost");
         return ExitCode::from(1);
     }
     ExitCode::from(code)

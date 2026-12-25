@@ -26,7 +26,6 @@ libz-sys | compiled | window/windows servoshell/windows boa/windows | zlib (C), 
 mozangle | compiled | window servoshell boa | ANGLE (C++): the translator of WebGL shaders and, on Windows, the two DLLs.
 mozjs_sys | compiled | window servoshell | SpiderMonkey (C++), with ICU and what else is in its source tree.
 tikv-jemalloc-sys | compiled | servoshell/linux boa/linux | jemalloc (C), the allocator of servoshell on Linux.
-zstd-sys | compiled | window servoshell boa | Zstandard (C and one file of assembly), for answers from the network.
 
 # With Boa only.
 psm | compiled | boa | One small file of assembly that reads and switches the stack, for `stacker`.

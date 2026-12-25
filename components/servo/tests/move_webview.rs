@@ -307,3 +307,110 @@ fn test_a_page_moves_to_another_rendering_context_without_loading_again() {
     );
     let _ = server.close();
 }
+
+/// Text, an image and a canvas, nothing that is drawn with GL.
+fn plain_page(colour: &str, words: &str) -> url::Url {
+    url::Url::parse(&format!(
+        "data:text/html,<meta charset=utf-8><body style='margin:0;background:{colour}'>\
+         <p style='margin:0;font-size:30px'>{words}</p>\
+         <canvas id=c width=50 height=50 style='position:absolute;top:100px;left:0'></canvas>\
+         <script>let g = c.getContext('2d'); g.fillStyle = 'purple'; \
+         g.fillRect(0, 0, 50, 50);</script>"
+    ))
+    .expect("an address")
+}
+
+fn open(test: &ServoTest, context: &Rc<dyn RenderingContext>, url: url::Url) -> WebView {
+    let webview = WebViewBuilder::new(test.servo(), context.clone())
+        .delegate(Rc::new(WebViewDelegateImpl::default()))
+        .url(url)
+        .build();
+    webview.show();
+    picture(test, &webview);
+    webview
+}
+
+/// A page moves into a window that has a tab of its own, so that two painters of
+/// different ids draw into one context, in turn. Then back, and the device is lost.
+#[test]
+fn test_a_page_moves_into_a_window_with_tabs() {
+    let test = ServoTest::new();
+    test.set_deadline(Duration::from_secs(90));
+    let first = test.rendering_context.clone();
+    let software = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(500, 500)).expect("a rendering context"),
+    );
+    let second: Rc<dyn RenderingContext> = software.clone();
+
+    let stays = open(&test, &first, plain_page("white", "First stays"));
+    stays.hide();
+    let moves = open(&test, &first, plain_page("yellow", "This one moves"));
+    let own = open(&test, &second, plain_page("aqua", "Own tab"));
+    let moves_before = painted(&test, &moves);
+    let own_before = painted(&test, &own);
+    assert!(moves_before != own_before);
+
+    own.hide();
+    moves.move_to_rendering_context(second.clone());
+    assert!(painted(&test, &moves) == moves_before, "moved page");
+    // In turn, as when tabs are switched.
+    for round in 0..3 {
+        moves.hide();
+        own.show();
+        assert!(painted(&test, &own) == own_before, "own {round}");
+        own.hide();
+        moves.show();
+        assert!(painted(&test, &moves) == moves_before, "moved {round}");
+    }
+
+    // A tab opened now in the second window.
+    moves.hide();
+    let new = open(&test, &second, plain_page("aqua", "Own tab"));
+    assert!(painted(&test, &new) == own_before, "new tab");
+    drop(new);
+    moves.show();
+
+    // One resize of the window reaches both painters.
+    moves.resize(PhysicalSize::new(400, 450));
+    moves.hide();
+    own.show();
+    test.spin_for(
+        || "the own tab to be 400 pixels wide".to_owned(),
+        || run(&test, &own, "innerWidth") != JSValue::Number(400.0),
+    );
+    assert_eq!(painted(&test, &own).dimensions(), (400, 450));
+    own.resize(PhysicalSize::new(500, 500));
+    assert!(painted(&test, &own) == own_before, "own resized back");
+    own.hide();
+    moves.show();
+    assert!(painted(&test, &moves) == moves_before, "moved resized back");
+
+    // The device of the second window is lost: both are drawn again.
+    software.lose_for_testing();
+    moves.paint();
+    assert!(painted(&test, &moves) == moves_before, "moved after a loss");
+    moves.hide();
+    own.show();
+    assert!(painted(&test, &own) == own_before, "own after a loss");
+
+    // The own tab closes; the moved page goes on, and then goes back.
+    drop(own);
+    moves.show();
+    assert!(painted(&test, &moves) == moves_before, "own closed");
+    moves.move_to_rendering_context(first.clone());
+    assert!(painted(&test, &moves) == moves_before, "moved back");
+    moves.hide();
+    stays.show();
+    assert!(dark_in_first_line(&painted(&test, &stays)) > 100, "stays");
+}
+
+fn dark_in_first_line(image: &RgbaImage) -> usize {
+    (0..40)
+        .flat_map(|y| (0..300).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            image.get_pixel(x, y).0[..3]
+                .iter()
+                .all(|channel| *channel < 90)
+        })
+        .count()
+}

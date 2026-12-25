@@ -174,7 +174,7 @@ impl App {
     pub(super) fn window(program: Program, mut options: Options, system: look::System) -> App {
         // Every window is of the profile that the program holds.
         options.profile.clone_from(&program.folder);
-        program.open_window();
+        let number = program.open_window();
         let context = program.context.clone();
         let loaded = program.loaded.clone();
         let text_scale = settings_window::text_scale(&loaded.borrow().profile, &context);
@@ -190,6 +190,7 @@ impl App {
         let settings_seen = loaded.borrow().changes;
         let applied = loaded.borrow().profile.clone();
         let mut app = App {
+            number,
             focused: true,
             shown: false,
             wants_window: false,
@@ -285,6 +286,7 @@ impl App {
             menu: menu::MenuState::default(),
             tab_menu: None,
             downloads_said: None,
+            card_said: None,
             kept_said: options
                 .keeps_nothing
                 .as_ref()
