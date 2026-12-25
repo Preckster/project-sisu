@@ -34,6 +34,11 @@ slow-timeout = { period = "15s", terminate-after = 4 }
 filter = 'test(test_sandboxed_page_with_many_workers)'
 slow-timeout = { period = "15s", terminate-after = 4 }
 
+# It waits for the cancel of late `keepalive` requests, 30 seconds (issue #1061).
+[[profile.default.overrides]]
+filter = 'test(late_keepalive_fetches_are_cancelled)'
+slow-timeout = { period = "15s", terminate-after = 4 }
+
 [profile.ci.junit]
 path = "junit.xml"
 

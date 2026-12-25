@@ -32,6 +32,8 @@ use paint_api::viewport_description::ViewportDescription;
 use paint_api::{CrossProcessPaintApi, PaintMessage, SerializableDisplayListPayload};
 use preck_broker::paint::MOST_WAITING_WITH_CHANNELS;
 use preck_broker::{MOST_PENDING_REPLIES, MOST_REFUSALS_IN_WINDOW, ProcessRecord};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use servo_base::Epoch;
 use servo_base::generic_channel::{
     self, GenericCallback, GenericSender, GenericSharedMemory, SendError,
@@ -179,13 +181,20 @@ fn process(
 /// The process's way to painting as a process that does not keep to `CrossProcessPaintApi` has
 /// it: the sending end, to write any message into.
 fn raw(api: &CrossProcessPaintApi) -> GenericCallback<PaintMessage> {
+    raw_as(api)
+}
+
+/// [`raw`], to write what is a `T`.
+fn raw_as<T: DeserializeOwned + Serialize + Send + 'static>(
+    api: &CrossProcessPaintApi,
+) -> GenericCallback<T> {
     let (sender, receiver) = ipc::channel::<CrossProcessPaintApi>().expect("a channel");
     sender
         .send(api.clone())
         .expect("sending the way to painting");
     receiver
         .to_opaque()
-        .to::<GenericCallback<PaintMessage>>()
+        .to::<GenericCallback<T>>()
         .recv()
         .expect("the sending end")
 }
@@ -300,6 +309,38 @@ fn a_display_list_without_its_data_does_not_stop_the_window() {
     silent_after(|process, announced| {
         announced.info.send(info(process, 1)).expect("sending");
     });
+}
+
+/// Issue #1372: bytes that are no message are refused and counted, as on the other gates, and
+/// count towards ending the process (check 50). The log's bound is the record's, as for every
+/// refusal.
+#[test]
+fn a_message_that_cannot_be_read_is_refused_and_counted() {
+    let (painting, painted) = window();
+    let process = process(1, &painting);
+    // A number where an enum has a few variants.
+    let unreadable = raw_as::<u32>(&process.api);
+    unreadable.send(u32::MAX).expect("sending");
+    refused_within(&process.record, 1, AT_ONCE);
+    let refusal = &process.record.refusals()[0];
+    assert_eq!(
+        (refusal.channel, refusal.message),
+        ("paint", "(unreadable)")
+    );
+    assert_eq!(process.record.why_to_end(LONG), None);
+
+    // The gate goes on, and what it could not read did not get to painting.
+    process
+        .api
+        .update_epoch(process.webview, process.page, Epoch(7));
+    assert_eq!(next(&painted, AT_ONCE), Painted::UpdateEpoch(7));
+
+    // With the first one, the 1,000 refusals that end a process.
+    for _ in 1..1000 {
+        unreadable.send(u32::MAX).expect("sending");
+    }
+    refused_within(&process.record, 1000, LONG);
+    assert!(process.record.why_to_end(LONG).is_some());
 }
 
 /// The form that carries the data is the first process's own: a process that writes it is
