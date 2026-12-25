@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use servo_constellation_traits::PortMessageTask;
 
-/// Who gave the constellation a message that is to wait.
+/// Who a message that is to wait is counted against.
+#[derive(Clone)]
 pub(crate) enum PortSender {
     /// A thread of this process: there is no boundary, and nothing is bounded.
     Unbounded,
@@ -23,6 +24,15 @@ pub(crate) enum PortSender {
     /// A content process that is gone: nothing more of it is kept.
     #[cfg(feature = "multiprocess")]
     Gone,
+}
+
+impl PortSender {
+    /// Whose share of what may wait a message of this sender takes: that of `keeper`, the
+    /// process that keeps the port on its way, if there is one. So a port that does not arrive
+    /// takes nothing from what its sender posts to other ports.
+    pub(crate) fn counted_against(self, keeper: Option<PortSender>) -> PortSender {
+        keeper.unwrap_or(self)
+    }
 }
 
 /// The messages that wait for one port, in the order that they came.
@@ -168,6 +178,9 @@ mod tests {
         let (bytes, shared) = weight(&pictures(2));
         assert_eq!(shared, 2);
         assert!(bytes >= 2 * pixel_bytes, "{bytes}");
+        // The queue to the receiving process is told that it is a port's.
+        let measured = servo_base::generic_channel::measure_answer(&message(Default::default()));
+        assert!(measured.port_regions.is_some());
 
         // A port that is sent on with its buffer.
         let id = MessagePortId::new();
@@ -225,5 +238,27 @@ mod tests {
             backlog.into_tasks().len(),
             preck_broker::MOST_WAITING_PORT_MESSAGES
         );
+    }
+
+    #[test]
+    fn a_port_on_its_way_takes_from_the_share_of_who_keeps_it_there() {
+        PipelineNamespace::install(PipelineNamespaceId(1));
+        let poster = preck_broker::ProcessRecord::quiet("poster");
+        let keeper = preck_broker::ProcessRecord::quiet("keeper");
+        let from = PortSender::Process(Arc::clone(&poster));
+        let kept_by_other = from
+            .clone()
+            .counted_against(Some(PortSender::Process(Arc::clone(&keeper))));
+        let mut kept = PortBacklog::default();
+        for _ in 0..preck_broker::MOST_WAITING_PORT_MESSAGES + 5 {
+            kept.push(message(Default::default()), &kept_by_other);
+        }
+        assert_eq!(keeper.refusals().len(), 5);
+
+        // Another port of the same poster still takes what it posts.
+        let mut own = PortBacklog::default();
+        own.push(message(Default::default()), &from.counted_against(None));
+        assert_eq!(own.into_tasks().len(), 1);
+        assert_eq!(poster.refusals().len(), 0);
     }
 }

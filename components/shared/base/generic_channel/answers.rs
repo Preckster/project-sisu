@@ -60,6 +60,11 @@ pub trait AnswerOutbox: Send + Sync {
     /// answer's size, and [`ANSWER_OVERHEAD`]). `false` if the queue holds too much already or has
     /// ended, and the job is dropped.
     fn submit(&self, job: AnswerJob, bytes: usize) -> bool;
+
+    /// The same for what carries messages of a message port ([`note_port_message`]), with
+    /// `regions` pieces of shared memory in it. These wait under a bound of their own: what was
+    /// kept for a port is handed over at once, and may be far more than the other answers.
+    fn submit_port_messages(&self, job: AnswerJob, bytes: usize, regions: usize) -> bool;
 }
 
 /// What a scope gives for one sender that was read.
@@ -99,9 +104,9 @@ thread_local! {
     /// A channel whose receiving end is gone, to take the descriptors that measuring an answer
     /// left behind out of this thread (see [`answer_size`]).
     static DRAIN: RefCell<Option<IpcSender<()>>> = const { RefCell::new(None) };
-    /// `Some` while this thread measures an answer ([`answer_size`]): the bytes that the types in
-    /// the answer have told [`note_region`] of, which postcard does not see.
-    static MEASURING: Cell<Option<usize>> = const { Cell::new(None) };
+    /// `Some` while this thread measures an answer ([`measure_answer`]): what the types in the
+    /// answer have told of, which postcard does not see.
+    static MEASURING: Cell<Option<Noted>> = const { Cell::new(None) };
 }
 
 /// Whether this thread is measuring an answer ([`answer_size`]) and not sending it. A type that
@@ -116,11 +121,33 @@ pub(crate) fn measuring() -> bool {
 /// until the answer has been written, so the answer costs its length. Does nothing when the
 /// thread is not measuring.
 pub(crate) fn note_region(len: usize) {
+    note(|noted| {
+        noted.bytes = noted.bytes.saturating_add(len);
+        noted.regions += 1;
+    });
+}
+
+/// A message of a message port is in what this thread is measuring. Does nothing when the thread
+/// is not measuring.
+pub fn note_port_message() {
+    note(|noted| noted.port_message = true);
+}
+
+fn note(change: impl FnOnce(&mut Noted)) {
     MEASURING.with(|measuring| {
-        if let Some(held) = measuring.get() {
-            measuring.set(Some(held.saturating_add(len)));
+        if let Some(mut noted) = measuring.get() {
+            change(&mut noted);
+            measuring.set(Some(noted));
         }
     });
+}
+
+/// What the types in a measured answer tell of themselves.
+#[derive(Clone, Copy, Default)]
+struct Noted {
+    bytes: usize,
+    regions: usize,
+    port_message: bool,
 }
 
 /// Ends the measure of [`answer_size`], also when a `Serialize` panics.
@@ -128,12 +155,14 @@ struct Measure;
 
 impl Measure {
     fn begin() -> Measure {
-        MEASURING.with(|measuring| measuring.set(Some(0)));
+        MEASURING.with(|measuring| measuring.set(Some(Noted::default())));
         Measure
     }
 
-    fn end(self) -> usize {
-        MEASURING.with(|measuring| measuring.take()).unwrap_or(0)
+    fn end(self) -> Noted {
+        MEASURING
+            .with(|measuring| measuring.take())
+            .unwrap_or_default()
     }
 }
 
@@ -334,10 +363,24 @@ where
 /// the answer by the measure ([`measuring`]); a plain `IpcReceiver` would be, and is turned away
 /// where the answer's sender is read ([`carries_ipc_receiver`]).
 pub fn answer_size<T: Serialize>(answer: &T) -> usize {
+    measure_answer(answer).bytes
+}
+
+/// What [`measure_answer`] finds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MeasuredAnswer {
+    /// The answer's [`answer_size`].
+    pub bytes: usize,
+    /// `Some` if the answer carries messages of a message port: its pieces of shared memory.
+    pub port_regions: Option<usize>,
+}
+
+/// [`answer_size`], and whether the answer is one for [`AnswerOutbox::submit_port_messages`].
+pub fn measure_answer<T: Serialize>(answer: &T) -> MeasuredAnswer {
     let measure = Measure::begin();
     let size = postcard::serialize_with_flavor(answer, postcard::ser_flavors::Size::default())
         .unwrap_or(0);
-    let regions = measure.end();
+    let noted = measure.end();
     DRAIN.with(|drain| {
         let mut drain = drain.borrow_mut();
         if drain.is_none() &&
@@ -350,7 +393,12 @@ pub fn answer_size<T: Serialize>(answer: &T) -> usize {
             let _ = sender.send(());
         }
     });
-    size.saturating_add(regions).saturating_add(ANSWER_OVERHEAD)
+    MeasuredAnswer {
+        bytes: size
+            .saturating_add(noted.bytes)
+            .saturating_add(ANSWER_OVERHEAD),
+        port_regions: noted.port_message.then_some(noted.regions),
+    }
 }
 
 /// The sender that the first process's threads answer into instead of `sender`. An error gives
@@ -430,9 +478,15 @@ where
                 target = None;
                 return;
             }
-            let (answer, bytes) = match &follow {
+            let (answer, measured) = match &follow {
                 Some((stream, later)) => match (stream.follow)(later, answer) {
-                    Ok(answer) => (answer, stream.bytes.saturating_add(ANSWER_OVERHEAD)),
+                    Ok(answer) => (
+                        answer,
+                        MeasuredAnswer {
+                            bytes: stream.bytes.saturating_add(ANSWER_OVERHEAD),
+                            port_regions: None,
+                        },
+                    ),
                     Err(reason) => {
                         log::warn!("a stream of the process is closed: {reason}");
                         target = None;
@@ -440,31 +494,32 @@ where
                     },
                 },
                 None => {
-                    let bytes = answer_size(&answer);
-                    (answer, bytes)
+                    let measured = measure_answer(&answer);
+                    (answer, measured)
                 },
             };
             let write = Arc::clone(sender);
             // Each queued answer holds the count of the sender, and the descriptor with it, until
             // it has been written or dropped.
             let held = Arc::clone(&keep);
-            let queued = outbox.submit(
-                Box::new(move || {
-                    let _held = held;
-                    let Some(sender) = current_sender(&write) else {
-                        return;
-                    };
-                    // A process that is gone, or that closed the channel, is an error that
-                    // nobody is told of: the answer had nobody to read it. But a write can also
-                    // fail while the process is there: on Windows a large answer that is not
-                    // taken in time is given up (`preck_process::LARGE_SEND_LIMIT`). So the
-                    // stream ends here, and the answers that are queued behind are not written.
-                    if sender.send(answer).is_err() {
-                        *write.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                    }
-                }),
-                bytes,
-            );
+            let job: AnswerJob = Box::new(move || {
+                let _held = held;
+                let Some(sender) = current_sender(&write) else {
+                    return;
+                };
+                // A process that is gone, or that closed the channel, is an error that nobody is
+                // told of: the answer had nobody to read it. But a write can also fail while the
+                // process is there: on Windows a large answer that is not taken in time is given
+                // up (`preck_process::LARGE_SEND_LIMIT`). So the stream ends here, and the
+                // answers that are queued behind are not written.
+                if sender.send(answer).is_err() {
+                    *write.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                }
+            });
+            let queued = match measured.port_regions {
+                Some(regions) => outbox.submit_port_messages(job, measured.bytes, regions),
+                None => outbox.submit(job, measured.bytes),
+            };
             if !queued {
                 // The answers already queued are written, and then the channel closes: the
                 // sender that the process wrote is dropped here and by the last of them.

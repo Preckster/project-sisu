@@ -3380,6 +3380,9 @@ where
                 );
                 continue;
             };
+            let sender = sender
+                .clone()
+                .counted_against(self.port_keeper(entry.sent_off_by));
             let new_info = match entry.state {
                 TransferState::CompletionFailed(mut current_buffer) => {
                     // The transfer failed,
@@ -3539,7 +3542,13 @@ where
         task: PortMessageTask,
         source_pipeline_id: PipelineId,
     ) {
-        let sender = self.port_sender(source_pipeline_id);
+        let sent_off_by = self
+            .message_ports
+            .get(&port_id)
+            .and_then(|info| info.sent_off_by);
+        let sender = self
+            .port_sender(source_pipeline_id)
+            .counted_against(self.port_keeper(sent_off_by));
         let Some(info) = self.message_ports.get_mut(&port_id) else {
             return warn!(
                 "Constellation asked to re-route msg to unknown messageport {:?}",
@@ -3598,6 +3607,25 @@ where
                 "Constellation asked to mark unknown messageport as shipped {:?}",
                 port_id
             );
+        }
+    }
+
+    /// The process that keeps a port on its way: the one that `sent_off_by` runs, which last
+    /// sent it off, if that is known.
+    fn port_keeper(&self, sent_off_by: Option<ScriptEventLoopId>) -> Option<PortSender> {
+        #[cfg(feature = "multiprocess")]
+        {
+            let sent_off_by = sent_off_by?;
+            self.event_loops()
+                .iter()
+                .find(|event_loop| event_loop.id() == sent_off_by)
+                .and_then(|event_loop| event_loop.process_record().cloned())
+                .map(PortSender::Process)
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        {
+            let _ = sent_off_by;
+            None
         }
     }
 
