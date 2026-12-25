@@ -73,7 +73,7 @@ impl Layer {
             Surface::Question(_) => Layer::Question,
             Surface::Notification(_) => Layer::Notification,
             Surface::Menu(_) => Layer::Menu,
-            Surface::TabMenu(_) => return None,
+            Surface::TabMenu(_) | Surface::GroupMenu(_) => return None,
         })
     }
 }
@@ -234,9 +234,7 @@ impl App {
             // The question hangs from the site button, under the toolbar, and does not stop the
             // page: a click outside it reaches the page (rule PK9).
             Surface::Question(question) => page_area::question(
-                self.risen(
-                    way,
-                    kind,
+                self.moving(
                     question_view::card(
                         paint,
                         question,
@@ -246,7 +244,19 @@ impl App {
                         crate::toolbar::rows_are_stacked(self.window_width),
                         crate::toolbar::is_low(self.window_height),
                         Message::QuestionScrolled,
+                        self.permissions.showing(),
+                        Message::QuestionSeen,
                     ),
+                    way,
+                    Origin::Above,
+                    kind,
+                    // It comes once: not again when it changes its place in a low window.
+                    if self.surfaces.slides(kind) {
+                        motion::COME
+                    } else {
+                        Duration::ZERO
+                    },
+                    motion::GO,
                 ),
                 page_area::under_the_button(self.window_width, look::QUESTION_WIDTH),
             ),
@@ -291,9 +301,98 @@ impl App {
                 .align_top(Fill)
             },
             // These have places of their own in the window.
-            Surface::TabMenu(_) | Surface::Find(_) | Surface::Sidebar(_) => return None,
+            Surface::TabMenu(_) |
+            Surface::GroupMenu(_) |
+            Surface::Find(_) |
+            Surface::Sidebar(_) => return None,
         };
         Some(page_area::hung(hung, inset))
+    }
+}
+
+/// The whole window as Iced holds it from one picture to the next.
+#[cfg(test)]
+pub(super) struct Drawn {
+    tree: iced::advanced::widget::Tree,
+    renderer: iced::Renderer,
+}
+
+#[cfg(test)]
+impl Drawn {
+    pub(crate) fn new() -> Self {
+        // The window's own fonts first: a font that another test loads between two pictures
+        // would change the width of a label, and the tabs would slide.
+        for bytes in [crate::fonts::REGULAR_BYTES, crate::fonts::BOLD_BYTES] {
+            iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("the fonts")
+                .load_font(std::borrow::Cow::Borrowed(bytes));
+        }
+        Drawn {
+            tree: iced::advanced::widget::Tree::empty(),
+            renderer: crate::drawing::processor_renderer(iced::Font::DEFAULT, iced::Pixels(16.0)),
+        }
+    }
+
+    /// What the window says on `event`, and whether it asks for another picture.
+    pub(crate) fn tell(&mut self, app: &App, event: iced::Event) -> (bool, Vec<Message>) {
+        let mut element = app.view();
+        self.tree.diff(&element);
+        let room = iced::Size::new(1000.0, 700.0);
+        let limits = iced::advanced::layout::Limits::new(iced::Size::ZERO, room);
+        let node = element
+            .as_widget_mut()
+            .layout(&mut self.tree, &self.renderer, &limits);
+        let mut said = Vec::new();
+        let mut shell = iced::advanced::Shell::new(&mut said);
+        element.as_widget_mut().update(
+            &mut self.tree,
+            &event,
+            iced::advanced::Layout::new(&node),
+            iced::mouse::Cursor::Unavailable,
+            &self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &iced::Rectangle::with_size(room),
+        );
+        let asks = shell.redraw_request() != iced::window::RedrawRequest::Wait;
+        // A picture is drawn as well: the question asks for more of them until one has shown it.
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+            element.as_widget().draw(
+                &self.tree,
+                &mut self.renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style {
+                    text_color: iced::Color::BLACK,
+                },
+                iced::advanced::Layout::new(&node),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(room),
+            );
+        }
+        (asks, said)
+    }
+
+    pub(crate) fn picture(&mut self, app: &App, now: Instant) -> (bool, Vec<Message>) {
+        let event = iced::window::Event::RedrawRequested(now);
+        self.tell(app, iced::Event::Window(event))
+    }
+
+    /// What Iced's own operations do to the window.
+    pub(crate) fn operate(&mut self, app: &App, operation: &mut dyn widget::Operation) {
+        let mut element = app.view();
+        self.tree.diff(&element);
+        let room = iced::Size::new(1000.0, 700.0);
+        let limits = iced::advanced::layout::Limits::new(iced::Size::ZERO, room);
+        let node = element
+            .as_widget_mut()
+            .layout(&mut self.tree, &self.renderer, &limits);
+        element.as_widget_mut().operate(
+            &mut self.tree,
+            iced::advanced::Layout::new(&node),
+            &self.renderer,
+            operation,
+        );
     }
 }
 

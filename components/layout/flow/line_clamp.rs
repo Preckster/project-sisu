@@ -12,6 +12,9 @@
 //!
 //! <https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp>
 
+use app_units::Au;
+use style::Zero;
+
 /// What becomes of the next line box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum LineFate {
@@ -28,6 +31,10 @@ pub(crate) struct LineClamp {
     lines_seen: u32,
     /// Whether this layout cuts the content off. The first one only counts the lines.
     clamping: bool,
+    /// The lowest block end of a float on a line box. The layout that counts the lines
+    /// finds it where the float is when nothing is hidden, which counts in the scrollable
+    /// height also when the line of the float is hidden.
+    inline_floats_end: Au,
 }
 
 impl LineClamp {
@@ -36,6 +43,7 @@ impl LineClamp {
             max_lines,
             lines_seen: 0,
             clamping: false,
+            inline_floats_end: Au::zero(),
         }
     }
 
@@ -61,6 +69,15 @@ impl LineClamp {
     /// Whether all content from here on is hidden.
     pub(crate) fn is_past_clamp_point(&self) -> bool {
         self.clamping && self.lines_seen >= self.max_lines
+    }
+
+    /// Take note of a float on a line box, which ends at `block_end`.
+    pub(crate) fn add_inline_float(&mut self, block_end: Au) {
+        self.inline_floats_end = self.inline_floats_end.max(block_end);
+    }
+
+    pub(crate) fn inline_floats_end(&self) -> Au {
+        self.inline_floats_end
     }
 
     /// Whether there were more lines than the box may show.

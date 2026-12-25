@@ -73,7 +73,7 @@
    A second test of `servo-net` then puts certificates made for it into the `Root` and `Disallowed` stores of the machine and the `Disallowed` store of the user, to see that a distrusted one is refused (issue #799), and takes them out again.
    Without the variable those two tests do nothing.
    Other tests of `servo-net` read Microsoft's downloaded list of distrusted certificates from the runner and trust lists made for them, one of them written below a key of the user's registry that the test deletes again (issue #875).
-7. **Tests of each crate: the `cargo test` commands of the table [Tests of each crate](../../checks.md#tests-of-each-crate)**, one step each, in the order of the table. `./mach test-unit` covers none of them. The table says what each is and which of them run on Linux only.
+7. **Tests of each crate: the `cargo test` commands of the tables under [Tests of each crate](../../checks.md#tests-of-each-crate)**, one step each, in alphabetical order of the command. `./mach test-unit` covers none of them. The table says what each is and which of them run on Linux only.
 8. **Report.** The disk and memory used (see [Runner usage](../history/times.md#runner-usage)).
 
 Every step after the build runs even if an earlier test step failed, as long as the build succeeded, so one failing test step does not hide another.
@@ -97,7 +97,7 @@ target/debug/preck-headless smoke --sandbox
 target/debug/preck-headless smoke --single-process
 ./mach test-scripts
 ./mach test-unit
-# then the cargo test command of each row of the table "Tests of each crate" that says Linux
+# then the cargo test command of each row under "Tests of each crate" that says Linux
 ```
 
 ## No new machine code
