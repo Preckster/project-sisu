@@ -29,6 +29,9 @@ enum Step {
     Second,
     /// Its page has read the cookie.
     Read,
+    /// The page of the second window has been read, and this many more looks pass before its
+    /// picture, for the same reason as before that of the menu (`Menu`).
+    BeforeSecond(u8),
     /// The picture of the second window is taken.
     SecondPicture,
     /// The second window is gone.
@@ -239,11 +242,13 @@ impl Windows {
                 ok("a cookie set in the first window is read in the second");
                 let id = *id;
                 if self.wants_pictures() {
-                    (Step::SecondPicture, picture_of(id))
+                    (Step::BeforeSecond(5), Task::none())
                 } else {
                     (Step::Closed, self.one(id, key('w', true)))
                 }
             },
+            (Step::BeforeSecond(0), [_, (id, _)]) => (Step::SecondPicture, picture_of(*id)),
+            (Step::BeforeSecond(looks), _) => (Step::BeforeSecond(looks - 1), Task::none()),
             (Step::Closed, [_]) => {
                 ok("Ctrl+Shift+W closed the second window, and the program goes on");
                 (Step::Still, self.check_opens(0, "read"))
