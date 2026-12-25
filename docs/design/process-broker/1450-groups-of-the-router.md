@@ -15,7 +15,7 @@ Part of [the checks of the first process](../process-broker.md). What the router
 | Painting | `paint::gate` (`CrossProcessPaintApi::new_checked`) |
 | A request body's chunks, a WebSocket's actions | `http_loader.rs`, `websocket_loader.rs`, from the number that the gate writes into the request |
 | The developer tools: one channel for each process, no longer one for all | `Constellation::process_to_devtools_callback` (`admit_callback`) |
-| The handle of a cache: one for each process that opens it, in front of the one that they share | `storage::own_cache_handle`, from `cache_storage_rule` |
+| The handle of a cache: one for each process that opens it, in front of the one that they share | `cache_storage_rule` |
 | A service worker manager's channels to the constellation, to painting and for namespaces | `admit_relay`, `new_checked` |
 
 The relays of a service worker manager apply **no rules**: they set the group and nothing else. Gates for those channels are still F21. The route on the router of one process's answers (`answers.rs`) needs no group: nobody else uses that router.

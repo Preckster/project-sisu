@@ -423,7 +423,7 @@ pub fn client_storage_rule(
 /// process gets one while the Cache API is off: the page's `caches` follows the same preference
 /// (`CacheStorage.webidl`), so a page that is not taken over never asks. Before the preference is
 /// switched on, the handle needs a gate of its own. What a process gets is a handle of its own in
-/// its group of the router ([`own_cache_handle`]), not the one that all who open the cache share.
+/// its group of the router, not the one that all who open the cache share.
 fn cache_api_is_on(message: &'static str) -> Result<(), Refused> {
     if servo_config::pref!(dom_serviceworker_enabled) {
         return Ok(());
@@ -463,7 +463,7 @@ pub fn check_cache_storage(
 /// The `callback` of an `OpenCache` of the process that `record` stands for, with the handle in
 /// the answer replaced by one of the process's own: what the process writes into it is read in its
 /// group of the router, and passed on to the cache's (#1450).
-pub fn own_cache_handle(
+fn own_cache_handle(
     record: &Arc<ProcessRecord>,
     callback: GenericCallback<CacheStorageThreadResponse>,
 ) -> Result<GenericCallback<CacheStorageThreadResponse>, SendError> {

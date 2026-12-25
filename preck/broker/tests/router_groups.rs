@@ -28,7 +28,13 @@ use preck_broker::{ProcessRecord, admit_callback, admit_relay, storage};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback};
 use servo_config::opts::{self, Opts};
-use storage_traits::cache_storage::{CacheOperation, CacheStorageThreadResponse};
+use servo_url::ServoUrl;
+use storage_traits::cache_storage::{
+    CacheOperation, CacheStorageThreadMessage, CacheStorageThreadResponse,
+};
+use storage_traits::client_storage::{
+    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
+};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -123,15 +129,36 @@ fn stall(senders: Vec<IpcSender<Vec<u8>>>) {
     }
 }
 
-/// The handle of a cache that the process of `record` is given for the cache behind `shared`.
+/// The handle of a cache that the process of `record` is given for the cache behind `shared`:
+/// its `OpenCache` passes the process's rule, and the test answers it as the cache thread does.
 fn cache_handle(
     record: &Arc<ProcessRecord>,
     shared: &GenericCallback<CacheOperation>,
 ) -> GenericCallback<CacheOperation> {
+    let page = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    record.hold_url(&page);
+    record.grant_bottle(41);
+    let (bottles, _port) =
+        generic_channel::channel::<ClientStorageThreadMessage>().expect("a channel");
     let (callback, answer) = GenericCallback::new_blocking().expect("a callback");
-    storage::own_cache_handle(record, callback)
-        .expect("a callback of the first process")
-        .send(CacheStorageThreadResponse::OpenCacheResult(Ok(shared.clone())))
+    let open = CacheStorageThreadMessage::OpenCache {
+        cache_name: "c".to_owned(),
+        callback,
+        proxy: StorageProxyMap {
+            bottle_id: 41,
+            handle: ClientStorageThreadHandle::new(bottles),
+        },
+        origin: page.origin(),
+    };
+    let Some(CacheStorageThreadMessage::OpenCache { callback, .. }) =
+        storage::cache_storage_rule(record, open)
+    else {
+        panic!("the rule passes it: {:?}", record.refusals());
+    };
+    callback
+        .send(CacheStorageThreadResponse::OpenCacheResult(Ok(
+            shared.clone()
+        )))
         .expect("sent");
     match answer.try_recv_timeout(WAIT) {
         Ok(CacheStorageThreadResponse::OpenCacheResult(Ok(own))) => own,
@@ -142,6 +169,10 @@ fn cache_handle(
 #[test]
 fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     several_processes();
+    // The Cache API is off by default, and then no process is given a handle at all.
+    let mut preferences = servo_config::prefs::get().clone();
+    preferences.dom_serviceworker_enabled = true;
+    servo_config::prefs::set(preferences);
     let honest = ProcessRecord::quiet("honest");
     let hostile = ProcessRecord::quiet("leaves messages unfinished");
 
@@ -162,10 +193,11 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     .expect("a cache");
     let honest_cache = cache_handle(&honest, &shared);
 
-    // The other process: a cache handle for the same cache, and more callbacks and relayed
-    // senders than a group may have unfinished messages.
-    let mut unfinished = vec![raw(cache_handle(&hostile, &shared))];
+    // The other process: more handles of the same cache, callbacks and relayed senders than a
+    // group may have unfinished messages.
+    let mut unfinished = Vec::new();
     for _ in 0..=MOST_OF_A_PROCESS {
+        unfinished.push(raw(cache_handle(&hostile, &shared)));
         let callback = admit_callback(&hostile, |_: Result<u32, _>| {}).expect("a callback");
         unfinished.push(raw(callback));
         let (target, _port) = generic_channel::channel::<u32>().expect("a channel");
