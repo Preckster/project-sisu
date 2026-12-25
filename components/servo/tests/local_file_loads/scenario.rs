@@ -245,6 +245,9 @@ pub fn only_a_local_file_opens_a_local_file(servo_test: ServoTest) {
     );
     wait_until(&servo_test, &local, "document.title === 'the next file'");
     assert_eq!(delegate.refusals(), 7);
+    // An opened view holds the delegate and Servo, and the delegate holds it: without this Servo
+    // is never shut down, and the process crashes as it ends.
+    delegate.opened.borrow_mut().clear();
 
     let _ = server.close();
 }
