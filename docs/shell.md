@@ -515,8 +515,8 @@ The specification is sections 8.1, 9, 12 to 14 of [`design/ux/broken-site.md`](d
 1. **The report page cannot open in a new tab**, and there is no public list (see above).
 2. **No "Stop" and no signal for a busy page** (section 8.1, NG1 and NG4; see above).
 3. **The report's text field cannot be edited**, by design (NR5); its text is the page's, and a person who wants to change the report changes the choices.
-5. **The pictures made with `--screenshot` do not show the text in the report's field.** The field is empty in the picture and full in the window: the picture is made from what Iced drew, and the text of an editor is held there by a weak reference (the cause was not traced further). It was found by reading the virtual display's frame buffer, Xvfb's `-fbdir`, while the window ran. The self-check reads the text from the tree and the model, not from the picture.
-6. **Not tried:** the report page on Windows by hand with a screen reader, at a scale above 1 and with a contrast theme; the focus of the group, which is the group and not one of its radio buttons, as a screen reader reads it.
+4. **The pictures made with `--screenshot` do not show the text in the report's field.** The field is empty in the picture and full in the window: the picture is made from what Iced drew, and the text of an editor is held there by a weak reference (the cause was not traced further). It was found by reading the virtual display's frame buffer, Xvfb's `-fbdir`, while the window ran. The self-check reads the text from the tree and the model, not from the picture.
+5. **Not tried:** the report page on Windows by hand with a screen reader, at a scale above 1 and with a contrast theme; the focus of the group, which is the group and not one of its radio buttons, as a screen reader reads it.
 
 ## Movement (issue #1223)
 

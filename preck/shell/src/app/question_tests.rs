@@ -17,6 +17,7 @@ use iced::advanced::{Shell, clipboard};
 use iced::widget::Space;
 use iced::{Event, Padding, Pixels, Point, Vector, mouse};
 
+use super::motion::Drawn;
 use super::view::{address_box, icon_button, toolbar_box};
 use super::*;
 use crate::icons::{Icon, Picture};
@@ -528,6 +529,46 @@ fn an_app() -> App {
         contrast: appearance::contrast(),
     };
     App::without_engine(Options::default(), system).0
+}
+
+/// A question that has come is just there wherever it is put, as when a low window moves it.
+#[test]
+fn a_question_that_has_come_does_not_come_again_elsewhere() {
+    let mut app = an_app();
+    // It comes whatever the system says about movement.
+    app.less_motion = false;
+    app.restyle();
+    // Only a tab that shows a site has its question in the window.
+    app.tabs.active_mut().content = Content::Web;
+    app.permissions.show(Some("https://example.org/"));
+    app.permissions.click_on_page();
+    // The window has seen this tab before the question is asked, so that it comes.
+    let _ = app.update(Message::Input);
+    let _ = app.permissions.request(Feature::Geolocation);
+    let _ = app.update(Message::Input);
+    let start = Instant::now();
+    let mut drawn = Drawn::new();
+    assert!(drawn.picture(&app, start).0, "it comes");
+    let there = start + crate::motion::COME;
+    for message in drawn.picture(&app, there).1 {
+        let _ = app.update(message);
+    }
+    // That was the first picture that shows it, and the next one says so.
+    let (asks, said) = drawn.picture(&app, there + Duration::from_millis(1));
+    assert!(!asks);
+    assert!(
+        said.iter()
+            .any(|message| matches!(message, Message::QuestionSeen(_)))
+    );
+    for message in said {
+        let _ = app.update(message);
+    }
+    // Widgets that are new, as they are at another place. Their first picture is set aside: a
+    // question that came again would still be on its way in the second.
+    let later = start + Duration::from_secs(1);
+    let mut moved = Drawn::new();
+    let _ = moved.picture(&app, later);
+    assert!(!moved.picture(&app, later + Duration::from_millis(1)).0);
 }
 
 /// The window notices that the question it shows is another one.
