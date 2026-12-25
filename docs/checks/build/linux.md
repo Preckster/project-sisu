@@ -6,7 +6,7 @@
 
 # Linux build and test
 
-**What it does.** In this order, on `ubuntu-24.04` (4 processor cores, 16 GB of memory), split into five parts that run at the same time ([above](parts.md#the-parts-of-the-two-build-jobs)); the steps below are in the order of one run, and each part runs the ones that [its row above](parts.md#the-parts-of-the-two-build-jobs) names:
+**What it does.** In this order, on `ubuntu-24.04` (4 processor cores, 16 GB of memory), split into five parts that run at the same time ([above](parts.md#the-parts-of-the-two-build-workflows)); the steps below are in the order of one run, and each part runs the ones that [its row above](parts.md#the-parts-of-the-two-build-workflows) names:
 
 1. **Prepare.** `uv`, `cargo-nextest` and `cargo-binstall` are downloaded at pinned versions and checked against SHA-256 sums. Then `./mach bootstrap --yes --skip-lints --skip-nextest` installs the system packages and the Rust toolchain, which is step 6 of [building.md](../../building.md) less the lint tools (the `Style` job has those) and `nextest` (which the job installs itself, so that its version and sum are ours). `crown` is installed with `cargo install --path support/crown --locked`.
 2. **Build.** `./mach build --use-crown --locked`, with `RUSTFLAGS=-D warnings`. This is the debug build of building.md, step 7, with three additions, all things Servo's own workflows do for their builds: `--locked` (the build fails if `Cargo.lock` would change), `--use-crown` (Servo's own lints for its Rust code, which catch rules about DOM objects and garbage collection that the compiler does not) and `-D warnings` (a compiler warning in our crates is an error; warnings in dependencies from crates.io are not).
@@ -106,7 +106,7 @@ target/debug/preck-headless smoke --single-process
 
 **How it is kept away from the other tests.** The ban cannot be lifted, so the test starts its own test program again as a child process and applies the ban there. The test runner is not affected. The child test, `child_checks`, is marked `#[ignore]` and does nothing unless the parent asks for it, so it shows as "ignored" in a run. The parent fails unless the child exits cleanly and prints its closing line, so a child that ran no checks cannot pass by mistake.
 
-**When it is skipped.** On a system that is not Linux, and on a Linux kernel older than 6.3 (the first with `PR_SET_MDWE`), the test passes after printing why to standard error (visible with `-- --nocapture`). The runner of the `Linux build and test` job is `ubuntu-24.04`, which has a kernel newer than 6.3, so the test runs there. The job prints `uname -r` and runs the test with `--nocapture`, so its log shows the kernel and every check, and tells a run from a skip. It is not run on Windows, where it would only skip.
+**When it is skipped.** On a system that is not Linux, and on a Linux kernel older than 6.3 (the first with `PR_SET_MDWE`), the test passes after printing why to standard error (visible with `-- --nocapture`). The `Linux build and test` workflow runs it on `ubuntu-24.04`, which has a kernel newer than 6.3, so the test is not skipped there. The part that runs it prints `uname -r` and runs the test with `--nocapture`, so its log shows the kernel and every check, and tells a run from a skip. It is not run on Windows, where it would only skip.
 
 **Run it yourself,** on Linux, from the root of a checkout (this builds Boa and Wasmtime, which a default build does not):
 

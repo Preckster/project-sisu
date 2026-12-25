@@ -15,7 +15,8 @@ fit, and was dropped.
 
 **Now** `MOST_LARGE_ANSWERS` (two) answers of more than an eighth of the bound (4 MiB) wait besides
 `MOST_UNSENT_BYTES`, whatever their size. All other answers are under the bound as before. A place
-is free again when its answer has been written. The same holds for the queue of each port.
+is free again when its answer has been written. The same holds for the queue of each port. The messages of message ports in the queue of the answers
+([#728](728-messages-for-a-port.md)) are counted apart, under their own bound, and take none of the two.
 
 **What a process that does not read can make the first process keep** for one queue: 32 MiB and two
 large answers. Before, it was 32 MiB or one large answer. The queue counts them

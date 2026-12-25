@@ -33,6 +33,7 @@ mod ids;
 mod images;
 mod lifeline;
 mod page;
+mod ports;
 mod record;
 
 pub mod answers;
@@ -64,7 +65,7 @@ pub use crate::admit::{
 };
 pub use crate::answers::{
     AnswerBounds, Answers, ChannelAnswers, MOST_ANSWER_CHANNELS, MOST_LARGE_ANSWERS,
-    MOST_UNSENT_BYTES, ProcessSender,
+    MOST_UNSENT_BYTES, MOST_UNSENT_PORT_BYTES, ProcessSender,
 };
 pub use crate::budget::{
     DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget,
@@ -83,6 +84,7 @@ pub use crate::lifeline::{
 };
 pub use crate::media::admit as admit_media_process;
 pub use crate::page::PageAddress;
+pub use crate::ports::{HeldPortMessage, MOST_WAITING_PORT_BYTES, MOST_WAITING_PORT_MESSAGES};
 pub use crate::record::{
     ANNOUNCE_PASSES_VARIABLE, Allowed, HANG_ALERT_WINDOW, KEEPALIVE_AFTER_CLOSE, MOST_BLANK_PAGES,
     MOST_BOTTLES, MOST_FILE_TOKENS, MOST_FONT_INSTANCES, MOST_FONT_KEYS, MOST_FONT_VARIATIONS,
