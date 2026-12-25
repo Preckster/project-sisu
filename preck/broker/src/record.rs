@@ -118,6 +118,9 @@ const MOST_RELEASED_PIPELINES: usize = 1024;
 /// counts.
 const MOST_GONE_PIPELINES: usize = 16_384;
 
+/// The most pages that the record remembers to have registered a service worker (check 50).
+const MOST_SERVICE_WORKER_REGISTRATIONS: usize = 1024;
+
 /// A number for [`ProcessRecord::page_of_unknown_numbers`], another for each record. It is in a
 /// namespace that the constellation, which counts them up from 0, gives to nothing.
 fn new_page_of_unknown_numbers() -> PipelineId {
@@ -797,6 +800,8 @@ struct Held {
     /// fetched yet. A navigation of the process is for one of these, once, and for no other
     /// (check 8).
     named: VecDeque<Name>,
+    /// Those of these pages whose load the person made with the browser itself.
+    user_navigations: VecDeque<PipelineId>,
     /// The origins that the constellation named as the initiators of those pages' navigations
     /// (check 7: the one origin, other than its own, that a request of the navigation may be made
     /// for).
@@ -889,6 +894,10 @@ struct Held {
     /// (check 50): see the methods of these names.
     forgot_a_name: bool,
     refused_a_reporter: bool,
+    /// The pages of the process that have registered a service worker, each with its window, at
+    /// most [`MOST_SERVICE_WORKER_REGISTRATIONS`] (check 50): the worker keeps that page's
+    /// channels, and speaks in its name also after the page has closed.
+    service_worker_registrations: VecDeque<(PipelineId, WebViewId)>,
     /// The answers that the network keeps for the process (check 12).
     kept_answers: KeptAnswers,
     /// The tokens of files that the first process gave the process (check 24).
@@ -1097,6 +1106,11 @@ impl ProcessRecord {
         held.forgot_a_name |= keep_newest(&mut held.named, MOST_NAMED_PAGES, name);
     }
 
+    /// Whether the constellation put the page into this process with a load that the person made.
+    pub(crate) fn is_user_navigation(&self, pipeline: PipelineId) -> bool {
+        self.held().user_navigations.contains(&pipeline)
+    }
+
     /// Whether a name that the constellation gave the process, or an answer to one of its
     /// navigations, has been forgotten to make room. A page that starts very many loads at once
     /// does that, and what is then refused is not one of the refusals that end it (check 50).
@@ -1205,6 +1219,14 @@ impl ProcessRecord {
     /// it.
     pub fn name_navigation(&self, pipeline: PipelineId, load: &LoadData) {
         self.name_page(pipeline, &load.url);
+        {
+            let mut held = self.held();
+            held.user_navigations.retain(|page| *page != pipeline);
+            if load.user_navigation {
+                held.forgot_a_name |=
+                    keep_newest(&mut held.user_navigations, MOST_NAMED_PAGES, pipeline);
+            }
+        }
         if let LoadOrigin::Script(initiator) = &load.load_origin {
             self.name_initiator(pipeline, &load.url, initiator.immutable());
         }
@@ -1572,6 +1594,71 @@ impl ProcessRecord {
         !held.pipelines.contains_key(&pipeline) &&
             !Self::recently_released(&held).any(|(id, _)| id == pipeline) &&
             held.gone.contains(&pipeline)
+    }
+
+    /// The constellation's gate passed on the registration of a service worker by `pipeline`,
+    /// of `webview`.
+    pub(crate) fn note_service_worker_registration(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+    ) {
+        let registration = (pipeline, webview);
+        let mut held = self.held();
+        if !held.service_worker_registrations.contains(&registration) {
+            keep_newest(
+                &mut held.service_worker_registrations,
+                MOST_SERVICE_WORKER_REGISTRATIONS,
+                registration,
+            );
+        }
+    }
+
+    /// Whether what is said for `pipeline` may be from a service worker that has outlived the
+    /// page: the page registered one, and has gone. It is refused as for any closed page, and is
+    /// not one of the refusals that end a process (check 50).
+    pub(crate) fn service_worker_outlived(&self, pipeline: PipelineId) -> bool {
+        self.has_gone(pipeline) &&
+            self.held()
+                .service_worker_registrations
+                .iter()
+                .any(|(page, _)| *page == pipeline)
+    }
+
+    /// As [`service_worker_outlived`](ProcessRecord::service_worker_outlived), for a message
+    /// that names the page and its web view: `webview` is the one the page registered from.
+    pub(crate) fn service_worker_outlived_in(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+    ) -> bool {
+        self.has_gone(pipeline) &&
+            self.held()
+                .service_worker_registrations
+                .contains(&(pipeline, webview))
+    }
+
+    /// The same for a message that names a web view and no page: a page of `webview` registered
+    /// a service worker, and every page that the process had in it has gone.
+    pub(crate) fn service_worker_outlived_window(&self, webview: WebViewId) -> bool {
+        let held = self.held();
+        held.service_worker_registrations
+            .iter()
+            .any(|(_, view)| *view == webview) &&
+            !Self::knows_webview(&held, webview) &&
+            held.left_webviews.contains(&webview)
+    }
+
+    /// The same for a message that names a painter: that of a window in which a page registered
+    /// a service worker, and the process holds no page of the painter any more.
+    pub(crate) fn service_worker_outlived_painter(&self, painter: PainterId) -> bool {
+        if self.holds_painter(painter) {
+            return false;
+        }
+        let held = self.held();
+        held.service_worker_registrations
+            .iter()
+            .any(|(_, view)| PainterId::from(*view) == painter && held.left_webviews.contains(view))
     }
 
     /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's

@@ -503,6 +503,9 @@ pub struct ScriptThread {
     /// Whether no proxy is set (XP12).
     connection_is_direct: Cell<bool>,
 
+    /// Whether this event loop's pages are those of private web views.
+    is_private: bool,
+
     /// Every `RTCPeerConnection` of this event loop, to close them when a proxy is set (XP12).
     peer_connections: DOMTracker<RTCPeerConnection>,
 
@@ -1202,6 +1205,7 @@ impl ScriptThread {
                         .map(|debugger_global| debugger_global.as_traced()),
                     debugger_paused: Cell::new(false),
                     privileged_urls: state.privileged_urls,
+                    is_private: state.is_private,
                     connection_is_direct: Cell::new(state.connection_is_direct),
                     peer_connections: DOMTracker::new(),
                     this: weak_script_thread.clone(),
@@ -5428,6 +5432,10 @@ impl ScriptThread {
             let mut realm = enter_auto_realm(cx, &*global);
             connection.Close(&mut realm.current_realm());
         }
+    }
+
+    pub(crate) fn is_private() -> bool {
+        with_script_thread(|script_thread| script_thread.is_private)
     }
 
     pub(crate) fn is_servo_privileged(url: ServoUrl) -> bool {

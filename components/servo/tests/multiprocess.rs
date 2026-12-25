@@ -45,14 +45,17 @@ mod multiprocess {
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
     pub(crate) mod file_bodies;
+    pub(crate) mod file_dates;
     pub(crate) mod fonts_that_go;
     pub(crate) mod form_resubmission;
     pub(crate) mod history_fragment_state;
     pub(crate) mod history_replace_state;
     pub(crate) mod images_of_its_own;
+    pub(crate) mod large_glyphs;
     pub(crate) mod left_frame_of_another_site;
     pub(crate) mod left_page_beforeunload;
     pub(crate) mod left_page_frames;
+    pub(crate) mod link_headers;
     pub(crate) mod link_in_new_tab;
     pub(crate) mod load_without_page;
     pub(crate) mod loaded_again;
@@ -67,6 +70,7 @@ mod multiprocess {
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
+    pub(crate) mod reload_after_crash;
     pub(crate) mod sandboxing_flags;
     pub(crate) mod scroll_after_back;
     pub(crate) mod shown_in_tab;

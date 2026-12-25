@@ -41,6 +41,7 @@ mod sandbox_limits;
 mod sandboxing;
 mod screenshot_readiness_request;
 mod serviceworker;
+mod serviceworker_updates;
 mod session_history;
 mod sharedworker;
 mod tab_pages;
