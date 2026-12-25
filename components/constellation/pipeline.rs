@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
-use embedder_traits::{AnimationState, FocusSequenceNumber};
+use embedder_traits::{AnimationState, FocusSequenceNumber, LoadStatus};
 use layout_api::ScriptThreadFactory;
 use log::{debug, error, warn};
 use paint_api::{CompositionPipeline, PaintMessage, PaintProxy};
@@ -124,6 +124,10 @@ pub struct Pipeline {
 
     /// Has this pipeline reported the end of its load? (No matter aborted or not)
     pub load_finished: bool,
+
+    /// How far the load of this page is, if it is the page of a tab. It is kept while another
+    /// page is shown, and told to the embedder when this one is shown again (issue #1245).
+    pub load_status: LoadStatus,
 
     /// The title of this pipeline's document.
     pub title: String,
@@ -248,6 +252,7 @@ impl Pipeline {
             sandboxing_flags: SandboxingFlagSet::empty(),
             completely_loaded: false,
             load_finished: false,
+            load_status: LoadStatus::Started,
             title: String::new(),
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.

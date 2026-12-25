@@ -307,7 +307,13 @@ impl App {
             // engine's own page is not in the window's tree of widgets at all, so no pointer
             // reaches it: its button "Allow certificate temporarily" cannot be pressed.
             Content::Web => match &state.ours {
-                Some(screen) => notice_view::page(paint, screen, stop, Message::NoticePressed),
+                Some(screen) => notice_view::page(
+                    paint,
+                    screen,
+                    stop,
+                    self.pixel_scale(),
+                    Message::NoticePressed,
+                ),
                 None => PageView::new(self.frame.as_ref(), self.pixel_scale(), Message::Page)
                     .input(self.page_input_field())
                     .autoscroll(self.autoscroll_sign())
@@ -674,16 +680,20 @@ impl App {
         }
         let below = page_area::below(rows, page.into());
         let window: Element<'_, Message> = column![strip, toolbar, bar_rule(paint), below].into();
-        let edge = self.window_edge();
-        let window = if edge > 0.0 {
-            container(window)
-                .padding(edge)
-                .style(paint.window_edge())
-                .into()
+        // The window's own border is drawn over it and takes no room: the page has the same size
+        // in every theme (issue #1310). The layer takes no presses, and is there also without a
+        // border, so that the widgets keep their state.
+        let border = container(Space::new()).width(Fill).height(Fill);
+        let border = if self.window_edge() > 0.0 {
+            border.style(paint.window_edge())
         } else {
-            window
+            border
         };
-        let mut layers = Stack::new().push(window).width(Fill).height(Fill);
+        let mut layers = Stack::new()
+            .push(window)
+            .push(border)
+            .width(Fill)
+            .height(Fill);
         if let Some(menu) = tab_menu {
             layers = layers.push(menu);
         }
@@ -703,8 +713,7 @@ impl App {
             (None, Some(menu)) => Hit::Label(menu.group),
             (None, None) => return None,
         };
-        let edge = self.window_edge();
-        let margin = look::GAP + edge;
+        let margin = look::GAP;
         let width = crate::menu::width(look::MENU_WIDTH, self.window_width, margin);
         let left = self
             .strip_now()
@@ -716,7 +725,7 @@ impl App {
             })
             .map_or(0.0, |placed| placed.x - self.tab_scroll);
         let left = crate::tab_menu_view::left(margin + left, width, self.window_width, margin);
-        let below = edge + 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
+        let below = 2.0 * look::STRIP_PADDING + look::TAB_HEIGHT + 2.0 * look::RING_WIDTH;
         let outside = mouse_area(container(Space::new()).width(Fill).height(Fill))
             .on_press(Message::CloseTabMenu)
             .on_right_press(Message::CloseTabMenu);
