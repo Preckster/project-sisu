@@ -31,7 +31,7 @@ use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
     CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputEventResult,
     InputMethodType, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton,
-    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, NavigationRequest, PrefValue,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, NavigationRequest, PipelineId, PrefValue,
     RenderingContext, Scroll, SimpleDialog, Theme, TraversalId, WebView, WebViewBuilder,
     WebViewDelegate, WebViewPoint, WebViewVector,
 };
@@ -5620,17 +5620,19 @@ fn test_two_documents_of_one_host_in_a_row_are_both_announced() {
 
 /// What the embedder is told, in the order that it is told it.
 #[derive(Default)]
-struct Told(RefCell<Vec<String>>);
+struct Told(RefCell<Vec<String>>, RefCell<Vec<Option<PipelineId>>>);
 
 impl WebViewDelegate for Told {
-    fn notify_new_document(&self, _webview: WebView) {
+    fn notify_new_document(&self, _webview: WebView, document: PipelineId) {
         self.0.borrow_mut().push("new document".to_owned());
+        self.1.borrow_mut().push(Some(document));
     }
 
     fn load_web_resource(&self, _webview: WebView, load: servo::WebResourceLoad) {
         self.0
             .borrow_mut()
             .push(load.request().url.path().to_owned());
+        self.1.borrow_mut().push(load.request().pipeline_id);
     }
 }
 
@@ -5648,6 +5650,7 @@ fn test_a_new_document_is_announced_before_its_requests() {
     let images: String = (0..8).map(|i| format!("<img src='/{i}'>")).collect();
     slow.wait_for_requests(&servo_test, "/a", 1);
     told.0.borrow_mut().clear();
+    told.1.borrow_mut().clear();
     slow.answer("/a", &format!("<!DOCTYPE html>{images}"));
     // Nothing is heard meanwhile, so that all of it waits.
     std::thread::sleep(Duration::from_secs(3));
@@ -5657,6 +5660,14 @@ fn test_a_new_document_is_announced_before_its_requests() {
     assert_eq!(
         told.0.borrow().first().map(String::as_str),
         Some("new document")
+    );
+    // The request names the document that was announced, which is how the embedder can tell
+    // its requests from those of the document before.
+    let named = told.1.borrow();
+    assert!(named[0].is_some());
+    assert!(
+        named.iter().all(|document| *document == named[0]),
+        "{named:?}"
     );
 }
 

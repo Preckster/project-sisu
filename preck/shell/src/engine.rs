@@ -35,20 +35,22 @@ use servo::{
     EmbedderControlId, EventLoopWaker, Image, ImeEvent, InputEvent, InputEventId, InputEventResult,
     InputMethodType, JSValue, KeyboardEvent, LoadStatus, Modifiers, MouseButton, MouseButtonAction,
     MouseButtonEvent, MouseMoveEvent, NavigationRequest, Notification, Opts, PermissionFeature,
-    PermissionRequest, PermissionSource, PixelFormat, PrefValue, RefreshDriver, RenderingContext,
-    Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext, StringRequest,
-    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate, WebViewId, WheelDelta,
-    WheelEvent, WheelMode,
+    PermissionRequest, PermissionSource, PipelineId, PixelFormat, PrefValue, RefreshDriver,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, SoftwareRenderingContext,
+    StringRequest, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    WebViewId, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::closed_tabs::ClosedTabs;
+use crate::counter::Document;
 use crate::download::Head;
 use crate::download_transfer::{Incoming as FileEvent, Poll};
 use crate::limit;
 use crate::notification::Incoming;
 use crate::pace::{Clock, Gather, Input};
 use crate::page::{LoadFailure, LoadFailureKind, PageState, load_error_line};
+use crate::permission::waiting::Waiting;
 use crate::permission::world::named_host;
 use crate::permission::{Answer, Closed, Feature, Kind, Outcome, Permissions, Route};
 use crate::site_icon::SiteIcon;
@@ -232,7 +234,7 @@ struct Shared {
     icon: RefCell<Option<(SiteIcon, Site)>>,
     /// The requests of the page for a permission that the window has not taken yet, in order
     /// (`PermissionAsk`).
-    permissions: RefCell<Vec<PermissionAsk>>,
+    permissions: RefCell<Waiting<PipelineId, PermissionAsk>>,
     /// Where the person is typing in the page, if a field of the page has the keyboard (the
     /// engine's request for an input method), so that the system's input method can be put
     /// beside it.
@@ -280,6 +282,16 @@ pub struct PermissionAsk {
     origin: String,
     is_frame: bool,
     reply: Reply,
+}
+
+/// The document that a request of the page itself waits for (`permission/waiting.rs`).
+fn waits_for(source: &PermissionSource) -> Option<PipelineId> {
+    (!source.is_frame).then_some(source.pipeline_id)
+}
+
+/// The engine's number of a document, as `site_state.rs` keeps it.
+fn document_of(id: PipelineId) -> Document {
+    (id.namespace_id.0, id.index.0.get())
 }
 
 /// How a request is answered: a permission of the engine's list, or a page's read of the
@@ -369,24 +381,28 @@ impl ClipboardDelegate for ClipboardGate {
         match request.reader().clone() {
             ClipboardReader::Person => DefaultClipboardDelegate.get_text(webview, request),
             ClipboardReader::Page(source) => {
-                self.0.permissions.borrow_mut().push(PermissionAsk {
+                let document = waits_for(&source);
+                let ask = PermissionAsk {
                     feature: None,
                     origin: source.origin,
                     is_frame: source.is_frame,
                     reply: Reply::Clipboard(webview, request),
-                });
+                };
+                self.0.permissions.borrow_mut().push(document, ask);
                 self.0.changed();
             },
         }
     }
 
     fn read_refused(&self, _webview: WebView, source: PermissionSource) {
-        self.0.permissions.borrow_mut().push(PermissionAsk {
+        let document = waits_for(&source);
+        let ask = PermissionAsk {
             feature: None,
             origin: source.origin,
             is_frame: source.is_frame,
             reply: Reply::Refused,
-        });
+        };
+        self.0.permissions.borrow_mut().push(document, ask);
         self.0.changed();
     }
 
@@ -561,7 +577,7 @@ impl WebViewDelegate for Delegate {
     }
 
     /// Told for every document, also for one after which the load status does not change.
-    fn notify_new_document(&self, webview: WebView) {
+    fn notify_new_document(&self, webview: WebView, document: PipelineId) {
         // The engine's page for a failure belongs to the document that it replaced.
         self.0.document.set(self.0.document.get() + 1);
         *self.0.failure.borrow_mut() = None;
@@ -569,9 +585,14 @@ impl WebViewDelegate for Delegate {
         // The field of the old document has gone with it.
         *self.0.input_method.borrow_mut() = None;
         // A new document replaces the one on screen (the site button's rule SN3).
-        self.0.seen.borrow_mut().push(Seen::NewDocument);
+        self.0
+            .seen
+            .borrow_mut()
+            .push(Seen::NewDocument(document_of(document)));
+        // What it asked for before this call is handed to the window now.
+        self.0.permissions.borrow_mut().announce(document);
         // What the old document was told of the place goes with it (rule LQ3).
-        self.0.location.new_document(&webview);
+        self.0.location.new_document(&webview, document);
         // The status and the readings were the old document's too. A reload says nothing of
         // its start, and a kept page that is shown again may say nothing at all: take the
         // engine's status now, and read the page again if it is an engine's page (rule HI1).
@@ -636,12 +657,14 @@ impl WebViewDelegate for Delegate {
     fn request_permission(&self, _webview: WebView, request: PermissionRequest) {
         let feature = feature_of(request.feature());
         let source = request.source().clone();
-        self.0.permissions.borrow_mut().push(PermissionAsk {
+        let document = waits_for(&source);
+        let ask = PermissionAsk {
             feature: Some(feature),
             origin: source.origin,
             is_frame: source.is_frame,
             reply: Reply::Permission(request),
-        });
+        };
+        self.0.permissions.borrow_mut().push(document, ask);
         self.0.changed();
     }
 
@@ -750,8 +773,10 @@ impl WebViewDelegate for Delegate {
             // The tab's address is the page of a request whose referrer a referrer policy left
             // empty.
             let tab = webview.url().map(|url| url.to_string());
+            let document = load.request().pipeline_id.map(document_of);
             if let Some(asked) = hook.intercept_asked(load, tab.as_deref()) {
                 self.0.seen.borrow_mut().push(Seen::Answered {
+                    document,
                     cause: asked.cause,
                     answer: asked.answer,
                     kind: asked.question.kind,
@@ -1448,7 +1473,7 @@ impl Engine {
     pub fn take_permission_asks_of(&self, index: usize) -> Vec<PermissionAsk> {
         self.views
             .get(index)
-            .map(|view| view.shared.permissions.take())
+            .map(|view| view.shared.permissions.borrow_mut().take_ready())
             .unwrap_or_default()
     }
 
@@ -1467,7 +1492,7 @@ impl Engine {
     /// answered (`PermissionAsk::allow`, `deny`, `not_now`): the page goes on meanwhile, and a
     /// request that is dropped is refused.
     pub fn take_permission_asks(&self) -> Vec<PermissionAsk> {
-        self.view().shared.permissions.take()
+        self.view().shared.permissions.borrow_mut().take_ready()
     }
 
     /// The files that the navigations of any tab led to since the last call, in order (rule DL1

@@ -15,6 +15,8 @@
 //! Which stops are counted is `preck_blocker::policy::counted` (BQ3, BQ6, BQ10); this file adds
 //! them up. Nothing here knows about Iced or the engine.
 
+use std::collections::BTreeMap;
+
 use preck_blocker::policy::{Cause, counted};
 use preck_blocker::{Answer, RequestKind};
 use url::Url;
@@ -68,10 +70,55 @@ struct Page {
     unlisted: u32,
 }
 
+impl Page {
+    /// Adds a stop to the count and to the list.
+    fn add(&mut self, on_page: u32, kind: RequestKind, address: &str) {
+        self.count += on_page;
+        let site = request_site(address);
+        let at = match self.groups.iter().position(|group| group.site == site) {
+            Some(at) => at,
+            None => {
+                self.groups.push(Group {
+                    site,
+                    count: 0,
+                    entries: Vec::new(),
+                });
+                self.groups.len() - 1
+            },
+        };
+        let group = &mut self.groups[at];
+        group.count += on_page;
+        if let Some(entry) = group
+            .entries
+            .iter_mut()
+            .find(|entry| entry.kind == kind && entry.address == address)
+        {
+            entry.times += 1;
+        } else if self.listed < LISTED_AT_MOST {
+            group.entries.push(Entry {
+                kind,
+                address: address.to_owned(),
+                times: 1,
+            });
+            self.listed += 1;
+        } else {
+            self.unlisted += 1;
+        }
+    }
+}
+
+/// Which document asked for something, as the engine numbers them.
+pub type Document = (u32, u32);
+
 /// The counter of one tab.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Counter {
     page: Page,
+    /// The document of `page`, once one was named.
+    document: Option<Document>,
+    /// What was counted since for other documents, also in `page`: a new document's first
+    /// requests can come before it is announced, and are then its count.
+    early: BTreeMap<Document, Page>,
     /// Documents that were put aside whole, to be brought back as they were left (rule SN3).
     aside: Vec<Page>,
     /// Every stop that was counted, in every tab and in no tab (rule SN7).
@@ -89,6 +136,16 @@ impl Counter {
     /// SN3). The count starts at nothing.
     pub fn new_document(&mut self) {
         self.page = Page::default();
+        self.document = None;
+        self.early.clear();
+    }
+
+    /// The same, where the new document is named: what was counted for it already stays.
+    pub fn new_document_of(&mut self, document: Document) {
+        let page = self.early.remove(&document).unwrap_or_default();
+        self.new_document();
+        self.page = page;
+        self.document = Some(document);
     }
 
     /// The address changes and the document stays, as pages do when they change their own
@@ -112,12 +169,25 @@ impl Counter {
         self.off = !on;
         if !on {
             self.page = Page::default();
+            self.early.clear();
         }
     }
 
     /// The blocker was asked about a request of the page, and answered. `cause` says why the
     /// request was made (BQ3, BQ6, BQ10). Only a stop that `counted` counts adds to anything.
     pub fn answered(&mut self, cause: Cause, answer: Answer, kind: RequestKind, address: &str) {
+        self.answered_of(None, cause, answer, kind, address);
+    }
+
+    /// The same, for a request that names its document.
+    pub fn answered_of(
+        &mut self,
+        document: Option<Document>,
+        cause: Cause,
+        answer: Answer,
+        kind: RequestKind,
+        address: &str,
+    ) {
         if self.off {
             return;
         }
@@ -126,36 +196,12 @@ impl Counter {
         if counted.on_page == 0 {
             return;
         }
-        self.page.count += counted.on_page;
-        let site = request_site(address);
-        let at = match self.page.groups.iter().position(|group| group.site == site) {
-            Some(at) => at,
-            None => {
-                self.page.groups.push(Group {
-                    site,
-                    count: 0,
-                    entries: Vec::new(),
-                });
-                self.page.groups.len() - 1
-            },
-        };
-        let group = &mut self.page.groups[at];
-        group.count += counted.on_page;
-        if let Some(entry) = group
-            .entries
-            .iter_mut()
-            .find(|entry| entry.kind == kind && entry.address == address)
+        self.page.add(counted.on_page, kind, address);
+        if let Some(document) = document &&
+            self.document != Some(document)
         {
-            entry.times += 1;
-        } else if self.page.listed < LISTED_AT_MOST {
-            group.entries.push(Entry {
-                kind,
-                address: address.to_owned(),
-                times: 1,
-            });
-            self.page.listed += 1;
-        } else {
-            self.page.unlisted += 1;
+            let page = self.early.entry(document).or_default();
+            page.add(counted.on_page, kind, address);
         }
     }
 

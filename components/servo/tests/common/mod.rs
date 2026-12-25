@@ -14,8 +14,8 @@ use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
 use servo::{
     ClipboardDelegate, ConsoleLogLevel, DeviceIntRect, EmbedderControl, InputEvent, InputEventId,
     InputEventResult, JSValue, JavaScriptEvaluationError, LoadStatus, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Preferences, Servo, ServoBuilder,
-    SimpleDialog, StringRequest, WebView, WebViewBuilder, WebViewDelegate,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, PipelineId, Preferences, Servo,
+    ServoBuilder, SimpleDialog, StringRequest, WebView, WebViewBuilder, WebViewDelegate,
 };
 use webrender_api::units::DevicePoint;
 
@@ -202,7 +202,7 @@ impl WebViewDelegate for WebViewDelegateImpl {
         webview.paint();
     }
 
-    fn notify_new_document(&self, _webview: WebView) {
+    fn notify_new_document(&self, _webview: WebView, _document: PipelineId) {
         self.new_documents.set(self.new_documents.get() + 1);
     }
 

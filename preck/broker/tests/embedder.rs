@@ -395,7 +395,10 @@ fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg
             "NotifyFullscreenStateChanged",
             EmbedderMsg::NotifyFullscreenStateChanged(webview, true),
         ),
-        ("NotifyNewDocument", EmbedderMsg::NotifyNewDocument(webview)),
+        (
+            "NotifyNewDocument",
+            EmbedderMsg::NotifyNewDocument(webview, page),
+        ),
         (
             "NotifyLoadStatusChanged",
             EmbedderMsg::NotifyLoadStatusChanged(webview, LoadStatus::Started, false),
