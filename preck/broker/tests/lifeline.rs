@@ -680,6 +680,8 @@ fn a_process_that_sends_into_its_lifeline_is_refused_and_ended() {
         watched.record.refusals()
     );
     assert_eq!(watched.record.refusals()[0].channel, "lifeline");
+    // Check 19: what the gate passed of it and is read now starts no media process.
+    assert!(!watched.record.media_start_wanted(1));
 }
 
 fn a_process_that_closes_its_lifeline_and_runs_on_is_ended() {
