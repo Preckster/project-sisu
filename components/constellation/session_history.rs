@@ -682,7 +682,6 @@ mod tests {
         }
     }
 
-    /// The entry shown is between `past` and `future`, whose last diffs are the ones next to it.
     #[test]
     fn test_address_before_is_the_known_one_unless_the_document_left_it() {
         let url = |address: &str| ServoUrl::parse(address).unwrap();
@@ -697,6 +696,7 @@ mod tests {
         );
     }
 
+    /// The entry shown is between `past` and `future`, whose last diffs are the ones next to it.
     #[test]
     fn test_replace_history_state_changes_the_entry_shown() {
         // On entry 3 of 1 to 5. The future entries are listed from the farthest.

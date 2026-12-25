@@ -154,7 +154,8 @@ fn back_in_an_opened_document(multiprocess: bool) {
             .build();
         assert!(wait_for_title(&servo_test, &webview, "page"));
         let run = |script: &str| {
-            let script = format!("const frame = document.querySelector('iframe'); {script}");
+            // Each script runs on the same global: a block keeps its names to itself.
+            let script = format!("{{ const frame = document.querySelector('iframe'); {script} }}");
             evaluate_javascript(&servo_test, webview.clone(), script)
         };
         let wait_for = |script: &str, wanted: &str| {
