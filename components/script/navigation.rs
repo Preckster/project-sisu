@@ -41,6 +41,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFram
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::refcounted::Trusted;
 use crate::dom::bindings::reflector::DomGlobal;
+use crate::dom::console::Console;
 use crate::dom::document::{AbortReason, Document};
 use crate::dom::element::Element;
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
@@ -272,6 +273,7 @@ impl InProgressLoad {
         .crash(self.load_data.crash.clone())
         .client(request_client)
         .user_activation(self.load_data.has_transient_activation)
+        .user_navigation(self.load_data.user_navigation)
         .url_list(self.url_list.clone());
 
         request_builder.reload_navigation = self.load_data.reload_navigation;
@@ -324,6 +326,42 @@ pub(crate) fn determine_the_origin(
 
     // Step 5. Return url's origin.
     MutableOrigin::new(url.origin())
+}
+
+/// Whether the page of `source` may open `url`: every address but a `file:` one, which only a
+/// local file may ask for, as in Chrome and Firefox. A web page's link, frame, form or script
+/// does not open a file. The origin of a `file:` page goes on to its `about:blank` and
+/// `about:srcdoc` pages; a sandboxed one has another, and is known by its address.
+///
+/// Asked before a target is chosen for a link, a form or `window.open`, so that a refusal
+/// leaves no empty tab.
+pub(crate) fn may_open(url: &ServoUrl, source: &Document) -> bool {
+    url.scheme() != "file" ||
+        source.url().scheme() == "file" ||
+        source.origin().immutable().is_file_origin()
+}
+
+/// Whether the page of `source` may make the load ([`may_open`]). The load's own origin counts
+/// too: "open in a new tab" marks it for a local file, and its `source` is the new tab's empty
+/// page. A load that no page made is the constellation's own or WebDriver's.
+///
+/// With the process split, the first process also refuses such a load from a process that holds no
+/// `file:` page (`preck-broker`).
+pub(crate) fn may_load_a_file(load_data: &LoadData, source: &Document) -> bool {
+    may_open(&load_data.url, source) ||
+        match &load_data.load_origin {
+            LoadOrigin::Script(initiator) => initiator.immutable().is_file_origin(),
+            LoadOrigin::Constellation | LoadOrigin::WebDriver => true,
+        }
+}
+
+/// Says in the console of `window` why nothing happened.
+pub(crate) fn refuse_the_file(cx: &mut JSContext, window: &Window, url: &ServoUrl) {
+    Console::internal_warn(
+        cx,
+        window.upcast(),
+        format!("Not allowed to load local resource: {url}"),
+    );
 }
 
 /// <https://html.spec.whatwg.org/multipage/#navigate-fragid>
@@ -426,6 +464,11 @@ pub(crate) fn navigate(
                 "Navigation prevented by sandbox".into(),
             )));
         }
+    }
+
+    if !may_load_a_file(&load_data, source_document.unwrap_or(&document)) {
+        refuse_the_file(cx, window, &load_data.url);
+        return Ok(());
     }
 
     // Step 10. If navigable's active document's unload counter is greater than 0, then invoke

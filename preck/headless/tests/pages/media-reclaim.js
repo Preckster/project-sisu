@@ -35,6 +35,12 @@ function expect(what, got, wanted) {
   if (got !== wanted) throw new Error(what + ": " + got + ", not " + wanted);
 }
 
+// The engine may let an element play before it knows how long the resource is. Until it does,
+// a seek is ignored and the element keeps its player.
+function lengthKnown(element) {
+  return until("its length is known", function () { return isFinite(element.duration); });
+}
+
 // Each element in a block of its own that is higher than the view, so one is in view at a time.
 function place(element) {
   var post = document.createElement("div");
@@ -87,6 +93,8 @@ async function fill(source, count) {
     element.style.position = "fixed";
     element.style.left = "-1000px";
     await element.play();
+    // The caller may pause one and expect its player to be free.
+    await lengthKnown(element);
   }
   return held;
 }

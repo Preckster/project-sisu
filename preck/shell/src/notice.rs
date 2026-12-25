@@ -456,7 +456,7 @@ pub struct PageNotice {
     bare: Option<String>,
     /// The address and [`PageState::failure_read`] of a failure whose page asked when the name
     /// was given up: that page goes on asking for as long as that failure is the one there is.
-    asked: Option<(String, Option<u64>)>,
+    asked: Option<(String, u64)>,
 }
 
 impl PageNotice {
@@ -1132,7 +1132,7 @@ mod tests {
         let address = "https://nothing.example/";
         let url = Url::parse(address).unwrap();
         let mut page = page_at(address, Some(error(address, CONNECT)));
-        page.failure_read = Some(1);
+        page.failure_read = 1;
         let which = |state: &State, page: &PageState| state.screen(page).expect("a page").which;
 
         // "Open without encryption" agrees to the host and loads http:.
@@ -1153,7 +1153,7 @@ mod tests {
         // The same address, typed with its scheme, fails later: that one does not ask (NH1).
         state.typed(address, url, &page);
         assert_eq!(which(&state, &page), Which::Ask);
-        page.failure_read = Some(2);
+        page.failure_read = 2;
         assert_eq!(which(&state, &page), Which::Failure(Kind::Unknown));
     }
 

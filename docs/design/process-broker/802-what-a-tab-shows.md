@@ -52,6 +52,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 | `ForwardKeyboardScroll`, `FocusRemoteBrowsingContext` | the page or frame that they name is in the group of the tab (17). The page that took the sender's place can be in it, and the constellation hands both on without asking who sent them | the tab shows the page that **sends** it | dropped |
 | `FocusAncestorBrowsingContextsForFocusingSteps` | the sender is fully active (by the constellation), and what it names is in the group (17) | as before | dropped by the constellation |
 | `RequestSession` of WebXR, immersive | an act of the person in the last 5 seconds on a page of the window (38) | an act on a page that the window shows **now**. The click may have been on the link that led away from the page | refused: no device |
+| `AcquireWakeLock` (#1376) | nothing | the tab shows that page | dropped: the screen is not kept on for it |
 | `DiscardTopLevelBrowsingContext` (`window.close`) | it is the tab's page now (17, by the constellation) | as before | refused |
 | A request's question for a password, a download | the page of the navigation is shown now (42) | as before | no tab |
 
@@ -63,7 +64,7 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 - `InputEventsHandled`: a page that is left gives back the events that it did not get to.
 - `GetWindowRect`, `GetScreenMetrics`, `ShowConsoleApiMessage`: nothing appears in the tab.
 - `RequestSession` of WebXR, inline: it shows nothing in a window (38). An immersive session that was granted while the page was shown is not ended when the page is left: it is a channel of its own (F42).
-- `AcquireWakeLock`: it shows nothing. **A page in the session history can keep the screen on.**
+- `ReleaseWakeLock`: it takes away what the page itself began. A lock also ends without it: when the tab no longer shows the page, the constellation releases it (`tell_processes_what_the_tab_shows`), and it grants none to such a page, also for a request that the gate passed just before the page was left.
 - `DiscardLeftPage` (#736, #795): it is only for a page that was left, sent by that page itself or by a frame in it, and the constellation looks at that itself (`left_page.rs`).
 - `ShowNotification`, `RequestGeolocationPosition`, `StartGeolocationWatch`: they follow an "allow" that was given (29), and show nothing in the tab. **A page in the session history can still be told where the person is, if the tab allowed it.** The same for `SetClipboardText`, `ClearClipboard` and a paste, which need an act of the person in the last 5 seconds (5, 28).
 - `PushHistoryState`, `ReplaceHistoryState`, `NavigatedToFragment`: they change the page's own entries. **The first and the last add one to the tab's list, also for a page that was left.** The address that the window shows is the shown page's.
@@ -96,3 +97,4 @@ By reading, one gap is left: a frame that becomes ready in the moment in which t
 | The title waits until the page is made active; the page that was left keeps it | `check_26_a_page_that_is_shown_again_…` |
 | **The constellation:** tells the records of Back, or of a navigation, only after it has woken the page; does not tell of a closed page; tells nobody that a page left; says of a late frame that it is in the tab; does not tell a frame without an address that it is not active; never makes a page active | `test_records_are_told_what_a_tab_shows` |
 | In the whole engine: the title waits until the page is made active; a page that was just left is refused | the same |
+| The lock of a page that was left stays until the page releases it (#1376) | `a_busy_page_that_is_left_does_not_keep_the_system_awake` in `components/servo/tests/wake_lock.rs` |
