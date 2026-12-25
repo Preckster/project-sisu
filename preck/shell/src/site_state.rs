@@ -13,6 +13,9 @@
 //! says what the window has to do. Nothing here knows about Iced or the engine, so the page test
 //! and the unit tests drive it with the same events the engine sends.
 
+use std::cell::{Ref, RefCell};
+use std::rc::Rc;
+
 use preck_blocker::policy::Cause;
 use preck_blocker::{Answer, RequestKind};
 
@@ -111,11 +114,11 @@ impl PageSite {
     }
 }
 
-/// The site button and its panel: the choices of the person, which are the window's, and what is
-/// known of the page of the tab that is shown.
+/// The site button and its panel: the choices of the person, which the windows of a profile share
+/// ([`SiteState::another`]), and what is known of the page of the tab that is shown.
 #[derive(Debug)]
 pub struct SiteState {
-    settings: Settings,
+    settings: Rc<RefCell<Settings>>,
     shared: Shared,
     profile: Option<Profile>,
     /// The page of the tab that is shown.
@@ -138,8 +141,18 @@ impl SiteState {
         }
         SiteState {
             shared: Shared::new(&settings.off_sites),
-            settings,
+            settings: Rc::new(RefCell::new(settings)),
             profile,
+            page: PageSite::default(),
+        }
+    }
+
+    /// The button of another window over the same choices, with no page yet.
+    pub fn another(&self) -> SiteState {
+        SiteState {
+            settings: self.settings.clone(),
+            shared: self.shared.clone(),
+            profile: self.profile.clone(),
             page: PageSite::default(),
         }
     }
@@ -164,31 +177,32 @@ impl SiteState {
 
     /// The blocker started, or could not (rule SE6).
     pub fn set_blocker(&mut self, blocker: Blocker) {
-        self.settings.blocker = blocker;
+        self.settings.borrow_mut().blocker = blocker;
     }
 
     /// Blocking is on for all sites, or off for all sites (the switch `blocking.enabled` of the
     /// settings page). Where the blocker could not start, the button goes on saying so.
     pub fn set_blocking_on(&mut self, on: bool) {
         self.shared.set_all_off(!on);
-        if self.settings.blocker != Blocker::Unavailable {
-            self.settings.blocker = if on { Blocker::On } else { Blocker::Off };
+        let mut settings = self.settings.borrow_mut();
+        if settings.blocker != Blocker::Unavailable {
+            settings.blocker = if on { Blocker::On } else { Blocker::Off };
         }
     }
 
     /// Whether anything is blocked at all: the blocker started, and blocking is on for all sites.
     /// The welcome page says that the browser blocks only then (issue #472, W3).
     pub fn blocks_anything(&self) -> bool {
-        self.settings.blocker == Blocker::On
+        self.settings.borrow().blocker == Blocker::On
     }
 
     /// The list of sites where blocking is off was changed on the settings page: the engine's
     /// thread is told, and the list in the profile is written.
     pub fn set_off_sites(&mut self, sites: std::collections::BTreeSet<String>) {
-        self.settings.off_sites = sites;
-        self.shared.replace(&self.settings.off_sites);
+        self.settings.borrow_mut().off_sites = sites;
+        self.shared.replace(&self.settings.borrow().off_sites);
         if let Some(profile) = &self.profile &&
-            let Err(error) = profile.write(&self.settings.off_sites)
+            let Err(error) = profile.write(&self.settings.borrow().off_sites)
         {
             eprintln!(
                 "preck-shell: the list of sites where blocking is off could not be written: {error}"
@@ -197,8 +211,8 @@ impl SiteState {
     }
 
     /// The sites where blocking is off, in ordinary windows.
-    pub fn off_sites(&self) -> &std::collections::BTreeSet<String> {
-        &self.settings.off_sites
+    pub fn off_sites(&self) -> Ref<'_, std::collections::BTreeSet<String>> {
+        Ref::map(self.settings.borrow(), |settings| &settings.off_sites)
     }
 
     /// How many requests were blocked on the page on screen.
@@ -226,7 +240,7 @@ impl SiteState {
         let site = site_key(address)?;
         Some(switch::blocking_for(
             &site,
-            &self.settings,
+            &self.settings.borrow(),
             WindowKind::Ordinary,
         ))
     }
@@ -236,7 +250,7 @@ impl SiteState {
     /// of a page that could not be loaded, whose site the report is about.
     pub fn blocking_for_report(&self, address: &str) -> Blocking {
         site_key(address).map_or(Blocking::On, |site| {
-            switch::blocking_for(&site, &self.settings, WindowKind::Ordinary)
+            switch::blocking_for(&site, &self.settings.borrow(), WindowKind::Ordinary)
         })
     }
 
@@ -339,12 +353,13 @@ impl SiteState {
             form: self.page.form,
             asks: false,
         }];
-        let Ok(result) = switch::flip(&mut self.settings, &mut tabs, 0, false) else {
+        let flipped = switch::flip(&mut self.settings.borrow_mut(), &mut tabs, 0, false);
+        let Ok(result) = flipped else {
             return false;
         };
-        self.shared.replace(&self.settings.off_sites);
+        self.shared.replace(&self.settings.borrow().off_sites);
         if let Some(profile) = &self.profile &&
-            let Err(error) = profile.write(&self.settings.off_sites)
+            let Err(error) = profile.write(&self.settings.borrow().off_sites)
         {
             eprintln!(
                 "preck-shell: the list of sites where blocking is off could not be written: {error}"

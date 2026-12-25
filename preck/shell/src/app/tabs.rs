@@ -623,7 +623,9 @@ impl App {
                     parked.notice.document_started(tab.content != Content::Web);
                     parked.new_document = true;
                 }
-                self.blocked_days.see(&seen, blocked_days::today());
+                self.blocked_days
+                    .borrow_mut()
+                    .see(&seen, blocked_days::today());
                 parked.site.see(seen);
             }
             for address in refused {
@@ -681,7 +683,8 @@ impl App {
     /// Opens the tabs that were open last time round the one that the window started with,
     /// which stays the one that is shown, and makes their groups again.
     pub(super) fn restore_tabs(&mut self) {
-        if let Some(saved) = self.loaded.take_tabs_after_restart() {
+        let restarted = self.loaded.borrow().take_tabs_after_restart();
+        if let Some(saved) = restarted {
             self.restore_unloaded(saved);
             return;
         }
@@ -739,11 +742,14 @@ impl App {
                 .as_ref()
                 .is_none_or(|(kept, _)| *kept != tabs)
         {
-            let come_back = self.loaded.keep_for_restart(&tabs, crate::notice::WINDOW);
+            let come_back = self
+                .loaded
+                .borrow()
+                .keep_for_restart(&tabs, crate::notice::WINDOW);
             self.after_restart = Some((tabs.clone(), come_back));
         }
         if tabs != self.remembered {
-            self.loaded.remember_tabs(&tabs);
+            self.loaded.borrow().remember_tabs(&tabs);
             self.remembered = tabs;
         }
     }
@@ -817,6 +823,7 @@ impl App {
         let (title, address) = check_typing::BOOKMARK;
         self.bookmarks
             .bookmarks
+            .borrow_mut()
             .add_link(&[], title, address, history::now());
         self.options.address = Some(pages[0].clone());
         self.script = Some(Script::typing(
@@ -863,12 +870,12 @@ impl App {
         if run == check_tabs::Run::First {
             let profile = crate::settings::profile::change(
                 &self.context,
-                &self.loaded.profile,
+                &self.loaded.borrow().profile,
                 "startup.open",
                 "last_tabs",
             )
             .after;
-            self.loaded.keep(&profile);
+            self.loaded.borrow_mut().keep(&profile);
             let [first, ..] = pages;
             self.options.address = Some(first);
         }

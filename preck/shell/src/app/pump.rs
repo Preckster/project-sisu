@@ -27,10 +27,12 @@ impl App {
                 // What was asked of the old document is gone with it (rules PQ9 and PG6).
                 self.new_document = true;
             }
-            self.blocked_days.see(&seen, blocked_days::today());
+            self.blocked_days
+                .borrow_mut()
+                .see(&seen, blocked_days::today());
             self.site.see(seen);
         }
-        self.blocked_days.save_soon();
+        self.blocked_days.borrow_mut().save_soon();
         // The addresses that a page sent the tab to and that the browser cannot open (NM8): the
         // tab stayed where it was, and the line says so.
         for address in engine.take_refused() {

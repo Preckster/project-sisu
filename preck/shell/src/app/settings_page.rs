@@ -25,7 +25,7 @@ impl App {
     /// The facts the page states, and the line that says that nothing is blocked where the
     /// window has no blocker (rule EE10: the switch must not say what the browser does not do).
     pub(super) fn settings_facts(&self) -> crate::settings::page::Facts {
-        let mut facts = self.loaded.facts();
+        let mut facts = self.loaded.borrow().facts();
         facts.contrast_theme =
             self.system.contrast.is_some() && self.variant() == look::Variant::HighContrast;
         facts.system_less_motion = self.less_motion;
@@ -49,10 +49,31 @@ impl App {
         SettingsPage::open(
             self.context.clone(),
             settings_window::keymap(),
-            self.loaded.profile.clone(),
+            self.loaded.borrow().profile.clone(),
             self.settings_facts(),
             at,
         )
+    }
+
+    /// Another window of the profile, or an answer to a site, may have changed the settings
+    /// since the page took them: it starts from what the profile holds now, so that it does
+    /// not write the old ones back.
+    pub(super) fn follow_profile(&mut self) {
+        let loaded = self.loaded.borrow();
+        if loaded.changes == self.settings_seen {
+            return;
+        }
+        self.settings_seen = loaded.changes;
+        let Some(page) = self.settings.as_mut() else {
+            return;
+        };
+        if page.profile == loaded.profile {
+            return;
+        }
+        page.profile = loaded.profile.clone();
+        page.revision += 1;
+        drop(loaded);
+        self.refresh_settings();
     }
 
     /// Shows the settings page in this tab (rule EL1).
@@ -297,7 +318,7 @@ impl App {
         let pressed = page.take_pressed();
         let profile = page.profile.clone();
         let text_scale = self.text_scale;
-        if profile != self.loaded.profile {
+        if profile != self.loaded.borrow().profile {
             self.apply_profile(&profile);
             let facts = self.settings_facts();
             if let Some(page) = self.settings.as_mut() {
@@ -409,7 +430,7 @@ impl App {
         }
         page.take_draft();
         let profile = page.profile.clone();
-        if profile != self.loaded.profile {
+        if profile != self.loaded.borrow().profile {
             self.apply_profile(&profile);
         }
         self.refresh_settings();
@@ -418,7 +439,8 @@ impl App {
     /// Tells the engine what the settings say of the proxy, and the page of a failed load which
     /// words to use. The engine closes what is open when this changes (XP10).
     pub(super) fn apply_proxy(&mut self) {
-        let profile = &self.loaded.profile;
+        let loaded = self.loaded.borrow();
+        let profile = &loaded.profile;
         let choice = profile.in_force(&self.context, proxy::CHOICE);
         self.notice.set_proxy(match choice.as_str() {
             proxy::SYSTEM => notice::ProxyChoice::System,
@@ -434,17 +456,17 @@ impl App {
     pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
         let sites: std::collections::BTreeSet<String> =
             profile.lists.off_sites.iter().cloned().collect();
-        if &sites != self.site.off_sites() {
+        if sites != *self.site.off_sites() {
             self.site.set_off_sites(sites);
         }
-        self.loaded.keep(profile);
+        self.loaded.borrow_mut().keep(profile);
         self.apply_proxy();
         // The colours are the profile's, and change at once.
         self.restyle();
         self.apply_permission_settings();
         // The tabs of last time are kept only while the setting asks for them.
         if !settings_window::opens_last_tabs(profile, &self.context) {
-            self.loaded.forget_tabs();
+            self.loaded.borrow().forget_tabs();
         } else {
             // Written again at the next change, now that the setting asks for them.
             self.remembered = SavedTabs::default();
@@ -452,8 +474,9 @@ impl App {
         let text_scale = settings_window::text_scale(profile, &self.context);
         self.rescale_window_width(text_scale);
         self.downloads
+            .borrow_mut()
             .set_ask(settings_window::asks_where_to_save(profile, &self.context));
-        self.downloads.set_folder(
+        self.downloads.borrow_mut().set_folder(
             self.options
                 .downloads_folder
                 .clone()
@@ -461,6 +484,7 @@ impl App {
         );
         self.apply_history_setting();
         self.blocked_days
+            .borrow_mut()
             .switch(settings_window::counts_blocked(profile, &self.context));
         self.apply_blocking();
         self.apply_zoom();
@@ -473,7 +497,7 @@ impl App {
     /// The setting `accessibility.motion_pages`: whether web pages are told that the person
     /// wants less motion.
     fn apply_less_motion(&mut self) {
-        let on = settings_window::asks_less_motion(&self.loaded.profile, &self.context);
+        let on = settings_window::asks_less_motion(&self.loaded.borrow().profile, &self.context);
         if let Some(engine) = &self.engine {
             engine.set_less_motion(on);
         }
@@ -520,7 +544,7 @@ mod tests {
         page.focus_stop(SettingsStop::Field(ServerField::Host));
         page.type_server("proxy.example");
         assert!(page.draft.is_some());
-        assert!(!server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(!server_of(&app.loaded.borrow().profile).contains("proxy.example"));
         app
     }
 
@@ -538,7 +562,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let mut app = typing_a_server(folder.path());
         let _ = app.show_tab(1);
-        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
         assert!(server_on_disk(folder.path()).contains("proxy.example"));
     }
 
@@ -548,7 +572,7 @@ mod tests {
         let mut app = typing_a_server(folder.path());
         let _ = app.close_tab(0);
         assert!(app.settings.is_none());
-        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
         assert!(server_on_disk(folder.path()).contains("proxy.example"));
     }
 
@@ -558,7 +582,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let mut app = typing_a_server(folder.path());
         leave(&mut app);
-        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
         assert!(server_on_disk(folder.path()).contains("proxy.example"));
     }
 
@@ -566,7 +590,7 @@ mod tests {
     fn a_typed_server_is_taken_when_downloads_open_in_its_tab_and_back() {
         taken_when_left_by(|app| {
             let _ = app.open_downloads();
-            assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+            assert!(server_of(&app.loaded.borrow().profile).contains("proxy.example"));
             let _ = app.close_downloads_page();
         });
     }

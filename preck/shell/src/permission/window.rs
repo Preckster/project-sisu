@@ -13,11 +13,13 @@
 //! (`cargo test -p preck-shell --no-default-features`). The window hands it clicks, requests and
 //! presses, and does what it answers: allows or refuses what the engine asked, draws the question.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::location::{Source, System};
-use super::world::TAKE_BACK_WEEKS;
+use super::world::{Kept, TAKE_BACK_WEEKS};
 use super::{
     Answer, Closed, Date, Feature, Kind, OFFERED, Open, Outcome, Page, Pressed, Question,
     Remembered, RowFacts, Saved, Stored, TabId, TakenBack, World,
@@ -40,6 +42,14 @@ fn no_day() -> Date {
     Date::from_ymd(1970, 1, 1)
 }
 
+/// The part of [`Permissions`] that the windows of a profile share: what was answered, and the
+/// lines of the profile's list that this component does not know.
+#[derive(Clone, Debug, Default)]
+pub struct Answers {
+    kept: Kept,
+    others: Rc<RefCell<Vec<Line>>>,
+}
+
 /// The permission questions of the window. Every call that does not name a tab is about the tab
 /// that is in front, [`Permissions::select_tab`] changes which that is, and
 /// [`Permissions::in_tab`] does something for another tab without bringing it to the front.
@@ -59,7 +69,7 @@ pub struct Permissions {
     parked: BTreeMap<TabId, (Option<Open>, Option<String>)>,
     /// Lines of the profile's list of answers that are not about a kind of this component. They are
     /// written back as they were read.
-    others: Vec<Line>,
+    others: Rc<RefCell<Vec<Line>>>,
     /// The minute in which the day was last looked at.
     minute: u64,
 }
@@ -87,9 +97,18 @@ impl Permissions {
             open: None,
             address: None,
             parked: BTreeMap::new(),
-            others: Vec::new(),
+            others: Default::default(),
             minute: 0,
         }
+    }
+
+    /// A window of its own, with its questions and tabs, over answers that other windows of
+    /// the profile read and write too.
+    pub fn over(answers: &Answers) -> Permissions {
+        let mut permissions = Permissions::new();
+        permissions.world.share(answers.kept.clone());
+        permissions.others = answers.others.clone();
+        permissions
     }
 
     // ---------- the tabs ----------
@@ -222,7 +241,8 @@ impl Permissions {
     /// allowance that is not used lasts. What has gone unused for long enough is taken back at
     /// once (rule PU4); the kinds of what was taken back are returned.
     pub fn load(&mut self, lists: &Lists, no_ask: &[Kind], weeks: u32) -> Vec<(String, Kind)> {
-        self.others.clear();
+        let mut others = self.others.borrow_mut();
+        others.clear();
         let mut saved = Vec::new();
         for line in &lists.answers {
             match (
@@ -253,9 +273,10 @@ impl Permissions {
                         Source::Place
                     },
                 }),
-                _ => self.others.push(line.clone()),
+                _ => others.push(line.clone()),
             }
         }
+        drop(others);
         let notes: Vec<TakenBack> = lists
             .taken_back
             .iter()
@@ -294,7 +315,7 @@ impl Permissions {
                     saved.source == Source::System)
                     .then(|| Line::SYSTEM.to_owned()),
             })
-            .chain(self.others.iter().cloned())
+            .chain(self.others.borrow().iter().cloned())
             .collect();
         lists.taken_back = self
             .world
