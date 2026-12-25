@@ -705,10 +705,12 @@ mod tests {
         // font for WebRender.
         let mut other_data = FONT.to_vec();
         other_data.push(0);
-        let mut fonts = given(&[1, 2, 3, 7]);
+        let mut fonts = KnownFonts::default();
         let mut add = |api: &mut RenderApi, data: Vec<u8>| {
             let font = api.generate_font_key();
             let instance = api.generate_font_instance_key();
+            // WebRender's numbers, as if the record had given them out.
+            fonts.open.extend([font.1, instance.1]);
             let added = fonts.add(AddFont::Raw(font, Arc::new(data), 0));
             api.send_transaction(document, added.expect("a new font"));
             let added = fonts.add_instance(
