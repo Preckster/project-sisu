@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 use embedder_traits::{AnimationState, ViewportDetails};
 use euclid::{Point2D, Rect, Size2D};
+use ipc_channel::ipc::IpcReceiver;
+use ipc_channel::{IpcError, TryRecvError};
 use net_traits::request::{BodyChunkRequest, BodySource, RequestBody, UnreadableReport};
 use paint_api::{
     ImageBundle, ImageUpdate, PaintMessage, PipelineExitSource, SerializableImageData,
@@ -2723,7 +2725,7 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     let mut body = RequestBody::new(stream, BodySource::Object, None);
     body.set_unreadable_report(writer.unreadable_report());
     load.data = Some(body);
-    parent.record.carry_body(frame, &load);
+    assert!(parent.record.carry_body(parent.page, frame, &load));
 
     let back = || {
         let mut loaded = iframe_load(parent.page, parent.webview, PipelineId::new(), frame, own());
@@ -2754,6 +2756,80 @@ fn a_body_that_is_carried_to_an_iframes_parent_keeps_its_writer() {
     assert_eq!(writer.refused(), 1);
     assert_eq!(parent.record.refused(), 1);
     assert_eq!(victim.refused(), 0);
+}
+
+/// A load with a body, and the end that the body's writer reads: it sees the channel close when
+/// nothing holds the body any more.
+fn load_with_a_stream(parent: PipelineId) -> (LoadData, IpcReceiver<BodyChunkRequest>) {
+    let (stream, writers_end) = ipc_channel::ipc::channel().expect("a channel");
+    let mut load = load_of(own(), Some(parent));
+    load.data = Some(RequestBody::new(stream, BodySource::Object, None));
+    (load, writers_end)
+}
+
+fn is_closed_for_its_writer(writers_end: &IpcReceiver<BodyChunkRequest>) -> bool {
+    matches!(
+        writers_end.try_recv_timeout(Duration::from_millis(100)),
+        Err(TryRecvError::IpcError(IpcError::Disconnected))
+    )
+}
+
+/// The first process lets go of the bodies it keeps when the page they are kept for goes, and when
+/// the process goes.
+#[test]
+fn a_kept_body_is_let_go_with_its_page_and_its_process() {
+    for closes in [false, true] {
+        let world = world();
+        let (of_the_page, pages_writer) = load_with_a_stream(world.page);
+        let (for_an_iframe, iframes_writer) = load_with_a_stream(world.page);
+        world.record.name_navigation(world.page, &of_the_page);
+        assert!(
+            world
+                .record
+                .carry_body(world.page, context(OWN_NAMESPACE, 9), &for_an_iframe)
+        );
+        drop((of_the_page, for_an_iframe));
+        assert!(!is_closed_for_its_writer(&pages_writer), "not kept");
+        assert!(!is_closed_for_its_writer(&iframes_writer), "not kept");
+
+        if closes {
+            world.record.close();
+        } else {
+            world.record.release_pipeline(world.page);
+        }
+        assert!(
+            is_closed_for_its_writer(&pages_writer),
+            "the page's body is kept, closed: {closes}"
+        );
+        assert!(
+            is_closed_for_its_writer(&iframes_writer),
+            "the iframe's body is kept, closed: {closes}"
+        );
+    }
+}
+
+/// A process that does not send the bodies for its iframes back cannot make the first process keep
+/// more and more of them: over the bound the constellation is told not to send the load.
+#[test]
+fn only_so_many_bodies_are_kept_for_iframes() {
+    let world = world();
+    let frame = context(OWN_NAMESPACE, 9);
+    let (load, _writers_end) = load_with_a_stream(world.page);
+    for _ in 0..64 {
+        assert!(world.record.carry_body(world.page, frame, &load));
+    }
+    let (over, overs_writer) = load_with_a_stream(world.page);
+    assert!(!world.record.carry_body(world.page, frame, &over));
+    drop(over);
+    assert!(is_closed_for_its_writer(&overs_writer), "it was kept");
+    // A load with no body is sent as ever.
+    assert!(
+        world
+            .record
+            .carry_body(world.page, frame, &load_of(own(), Some(world.page)))
+    );
+    world.record.release_pipeline(world.page);
+    assert!(world.record.carry_body(world.page, frame, &load));
 }
 
 /// Issue #844: a new page takes back that a process was told to end. A page that is being closed

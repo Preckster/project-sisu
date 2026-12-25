@@ -97,6 +97,10 @@ const MOST_REFUSALS_KEPT: usize = 200;
 /// process, and fetched at once, and the name is then used up; the oldest is forgotten first.
 const MOST_NAMED_PAGES: usize = 1024;
 
+/// How many bodies a record keeps that it was sent for iframes and has not sent back. Each holds a
+/// stream, and so a descriptor of the first process. An honest page sends a body back at once.
+const MOST_CARRIED_BODIES: usize = 64;
+
 /// How many answers of the network a record keeps that have not been followed yet. A redirect is
 /// followed at once, and the answer is then used up; the oldest is forgotten first. A process
 /// cannot make the network answer more than it was given names for, so this is not a way to
@@ -589,6 +593,8 @@ struct NavigationBody {
 /// the process sends back (`ScriptLoadedURLInIFrame`), as it was sent.
 #[derive(Debug)]
 struct CarriedBody {
+    /// The page that embeds the iframe: the body is let go when that page is.
+    parent: PipelineId,
     context: BrowsingContextId,
     address: String,
     body: RequestBody,
@@ -1175,22 +1181,34 @@ impl ProcessRecord {
             .map(|named| named.body.detached_copy())
     }
 
-    /// The constellation sends `load` to this process, for the iframe `context` of one of its
-    /// pages: a body in it was written elsewhere, and is kept, for the load that the process
-    /// sends back ([`stamp_body`](ProcessRecord::stamp_body)).
-    pub fn carry_body(&self, context: BrowsingContextId, load: &LoadData) {
+    /// The constellation is about to send `load` to this process, for the iframe `context` of the
+    /// page of `parent`: a body in it was written elsewhere, and is kept, for the load that the
+    /// process sends back ([`stamp_body`](ProcessRecord::stamp_body)). It is kept until then, or
+    /// until `parent` is released or the record is closed.
+    ///
+    /// Returns `false` if the record keeps as many bodies as it may. The load must then not be
+    /// sent: it would come back as the process's own.
+    #[must_use]
+    pub fn carry_body(
+        &self,
+        parent: PipelineId,
+        context: BrowsingContextId,
+        load: &LoadData,
+    ) -> bool {
         let Some(body) = &load.data else {
-            return;
+            return true;
         };
-        keep_newest(
-            &mut self.held().carried_bodies,
-            MOST_NAMED_PAGES,
-            CarriedBody {
-                context,
-                address: navigation_key(&load.url),
-                body: body.detached_copy(),
-            },
-        );
+        let mut held = self.held();
+        if held.carried_bodies.len() >= MOST_CARRIED_BODIES {
+            return false;
+        }
+        held.carried_bodies.push_back(CarriedBody {
+            parent,
+            context,
+            address: navigation_key(&load.url),
+            body: body.detached_copy(),
+        });
+        true
     }
 
     /// The headers of the load of `pipeline`'s page, as the constellation said them.
@@ -1438,6 +1456,11 @@ impl ProcessRecord {
         held.inputs.remove(&pipeline);
         held.frames.forget_those_of(pipeline.into());
         self.frames_changed.notify_all();
+        // The bodies kept for the page, and for its iframes, hold streams of their writers.
+        held.navigation_bodies
+            .retain(|named| named.pipeline != pipeline);
+        held.carried_bodies
+            .retain(|carried| carried.parent != pipeline);
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
         held.session_copies
@@ -2976,6 +2999,8 @@ impl ProcessRecord {
             held.closed = true;
             held.client_storage_gate = None;
             held.token_gates = None;
+            held.navigation_bodies.clear();
+            held.carried_bodies.clear();
             held.kept_answers = KeptAnswers::default();
         }
         self.process_id_known.notify_all();

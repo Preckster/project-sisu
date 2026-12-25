@@ -6172,7 +6172,10 @@ where
                 };
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
-                parent_loop.carry_body(browsing_context_id, &load_data);
+                if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
+                    warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
+                    return None;
+                }
                 let msg = ScriptThreadMessage::NavigateIframe(
                     parent_pipeline_id,
                     browsing_context_id,
