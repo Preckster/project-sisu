@@ -237,6 +237,7 @@ class MachCommands(CommandBase):
             "servo-webvtt",
             "servo-webdriver-server",
             "servo-webgl",
+            "servo-webgpu",
             "vedro-sql",
             "vedro-sqlite",
         ]
