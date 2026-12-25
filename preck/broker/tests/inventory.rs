@@ -96,9 +96,13 @@ inventory! {
     Checked("10") => [ConnectSharedWorker],
     Checked("13, 14") => [ServiceWorkerStateUpdateDone, TitleChanged],
     Checked("13, 14, 44") => [MediaSessionEvent],
-    Partly("13", "F20") => [ServiceWorkerAlgorithm, CompleteMessagePortTransfer, MessagePortTransferResult, NewMessagePort, NewMessagePortRouter, RemoveMessagePortRouter, RerouteMessagePort, MessagePortShipped, EntanglePorts, DisentanglePorts, RegisterWorkerAnimationFrameProvider, UnregisterWorkerAnimationFrameProvider, ChangeWorkerAnimationFrameProviderState],
-    Partly("13, 15", "F20") => [NewBroadcastChannelRouter, RemoveBroadcastChannelRouter, NewBroadcastChannelNameInRouter, RemoveBroadcastChannelNameInRouter],
-    Checked("13, 15") => [ScheduleBroadcast, BroadcastStorageEvent, NavigatedToFragment, PushHistoryState, ReplaceHistoryState, SetDocumentOriginDetails],
+    Partly("13, 62", "F20") => [ServiceWorkerAlgorithm],
+    Partly("13, 64", "F20") => [CompleteMessagePortTransfer, NewMessagePort, NewMessagePortRouter, RemoveMessagePortRouter],
+    Partly("13, 64, the router that was sent the port", "F20") => [MessagePortTransferResult],
+    Partly("13", "F20") => [RerouteMessagePort, MessagePortShipped, EntanglePorts, DisentanglePorts, RegisterWorkerAnimationFrameProvider, UnregisterWorkerAnimationFrameProvider, ChangeWorkerAnimationFrameProviderState],
+    Partly("13, 15, 64", "F20") => [NewBroadcastChannelRouter, RemoveBroadcastChannelRouter, NewBroadcastChannelNameInRouter, RemoveBroadcastChannelNameInRouter],
+    Checked("13, 15, 64") => [ScheduleBroadcast],
+    Checked("13, 15") => [BroadcastStorageEvent, NavigatedToFragment, PushHistoryState, ReplaceHistoryState, SetDocumentOriginDetails],
     Checked("13, 16") => [SetFinalUrl],
     Checked("13, 61") => [FinishJavaScriptEvaluation],
     Refused("2, 3") => [NewClientStorageConnection],
@@ -114,7 +118,7 @@ inventory! {
     Checked("13, 14, 44") => [CreateAuxiliaryWebView, TraverseHistory],
     Checked("13, 14, 15, 17") => [PostMessage],
     Checked("13, 14, 15") => [ForwardDOMMessage],
-    NamesNothing("a line for the log") => [LogEntry],
+    Checked("14") => [LogEntry],
 }
 
 // A service worker's manager to the constellation.
@@ -138,7 +142,7 @@ inventory! {
 
 inventory! {
     network: net_traits::CoreResourceMsg;
-    Partly("4, 7, 8, 12, 23, 40, 42, 43, 45 to 47, 52", "F49") => [Fetch, FetchRedirect],
+    Partly("4, 7, 8, 12, 19, 23, 40, 42, 43, 45 to 47, 52", "F49") => [Fetch, FetchRedirect],
     Checked("1") => [SetCookieForUrl, SetCookiesForUrl, GetCookieStringForUrl, GetCookiesForUrl],
     Checked("1, 20") => [SetCookieForUrlAsync, GetCookieDataForUrlAsync, GetAllCookieDataForUrlAsync],
     Partly("1, 20", "F27") => [NewCookieListener],
@@ -155,7 +159,7 @@ inventory! {
 inventory! {
     file_manager: net_traits::filemanager_thread::FileManagerThreadMsg;
     Checked("25") => [SelectFiles],
-    Partly("23", "F25") => [ReadFile, PromoteMemory, AddSlicedURLEntry, DecRef, ActivateBlobURL, RevokeBlobURL],
+    Partly("23", "F25") => [ReadFile, PromoteMemory, AddSlicedURLEntry, DecRef, SetBlobURLPolicy, ActivateBlobURL, RevokeBlobURL],
     Partly("24", "F25") => [GetTokenForFile],
     Refused("24") => [RevokeTokenForFile],
 }
@@ -255,7 +259,7 @@ inventory! {
 
 inventory! {
     canvas: servo_canvas_traits::canvas::CanvasCommand;
-    Partly("33", "F34") => [Recreate, Destroy, SetImageKey, DrawImage, DrawEmptyImage, DrawImageInOther, ClearRect, ClipPath, PopClips, FillPath, FillText, StrokeText, FillRect, GetImageData, PutImageData, StrokeRect, StrokePath, UpdateImage, ProcessBatchMessages],
+    Partly("33", "F34") => [Recreate, Destroy, SetImageKey, DrawImage, DrawEmptyImage, DrawImageInOther, ClearRect, ClipPath, PopClips, FillPath, FillText, StrokeText, FillRect, GetImageData, PutImageData, StrokeRect, StrokePath, UpdateImage],
 }
 
 // The profilers and the hang monitor.
@@ -339,13 +343,9 @@ fn the_namespace_request_is_one_message(request: PipelineNamespaceRequest) {
 // The lifeline of a child process carries nothing (`src/lifeline.rs`).
 const LIFELINE: &[(&str, Stands)] = &[("()", Refused("the lifeline: a message ends the process"))];
 
-/// The lists whose senders a service worker's manager holds as the first process's own, past every
+/// The list whose sender a service worker's manager holds as the first process's own, past every
 /// check that their messages name (F21).
-const HELD_UNCHECKED: &[(&str, &str)] = &[
-    ("painting", "F21"),
-    ("fonts", "F21"),
-    ("namespace_request", "F21"),
-];
+const HELD_UNCHECKED: &[(&str, &str)] = &[("painting", "F21")];
 
 /// Every list, under the name of its channel.
 const INVENTORY: &[(&str, &[(&str, Stands)])] = &[
@@ -435,20 +435,16 @@ fn the_open_rows_about_other_sites_stand_at_a_message() {
     }
 }
 
-/// A service worker's manager holds these three as the first process's own: while F21 is open,
-/// what the lists say of a page's process is not true of it.
+/// A service worker's manager holds painting's sender as the first process's own: while F21 is
+/// open, what the list says of a page's process is not true of it.
 #[test]
 fn the_row_of_the_service_worker_manager_stands_at_what_it_holds() {
-    let named = rows_named();
-    for channel in ["painting", "fonts", "namespace_request"] {
-        let start = format!("{channel}::");
-        assert!(
-            named
-                .iter()
-                .any(|(message, row)| *row == "F21" && message.starts_with(&start)),
-            "no message of {channel} names F21"
-        );
-    }
+    assert!(
+        rows_named()
+            .iter()
+            .any(|(message, row)| *row == "F21" && message.starts_with("painting::")),
+        "no message of painting names F21"
+    );
 }
 
 /// The design may not call the developer tools absent while the window builds them in.
