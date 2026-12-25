@@ -135,7 +135,10 @@ fn check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_pr
         }
     }
     for asked in named(frame_webview, never_a_page) {
-        assert!(counts(&asked), "{asked:?} of a number that was never a page");
+        assert!(
+            counts(&asked),
+            "{asked:?} of a number that was never a page"
+        );
     }
 
     let refused = |page| {

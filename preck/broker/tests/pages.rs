@@ -676,8 +676,7 @@ fn check_50_a_closed_frame_with_a_number_of_the_process_does_not_end_it() {
     });
 
     for message in [exited(never_a_page), first_list(never_a_page)] {
-        let refused = paint::check(record, &message)
-            .expect_err("a number that was never a page");
+        let refused = paint::check(record, &message).expect_err("a number that was never a page");
         assert!(refused.counts, "{}", refused.message);
     }
     for _ in 0..MOST_REFUSALS_IN_WINDOW {
@@ -703,8 +702,7 @@ fn check_50_a_page_that_is_there_or_was_just_let_go_has_not_gone() {
     for page in [world.page, again, just_closed] {
         let message =
             PaintMessage::PipelineExited(world.foreign_webview, page, PipelineExitSource::Script);
-        let refused = paint::check(record, &message)
-            .expect_err("a window of another process");
+        let refused = paint::check(record, &message).expect_err("a window of another process");
         assert!(refused.counts, "{page:?}");
     }
 }
