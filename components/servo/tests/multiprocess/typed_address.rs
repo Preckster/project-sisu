@@ -784,9 +784,9 @@ fn saved_openers_and_history(browser: &Browser) {
     browser.shows(&form, &answer);
     browser.types(&form, &browser.other("/typed"));
     form.go_back(1);
-    browser.shows(&form, &answer);
+    browser.shows_notice(&form, &answer);
     assert_eq!(browser.requests("POST /answer"), 1);
-    assert_eq!(browser.requests("GET /answer"), 1);
+    assert_eq!(browser.requests("GET /answer"), 0);
 
     // A tab with no ties keeps its pages for going back, as before.
     let alone = browser.tab(browser.one("/alone"));
