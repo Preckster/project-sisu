@@ -20,7 +20,8 @@ use servo_config::opts;
 
 use crate::common::{ServoTest, WebViewDelegateImpl};
 use crate::{
-    CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, page, spin_for_at_most, wait_for_title,
+    CONTENT_PROCESS_LIST_VARIABLE, comes_true, content_processes, kill, page, spin_for_at_most,
+    wait_for_title,
 };
 
 tests![test_a_script_of_a_lost_process_is_answered];
@@ -78,6 +79,10 @@ fn test_a_script_of_a_lost_process_is_answered() {
         Some(Err(JavaScriptEvaluationError::InternalError))
     );
     assert!(at_once.borrow().is_some(), "no answer after the crash");
+
+    // The answer to `at_once` may come before the crash page is there, and an address that is
+    // loaded then can be lost. Wait until the crash page answers.
+    assert!(comes_true(&servo_test, &tab, "true"), "no crash page");
 
     // WebDriver's way to run a script, whose answer has a channel of its own. The script that
     // never ends only shows that this channel closes when the process is lost: nothing here
