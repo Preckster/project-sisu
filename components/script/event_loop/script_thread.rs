@@ -3668,7 +3668,7 @@ impl ScriptThread {
     fn handle_unload_document(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
         let document = self.documents.borrow().find_document(pipeline_id);
         if let Some(document) = document {
-            document.unload(cx);
+            document.unload(cx, true);
         }
     }
 

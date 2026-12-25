@@ -117,18 +117,18 @@ fn test_a_crash_of_the_tab_takes_back_a_load_of_a_frame_from_history() {
     tab.settle();
     let first_back = tab.webview.go_back(1);
     tab.until("the second request", || asked.load(Ordering::SeqCst) == 2);
-    // This one waits until the frame has its page.
-    let second_back = tab.webview.go_back(1);
+    // The page's own Back waits until the frame has its page. (The person's would end the
+    // wait, and leave the page.)
+    tab.run("history.back(); null");
     tab.settle();
 
     tab.lose(&of_tab);
     tab.until("the crash", || tab.delegate.crashes.get() == 1);
     tab.shows_the_crash_page();
     assert!(!tab.webview.can_go_forward());
-    // Both are over: neither waits for the frame that is gone.
-    tab.until("the end of both", || {
-        let traversed = tab.delegate.traversed.borrow();
-        traversed.contains(&first_back) && traversed.contains(&second_back)
+    // It does not wait for the frame that is gone.
+    tab.until("the end of the Back", || {
+        tab.delegate.traversed.borrow().contains(&first_back)
     });
 }
 
