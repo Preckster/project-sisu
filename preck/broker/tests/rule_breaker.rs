@@ -33,6 +33,7 @@ use preck_broker::{
     gate,
 };
 use preck_media::MediaProcessRequest;
+use profile_traits::generic_callback::GenericCallback as ProfileCallback;
 use profile_traits::mem;
 use serde::{Deserialize, Serialize};
 use servo_base::Epoch;
@@ -55,6 +56,7 @@ use uuid::Uuid;
 use webrender_api::{
     FontKey, IdNamespace, ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey,
 };
+use webxr_api::{RegistryMsg, SessionMode};
 
 const LONG: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(500);
@@ -153,8 +155,8 @@ where
 /// would keep it after the process has ended. Other messages of the same channels do not.
 #[test]
 fn a_gate_passes_what_gives_something_back() {
-    // For the numbers of the cookie listener and the history state.
-    process();
+    // Also for the numbers of the cookie listener and the history state.
+    let (_, page, _) = process();
     let canvas = |command| (CanvasId(1), command);
     let batch = |last| {
         canvas(CanvasCommand::ProcessBatchMessages(vec![
@@ -208,6 +210,22 @@ fn a_gate_passes_what_gives_something_back() {
             event_loop: None,
             number: 1,
         }
+    ));
+
+    assert!(passes_though_decided_during_the_rule(
+        RegistryMsg::RemoveDeviceChangeCallbacks(page)
+    ));
+    assert!(!passes_though_decided_during_the_rule(
+        RegistryMsg::SetDeviceChangeCallback(
+            page,
+            GenericCallback::new(|_| {}).expect("a callback")
+        )
+    ));
+    assert!(!passes_though_decided_during_the_rule(
+        RegistryMsg::SupportsSession(
+            SessionMode::Inline,
+            ProfileCallback::new(|_| {}).expect("a callback")
+        )
     ));
 }
 

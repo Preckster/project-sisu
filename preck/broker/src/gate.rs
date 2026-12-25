@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, AnswerJob, GenericSender};
 use servo_canvas_traits::canvas::{CanvasCommand, CanvasMsg};
 use servo_canvas_traits::webgl::WebGLMsg;
+use webxr_api::RegistryMsg;
 
 use crate::answers::PROCESS_HAS_ENDED;
 use crate::record::ProcessRecord;
@@ -39,8 +40,8 @@ use crate::record::ProcessRecord;
 /// Whether `message`, once its rule has passed it, has to reach its target even from a process
 /// that has broken the rules since (#1334): the rule has taken something off the record, so the
 /// clean-up at the end of the process no longer knows of it, and whoever holds it would keep it.
-/// **A rule that takes something off the record names its message here** (painting has its own
-/// look, in `paint.rs`).
+/// **A rule that takes something off the record, or off what the gate itself gives back when it
+/// ends, names its message here** (painting has its own look, in `paint.rs`).
 fn gives_back(message: &dyn Any) -> bool {
     if let Some((_, command)) = message.downcast_ref::<CanvasMsg>() {
         return match command {
@@ -66,6 +67,9 @@ fn gives_back(message: &dyn Any) -> bool {
     ) || matches!(
         message.downcast_ref::<MediaProcessRequest>(),
         Some(MediaProcessRequest::Lost { .. })
+    ) || matches!(
+        message.downcast_ref::<RegistryMsg>(),
+        Some(RegistryMsg::RemoveDeviceChangeCallbacks(..))
     )
 }
 
