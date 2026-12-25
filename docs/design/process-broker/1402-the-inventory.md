@@ -1,0 +1,21 @@
+# The inventory of the messages of a content process (#1402)
+
+Part of [The first process checks what a content process asks for](../process-broker.md). The numbers of rows F are those of section 6 there.
+
+**The list is a test**, `preck/broker/tests/inventory.rs`. For every channel that a content process holds it names every message, and says one of these: the checks that look at it; that a content process may not send it; the open rows; or why there is nothing to check. Each list is also a `match` without a wildcard arm, so a new variant fails the build of the tests. Two tests read the design: a row that the list names must not be marked done, and each row below must stand at a message.
+
+**What it does not catch:** a new channel, which has no list until someone writes one (`InitialScriptState` is where to look), and a change to what a gate does with a message (the tests of each check are for that).
+
+## The open rows about other sites, read against the code
+
+| Row | State | What is missing | Issue |
+| --- | --- | --- | --- |
+| F17 | Open | A redirect to another site does not start the page in that site's process (`LoadUrl`, `Fetch`) | #941 |
+| F20 | Open | An identifier that is not a page is not compared with what the sender made: message ports, their routers, broadcast routers, workers, evaluations | not filed yet |
+| F25 | Open | A blob is checked by its origin: a process may name any blob of an origin that it holds | not filed yet |
+| F27 | Open | A worker's manager has no namespace on its record, so the numbers of its history states and cookie listeners are not held to one | #512 |
+| F28 | Open | An "allow" is noted for a window and not for the site that asked, and taking it back is not told to the first process | #513 |
+| F30 | Open | The nodes of an accepted accessibility update may graft any tree | #513 |
+| F49 | Open | The `referrer` of a request is the process's word ([the rest of the row is done](1035-what-a-request-is-judged-by.md)) | not filed yet |
+
+F43 (two ways to storage round the gates) is closed for now by refusing both.
