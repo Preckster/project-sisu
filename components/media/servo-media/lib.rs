@@ -56,7 +56,7 @@ pub trait Backend: Send + Sync {
     /// [`Backend::create_player`] for a media element of the page (web view) that `page` names.
     /// Only a backend that keeps the pages apart goes by it. `id` stays the client context that
     /// [`Backend::suspend`], [`Backend::resume`] and [`Backend::mute`] are given.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "`create_player` and the page")]
     fn create_player_of_page(
         &self,
         _page: &ClientContextId,
