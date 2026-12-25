@@ -17,6 +17,8 @@ pub mod canvas;
 pub mod shader_macros;
 #[cfg(feature = "shader-translation")]
 pub mod shader_translation;
+#[cfg(feature = "shader-translation")]
+pub mod thread_time;
 #[macro_use]
 pub mod webgl;
 

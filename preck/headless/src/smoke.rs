@@ -133,6 +133,11 @@ pub fn run(options: &SmokeOptions) -> Result<Vec<CheckResult>> {
         report(check_page(&server, page, options));
     }
     report(check_unreachable(&options.load));
+    // Only on Linux is the engine built with a media library, and only under `--sandbox` for now.
+    #[cfg(target_os = "linux")]
+    if options.load.shell.sandbox {
+        report(check_video_plays(&server, &options.load));
+    }
     report(check_taken_port(&options.load));
     // In one process and in several: the frame says the same.
     report(check_frame_of_another_site_loads(&server, &options.load));
@@ -1028,6 +1033,57 @@ fn check_opaque_answers_of_another_site(server: &Server, options: &LoadOptions) 
         result
             .problems
             .push(format!("the first process refused: {refusals:?}"));
+    }
+    result
+}
+
+/// A short clip begins to play, with the events and the size that it should have, and its frame
+/// reaches the screenshot (issue #460). Its end is not waited for: the player does not always
+/// report it (issue #1270). It plays in a media process, under `--sandbox`. Without the lockdown
+/// the content process now and then ends with a memory fault while the video plays (issue #1487),
+/// so the check does not run there until that is mended.
+#[cfg(target_os = "linux")]
+fn check_video_plays(server: &Server, options: &LoadOptions) -> CheckResult {
+    let mut result = CheckResult {
+        name: "media: a clip plays and its frame is shown".to_owned(),
+        problems: Vec::new(),
+    };
+    let expectation = Expectation {
+        contains: vec!["video 2x2: loadedmetadata canplay playing".to_owned()],
+        // The clip's green as the decoder turns it back into RGB.
+        pixels: vec![(100, 100, [0x00, 0x7d, 0x01])],
+        ..Expectation::default()
+    };
+    let mut options = options.clone();
+    options
+        .shell
+        .preferences
+        .push("media_process_enabled=true".to_owned());
+    let url = server.url("/video-plays.html");
+    let loaded = Run::start(&options).and_then(|mut run| {
+        let page = collect_page_when(&mut run, &url, PAGE_PATIENCE, |page| {
+            expectation
+                .check(&page.text, &page.screenshot_png)
+                .is_empty()
+        });
+        // Read before the engine ends: its log is gone with the run.
+        let log = run.log_tail();
+        run.finish();
+        page.map(|page| (page, log))
+    });
+    match loaded {
+        Ok((page, log)) => {
+            result.problems = expectation.check(&page.text, &page.screenshot_png);
+            if !result.problems.is_empty() {
+                result.problems.push(format!(
+                    "the page text was {:?}; the log ends:\n{log}",
+                    shortened(&page.text)
+                ));
+            }
+        },
+        Err(error) => result
+            .problems
+            .push(format!("could not load the page: {error}")),
     }
     result
 }

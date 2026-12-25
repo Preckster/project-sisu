@@ -1263,7 +1263,7 @@ impl Display for FocusSequenceNumber {
 
 /// An identifier for a particular JavaScript evaluation that is used to track the
 /// evaluation from the embedding layer to the script layer and then back.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct JavaScriptEvaluationId(pub usize);
 
 /// A JavaScript value produced by evaluation of a script.

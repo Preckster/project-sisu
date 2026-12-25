@@ -27,12 +27,13 @@ impl StorageKey {
     }
 }
 
-impl<T> From<StorageKey> for NamespaceIndex<T> {
-    fn from(key: StorageKey) -> NamespaceIndex<T> {
-        NamespaceIndex {
-            namespace_id: PipelineNamespaceId(key.name_space),
-            index: Index::new(key.index).expect("Index must not be zero"),
-        }
+impl StorageKey {
+    /// The number that the key was made from. `None` for data that no [`StorageKey::new`] wrote.
+    pub(crate) fn index<T>(&self) -> Option<NamespaceIndex<T>> {
+        Some(NamespaceIndex {
+            namespace_id: PipelineNamespaceId(self.name_space),
+            index: Index::new(self.index).ok()?,
+        })
     }
 }
 

@@ -4846,14 +4846,19 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if !is_crash_page && url_str == "about:srcdoc" {
+        // Only a frame has a `srcdoc`. A tab that is sent to `about:srcdoc` fetches it, which is
+        // a network error.
+        let is_frame = incomplete.parent_info.is_some();
+        if !is_crash_page && is_frame && url_str == "about:srcdoc" {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
             return;
         }
 
-        let source_origin = origin_from_snapshot();
+        // The error page for a top-level `about:srcdoc` is nobody's: not the asking page's.
+        let source_origin =
+            origin_from_snapshot().filter(|_| is_frame || url_str != "about:srcdoc");
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
