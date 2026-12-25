@@ -970,6 +970,41 @@ pub fn policies_that_are_on(pid: u32) -> Result<Vec<&'static str>> {
     Ok(on)
 }
 
+/// Every handle that content process `pid` holds, each with whether it is of an object that the
+/// engine's first process, `first`, holds too.
+///
+/// Both are opened with the right to copy their handles, which this program may do: it is never
+/// a content process.
+#[cfg(windows)]
+pub(crate) fn handles_held(pid: u32, first: u32) -> Result<Vec<crate::windows_handles::Held>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
+    };
+
+    let open = |pid: u32| -> Result<OwnedHandle> {
+        // SAFETY: the result is checked, and the handle is owned as soon as it exists.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, 0, pid);
+            if process.is_null() {
+                return Err(Error::new(format!(
+                    "cannot open a handle of process {pid}: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            Ok(OwnedHandle::from_raw_handle(process))
+        }
+    };
+    let (process, first) = (open(pid)?, open(first)?);
+    crate::windows_handles::held_by_compared_with(
+        process.as_raw_handle(),
+        pid,
+        first.as_raw_handle(),
+    )
+    .map_err(|error| Error::new(format!("cannot list the handles of process {pid}: {error}")))
+}
+
 /// The file names of the libraries that a running process has loaded, in lower case.
 ///
 /// The smoke test asks for them from outside, to see that a content process has not loaded the

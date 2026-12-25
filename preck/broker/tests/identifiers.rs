@@ -54,6 +54,9 @@ use storage_traits::webstorage_thread::WebStorageThreadMsg;
 use uuid::Uuid;
 use webrender_api::IdNamespace;
 
+#[path = "support/claim_on.rs"]
+mod claim_on;
+use claim_on::claim_on;
 #[path = "support/never_ends.rs"]
 mod never_ends;
 
@@ -1202,33 +1205,6 @@ fn check_23_a_blob_of_an_origin_the_process_does_not_hold_is_not_its_to_name() {
         assert_eq!(record.refused(), refused);
         assert!(answered(), "{name} must be answered with an error");
     }
-}
-
-/// A claim on a blob address, made as a content process makes one (`BlobResolver`): the file
-/// manager answers with `token`, and the process writes `origin` into the claim.
-fn claim_on(address: &ServoUrl, origin: ImmutableOrigin, token: Uuid) -> UrlWithBlobClaim {
-    let (to_the_file_manager, requests) = channel::<CoreResourceMsg>().expect("a channel");
-    thread::spawn(move || {
-        if let Ok(CoreResourceMsg::ToFileManager(FileManagerThreadMsg::GetTokenForFile(_, reply))) =
-            requests.recv()
-        {
-            let (revoke_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let (refresh_sender, _) = channel::<CoreResourceMsg>().expect("a channel");
-            let _ = reply.send(GetTokenForFileReply {
-                token: Some(token),
-                revoke_sender,
-                refresh_sender,
-            });
-        }
-    });
-    let resource_threads = ResourceThreads::new(to_the_file_manager);
-    let guard = BlobResolver {
-        origin,
-        resource_threads: &resource_threads,
-    }
-    .acquire_blob_token_for(address)
-    .expect("a token for a blob address");
-    UrlWithBlobClaim::new(address.clone(), Some(guard))
 }
 
 /// A `Fetch` of `claim`, made for `origin` in the mode of an image, and what the process is told
