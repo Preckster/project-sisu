@@ -51,8 +51,8 @@ use net_traits::policy_container::{EmbedderPolicyValue, RequestPolicyContainer};
 use net_traits::pub_domains::{is_same_site, reg_suffix};
 use net_traits::request::{
     BackpressureMode, BodyChunkRequest, BodyChunkResponse, CacheMode, CredentialsMode, Destination,
-    Initiator, Origin, RedirectMode, Referrer, Request, RequestBuilder, RequestClient, RequestMode,
-    RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
+    Initiator, Origin, RedirectMode, Referrer, Request, RequestBody, RequestBuilder, RequestClient,
+    RequestMode, RequestPurpose, ResponseTainting, ServiceWorkersMode, TraversableForUserPrompts,
     UnreadableReport, is_cors_non_wildcard_request_header_name, is_cors_safelisted_method,
 };
 use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
@@ -100,7 +100,7 @@ use crate::devtools::{
 use crate::devtools::{
     send_early_httprequest_to_devtools, send_response_to_devtools, send_security_info_to_devtools,
 };
-use crate::door::{Gate, ProxyConfig, Refusal};
+use crate::door::{Gate, ProxyConfig, ProxyLogin, Refusal};
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::cors_cache::CorsCache;
 use crate::fetch::fetch_params::FetchParams;
@@ -114,6 +114,7 @@ use crate::http_cache::{
     CacheKey, CachedResourcesOrGuard, HttpCache, ValidationStatus, construct_response,
     invalidate_cached_resources, refresh, wake_waiting,
 };
+use crate::proxy_login::Answer;
 use crate::resource_thread::AuthCache;
 use crate::websocket_loader::start_websocket;
 
@@ -234,6 +235,34 @@ impl HttpState {
                 sender,
             ));
         receiver.await.ok()?
+    }
+
+    /// The proxy refused this request for want of a password. Returns whether to send it
+    /// again, after the person was asked, where that is needed (rule XP9).
+    async fn ask_proxy_password(&self, request: &Request, login: &ProxyLogin) -> bool {
+        // Only a web view has somebody to ask.
+        let Some(webview_id) = request.target_webview_id else {
+            return false;
+        };
+        let navigation = request.mode == RequestMode::Navigate;
+        login
+            .logins
+            .refused(&login.key, login.generation, navigation, async {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                self.embedder_proxy
+                    .send(NetToEmbedderMsg::RequestAuthentication(
+                        webview_id,
+                        ServoUrl::from_url(login.url.clone()),
+                        true,
+                        sender,
+                    ));
+                let answer = receiver.await.ok()??;
+                Some(Answer {
+                    user: answer.username,
+                    password: answer.password,
+                })
+            })
+            .await
     }
 }
 
@@ -651,6 +680,8 @@ async fn obtain_response(
     context: &FetchContext,
     fetch_terminated: UnboundedSender<bool>,
     stalled: CancellationToken,
+    // Set when the proxy itself refused the request for want of a password it accepts.
+    proxy_wants_password: &StdArc<AtomicBool>,
 ) -> Result<(HyperResponse<Decoder>, DevtoolsResponse), NetworkError> {
     #[cfg(feature = "devtools")]
     let (destination, pipeline_id, browsing_context_id) = {
@@ -761,6 +792,15 @@ async fn obtain_response(
                     match receiver.recv().await {
                         Some(BodyChunk::Chunk(bytes)) => {
                             body.extend_from_slice(&bytes);
+                            // The limit of 64 KiB is on the length that the writer declared.
+                            if keeper
+                                .as_ref()
+                                .and_then(RequestBody::len)
+                                .is_some_and(|declared| body.len() > declared)
+                            {
+                                warn!("A keepalive body is longer than it was declared.");
+                                return Err(NetworkError::ConnectionFailure);
+                            }
                         },
                         Some(BodyChunk::Done) => break,
                         // The route is gone, or gave the body up: there is no more to come.
@@ -822,7 +862,7 @@ async fn obtain_response(
         if let Some(authorization) = proxy.authorization {
             request
                 .headers_mut()
-                .insert(header::PROXY_AUTHORIZATION, authorization.clone());
+                .insert(header::PROXY_AUTHORIZATION, authorization);
         }
         // The request line holds the whole address, and no user name or password belongs in it.
         without_credentials(request.uri_mut());
@@ -854,6 +894,7 @@ async fn obtain_response(
         .set_attribute(ResourceAttribute::RequestStart);
 
     let gate = road.gate.clone();
+    let tunnel_refused = proxy_wants_password.clone();
     let captured = capture_connection(&mut request);
     let asker = Asker::of(&fetch_params.request, context.cancellation_listener.clone());
     let response = connections::track(road.client.request(request), captured, asker.clone());
@@ -931,6 +972,9 @@ async fn obtain_response(
                 _ => None,
             });
             if let Some(refusal) = refusal {
+                if *refusal == Refusal::PasswordRejected {
+                    tunnel_refused.store(true, Ordering::SeqCst);
+                }
                 return NetworkError::HttpError(refusal.to_string());
             }
             // A connection that was closed under a request says so in the same words.
@@ -952,12 +996,20 @@ async fn obtain_response(
         return Err(NetworkError::ConnectionFailure);
     }
 
-    // A 407 to a forwarded request is the proxy's own, never a page. The prompt for its password
-    // is not built.
+    // A 407 to a forwarded request is the proxy's, never a page.
     if forwarded &&
         matches!(&result, Ok((response, _)) if response.status() ==
             StatusCode::PROXY_AUTHENTICATION_REQUIRED)
     {
+        // A proxy that has served requests with what it is given may be passing on a site's
+        // 407, which asks for nothing (XP9).
+        let accepted = road
+            .proxy
+            .login(false, url.host_str().unwrap_or_default())
+            .is_some_and(|login| login.logins.is_accepted(&login.key));
+        if !accepted {
+            proxy_wants_password.store(true, Ordering::SeqCst);
+        }
         return Err(NetworkError::HttpError(
             "The proxy asks for a user name and password, or did not accept them, so the page \
              was not loaded."
@@ -1821,18 +1873,17 @@ async fn http_network_or_cache_fetch(
         let in_flight_keep_alive_bytes: u64 = context
             .in_flight_keep_alive_records
             .lock()
-            .of_page(
+            // Don't double count this request. We have already added it in
+            // `fetch::methods::fetch`
+            .bytes_of_the_others(
                 http_request
                     .pipeline_id
                     .expect("Must always set a pipeline ID for keep-alive requests"),
-            )
-            // Don't double count this request. We have already added it in
-            // `fetch::methods::fetch`
-            .filter(|record| record.request_id != http_request.id)
-            .map(|record| record.keep_alive_body_length)
-            .sum();
+                http_request.id,
+                content_length,
+            );
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
-        if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
+        if content_length.saturating_add(in_flight_keep_alive_bytes) > 64 * 1024 {
             return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
         }
     }
@@ -2642,53 +2693,109 @@ async fn http_network_fetch(
                     .clone()
                     .cancellation_notified()
             );
-            // A process that stops writing the body ends the request: what is dropped then
-            // holds a connection and the part of the body that has come.
-            let stalled = CancellationToken::new();
-            let road = context.state.road();
-            let response_future = obtain_response(
-                fetch_params,
-                &road,
-                &url,
-                body,
-                Some(&request_id),
-                context,
-                fetch_terminated_sender,
-                stalled.clone(),
-            );
+            let mut body = body;
+            let mut fetch_terminated_sender = fetch_terminated_sender;
+            // Once more for each password that the proxy asks for and the person gives.
+            let (road, response_stream, msg) = loop {
+                // A process that stops writing the body ends the request: what is dropped then
+                // holds a connection and the part of the body that has come.
+                let stalled = CancellationToken::new();
+                let road = context.state.road();
+                let secure = url.is_secure_scheme();
+                let login = road.proxy.login(secure, url.host_str().unwrap_or_default());
+                let proxy_wants_password = StdArc::new(AtomicBool::new(false));
+                let response_future = obtain_response(
+                    fetch_params,
+                    &road,
+                    &url,
+                    body,
+                    Some(&request_id),
+                    context,
+                    fetch_terminated_sender,
+                    stalled.clone(),
+                    &proxy_wants_password,
+                );
 
-            // This will only get the headers, the body is read later
-            let (response_stream, msg) = tokio::select! {
-                biased;
-                () = &mut cancelled => {
-                    return Response::network_error(NetworkError::LoadCancelled);
-                },
-                () = stalled.cancelled() => {
-                    return Response::network_error(NetworkError::ConnectionFailure);
-                },
-                result = response_future => match result {
-                    Ok(wrapped_response) => wrapped_response,
-                    Err(error) => return Response::network_error(error),
-                },
+                // This will only get the headers, the body is read later
+                let result = tokio::select! {
+                    biased;
+                    () = &mut cancelled => {
+                        return Response::network_error(NetworkError::LoadCancelled);
+                    },
+                    () = stalled.cancelled() => {
+                        return Response::network_error(NetworkError::ConnectionFailure);
+                    },
+                    result = response_future => result,
+                };
+                let error = match result {
+                    Ok((response_stream, msg)) => {
+                        if let Some(login) = &login {
+                            login.logins.accept(&login.key, login.generation);
+                        }
+                        // Check if there was an error while streaming the request body. A server
+                        // may answer before it has the whole body, so this is a wait as well.
+                        let streamed = tokio::select! {
+                            biased;
+                            () = &mut cancelled => {
+                                return Response::network_error(NetworkError::LoadCancelled);
+                            },
+                            () = stalled.cancelled() => {
+                                return Response::network_error(NetworkError::ConnectionFailure);
+                            },
+                            streamed = fetch_terminated_receiver.recv() => streamed,
+                        };
+                        match streamed {
+                            Some(true) => {
+                                return Response::network_error(NetworkError::ConnectionFailure);
+                            },
+                            Some(false) => {},
+                            _ => warn!(
+                                "Failed to receive confirmation request was streamed without \
+                                 error."
+                            ),
+                        }
+                        break (road, response_stream, msg);
+                    },
+                    Err(error) => error,
+                };
+                // A body without a source was read once and cannot be sent again.
+                let request = &mut fetch_params.request;
+                let replayable = request
+                    .body
+                    .as_ref()
+                    .is_none_or(|body| !body.source_is_null());
+                let Some(login) =
+                    login.filter(|_| replayable && proxy_wants_password.load(Ordering::SeqCst))
+                else {
+                    return Response::network_error(error);
+                };
+                let again = tokio::select! {
+                    biased;
+                    () = &mut cancelled => {
+                        return Response::network_error(NetworkError::LoadCancelled);
+                    },
+                    again = context.state.ask_proxy_password(request, &login) => again,
+                };
+                if !again {
+                    return Response::network_error(error);
+                }
+                // The person may have taken long, and the proxy setting changed meanwhile.
+                if road.gate.is_closed() {
+                    return Response::network_error(NetworkError::HttpError(
+                        Refusal::Changed.to_string(),
+                    ));
+                }
+                if let Some(body) = request.body.as_mut() {
+                    body.extract_source();
+                }
+                body = request.body.as_ref().map(|body| body.clone_stream());
+                let (sender, receiver) = unbounded_channel();
+                fetch_terminated_sender = sender;
+                fetch_terminated_receiver = receiver;
+                if body.is_none() {
+                    let _ = fetch_terminated_sender.send(false);
+                }
             };
-
-            // Check if there was an error while streaming the request body. A server may answer
-            // before it has the whole body, so this is a wait as well.
-            let streamed = tokio::select! {
-                biased;
-                () = &mut cancelled => {
-                    return Response::network_error(NetworkError::LoadCancelled);
-                },
-                () = stalled.cancelled() => {
-                    return Response::network_error(NetworkError::ConnectionFailure);
-                },
-                streamed = fetch_terminated_receiver.recv() => streamed,
-            };
-            match streamed {
-                Some(true) => return Response::network_error(NetworkError::ConnectionFailure),
-                Some(false) => {},
-                _ => warn!("Failed to receive confirmation request was streamed without error."),
-            }
             answering_road = Some(road);
             (response_stream, msg)
         },

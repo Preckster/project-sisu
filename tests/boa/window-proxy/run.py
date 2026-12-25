@@ -5,18 +5,19 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Loads the pages of this folder from two origins in a servoshell (issues #625, #626, #632, #854, #1011, #1012,
-#1040 and #1392). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about code that
-both engines share. blobs.html runs on SpiderMonkey too, in
-components/servo/tests/multiprocess/blob_slices_collected.rs.
+#1040, #1243, #1392 and #1449). The Boa build loads all of them; the SpiderMonkey build loads named.html, which is about
+code that both engines share, and open.html, whose lines say what the Boa build is to do as SpiderMonkey does. blobs.html
+runs on SpiderMonkey too, in components/servo/tests/multiprocess/blob_slices_collected.rs.
 
     python3 tests/boa/window-proxy/run.py target/debug/servoshell [page ...]
 
 Fails unless every line that a page logs with its tag says PASS, there are as many as below, and the last is DONE.
-A page is left as soon as DONE is logged.
+A page is left as soon as DONE is logged, unless the program is told to end by itself (`--exit`).
 """
 
 import functools
 import http.server
+import re
 import subprocess
 import sys
 import threading
@@ -29,7 +30,11 @@ PAGES = [
     ("named.html", "W632", 42, []),
     ("prototypes.html", "W1011", 18, []),
     ("caches.html", "W1040", 7, []),
+    ("open.html", "W1243", 16, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
+    ("incumbent.html", "W1449", 3, ["--pref", "dom_testbinding_enabled=true"]),
+    ("rejections.html", "W1449", 1, []),
+    ("leaving.html", "W1449", 1, ["--multiprocess", "--exit"]),
     # 40 without the worker's 20: Boa cannot start one yet.
     (
         "blobs.html",
@@ -46,6 +51,8 @@ PAGES = [
 # the ten digits, which it reads as a chosen file.
 QUERIES = {"blobs.html": urllib.parse.quote(str(Path(__file__).resolve().parent / "digits.txt"))}
 TIMEOUT = 240
+# How the program's own hook writes a panic.
+PANIC = re.compile(r"\(thread .*, at ")
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -75,14 +82,16 @@ def load(servoshell: str, address: str, tag: str, expected: int, options: list[s
             print(line, end="")
         if f"{tag} DONE" in line:
             done = True
-            break
+            # With `--exit` the program ends by itself, and what it says while it ends counts.
+            if "--exit" not in options:
+                break
     timer.cancel()
     program.kill()
     program.wait()
 
     lines = [line for line in log if tag in line]
     passes = sum(f"{tag} PASS" in line for line in lines)
-    failed = any(f"{tag} FAIL" in line or "panicked" in line for line in log)
+    failed = any(f"{tag} FAIL" in line or "panicked" in line or PANIC.search(line) for line in log)
     if done and not failed and passes == expected:
         return True
     # A panic's message is above a backtrace that is longer than the end of the log that is printed.

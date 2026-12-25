@@ -12,4 +12,6 @@ The gate may read such a request only after the constellation has collected the 
 
 A kept body that is longer than 64 KiB when it is read from a message is taken as not kept.
 
+A `keepalive` request that still waits for its turn ([#532](532-descriptor-budget.md)) when the fetch thread of its process ends is sent then, without a turn (#1509); the others that wait are dropped with the process. The 64 KiB of the standard and the budgets are held to in the first process, as for any request, and of those that it reads after the close it passes on at most 64.
+
 What is passed on after the close is on no list of requests that the close cancels, so it is cancelled 30 s after it was passed on, and so is a `keepalive` request whose record closed while it was being passed on. A late one is paid for from the descriptor budget as long as the network holds it, and what a closed process holds counts against its site ([#532](532-descriptor-budget.md)).

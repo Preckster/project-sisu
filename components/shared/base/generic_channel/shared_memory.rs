@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::any::Any;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -13,8 +14,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::generic_channel::{answers, use_ipc};
 
+/// The second field is what lives as long as the memory does: see [`GenericSharedMemory::hold`].
+/// It stands last, so that it is dropped after the region is closed.
 #[derive(Clone)]
-pub struct GenericSharedMemory(GenericSharedMemoryVariant);
+pub struct GenericSharedMemory(GenericSharedMemoryVariant, Option<Held>);
+
+type Held = Arc<dyn Any + Send + Sync>;
 
 #[derive(Clone)]
 enum GenericSharedMemoryVariant {
@@ -52,26 +57,29 @@ impl MallocSizeOf for GenericSharedMemory {
 impl GenericSharedMemory {
     pub fn from_bytes(bytes: &[u8]) -> Self {
         if use_ipc() {
-            GenericSharedMemory(GenericSharedMemoryVariant::Ipc(
-                IpcSharedMemory::from_bytes(bytes),
-            ))
+            GenericSharedMemory(
+                GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_bytes(bytes)),
+                None,
+            )
         } else {
-            GenericSharedMemory(GenericSharedMemoryVariant::InProcess(Arc::new(
-                bytes.to_owned(),
-            )))
+            GenericSharedMemory(
+                GenericSharedMemoryVariant::InProcess(Arc::new(bytes.to_owned())),
+                None,
+            )
         }
     }
 
     pub fn from_byte(data: u8, length: usize) -> Self {
         if use_ipc() {
-            GenericSharedMemory(GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_byte(
-                data, length,
-            )))
+            GenericSharedMemory(
+                GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_byte(data, length)),
+                None,
+            )
         } else {
-            GenericSharedMemory(GenericSharedMemoryVariant::InProcess(Arc::new(vec![
-                data;
-                length
-            ])))
+            GenericSharedMemory(
+                GenericSharedMemoryVariant::InProcess(Arc::new(vec![data; length])),
+                None,
+            )
         }
     }
 
@@ -82,11 +90,12 @@ impl GenericSharedMemory {
     /// transferred.
     pub fn from_vec(bytes: Vec<u8>) -> Self {
         if use_ipc() {
-            GenericSharedMemory(GenericSharedMemoryVariant::Ipc(
-                IpcSharedMemory::from_bytes(&bytes),
-            ))
+            GenericSharedMemory(
+                GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_bytes(&bytes)),
+                None,
+            )
         } else {
-            GenericSharedMemory(GenericSharedMemoryVariant::InProcess(Arc::new(bytes)))
+            GenericSharedMemory(GenericSharedMemoryVariant::InProcess(Arc::new(bytes)), None)
         }
     }
 
@@ -95,11 +104,12 @@ impl GenericSharedMemory {
     /// In single-process mode this allows creating shared memory without copying.
     pub fn from_arc_vec(arc: Arc<Vec<u8>>) -> Self {
         if use_ipc() {
-            GenericSharedMemory(GenericSharedMemoryVariant::Ipc(
-                IpcSharedMemory::from_bytes(&arc),
-            ))
+            GenericSharedMemory(
+                GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_bytes(&arc)),
+                None,
+            )
         } else {
-            GenericSharedMemory(GenericSharedMemoryVariant::InProcess(arc))
+            GenericSharedMemory(GenericSharedMemoryVariant::InProcess(arc), None)
         }
     }
 
@@ -114,13 +124,10 @@ impl GenericSharedMemory {
         }
     }
 
-    /// The same bytes in the memory of this process and not in a shared region, so that no
-    /// file descriptor is held for them. **Such a value cannot be sent to another process.**
-    pub fn to_heap(&self) -> GenericSharedMemory {
-        GenericSharedMemory(GenericSharedMemoryVariant::InProcess(match &self.0 {
-            GenericSharedMemoryVariant::Ipc(memory) => Arc::new(memory.to_vec()),
-            GenericSharedMemoryVariant::InProcess(arc) => Arc::clone(arc),
-        }))
+    /// Keep `guard` for as long as this value or a clone of it lives: the first process counts
+    /// the descriptor of a region that a content process sent until the region is dropped.
+    pub fn hold(&mut self, guard: Arc<dyn Any + Send + Sync>) {
+        self.1 = Some(guard);
     }
 
     pub fn from_bytes_with_mutator(bytes: &[u8], mutator: impl FnOnce(&mut [u8])) -> Self {
@@ -181,10 +188,12 @@ impl Serialize for GenericSharedMemory {
                     return Err(serde::ser::Error::custom(
                         "Arc<Vec<u8>> found in multiprocess mode!",
                     ));
-                } // We know everything is in one address-space, so we can "serialize" the receiver by
-                // sending a leaked Arc pointer.
-                let address = Arc::into_raw(arc.clone()) as *mut Vec<u8> as usize;
-                s.serialize_newtype_variant("GenericSharedMemory", 1, "InProcess", &address)
+                }
+                // The bytes themselves, so that what is serialized can be kept and read any
+                // number of times.
+                // As one byte string, which is copied whole and not byte by byte.
+                let bytes = serde_bytes::Bytes::new(arc);
+                s.serialize_newtype_variant("GenericSharedMemory", 1, "InProcess", bytes)
             },
         }
     }
@@ -214,22 +223,21 @@ impl<'de> serde::de::Visitor<'de> for GenericSharedMemoryVisitor {
         match variant_name {
             GenericSharedMemoryVariantNames::Ipc => variant_data
                 .newtype_variant::<IpcSharedMemory>()
-                .map(|receiver| GenericSharedMemory(GenericSharedMemoryVariant::Ipc(receiver))),
+                .map(|receiver| {
+                    GenericSharedMemory(GenericSharedMemoryVariant::Ipc(receiver), None)
+                }),
             GenericSharedMemoryVariantNames::InProcess => {
                 if use_ipc() {
                     return Err(serde::de::Error::custom(
                         "Arc data found in multiprocess mode!",
                     ));
                 }
-                let addr = variant_data.newtype_variant::<usize>()?;
-                let ptr = addr as *mut Vec<u8>;
-                // SAFETY: We know we are in the same address space as the sender, so we can safely
-                // reconstruct the Arc.
-                #[expect(unsafe_code)]
-                let arc = unsafe { Arc::from_raw(ptr) };
-                Ok(GenericSharedMemory(GenericSharedMemoryVariant::InProcess(
-                    arc,
-                )))
+                variant_data
+                    .newtype_variant::<serde_bytes::ByteBuf>()
+                    .map(|bytes| {
+                        let bytes = Arc::new(bytes.into_vec());
+                        GenericSharedMemory(GenericSharedMemoryVariant::InProcess(bytes), None)
+                    })
             },
         }
     }
@@ -261,9 +269,10 @@ mod single_process_shared_memory_test {
     fn test_ipc() {
         let bytes = vec![0xba; 10];
         let bytes_copy = bytes.clone();
-        let shared_memory = GenericSharedMemory(super::GenericSharedMemoryVariant::Ipc(
-            IpcSharedMemory::from_bytes(&bytes),
-        ));
+        let shared_memory = GenericSharedMemory(
+            super::GenericSharedMemoryVariant::Ipc(IpcSharedMemory::from_bytes(&bytes)),
+            None,
+        );
 
         let (send, recv) = generic_channel::channel().unwrap();
         send.send(shared_memory).expect("Could not send");
@@ -271,12 +280,54 @@ mod single_process_shared_memory_test {
     }
 
     #[test]
+    fn test_inprocess_serialized_form_holds_the_bytes() {
+        let bytes = vec![0xba; 10];
+        let shared_memory = GenericSharedMemory(
+            super::GenericSharedMemoryVariant::InProcess(Arc::new(bytes.clone())),
+            None,
+        );
+        let serialized = postcard::to_stdvec(&shared_memory).expect("Could not serialize");
+        drop(shared_memory);
+
+        assert!(serialized.ends_with(&bytes), "{serialized:?}");
+        for _ in 0..2 {
+            let read: GenericSharedMemory =
+                postcard::from_bytes(&serialized).expect("Could not deserialize");
+            assert_eq!(read.to_vec(), bytes);
+        }
+    }
+
+    #[test]
+    fn test_inprocess_serialized_form_is_one_byte_string() {
+        // Long enough for a length of more than one byte.
+        let bytes: Vec<u8> = (0..=255).cycle().take(300).collect();
+        let shared_memory = GenericSharedMemory(
+            super::GenericSharedMemoryVariant::InProcess(Arc::new(bytes.clone())),
+            None,
+        );
+        let serialized = postcard::to_stdvec(&shared_memory).expect("Could not serialize");
+
+        // The variant and then the bytes.
+        let as_byte_string = postcard::to_stdvec(&(1u8, serde_bytes::Bytes::new(&bytes)))
+            .expect("Could not serialize");
+        assert_eq!(serialized, as_byte_string);
+
+        // What was stored as a sequence of bytes reads back.
+        let as_sequence =
+            postcard::to_stdvec(&(1u8, bytes.as_slice())).expect("Could not serialize");
+        let read: GenericSharedMemory =
+            postcard::from_bytes(&as_sequence).expect("Could not deserialize");
+        assert_eq!(read.to_vec(), bytes);
+    }
+
+    #[test]
     fn test_inprocess() {
         let bytes = vec![0xba; 10];
         let bytes_copy = bytes.clone();
-        let shared_memory = GenericSharedMemory(super::GenericSharedMemoryVariant::InProcess(
-            Arc::new(bytes.clone()),
-        ));
+        let shared_memory = GenericSharedMemory(
+            super::GenericSharedMemoryVariant::InProcess(Arc::new(bytes.clone())),
+            None,
+        );
 
         let (send, recv) = generic_channel::channel().unwrap();
         send.send(shared_memory).expect("Could not send");

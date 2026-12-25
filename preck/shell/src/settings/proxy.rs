@@ -50,6 +50,8 @@ pub struct Named {
     pub unusable: bool,
     /// The exceptions hold `*`, which is ignored.
     pub star: bool,
+    /// The kind of address, `http:` or `https:`, for which alone a proxy can be used.
+    pub only: Option<&'static str>,
 }
 
 /// The three preferences of the engine (section 2 of the design).
@@ -113,7 +115,7 @@ impl Kind {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Server {
     pub kind: Kind,
-    /// Empty where there is none. No field of the page writes it yet.
+    /// Empty where there is none.
     pub user: String,
     pub host: String,
     pub port: String,
@@ -186,7 +188,11 @@ impl Server {
             return String::new();
         };
         let at = if self.user.is_empty() { "" } else { "@" };
-        format!("{}://{}{at}{host}:{port}", self.kind.id(), self.user)
+        format!(
+            "{}://{}{at}{host}:{port}",
+            self.kind.id(),
+            encode_user(&self.user)
+        )
     }
 }
 
@@ -196,6 +202,60 @@ pub fn typed_host(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '@' | '/' | '\\' | '?' | '#'))
         .collect()
+}
+
+/// What is kept of the text of the field "User name". A name has no colon (RFC 7617): what
+/// stands after one would be a password, which is in no file (rule XP9).
+pub fn typed_user(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .collect()
+}
+
+/// The user name as it stands in an address.
+fn encode_user(user: &str) -> String {
+    user.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+/// The user name of an address, as it was typed.
+pub fn decode_user(encoded: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = encoded.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let escaped = (byte == b'%')
+            .then(|| after.get(..2))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(escaped) => {
+                bytes.push(escaped);
+                rest = &after[2..];
+            },
+            None => {
+                bytes.push(byte);
+                rest = after;
+            },
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The server and the port, where both were typed into the field "Server" as `server:port`. An
+/// IPv6 address has its port only after brackets: without them its colons are its own.
+pub fn host_and_port(text: &str) -> Option<(&str, &str)> {
+    let (host, port) = text.rsplit_once(':')?;
+    let whole = !host.contains(':') || (host.starts_with('[') && host.ends_with(']'));
+    let digits = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    (whole && !host.is_empty() && digits).then_some((host, port))
 }
 
 /// What is kept of the text of the field "Port": its digits, at most five.
@@ -248,6 +308,7 @@ mod tests {
             servers: vec!["proxy.example:3128".to_owned()],
             unusable: false,
             star: false,
+            only: None,
         });
     }
 
@@ -322,6 +383,48 @@ mod tests {
             Profile::new(&context).with_own(&[(CHOICE, MANUAL), (SERVER, "http://proxy.example:")]);
         let told = preferences(&context, &profile);
         assert_eq!((told.mode, told.url.as_str()), ("manual", ""));
+    }
+
+    #[test]
+    fn a_user_name_goes_into_the_address_as_typed_and_never_a_password() {
+        assert_eq!(typed_user("ana: secret\n"), "ana secret");
+        for name in ["ana", "ana@example.org", "a b/c?d#e%41", "Åsa"] {
+            let server = Server {
+                user: name.to_owned(),
+                host: "proxy.example".to_owned(),
+                port: "3128".to_owned(),
+                ..Server::default()
+            };
+            assert_eq!(Server::read(&server.stored()), server, "{name}");
+            let url = url::Url::parse(&server.url()).unwrap();
+            assert_eq!(url.host_str(), Some("proxy.example"), "{name}");
+            assert_eq!(url.password(), None, "{name}");
+            assert_eq!(decode_user(url.username()), name);
+        }
+    }
+
+    #[test]
+    fn a_port_typed_with_the_server_is_told_apart_from_it() {
+        for (typed, host, port) in [
+            ("proxy.example:3128", "proxy.example", "3128"),
+            ("127.0.0.1:1080", "127.0.0.1", "1080"),
+            ("[::1]:1080", "[::1]", "1080"),
+        ] {
+            assert_eq!(host_and_port(typed), Some((host, port)), "{typed}");
+        }
+        for whole in [
+            "proxy.example",
+            "proxy.example:",
+            ":3128",
+            "proxy.example:http",
+            "proxy.example:123456",
+            "::1",
+            "fd00::1:80",
+            "[::1]",
+            "http:proxy.example:3128",
+        ] {
+            assert_eq!(host_and_port(whole), None, "{whole}");
+        }
     }
 
     #[test]

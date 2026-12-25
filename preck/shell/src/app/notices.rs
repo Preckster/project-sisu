@@ -27,8 +27,7 @@ impl App {
         let Some(screen) = self.ours() else {
             return Task::none();
         };
-        let address = self.tabs.active().page.url.clone().unwrap_or_default();
-        match self.notice.press(&screen, index, &address) {
+        match self.notice.press(&screen, index, &self.tabs.active().page) {
             // "Details" and "More" open in place, and the keyboard stays on the button (NK3).
             NoticePressed::Nothing => Task::none(),
             // The page is asked for again, as Reload asks. The keyboard goes to the page, which
@@ -36,6 +35,15 @@ impl App {
             // it to its first button.
             NoticePressed::TryAgain => {
                 if let Some(engine) = &self.engine {
+                    engine.reload();
+                }
+                self.set_focus(Focus::Page)
+            },
+            NoticePressed::UsePassword(password) => {
+                if let Some(engine) = &self.engine {
+                    if let Some(asks) = &self.tabs.active().page.proxy_asks {
+                        engine.use_proxy_password(asks.proxy.clone(), password);
+                    }
                     engine.reload();
                 }
                 self.set_focus(Focus::Page)
@@ -70,6 +78,35 @@ impl App {
                 self.set_focus(Focus::Page)
             },
         }
+    }
+
+    /// The stop of the page of ours that is the field for the proxy's password.
+    pub(super) fn password_stop(&self) -> Option<usize> {
+        self.ours()?
+            .buttons
+            .iter()
+            .position(|action| *action == notice::Action::PasswordField)
+    }
+
+    /// Enter in the field for the password presses the button beside it. Space is a character
+    /// there, and a press of the field itself does nothing.
+    pub(super) fn submit_password(&mut self) -> Option<Task<Message>> {
+        let index = self.password_stop()?;
+        (self.focus == Focus::Stop(index)).then(|| self.notice_press(index + 1))
+    }
+
+    /// Gives the keyboard of Iced to the field for the password, or takes it from it, when the
+    /// window's keyboard goes to a stop of the page of ours.
+    pub(super) fn password_focus_task(&self, focus: Focus) -> Option<Task<Message>> {
+        let field = self.password_stop()?;
+        let Focus::Stop(index) = focus else {
+            return None;
+        };
+        Some(if index == field {
+            operation::focus(notice_view::password_id())
+        } else {
+            widget::operate(widget::operation::focusable::unfocus::<Message>())
+        })
     }
 
     /// Presses a button of the line under the toolbar.

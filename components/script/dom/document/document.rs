@@ -6213,9 +6213,10 @@ impl Document {
         if !self.window.is_top_level() {
             return;
         }
+        let favicon = self.favicon.borrow().clone();
         self.send_to_embedder(EmbedderMsg::SetFavicon(
             self.webview_id(),
-            self.favicon.borrow().clone(),
+            favicon.map(|image| (self.url().into_url(), image)),
         ));
     }
 

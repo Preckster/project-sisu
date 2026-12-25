@@ -75,7 +75,7 @@ use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
 use net_traits::pub_domains::is_same_site;
-use net_traits::request::{Referrer, RequestId, UpgradeInsecureNavigations};
+use net_traits::request::{RequestId, UpgradeInsecureNavigations};
 use net_traits::response::ResponseInit;
 use net_traits::{
     FetchMetadata, FetchResponseMsg, Metadata, NetworkError, ResourceFetchTiming, ResourceThreads,
@@ -185,7 +185,7 @@ use crate::messaging::{
     ScriptThreadReceivers, ScriptThreadSenders,
 };
 use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
-use crate::navigation::{InProgressLoad, NavigationListener};
+use crate::navigation::{InProgressLoad, NavigationListener, set_up_redirected_request};
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::{MicrotaskRunnable, job_queue_microtask_checkpoint};
 use crate::runtime::script_runtime::{
@@ -320,6 +320,13 @@ impl Default for SharedRwLocks {
             ua_or_user: SharedRwLock::new(),
         }
     }
+}
+
+/// Whether the settings object of a page takes the new state of a service worker of `worker`:
+/// it has one, and of that origin (step 3 of
+/// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>).
+pub fn takes_worker_state(document: Option<&ImmutableOrigin>, worker: &ImmutableOrigin) -> bool {
+    document == Some(worker)
 }
 
 #[derive(JSTraceable)]
@@ -599,6 +606,9 @@ impl ScriptThreadFactory for ScriptThread {
             .name(format!("Script#{script_thread_id}"))
             .stack_size(SCRIPT_STACK_SIZE)
             .spawn(move || {
+                // First, before the thread has a heap (issue #1449).
+                #[cfg(not(feature = "spidermonkey"))]
+                servo_base::generic_channel::use_ipc_thread_storage();
                 profile_traits::debug_event!(
                     "ScriptThread::spawned",
                     script_thread_id = script_thread_id.to_string()
@@ -2186,15 +2196,26 @@ impl ScriptThread {
     /// <https://w3c.github.io/ServiceWorker/#update-state-algorithm>
     fn handle_update_service_worker_state(
         &self,
+        webview_id: WebViewId,
         pipeline_id: PipelineId,
+        origin: ImmutableOrigin,
         state: ServiceWorkerState,
         worker_id: ServiceWorkerId,
     ) {
-        let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
-            log::warn!(
-                "Received update sw worker state for unknown pipeline: {:?}",
-                pipeline_id
-            );
+        let global = self.documents.borrow().find_global(pipeline_id);
+        let document_origin = global
+            .as_ref()
+            .map(|global| global.origin().immutable().clone());
+        let Some(global) = global.filter(|_| takes_worker_state(document_origin.as_ref(), &origin))
+        else {
+            // The constellation waits for each page that it told. A page that is still loading
+            // has no settings object, and one that a redirect took to another origin is not
+            // among them: there is no task to run, so answer at once.
+            let _ = self.senders.pipeline_to_constellation_sender.send((
+                webview_id,
+                pipeline_id,
+                ScriptToConstellationMessage::ServiceWorkerStateUpdateDone(worker_id, pipeline_id),
+            ));
             return;
         };
 
@@ -2249,10 +2270,18 @@ impl ScriptThread {
             },
             ScriptThreadMessage::UpdateServiceWorkerState {
                 pipeline_id,
+                webview_id,
+                origin,
                 state,
                 worker_id,
             } => {
-                self.handle_update_service_worker_state(pipeline_id, state, worker_id);
+                self.handle_update_service_worker_state(
+                    webview_id,
+                    pipeline_id,
+                    origin,
+                    state,
+                    worker_id,
+                );
             },
             ScriptThreadMessage::StopDelayingLoadEventsMode(pipeline_id) => {
                 self.handle_stop_delaying_load_events_mode(pipeline_id)
@@ -4385,7 +4414,13 @@ impl ScriptThread {
             Some(metadata.status.raw_code()),
             incomplete.load_data.is_initial_about_blank,
             true,
-            incomplete.load_data.inherited_insecure_requests_policy,
+            // Only a nested document takes the policy over. A tab's page decides for itself,
+            // whatever the page that led to it upgrades.
+            // <https://w3c.github.io/webappsec-upgrade-insecure-requests/#nesting>
+            incomplete
+                .load_data
+                .inherited_insecure_requests_policy
+                .filter(|_| incomplete.parent_info.is_some()),
             incomplete.load_data.has_trustworthy_ancestor_origin,
             self.custom_element_reaction_stack.clone(),
             incomplete.load_data.creation_sandboxing_flag_set,
@@ -4820,14 +4855,27 @@ impl ScriptThread {
             self.start_synchronous_page_load(cx, incomplete, source_origin, cookie_url);
             return;
         }
-        if !is_crash_page && url_str == "about:srcdoc" {
+        // Only the `srcdoc` attribute makes an `about:srcdoc` page, which may then be loaded
+        // again. A navigation by `location`, a link or a form is fetched: a network error.
+        let is_srcdoc = url_str == "about:srcdoc";
+        if !is_crash_page &&
+            is_srcdoc &&
+            incomplete.parent_info.is_some() &&
+            (incomplete.load_data.destination == net_traits::request::Destination::IFrame ||
+                incomplete.load_data.reload_navigation)
+        {
             let (source_origin, cookie_url) = preserved_origin_and_cookie_url().unzip();
             let source_origin = source_origin.or_else(origin_from_snapshot);
             self.page_load_about_srcdoc(cx, incomplete, source_origin, cookie_url);
             return;
         }
 
-        let source_origin = origin_from_snapshot();
+        // The error page for `about:srcdoc` has an origin of its own.
+        let source_origin = if is_srcdoc {
+            None
+        } else {
+            origin_from_snapshot()
+        };
         let context = ParserContext::new(
             incomplete.webview_id(),
             incomplete.pipeline_id,
@@ -4842,7 +4890,25 @@ impl ScriptThread {
             .borrow_mut()
             .push((incomplete.pipeline_id, context));
 
-        let request_builder = incomplete.request_builder();
+        // The navigation of another process was redirected here: the redirect is followed, with
+        // the address list that the request had come to.
+        let redirect = incomplete.redirect.take();
+        if let Some(redirect) = &redirect {
+            incomplete.url_list = redirect
+                .url_list
+                .iter()
+                .map(|url| UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()))
+                .collect();
+        }
+        let mut request_builder = incomplete.request_builder();
+        let response_init = redirect.map(|redirect| {
+            set_up_redirected_request(
+                &mut request_builder,
+                redirect.response.referrer.clone(),
+                redirect.referrer_policy,
+            );
+            redirect.response
+        });
         self.navigation_fetches.borrow_mut().insert(
             incomplete.pipeline_id,
             FetchController::new(
@@ -4852,7 +4918,7 @@ impl ScriptThread {
             ),
         );
         NavigationListener::new(request_builder, self.senders.self_sender.clone())
-            .initiate_fetch(&self.resource_threads.core_thread, None);
+            .initiate_fetch(&self.resource_threads.core_thread, response_init);
         self.incomplete_loads.borrow_mut().push(incomplete);
     }
 
@@ -5038,18 +5104,11 @@ impl ScriptThread {
             ));
 
         let mut request_builder = incomplete_load.request_builder();
-        request_builder.referrer = metadata
-            .referrer
-            .clone()
-            .map(Referrer::ReferrerUrl)
-            .unwrap_or(Referrer::NoReferrer);
-        request_builder.referrer_policy = metadata.referrer_policy;
-        request_builder.origin = request_builder
-            .client
-            .as_ref()
-            .expect("Must have a client during redirect")
-            .origin
-            .clone();
+        set_up_redirected_request(
+            &mut request_builder,
+            metadata.referrer.clone(),
+            metadata.referrer_policy,
+        );
 
         let headers = metadata
             .headers

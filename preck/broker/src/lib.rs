@@ -58,14 +58,15 @@ pub mod webxr;
 pub use webrender_api::ImageKey;
 
 pub use crate::admit::{
-    Admitted, AdmittedWorker, admit, admit_font_service, admit_hang_monitor, admit_memory_profiler,
-    admit_namespace_requests, admit_paint, admit_resource_threads, admit_script_to_constellation,
-    admit_service_worker_manager, admit_storage_threads, admit_time_profiler, admit_with,
-    admit_worker, admit_worker_script_to_constellation, may_start_worker, worker_origin,
+    Admitted, AdmittedWorker, admit, admit_callback, admit_font_service, admit_hang_monitor,
+    admit_memory_profiler, admit_namespace_requests, admit_paint, admit_relay,
+    admit_resource_threads, admit_script_to_constellation, admit_service_worker_manager,
+    admit_storage_threads, admit_time_profiler, admit_with, admit_worker,
+    admit_worker_script_to_constellation, may_start_worker, worker_origin,
 };
 pub use crate::answers::{
-    AnswerBounds, Answers, ChannelAnswers, MOST_ANSWER_CHANNELS, MOST_UNSENT_BYTES,
-    MOST_UNSENT_PORT_BYTES, ProcessSender,
+    AnswerBounds, Answers, ChannelAnswers, MOST_ANSWER_CHANNELS, MOST_LARGE_UNSENT_BYTES,
+    MOST_UNSENT_BYTES, MOST_UNSENT_PORT_BYTES, ProcessSender,
 };
 pub use crate::budget::{
     DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_PROCESS, DESCRIPTORS_OF_A_SENDER, DescriptorBudget,

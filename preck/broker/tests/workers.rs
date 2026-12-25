@@ -26,7 +26,8 @@ use preck_broker::{
 use servo_base::generic_channel::{GenericCallback, GenericSender, channel};
 use servo_base::id::{
     BroadcastChannelRouterId, MessagePortId, MessagePortRouterId, PainterId, PipelineId,
-    PipelineNamespace, PipelineNamespaceId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID, WebViewId, WorkerId,
+    PipelineNamespace, PipelineNamespaceId, ScriptEventLoopId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID,
+    WebViewId, WorkerId,
 };
 use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
 use servo_config::opts::{self, Opts};
@@ -330,6 +331,20 @@ fn check_37_a_worker_manager_speaks_only_for_the_pages_that_connected_to_it() {
         ),
     );
     assert!(logged.is_some());
+    // A manager's process has no logger that names an event loop, and its record has none.
+    let named = constellation::worker_rule(
+        &record,
+        (
+            TEST_WEBVIEW_ID,
+            TEST_PIPELINE_ID,
+            M::LogEntry(
+                Some(ScriptEventLoopId::new()),
+                None,
+                servo_constellation_traits::LogEntry::Panic("a".into(), "b".into()),
+            ),
+        ),
+    );
+    assert!(named.is_none(), "a log line that names an event loop");
 }
 
 #[test]

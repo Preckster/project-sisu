@@ -932,7 +932,8 @@ pub fn create_callback_interface_object(
 }
 
 /// The object of a namespace: an ordinary object with the static members, the constants and `Symbol.toStringTag`,
-/// defined on `global`, and the world's object for `constructor_id`.
+/// defined on `global`, and the world's object for `constructor_id`. Its prototype is an empty object of its
+/// own, as SpiderMonkey's build makes it and the Console Standard asks of `console`.
 pub fn create_namespace_object(
     cx: &mut JSContext,
     global: &JsObject,
@@ -941,7 +942,8 @@ pub fn create_namespace_object(
     members: &[Member],
     constants: &[ConstantGroup],
 ) -> JsObject {
-    let object = prototype_object(cx, global, None, members);
+    let prototype = JsObject::with_object_proto(cx.boa_context().intrinsics());
+    let object = prototype_object(cx, global, Some(&prototype), members);
     define_to_string_tag(cx, &object, name);
     define_constants(cx, &object, global, constants);
     set_world_interface_object(cx, constructor_id, &object);

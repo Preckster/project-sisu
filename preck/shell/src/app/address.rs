@@ -198,8 +198,8 @@ impl App {
     pub(super) fn open_panel(&mut self, typed: &str) {
         let mut rows = address_suggest::suggest(
             &self.open_tabs(),
-            &self.bookmarks.bookmarks,
-            &self.history.history,
+            &self.bookmarks.bookmarks.borrow(),
+            &self.history.history.borrow(),
             typed,
             history::now(),
         );
@@ -345,7 +345,7 @@ impl App {
         // A name typed with no scheme is tried with encryption first, and is asked about when
         // nobody answers (NH2); one that the person agreed to open without encryption is loaded
         // with `http:` straight away (NH4).
-        let url = self.notice.typed(&typed, url);
+        let url = self.notice.typed(&typed, url, &tab.page);
         tab.notice = None;
         tab.address = url.to_string();
         tab.address_edited = false;

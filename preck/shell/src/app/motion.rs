@@ -9,6 +9,7 @@
 
 use iced::widget::container;
 
+use super::places::Places;
 use super::*;
 use crate::animate::{self, Origin};
 use crate::motion;
@@ -73,22 +74,23 @@ impl Layer {
             Surface::Question(_) => Layer::Question,
             Surface::Notification(_) => Layer::Notification,
             Surface::Menu(_) => Layer::Menu,
-            Surface::TabMenu(_) => return None,
+            Surface::TabMenu(_) | Surface::GroupMenu(_) => return None,
         })
     }
 }
 
-/// `page` with what hangs over it, each in its own place. A stack keeps what a widget knows by
-/// its place, so the place is there also while nothing stands in it: what comes or goes does
-/// not make anything else start anew.
+/// `page` with what hangs over it, each in its own place. What a widget knows is kept by its
+/// place, so the place is there also while nothing stands in it: what comes or goes does not
+/// make anything else start anew. An empty place is not drawn (`places.rs`).
 pub(super) fn layered<'a, M: 'a>(
     page: Stack<'a, M>,
     mut hung: Vec<(Layer, Element<'a, M>)>,
-) -> Stack<'a, M> {
-    LAYERS.into_iter().fold(page, |page, layer| {
+) -> Element<'a, M> {
+    let places = LAYERS.map(|layer| {
         let here = hung.iter().position(|(at, _)| *at == layer);
-        page.push(here.map_or_else(|| Space::new().into(), |at| hung.swap_remove(at).1))
-    })
+        here.map(|at| hung.swap_remove(at).1)
+    });
+    Places::new(page, places).into()
 }
 
 impl App {
@@ -234,9 +236,7 @@ impl App {
             // The question hangs from the site button, under the toolbar, and does not stop the
             // page: a click outside it reaches the page (rule PK9).
             Surface::Question(question) => page_area::question(
-                self.risen(
-                    way,
-                    kind,
+                self.moving(
                     question_view::card(
                         paint,
                         question,
@@ -246,7 +246,19 @@ impl App {
                         crate::toolbar::rows_are_stacked(self.window_width),
                         crate::toolbar::is_low(self.window_height),
                         Message::QuestionScrolled,
+                        self.permissions.showing(),
+                        Message::QuestionSeen,
                     ),
+                    way,
+                    Origin::Above,
+                    kind,
+                    // It comes once: not again when it changes its place in a low window.
+                    if self.surfaces.slides(kind) {
+                        motion::COME
+                    } else {
+                        Duration::ZERO
+                    },
+                    motion::GO,
                 ),
                 page_area::under_the_button(self.window_width, look::QUESTION_WIDTH),
             ),
@@ -291,9 +303,98 @@ impl App {
                 .align_top(Fill)
             },
             // These have places of their own in the window.
-            Surface::TabMenu(_) | Surface::Find(_) | Surface::Sidebar(_) => return None,
+            Surface::TabMenu(_) |
+            Surface::GroupMenu(_) |
+            Surface::Find(_) |
+            Surface::Sidebar(_) => return None,
         };
         Some(page_area::hung(hung, inset))
+    }
+}
+
+/// The whole window as Iced holds it from one picture to the next.
+#[cfg(test)]
+pub(super) struct Drawn {
+    tree: iced::advanced::widget::Tree,
+    renderer: iced::Renderer,
+}
+
+#[cfg(test)]
+impl Drawn {
+    pub(crate) fn new() -> Self {
+        // The window's own fonts first: a font that another test loads between two pictures
+        // would change the width of a label, and the tabs would slide.
+        for bytes in [crate::fonts::REGULAR_BYTES, crate::fonts::BOLD_BYTES] {
+            iced::advanced::graphics::text::font_system()
+                .write()
+                .expect("the fonts")
+                .load_font(std::borrow::Cow::Borrowed(bytes));
+        }
+        Drawn {
+            tree: iced::advanced::widget::Tree::empty(),
+            renderer: crate::drawing::processor_renderer(iced::Font::DEFAULT, iced::Pixels(16.0)),
+        }
+    }
+
+    /// What the window says on `event`, and whether it asks for another picture.
+    pub(crate) fn tell(&mut self, app: &App, event: iced::Event) -> (bool, Vec<Message>) {
+        let mut element = app.view();
+        self.tree.diff(&element);
+        let room = iced::Size::new(1000.0, 700.0);
+        let limits = iced::advanced::layout::Limits::new(iced::Size::ZERO, room);
+        let node = element
+            .as_widget_mut()
+            .layout(&mut self.tree, &self.renderer, &limits);
+        let mut said = Vec::new();
+        let mut shell = iced::advanced::Shell::new(&mut said);
+        element.as_widget_mut().update(
+            &mut self.tree,
+            &event,
+            iced::advanced::Layout::new(&node),
+            iced::mouse::Cursor::Unavailable,
+            &self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &iced::Rectangle::with_size(room),
+        );
+        let asks = shell.redraw_request() != iced::window::RedrawRequest::Wait;
+        // A picture is drawn as well: the question asks for more of them until one has shown it.
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+            element.as_widget().draw(
+                &self.tree,
+                &mut self.renderer,
+                &iced::Theme::Light,
+                &iced::advanced::renderer::Style {
+                    text_color: iced::Color::BLACK,
+                },
+                iced::advanced::Layout::new(&node),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(room),
+            );
+        }
+        (asks, said)
+    }
+
+    pub(crate) fn picture(&mut self, app: &App, now: Instant) -> (bool, Vec<Message>) {
+        let event = iced::window::Event::RedrawRequested(now);
+        self.tell(app, iced::Event::Window(event))
+    }
+
+    /// What Iced's own operations do to the window.
+    pub(crate) fn operate(&mut self, app: &App, operation: &mut dyn widget::Operation) {
+        let mut element = app.view();
+        self.tree.diff(&element);
+        let room = iced::Size::new(1000.0, 700.0);
+        let limits = iced::advanced::layout::Limits::new(iced::Size::ZERO, room);
+        let node = element
+            .as_widget_mut()
+            .layout(&mut self.tree, &self.renderer, &limits);
+        element.as_widget_mut().operate(
+            &mut self.tree,
+            iced::advanced::Layout::new(&node),
+            &self.renderer,
+            operation,
+        );
     }
 }
 
@@ -301,7 +402,9 @@ impl App {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use iced::advanced::{Layout, Renderer as _, renderer};
     use iced::widget::button;
+    use iced::{Color, Theme};
 
     use super::*;
     use crate::animate::tests::{Held, started};
@@ -317,7 +420,6 @@ mod tests {
             Stack::new().push(Space::new().width(Fill).height(Fill)),
             hung,
         )
-        .into()
     }
 
     /// When the widget in this place started, the page being under all of them.
@@ -345,6 +447,52 @@ mod tests {
             assert!(!held.picture(start + later * MS, None), "it came long ago");
             assert_eq!(start_of(&held, Layer::Menu), Some(start), "{status}");
         }
+    }
+
+    /// The areas of the layers that the software renderer is given for one picture of `element`.
+    fn layers(element: Element<'static, u32>) -> Vec<Size> {
+        let mut held = Held::new(element);
+        let node = held.layout();
+        let bounds = Rectangle::with_size(Size::new(600.0, 100.0));
+        held.renderer.reset(bounds);
+        held.element.as_widget().draw(
+            &held.tree,
+            &mut held.renderer,
+            &Theme::Light,
+            &renderer::Style {
+                text_color: Color::BLACK,
+            },
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &bounds,
+        );
+        let iced_renderer::fallback::Renderer::Secondary(software) = &mut held.renderer else {
+            panic!("not the software renderer");
+        };
+        software
+            .layers()
+            .iter()
+            .map(|layer| layer.bounds.size())
+            .collect()
+    }
+
+    /// Issue #1569: the software renderer pays for each layer that has an area.
+    #[test]
+    fn an_empty_place_has_no_area_and_keeps_its_number() {
+        let with_area = |layers: &[Size]| {
+            layers
+                .iter()
+                .filter(|size| size.width > 0.0 && size.height > 0.0)
+                .count()
+        };
+        let nothing = layers(over_a_page(vec![]));
+        let open = layers(over_a_page(vec![menu()]));
+        // The window's own layer, under the page.
+        assert_eq!(with_area(&nothing), 1);
+        // The menu's place. The menu has not begun to come, so it has no layer of its own.
+        assert_eq!(with_area(&open), 2);
+        assert_eq!(open.len(), nothing.len());
+        assert_eq!(nothing.len(), 1 + LAYERS.len());
     }
 
     #[test]

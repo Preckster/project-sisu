@@ -18,11 +18,6 @@ impl Engine {
         let view = self.view();
         view.webview.stop();
         self.forget_escape();
-        // A load that was asked for over a page for a failure put that reading away. No new
-        // document came, so the page for a failure is still the one on screen.
-        if let Some(failure) = view.shared.replaced_failure.borrow_mut().take() {
-            *view.shared.failure.borrow_mut() = Some(failure);
-        }
     }
 
     /// A press of Escape was for the load that there was when it was made. Called for every new

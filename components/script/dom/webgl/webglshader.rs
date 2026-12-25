@@ -4,20 +4,18 @@
 
 // https://www.khronos.org/registry/webgl/specs/latest/1.0/webgl.idl
 use std::cell::Cell;
-use std::os::raw::c_int;
 use std::rc::Rc;
-use std::sync::Once;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
-use mozangle::shaders::{BuiltInResources, CompileOptions, Output, ShaderValidator};
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_weak_referenceable_dom_object;
 use script_bindings::weakref::WeakRef;
+use servo_canvas_traits::shader_translation::{LONGEST_TRANSLATION, ShaderTarget};
 use servo_canvas_traits::webgl::{
-    GLLimits, GlType, WebGLCommand, WebGLError, WebGLResult, WebGLSLVersion, WebGLShaderId,
-    WebGLVersion, webgl_channel,
+    GLLimits, GlType, ShaderExtensions, WebGLCommand, WebGLError, WebGLResult, WebGLSLVersion,
+    WebGLShaderId, WebGLVersion, webgl_channel,
 };
 #[cfg(feature = "webgl")]
 use {
@@ -85,11 +83,8 @@ pub(crate) struct WebGLShader {
     droppable: DroppableWebGLShader,
 }
 
-static GLSLANG_INITIALIZATION: Once = Once::new();
-
 impl WebGLShader {
     fn new_inherited(context: &WebGLRenderingContext, id: WebGLShaderId, shader_type: u32) -> Self {
-        GLSLANG_INITIALIZATION.call_once(|| ::mozangle::shaders::initialize().unwrap());
         Self {
             webgl_object: WebGLObject::new_inherited(context),
             gl_type: shader_type,
@@ -157,120 +152,39 @@ impl WebGLShader {
             debug!("Compiling already compiled shader {}", self.id());
         }
 
-        let source = self.source.borrow();
-
-        let mut params = BuiltInResources {
-            MaxVertexAttribs: limits.max_vertex_attribs as c_int,
-            MaxVertexUniformVectors: limits.max_vertex_uniform_vectors as c_int,
-            MaxVertexTextureImageUnits: limits.max_vertex_texture_image_units as c_int,
-            MaxCombinedTextureImageUnits: limits.max_combined_texture_image_units as c_int,
-            MaxTextureImageUnits: limits.max_texture_image_units as c_int,
-            MaxFragmentUniformVectors: limits.max_fragment_uniform_vectors as c_int,
-
-            MaxVertexOutputVectors: limits.max_vertex_output_vectors as c_int,
-            MaxFragmentInputVectors: limits.max_fragment_input_vectors as c_int,
-            MaxVaryingVectors: limits.max_varying_vectors as c_int,
-
-            OES_standard_derivatives: ext.is_enabled::<OESStandardDerivatives>() as c_int,
-            EXT_shader_texture_lod: ext.is_enabled::<EXTShaderTextureLod>() as c_int,
-            EXT_frag_depth: ext.is_enabled::<EXTFragDepth>() as c_int,
-
-            FragmentPrecisionHigh: 1,
-            ..Default::default()
+        let source = String::from(self.source.borrow().str());
+        let extensions = ShaderExtensions {
+            standard_derivatives: ext.is_enabled::<OESStandardDerivatives>(),
+            shader_texture_lod: ext.is_enabled::<EXTShaderTextureLod>(),
+            frag_depth: ext.is_enabled::<EXTFragDepth>(),
         };
-
-        if webgl_version == WebGLVersion::WebGL2 {
-            params.MinProgramTexelOffset = limits.min_program_texel_offset as c_int;
-            params.MaxProgramTexelOffset = limits.max_program_texel_offset as c_int;
-            params.MaxDrawBuffers = limits.max_draw_buffers as c_int;
-        }
-
-        let validator = match webgl_version {
-            WebGLVersion::WebGL1 => {
-                let output_format = if api_type == GlType::Gles {
-                    Output::Essl
-                } else {
-                    Output::Glsl
-                };
-                ShaderValidator::for_webgl(self.gl_type, output_format, &params).unwrap()
-            },
-            WebGLVersion::WebGL2 => {
-                let output_format = if api_type == GlType::Gles {
-                    Output::Essl
-                } else if glsl_version >=
-                    (WebGLSLVersion {
-                        major: 3,
-                        minor: 30,
-                    })
-                {
-                    // The oldest version that has all of GLSL ES 3.00. The WebGL thread takes no
-                    // newer one, whatever the driver has (`components/webgl/shaders.rs`).
-                    Output::Glsl330Core
-                } else {
-                    // A WebGL 2 context is one of OpenGL 3.2 or later.
-                    Output::Glsl150Core
-                };
-                ShaderValidator::for_webgl2(self.gl_type, output_format, &params).unwrap()
-            },
+        let target = ShaderTarget {
+            webgl_version,
+            api_type,
+            glsl_version,
+            limits,
         };
-
-        // Replicating
-        // https://searchfox.org/mozilla-esr115/rev/f1fb0868dc63b89ccf9eea157960d1ec27fb55a2/dom/canvas/WebGLShaderValidator.cpp#29
-        let mut options = CompileOptions::mozangle();
-        options.set_variables(1);
-        options.set_enforcePackingRestrictions(1);
-        options.set_objectCode(1);
-        options.set_initGLPosition(1);
-        options.set_initializeUninitializedLocals(1);
-        options.set_initOutputVariables(1);
-
-        options.set_limitExpressionComplexity(1);
-        options.set_limitCallStackDepth(1);
-
-        if api_type != GlType::Gles {
-            // GLSL ES 3.00 allows `invariant` in the vertex shader only. Desktop GL before 4.20,
-            // and so the output chosen above, links only if both shaders have it.
-            options.set_removeInvariantAndCentroidForESSL3(1);
-        }
-
-        if cfg!(target_os = "macos") {
-            options.set_removeInvariantAndCentroidForESSL3(1);
-
-            // Work around https://bugs.webkit.org/show_bug.cgi?id=124684,
-            // https://chromium.googlesource.com/angle/angle/+/5e70cf9d0b1bb
-            options.set_unfoldShortCircuit(1);
-            // Work around that Mac drivers handle struct scopes incorrectly.
-            options.set_regenerateStructNames(1);
-            // TODO: Only apply this workaround to Intel hardware
-            // Work around that Intel drivers on Mac OSX handle for-loop incorrectly.
-            options.set_addAndTrueToLoopCondition(1);
-            options.set_rewriteTexelFetchOffsetToTexelFetch(1);
+        let compilation = target.compile(
+            self.id(),
+            self.gl_type,
+            source,
+            extensions,
+            LONGEST_TRANSLATION,
+        );
+        if let Some(command) = compilation.command {
+            self.upcast().send_command(command);
+            self.compilation_status
+                .set(ShaderCompilationStatus::Succeeded);
         } else {
-            // We want to do this everywhere, but to do this on Mac, we need
-            // to do it only on Mac OSX > 10.6 as this causes the shader
-            // compiler in 10.6 to crash
-            options.set_clampIndirectArrayBounds(1);
+            self.compilation_status.set(ShaderCompilationStatus::Failed);
+            debug!(
+                "Shader {} compilation failed: {}",
+                self.id(),
+                compilation.info_log
+            );
         }
 
-        match validator.compile(&[&source.str()], options) {
-            Ok(()) => {
-                let translated_source = validator.object_code();
-                debug!("Shader translated: {}", translated_source);
-                // NOTE: At this point we should be pretty sure that the compilation in the paint thread
-                // will succeed.
-                // It could be interesting to retrieve the info log from the paint thread though
-                self.upcast()
-                    .send_command(WebGLCommand::CompileShader(self.id(), translated_source));
-                self.compilation_status
-                    .set(ShaderCompilationStatus::Succeeded);
-            },
-            Err(error) => {
-                self.compilation_status.set(ShaderCompilationStatus::Failed);
-                debug!("Shader {} compilation failed: {}", self.id(), error);
-            },
-        }
-
-        *self.info_log.borrow_mut() = validator.info_log().into();
+        *self.info_log.borrow_mut() = compilation.info_log.into();
 
         Ok(())
     }

@@ -662,7 +662,8 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
         Box::new(NoWaker),
         record.answers().scope_of("embedder"),
         Some,
-    );
+    )
+    .expect("a way to the embedder");
     // The embedder, a stand-in: it answers each message in the thread that takes it (the main
     // thread of the first process), with a plain `send`.
     let answered = Arc::new(AtomicUsize::new(0));
@@ -704,6 +705,7 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
 fn few_unsent() -> AnswerBounds {
     AnswerBounds {
         unsent_bytes: UNSENT_BYTES,
+        large_unsent_bytes: 0,
         ..AnswerBounds::default()
     }
 }
