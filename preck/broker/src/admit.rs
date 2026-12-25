@@ -258,6 +258,7 @@ pub fn admit_font_service(
     let gate = FontGate {
         process: NEXT.fetch_add(1, Ordering::Relaxed),
         service: target.0.clone(),
+        _keys: paint::KeyHolder::new(record),
     };
     SystemFontServiceProxySender(gate_late(
         record,
@@ -280,6 +281,7 @@ pub fn admit_font_service(
 struct FontGate {
     process: u64,
     service: GenericSender<SystemFontServiceMessage>,
+    _keys: paint::KeyHolder,
 }
 
 impl Drop for FontGate {

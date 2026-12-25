@@ -965,6 +965,16 @@ impl ProcessRecord {
         self.fonts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The pages that the constellation put into this process, those that it has closed too.
+    pub(crate) fn pipelines_it_had(&self) -> Vec<PipelineId> {
+        let held = self.held();
+        held.pipelines
+            .keys()
+            .chain(held.gone.iter())
+            .copied()
+            .collect()
+    }
+
     /// Whether the text of the process's display lists may name `instance` (#1238). The lock is
     /// taken for this one question and not for the walk of a list: the thread that serves every
     /// process takes it for the process's font messages, and a list can be very long.
