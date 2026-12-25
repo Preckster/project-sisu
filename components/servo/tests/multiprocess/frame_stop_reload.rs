@@ -51,6 +51,8 @@ tests![
     test_an_unheard_page_ends_the_hold_of_the_page_before_in_several_processes,
     test_a_204_after_the_page_has_loaded_gives_its_load_event_in_one_process,
     test_a_204_after_the_page_has_loaded_gives_its_load_event_in_several_processes,
+    test_a_204_while_history_loads_the_frame_again_in_one_process,
+    test_a_204_while_history_loads_the_frame_again_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -105,6 +107,11 @@ addEventListener('load', () => {
   const end = Date.now() + 1000;
   while (Date.now() < end);
 });
+</script>"#;
+
+/// A second page of the frame that asks for one answered with 204 after its own `load`.
+const ASKS_ONCE_LOADED: &str = r#"<!DOCTYPE html><title>asks</title><script>
+addEventListener('load', () => setTimeout(() => location.href = '/nothing', 100));
 </script>"#;
 
 /// Answers a message of the page around it.
@@ -189,6 +196,7 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                         .to_owned()
                 },
                 "/sibling" => SIBLING.to_owned(),
+                "/asks-once-loaded" => ASKS_ONCE_LOADED.to_owned(),
                 // A page that is shown a while before its `load`.
                 "/slow-page" => {
                     thread::sleep(Duration::from_secs(2));
@@ -501,6 +509,39 @@ fn test_a_204_after_the_page_has_loaded_gives_its_load_event_in_one_process() {
 
 fn test_a_204_after_the_page_has_loaded_gives_its_load_event_in_several_processes() {
     test_a_204_after_the_page_has_loaded_gives_its_load_event(true);
+}
+
+/// Issue #1322: Back loads the frame's first page again while the page that its second page
+/// asked for is on its way, and that one is answered with 204. The `<iframe>` no longer waits
+/// for it: it gets the `load` event of the page that Back loads.
+fn test_a_204_while_history_loads_the_frame_again(multiprocess: bool) {
+    // No page is kept in the history, so that Back has to load.
+    let servo_test = browser_with_history(multiprocess, 0);
+    let (_server, page, asked) = server("", "location.href = '/asks-once-loaded'", 100, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+        times(&asked, "/nothing") == 0
+    });
+    assert!(!late, "{:?}", asked.lock().unwrap());
+    assert_eq!(log(&servo_test, &webview), "first window first");
+
+    // The first page takes 2 s to come again, so the 204 comes while it is on its way.
+    webview.go_back(1);
+    assert!(comes_true(
+        &servo_test,
+        &webview,
+        "log.join(' ') === 'first window first first'"
+    ));
+    assert_eq!(times(&asked, "/frame"), 2);
+}
+
+fn test_a_204_while_history_loads_the_frame_again_in_one_process() {
+    test_a_204_while_history_loads_the_frame_again(false);
+}
+
+fn test_a_204_while_history_loads_the_frame_again_in_several_processes() {
+    test_a_204_while_history_loads_the_frame_again(true);
 }
 
 /// Issue #1322: the frame asks for another page while one that will be answered with 204 is

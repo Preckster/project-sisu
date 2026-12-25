@@ -1017,9 +1017,12 @@ impl HTMLIFrameElement {
     ) {
         // TODO(#9592): assert that the load blocker is present at all times when we
         //              can guarantee that it's created for the case of iframe.reload().
-        // A page that was asked for and is given up has shown nothing, so it is not adopted:
-        // the `NotLoaded` update says what becomes of the question.
+        // A page that was asked for and is given up has shown nothing, so it is not adopted and
+        // the question ends here. No `NotLoaded` follows while history loads the frame again.
         if aborted && self.asked_pipeline_id.get() == Some(loaded_pipeline) {
+            if let Some(current) = self.pipeline_id.get() {
+                self.asked_load_is_not_made(cx, current);
+            }
             return;
         }
         self.adopt_asked_load(cx, loaded_pipeline);
