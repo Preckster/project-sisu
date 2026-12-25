@@ -77,10 +77,11 @@ fn blobs_with_slices_are_kept(multiprocess: bool) {
         while start.elapsed() < Duration::from_secs(10) &&
             evaluate_javascript(&servo_test, webview.clone(), done) != Ok(JSValue::Boolean(true))
         {
-            let input = element(&servo_test, &webview, "input");
-            if input.is_some() && input != named {
-                named = input.clone();
-                name_file(&servo_test, &webview, input.expect("the input"), &file);
+            if let Some(input) = element(&servo_test, &webview, "input") &&
+                named.as_ref() != Some(&input)
+            {
+                named = Some(input.clone());
+                name_file(&servo_test, &webview, input, &file);
             }
             spin_for_at_most(&servo_test, Duration::from_millis(10), || true);
         }
