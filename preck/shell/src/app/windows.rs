@@ -398,7 +398,8 @@ mod tests {
             );
             view.as_widget_mut()
                 .operate(&mut tree, Layout::new(&node), &renderer, &mut operation);
-            tree.children[0].children[0]
+            // A container has the tree of what it holds: here the column's.
+            tree.children[0]
                 .state
                 .downcast_ref::<FieldState>()
                 .is_focused()

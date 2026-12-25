@@ -309,8 +309,12 @@ impl Options {
     /// Whether the run has a time limit (`limit.rs`): a check in the window, or a run that
     /// ends by itself once it has saved a picture.
     pub fn has_time_limit(&self) -> bool {
-        self.screenshot.is_some() ||
-            self.check ||
+        self.screenshot.is_some() || self.check_windows || self.has_another_check()
+    }
+
+    /// Whether a check other than that of a second window was asked for.
+    fn has_another_check(&self) -> bool {
+        self.check ||
             self.check_start_pages ||
             self.check_tabs ||
             self.check_tabs_again ||
@@ -320,7 +324,6 @@ impl Options {
             self.check_place ||
             self.check_smooth ||
             self.check_stop ||
-            self.check_windows ||
             self.check_first_run
     }
 }
@@ -553,12 +556,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
     }
     if options.check_windows &&
-        (options.address.is_some() || options.welcome || {
-            let mut alone = options.clone();
-            alone.check_windows = false;
-            alone.screenshot = None;
-            alone.has_time_limit()
-        })
+        (options.address.is_some() || options.welcome || options.has_another_check())
     {
         return Err("--check-windows runs alone, with no address".to_string());
     }
