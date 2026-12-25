@@ -261,6 +261,17 @@ fn sender<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'stati
     channel::<T>().expect("a channel").0
 }
 
+/// An image of one pixel.
+fn image() -> Image {
+    Image::new(
+        1,
+        1,
+        Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
+        0..4,
+        PixelFormat::RGBA8,
+    )
+}
+
 /// What a test reads of the answer that a refused message was given: the receiver that the sender
 /// of the message belongs to is the test's. Waits for it; there must be one.
 fn got<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'static>(
@@ -283,15 +294,6 @@ fn answered<T: serde::Serialize + for<'de> serde::Deserialize<'de> + Send + 'sta
 /// that the design note's table gives it, and the message, made for a page `page` of the window
 /// `webview` (the page's own origin and its own web view, and the channels of a process).
 fn every(webview: WebViewId, page: PipelineId) -> Vec<(&'static str, EmbedderMsg)> {
-    let image = || {
-        Image::new(
-            1,
-            1,
-            Arc::new(GenericSharedMemory::from_bytes(&[0, 0, 0, 0])),
-            0..4,
-            PixelFormat::RGBA8,
-        )
-    };
     let dialog_id = control(webview, page);
     vec![
         ("Status", EmbedderMsg::Status(webview, None)),
