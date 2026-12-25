@@ -20,7 +20,7 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, WebViewDelegateImpl};
-use crate::process_end::is_running;
+use crate::multiprocess::process_end::is_running;
 use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, spin_for_at_most, wait_for_title};
 
 tests![
