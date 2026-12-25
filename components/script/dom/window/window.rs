@@ -409,7 +409,7 @@ pub(crate) struct Window {
     /// A handle for communicating messages to the bluetooth thread.
     #[no_trace]
     #[cfg(feature = "bluetooth")]
-    bluetooth_thread: GenericSender<BluetoothRequest>,
+    bluetooth_thread: Option<GenericSender<BluetoothRequest>>,
 
     #[cfg(feature = "bluetooth")]
     bluetooth_extra_permission_data: BluetoothExtraPermissionData,
@@ -822,8 +822,11 @@ impl Window {
     }
 
     #[cfg(feature = "bluetooth")]
-    pub(crate) fn bluetooth_thread(&self) -> GenericSender<BluetoothRequest> {
-        self.bluetooth_thread.clone()
+    pub(crate) fn send_to_bluetooth(&self, request: BluetoothRequest) -> ErrorResult {
+        self.bluetooth_thread
+            .as_ref()
+            .and_then(|thread| thread.send(request).ok())
+            .ok_or(Error::NotFound(None))
     }
 
     #[cfg(feature = "bluetooth")]
@@ -4714,7 +4717,7 @@ impl Window {
         image_cache_sender: Sender<ImageCacheResponseMessage>,
         resource_threads: ResourceThreads,
         storage_threads: StorageThreads,
-        #[cfg(feature = "bluetooth")] bluetooth_thread: GenericSender<BluetoothRequest>,
+        #[cfg(feature = "bluetooth")] bluetooth_thread: Option<GenericSender<BluetoothRequest>>,
         mem_profiler_chan: MemProfilerChan,
         time_profiler_chan: TimeProfilerChan,
         #[cfg(feature = "devtools")] devtools_chan: Option<

@@ -248,8 +248,10 @@ impl EventLoop {
             namespace_request_sender,
             #[cfg(feature = "devtools")]
             devtools_server_sender: constellation.script_to_devtools_callback(),
+            // Only while the preference is on: what a process does not hold needs no guarding.
             #[cfg(feature = "bluetooth")]
-            bluetooth_sender: constellation.bluetooth_ipc_sender.clone(),
+            bluetooth_sender: servo_config::pref!(dom_bluetooth_enabled)
+                .then(|| constellation.bluetooth_ipc_sender.clone()),
             system_font_service,
             resource_threads,
             storage_threads,

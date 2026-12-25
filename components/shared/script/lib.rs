@@ -534,9 +534,10 @@ pub struct InitialScriptState {
     pub resource_threads: ResourceThreads,
     /// A channel to the storage manager thread.
     pub storage_threads: StorageThreads,
-    /// A channel to the bluetooth thread.
+    /// A channel to the bluetooth thread, only if `dom_bluetooth_enabled` was on when the script
+    /// thread was started.
     #[cfg(feature = "bluetooth")]
-    pub bluetooth_sender: GenericSender<BluetoothRequest>,
+    pub bluetooth_sender: Option<GenericSender<BluetoothRequest>>,
     /// A channel to the time profiler thread.
     pub time_profiler_sender: profile_traits::time::ProfilerChan,
     /// A channel to the memory profiler thread.
