@@ -4956,21 +4956,36 @@ where
             .pipelines
             .get(&pipeline_id)
             .and_then(|pipeline| pipeline.opener);
-        // The crash page of the tab is lost before it is there. The load ends as by Stop, or
-        // the history would stay on the entry that the load was for (issue #1383).
-        let top_level = BrowsingContextId::from(webview_id);
+        // The crash page of a tab or a frame is lost before it is there. The load ends as by
+        // Stop, or the history would stay on the entry that the load was for (issues #1383 and
+        // #1727). A frame whose first document has not come has no entry to go back to.
         if old_load_data.crash.is_some() &&
-            self.browsing_contexts.contains_key(&top_level) &&
-            self.pipelines
+            let Some(context_id) = self
+                .pipelines
                 .get(&pipeline_id)
-                .is_some_and(|pipeline| pipeline.browsing_context_id == top_level)
+                .map(|pipeline| pipeline.browsing_context_id) &&
+            self.browsing_contexts.contains_key(&context_id)
         {
             self.drop_queued_history_traversals(webview_id);
-            let (_, pipelines_to_close) = self.end_pending_load(webview_id, top_level, false, None);
+            // A traversal leaves the crash page of a frame pending. The process of this one is
+            // gone, so it ends like any load.
+            if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                for change in &mut webview.pending_changes {
+                    if change.new_pipeline_id == pipeline_id {
+                        change.in_place_of_lost_page = false;
+                    }
+                }
+            }
+            let (_, pipelines_to_close) =
+                self.end_pending_load(webview_id, context_id, false, None);
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
-            self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            if context_id == BrowsingContextId::from(webview_id) {
+                self.tell_embedder_of_crash(webview_id, reason.to_owned(), backtrace.clone());
+            } else {
+                self.settle_frame(context_id, UpdatePipelineIdReason::NotLoaded);
+            }
             return error!("crash page crashed");
         }
         let Some(mut change) = self
