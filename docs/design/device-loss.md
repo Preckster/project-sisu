@@ -80,4 +80,11 @@ Each is a pull request of its own. Sizes are rough, in changed lines with tests.
 | 4 | The window: retries, the message, `--lose-card`, shell.md | 200 |
 | 5 | The card as the default for pages | 50, and the trials |
 
-Part 3 needs parts 1 and 2. Part 5 needs all of them, the trials on real computers by a person, and a decision that takes the risk of [the card's driver in the first process](../shell.md#the-engine-on-the-card) into account: recovering from a lost device does not change that risk.
+Part 3 needs parts 1 and 2. Part 5 needs all of them and what section 7 says.
+
+## 7. The card as the default for pages
+
+**The first four parts do not make the card the default.** With the card, [its driver runs in the first process](../shell.md#the-engine-on-the-card), which holds the profile: that is a new way in for a website, and recovering from a lost device does not change it. The default waits until both of these hold:
+
+- the card has been tried on real computers, on both systems;
+- **either** the drawing of pages is in a process of its own, **or** the project's senior developer has written down what risk is left and why it is acceptable.
