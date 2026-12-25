@@ -28,6 +28,8 @@
 //! * [`field`] is how the address field's text is counted, and where its caret is.
 //! * [`find`] is find in the page: the find bar as a machine, and the script that searches a page.
 //! * [`drawing`] is what draws the window: the graphics card, or else the processor.
+//! * [`first_run`] is the screen before the first use: its views, its keys, what it writes and what
+//!   a screen reader is given.
 //! * [`focus`] is which control has the keyboard, and where Tab, Shift+Tab and F6 send it.
 //! * [`history`] is the pages that were visited, the file in the profile and the history page as a
 //!   machine that takes keys.
@@ -120,6 +122,11 @@ pub mod drawing;
 pub mod ellipsis;
 pub mod field;
 pub mod find;
+pub mod first_run;
+#[cfg(feature = "window")]
+pub mod first_run_view;
+#[cfg(feature = "window")]
+pub mod first_run_window;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;

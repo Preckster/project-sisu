@@ -221,6 +221,7 @@ fn initial_script_state() -> (InitialScriptState, Others) {
         connection_is_direct: true,
         user_contents_for_manager_id: Default::default(),
         online: true,
+        is_private: false,
     };
     let others = Others {
         constellation,
