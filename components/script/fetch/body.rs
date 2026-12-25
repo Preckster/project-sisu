@@ -105,6 +105,8 @@ enum SendableBody {
         task_source: SendableTaskSource,
         source: BodySource,
     },
+    /// The body is a file that could not be read.
+    Unreadable,
 }
 
 /// The IPC route handler
@@ -135,7 +137,7 @@ impl TransmitBodyConnectHandler {
     }
 
     /// Re-extract the source to support streaming it again for a re-direct.
-    /// TODO: actually re-extract the source, instead of just cloning data, to support Blob.
+    /// TODO: actually re-extract the source, instead of just cloning data.
     fn re_extract(&mut self, chunk_request_receiver: IpcReceiver<BodyChunkRequest>) {
         let mut body_handler = self.clone();
         body_handler.reset_in_memory_done();
@@ -178,14 +180,15 @@ impl TransmitBodyConnectHandler {
                     .expect("No bytes sender to transmit source.")
                     .send(BodyChunkResponse::Chunk(data.clone()));
             },
-            SendableBody::Stream { source, .. } => {
-                assert_ne!(
-                    *source,
-                    BodySource::Null,
-                    "ReadableStream(Null) sources should not re-direct."
-                );
-                warn!("Re-directs for file-based Blobs not supported yet.");
-            },
+            // There is nothing to send again. `net` waits for an answer, so say so.
+            SendableBody::Stream { .. } | SendableBody::Unreadable => self.fail(),
+        }
+    }
+
+    /// End the request with a network error.
+    fn fail(&mut self) {
+        if let Some(bytes_sender) = self.bytes_sender.take() {
+            let _ = bytes_sender.send(BodyChunkResponse::Error);
         }
     }
 
@@ -234,6 +237,7 @@ impl TransmitBodyConnectHandler {
             .expect("No bytes sender to transmit chunk.");
 
         match &mut self.body {
+            SendableBody::Unreadable => self.fail(),
             SendableBody::InMemory { done: true, .. } => {
                 // Step 5.1.3
                 self.stop_reading();
@@ -379,6 +383,8 @@ pub(crate) struct ExtractedBody {
     pub(crate) total_bytes: Option<usize>,
     /// <https://fetch.spec.whatwg.org/#body-with-type-type>
     pub(crate) content_type: Option<DOMString>,
+    /// The source, if it is a `Blob`.
+    pub(crate) blob: Option<DomRoot<Blob>>,
 }
 
 impl ExtractedBody {
@@ -403,6 +409,7 @@ impl ExtractedBody {
             total_bytes,
             content_type: _,
             source,
+            blob,
         } = self;
 
         // First, setup some infra to be used to transmit body
@@ -419,6 +426,17 @@ impl ExtractedBody {
             }
         });
 
+        // A `Blob` that is a file is read as a whole here: its stream can be read only once,
+        // and a redirect sends the body again.
+        let mut unreadable = false;
+        let in_memory = in_memory.or_else(|| match blob?.get_bytes() {
+            Ok(bytes) => Some(GenericSharedMemory::from_bytes(&bytes)),
+            Err(()) => {
+                unreadable = true;
+                None
+            },
+        });
+
         let net_source = match source {
             BodySource::Null => NetBodySource::Null,
             BodySource::Object => NetBodySource::Object,
@@ -433,6 +451,7 @@ impl ExtractedBody {
 
         let body = match in_memory {
             Some(data) => SendableBody::InMemory { data, done: false },
+            None if unreadable => SendableBody::Unreadable,
             None => {
                 let global = stream.global();
                 let task_manager = global.task_manager();
@@ -468,11 +487,6 @@ impl ExtractedBody {
 
         // Also return the stream for this body, which can be used by script to consume it.
         (request_body, stream)
-    }
-
-    /// Is the data of the stream of this extracted body available in memory?
-    pub(crate) fn in_memory(&self) -> bool {
-        self.stream.in_memory()
     }
 }
 
@@ -522,6 +536,7 @@ impl Extractable for BodyInit {
                     total_bytes: Some(total_bytes),
                     content_type: None,
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
             BodyInit::ArrayBufferView(typedarray) => {
@@ -534,6 +549,7 @@ impl Extractable for BodyInit {
                     total_bytes: Some(total_bytes),
                     content_type: None,
                     source: BodySource::Object,
+                    blob: None,
                 })
             },
             BodyInit::ReadableStream(stream) => {
@@ -555,6 +571,7 @@ impl Extractable for BodyInit {
                     total_bytes: None,
                     content_type: None,
                     source: BodySource::Null,
+                    blob: None,
                 })
             },
         }
@@ -577,6 +594,7 @@ impl Extractable for Vec<u8> {
             content_type: None,
             // A vec is used only in `submit_entity_body`.
             source: BodySource::Object,
+            blob: None,
         })
     }
 }
@@ -609,6 +627,7 @@ impl Extractable for Blob {
             total_bytes: Some(total_bytes),
             content_type,
             source: BodySource::Object,
+            blob: Some(DomRoot::from_ref(self)),
         })
     }
 }
@@ -629,6 +648,7 @@ impl Extractable for DOMString {
             total_bytes: Some(total_bytes),
             content_type,
             source: BodySource::Object,
+            blob: None,
         })
     }
 }
@@ -653,6 +673,7 @@ impl Extractable for FormData {
             total_bytes: Some(total_bytes),
             content_type,
             source: BodySource::Object,
+            blob: None,
         })
     }
 }
@@ -675,6 +696,7 @@ impl Extractable for URLSearchParams {
             total_bytes: Some(total_bytes),
             content_type,
             source: BodySource::Object,
+            blob: None,
         })
     }
 }

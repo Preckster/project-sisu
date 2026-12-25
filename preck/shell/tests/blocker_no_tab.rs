@@ -518,7 +518,7 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
                 "these reached the server after their tab was closed: {arrived:?}"
             );
             // The switch is asked about the page of a tab: the closed one, or the one that stays.
-            // Once the history is cleared, the frames' requests have no known page.
+            // Once the history is cleared, the frames' requests have no known page in one process.
             let stays = address(&format!("/stay?{run}")).to_string();
             let switched = switch_asked.lock().unwrap().clone();
             assert!(
@@ -532,8 +532,11 @@ fn requests_that_are_easy_to_miss_go_through_the_blocker() {
                 let entries = asked_about(name);
                 assert!(!entries.is_empty(), "{name} was not asked about");
                 // The beacon and the worker were told the page by their document; the frames
-                // were not, and had it only from what the window remembered.
-                let source = if cleared && ["after-framed", "after-boxed"].contains(&name) {
+                // were not, and had it only from what the window remembered. With content
+                // processes the first process writes the page into every request as it is
+                // sent, so the frames' requests keep it too.
+                let forgotten = cleared && !processes::asked();
+                let source = if forgotten && ["after-framed", "after-boxed"].contains(&name) {
                     UNKNOWN_PAGE
                 } else {
                     &left

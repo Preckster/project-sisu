@@ -83,7 +83,9 @@ use storage::{DataDirectory, new_private_storage_threads, new_storage_threads};
 use storage_traits::StorageThreads;
 #[cfg(feature = "multiprocess")]
 use style::global_style_data::StyleThreadPool;
+#[cfg(feature = "storage-sql-conformance")]
 use vedro_sql::Provider;
+#[cfg(feature = "storage-sql-conformance")]
 use vedro_sqlite::SqliteProvider;
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
@@ -360,8 +362,10 @@ struct ServoInner {
     site_data_manager: SiteDataManager,
     /// The [`DataDirectory`] that tracks the target of persistent storage. This serves to keep
     /// temporary directories alive in the case that storage is not meant to persist.
+    #[cfg_attr(not(feature = "storage-sql-conformance"), allow(dead_code))]
     storage_directory: DataDirectory,
     /// The SQL implementation used for storage.
+    #[cfg(feature = "storage-sql-conformance")]
     sql_provider: Arc<dyn Provider>,
     /// The [`DataDirectory`] that tracks the target caches. This serves to keep temporary
     /// directories alive in the case that caches are not meant to persist.
@@ -781,6 +785,20 @@ impl ServoInner {
                     webview.set_cursor(cursor);
                 }
             },
+            EmbedderMsg::UnusedMiddlePress(webview_id, press) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_unused_middle_press(webview, press);
+                }
+            },
+            EmbedderMsg::MiddleClickedLink(webview_id, _, url, document_url) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .delegate()
+                        .notify_middle_clicked_link(webview, url, document_url);
+                }
+            },
             EmbedderMsg::SetFavicon(webview_id, image) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_favicon(image);
@@ -791,9 +809,9 @@ impl ServoInner {
                     webview.clear_cursors(cursor_ids);
                 }
             },
-            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status) => {
+            EmbedderMsg::NotifyLoadStatusChanged(webview_id, load_status, shown_again) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
-                    webview.set_load_status(load_status);
+                    webview.page_says_load_status(load_status, shown_again);
                 }
             },
             EmbedderMsg::NotifyFullscreenStateChanged(webview_id, fullscreen) => {
@@ -1335,6 +1353,7 @@ impl Servo {
             // TODO: Let embedders choose the SQL implementation used for storage,
             // for example OpenHarmony's RDB, with a `ServoBuilder::sql_provider`
             // method. SQLite is the default.
+            #[cfg(feature = "storage-sql-conformance")]
             sql_provider: Arc::new(SqliteProvider),
             _cache_directory: cache_directory,
             javascript_evaluator: Rc::new(RefCell::new(JavaScriptEvaluator::new(
@@ -1390,11 +1409,10 @@ impl Servo {
     /// Runs the conformance checks of the SQL implementation used for storage on a
     /// separate thread and logs the results. Call it once logging is set up (for
     /// example after [`Servo::setup_logging`]), otherwise the results are lost.
-    pub fn check_storage_sql_conformance(&self) {
-        storage::check_sql_conformance(
-            self.0.storage_directory.path(),
-            self.0.sql_provider.clone(),
-        );
+    /// Join the returned handle to wait for the checks to finish.
+    #[cfg(feature = "storage-sql-conformance")]
+    pub fn check_storage_sql_conformance(&self) -> std::thread::JoinHandle<()> {
+        storage::check_sql_conformance(self.0.storage_directory.path(), self.0.sql_provider.clone())
     }
 
     pub fn setup_logging(&self) {

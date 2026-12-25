@@ -18,3 +18,16 @@ fn the_download_manager_starts_no_program_with_rusts_command() {
     assert!(source.contains("preck_process::start_program_with_line("));
     assert!(!source.contains("Command::new"));
 }
+
+/// The file window of the bookmarks starts a program with Rust's `Command` where there is no
+/// portal, also when no launcher ran (issue #1269). So `main` takes the handling of `SIGCHLD`
+/// back itself, before it reads what was asked for. What the call does is tested in
+/// `preck/process/tests/child_signal.rs`.
+#[test]
+fn the_window_takes_back_the_handling_of_sigchld_at_its_start() {
+    let source = include_str!("../src/main.rs");
+    let at = |what: &str| source.find(what).unwrap_or_else(|| panic!("no {what}"));
+    let call = at("preck_process::take_back_child_signal();");
+    assert!(at("content_process::run_if_asked()") < call);
+    assert!(call < at("cli::parse("));
+}

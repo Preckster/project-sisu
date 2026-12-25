@@ -29,14 +29,14 @@ When the person goes back, the answer is `Now` again before the page is woken. A
 
 | Message | Asked before | Asks now | In the 10 seconds |
 | --- | --- | --- | --- |
-| `Status`, `MoveTo`, `ResizeTo`, `SetCursor`, `PlayGamepadHapticEffect` | a page of the tab (26) | the tab shows a page of the process | dropped |
+| `Status`, `MoveTo`, `ResizeTo`, `SetCursor`, `PlayGamepadHapticEffect`, `UnusedMiddlePress`, `MiddleClickedLink` | a page of the tab (26) | the tab shows a page of the process | dropped |
 | `NotifyFullscreenStateChanged` | a page of the tab (26) | the same | into fullscreen: dropped. **Out of it: passed on.** A page leaves fullscreen while it is unloaded, and the window would stay in it |
 | `AllowProtocolHandlerRequest`, `AllowUnload` | a page of the tab (26) | the same | dropped: "deny", and "allow" the unloading |
 | `ShowSimpleDialog` | the page is the process's, in that tab (26) | the tab shows **that page** | dropped: "cancel" ("OK" for an alert) |
 | `ShowEmbedderControl` | the same (26) | the tab shows that page | dropped, and **not answered**: nothing comes back for a control that was not shown. By reading this does no harm, because the next one that the page opens has a new number |
 | `RequestPermission` | the document that asks is the process's (11) | the tab shows that page | dropped: "not now"; it takes no place among the open questions |
 | `GetClipboardText` for a page | the same, and an act of the person (5, 11) | the tab shows that page | dropped with an error; the act is not used up; the window is told nothing, nor of a refused read (#1061) |
-| `ChangePageTitle`, `SetFavicon`, `NotifyLoadStatusChanged` | the page at the top is the process's **now** (26) | as before; see "Back" below | dropped (#695), and later too |
+| `ChangePageTitle`, `SetFavicon` | the page at the top is the process's **now** (26) | as before; see "Back" below | dropped (#695), and later too |
 | `AccessibilityTreeUpdate` | the active page, its tree and its epoch (26) | as before | refused |
 | `SelectFiles` (the file picker) | the page is the process's, in that tab (25) | the tab shows that page | dropped: no file chosen |
 | `SendDisplayList` | the page is the process's, in that tab (18) | the tab shows that page. Asked when the message comes, of any page of the process, and again when the data is there, of the page that it names | dropped |
