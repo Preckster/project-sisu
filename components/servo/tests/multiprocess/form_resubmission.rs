@@ -182,6 +182,8 @@ fn test_a_form_is_sent_again_only_with_the_button() {
     });
     webview.reload();
     wait_for_page(&servo_test, &webview, NOTICE);
+    // The button does not take a press at once.
+    spin_a_while(&servo_test);
     click_at_point(&webview, DevicePoint::new(100., 56.), MouseButton::Primary);
     wait_for_page(&servo_test, &webview, "answer");
     let _ = run("window.mark = 'sent'");
