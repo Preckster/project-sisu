@@ -17,6 +17,7 @@ use http_body_util::combinators::BoxBody;
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{make_body, make_server};
+use preck_broker::trail;
 use servo::{JSValue, LoadStatus, WebView, WebViewBuilder};
 use servo_config::opts;
 
@@ -348,6 +349,8 @@ fn test_structured_history_state(
     leaves_the_host: bool,
     steps: fn(&Case),
 ) {
+    // The first process refuses a page that names a state it did not set, and only this shows it.
+    trail::keep();
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut opts = opts::Opts::default();
         opts.multiprocess = multiprocess;
@@ -431,6 +434,7 @@ fn test_structured_history_state(
         });
         steps(&case);
     }
+    assert_eq!(trail::refusals(), Vec::<String>::new());
 }
 
 fn test_structured_history_state_in_one_process() {
