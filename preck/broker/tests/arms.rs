@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use cookie::Cookie;
 use hyper_serde::Serde;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+use net_traits::request::{RedirectMode, Referrer, RequestBuilder, RequestMode};
 use net_traits::{CookieOperationId, CookieSource, CoreResourceMsg, FetchChannels};
 use preck_broker::{ProcessRecord, Refused, resource, storage};
 use profile_traits::mem::{ProcessReports, ReportsChan};
@@ -773,7 +773,13 @@ fn check_2_no_handle_to_a_cache_is_given_with_service_workers_on() {
     let answered = GenericCallback::new(|_| {}).expect("a callback");
     for message in [
         CoreResourceMsg::Fetch(request(), FetchChannels::Prefetch),
-        CoreResourceMsg::FetchRedirect(request().mode(RequestMode::Navigate), redirect, answered),
+        CoreResourceMsg::FetchRedirect(
+            request()
+                .mode(RequestMode::Navigate)
+                .redirect_mode(RedirectMode::Manual),
+            redirect,
+            answered,
+        ),
     ] {
         let record = holding_one_site();
         record.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &url(at));
