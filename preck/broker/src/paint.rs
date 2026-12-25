@@ -198,7 +198,10 @@ fn painter(
     Err(Refused::new(
         message,
         format!("it named {painter}, and the first process put no page of its window in it"),
-    ))
+    )
+    // A service worker's fonts are of the window of the page that registered it (check 50). The
+    // other messages that name only a painter share this rule, and the excuse with it.
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// Whether painting may be given an image that a content process describes with `descriptor`,
@@ -696,7 +699,8 @@ struct ReadList {
 }
 
 /// Read a display list for `page`. One that is not as layout makes it is refused
-/// ([`crate::display_list`]). **Check 18, the text**: an item that draws text with a font instance
+/// ([`crate::display_list`]), or that names an image that the process was not given (#1421).
+/// **Check 18, the text**: an item that draws text with a font instance
 /// that the process was not given is taken out of the data (#1238). The key of no font, which a
 /// refused request is answered with, may stay: it draws nothing.
 ///
@@ -726,7 +730,9 @@ fn read_list(
     // Where in the data the text items are that are to be taken out, in their order.
     let mut left_out = Vec::new();
     let start_of_data = list.items_data().as_ptr() as usize;
-    let mut depth = read_whole(&list, page, unreadable, |item| {
+    // Also an image that the process has deleted: a list can be on its way when it does.
+    let has_image = |key| record.knows_image_key(key);
+    let mut depth = read_whole(&list, page, &has_image, unreadable, |item| {
         items_read += 1;
         if let DisplayItem::Text(text) = item.item() &&
             text.font_key.1 != UNUSED_KEY_NUMBER &&
@@ -747,7 +753,7 @@ fn read_list(
         // The gate reads the list again as painting will read it, and by every rule: an array that
         // stood before a text belongs to the item after it now.
         let mut items_left = 0;
-        depth = read_whole(&list, page, unreadable, |_| items_left += 1)?;
+        depth = read_whole(&list, page, &has_image, unreadable, |_| items_left += 1)?;
         if items_left != items_read - left_out.len() {
             *unreadable = true;
             return Err(not_whole("its display list", "cannot be read"));
@@ -769,15 +775,18 @@ fn read_list(
 fn read_whole(
     list: &BuiltDisplayList,
     page: WebRenderPipelineId,
+    has_image: &dyn Fn(ImageKey) -> bool,
     unreadable: &mut bool,
     each: impl FnMut(&DisplayItemRef<'_, '_>),
 ) -> Result<DisplayListDepth, Refused> {
-    catch_unwind(AssertUnwindSafe(|| display_list::read(list, page, each)))
-        .map_err(|_| {
-            *unreadable = true;
-            not_whole("its display list", "cannot be read")
-        })?
-        .map_err(|what| not_whole("its display list", what))
+    catch_unwind(AssertUnwindSafe(|| {
+        display_list::read(list, page, has_image, each)
+    }))
+    .map_err(|_| {
+        *unreadable = true;
+        not_whole("its display list", "cannot be read")
+    })?
+    .map_err(|what| not_whole("its display list", what))
 }
 
 /// How many bytes `item` takes in the data of a display list: WebRender does not say where an

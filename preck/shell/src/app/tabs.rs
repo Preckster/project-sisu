@@ -335,35 +335,44 @@ impl App {
         }
         let mut tasks = Vec::new();
         for address in addresses {
-            tasks.push(self.open_tab(None, true));
-            if address.is_empty() {
-                tasks.push(self.set_focus(Focus::Address));
-            } else {
-                // What the command line would refuse is refused here too, and not searched for
-                // as words typed in the field are.
-                match parse_address(&address) {
-                    Ok(_) => {
-                        self.tabs.active_mut().address = address;
-                        tasks.push(self.submit_address());
-                    },
-                    Err(error @ AddressError::CannotOpen(_)) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        self.notice.sent_to(address);
-                    },
-                    Err(error) => {
-                        eprintln!("preck-shell: {address:?}: {error}");
-                        let tab = self.tabs.active_mut();
-                        tab.address = address;
-                        tab.refuse_address(&error);
-                    },
-                }
-            }
+            tasks.push(self.open_in_front(address));
         }
         tasks.push(
             window::oldest()
                 .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)])),
         );
         Task::batch(tasks)
+    }
+
+    /// Opens a tab in front on an address that was given from outside the window; with an empty
+    /// one, the new tab page with the cursor in the address field.
+    pub(super) fn open_in_front(&mut self, address: String) -> Task<Message> {
+        let opened = self.open_tab(None, true);
+        let given = if address.is_empty() {
+            self.set_focus(Focus::Address)
+        } else {
+            // What the command line would refuse is refused here too, and not searched for as
+            // words typed in the field are.
+            match parse_address(&address) {
+                Ok(_) => {
+                    self.tabs.active_mut().address = address;
+                    self.submit_address()
+                },
+                Err(error @ AddressError::CannotOpen(_)) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    self.notice.sent_to(address);
+                    Task::none()
+                },
+                Err(error) => {
+                    eprintln!("preck-shell: {address:?}: {error}");
+                    let tab = self.tabs.active_mut();
+                    tab.address = address;
+                    tab.refuse_address(&error);
+                    Task::none()
+                },
+            }
+        };
+        Task::batch([opened, given])
     }
 
     /// Closes the tab in this place (rule TB5). The last tab closes the window.
