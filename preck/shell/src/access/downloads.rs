@@ -24,8 +24,6 @@ pub fn download_panel_stop_of(node: NodeId) -> Option<usize> {
 /// Where the nodes of a list of downloads are numbered from, and which parts of the window give
 /// them their places: one for the panel and one for the page.
 struct DownloadIds {
-    list: NodeId,
-    empty: NodeId,
     row: u64,
     text: u64,
     stop: fn(usize) -> NodeId,
@@ -33,80 +31,146 @@ struct DownloadIds {
     stop_part: fn(usize) -> Part,
 }
 
-/// The nodes of the rows of a list of downloads, and of the buttons after them ("Show all
-/// downloads", "Clear the list"). Answers the children of whatever holds the list.
-fn download_list(
-    screen: &DownloadScreen,
-    layout: &Layout,
-    nodes: &mut Vec<(NodeId, Node)>,
-    ids: &DownloadIds,
-) -> Vec<NodeId> {
-    let stops = screen.stops();
-    let mut children = Vec::new();
-    let mut stop_at = 0;
-    if let Some(words) = screen.empty_words() {
-        let mut empty = Node::new(Role::Label);
-        empty.set_value(words);
-        set_bounds(&mut empty, layout, ids.whole);
-        nodes.push((ids.empty, empty));
-        children.push(ids.empty);
-    } else {
+/// What makes the nodes of one screen of downloads.
+struct Made<'a> {
+    screen: &'a DownloadScreen,
+    /// The screen's stops, whose places number their nodes.
+    stops: Vec<DownloadStop>,
+    layout: &'a Layout,
+    nodes: &'a mut Vec<(NodeId, Node)>,
+    ids: DownloadIds,
+}
+
+impl Made<'_> {
+    /// The node of a stop: a button, or the search field. A stop that is not on the screen has
+    /// none.
+    fn stop(&mut self, stop: DownloadStop) -> Option<NodeId> {
+        let index = self.stops.iter().position(|other| *other == stop)?;
+        let id = (self.ids.stop)(index);
+        let name = self.screen.name_of(stop);
+        let mut node = if stop == DownloadStop::Search {
+            let mut node = Node::new(Role::SearchInput);
+            node.set_value(self.screen.search.clone());
+            node
+        } else {
+            Node::new(Role::Button)
+        };
+        node.set_label(name);
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        if let DownloadStop::More { row } = stop {
+            let open = self
+                .screen
+                .rows
+                .get(row)
+                .is_some_and(|view| self.screen.menu == Some(view.id));
+            node.set_expanded(open);
+            node.add_action(Action::Expand);
+            node.add_action(Action::Collapse);
+        }
+        set_bounds(&mut node, self.layout, (self.ids.stop_part)(index));
+        self.nodes.push((id, node));
+        Some(id)
+    }
+
+    /// Words that are not a control.
+    fn words(&mut self, id: NodeId, role: Role, words: &str) -> NodeId {
+        let mut node = Node::new(role);
+        if role == Role::Label {
+            node.set_value(words);
+        } else {
+            node.set_label(words);
+        }
+        set_bounds(&mut node, self.layout, self.ids.whole);
+        self.nodes.push((id, node));
+        id
+    }
+
+    /// A list of the rows in `rows`, named `name`.
+    fn list(&mut self, id: NodeId, name: &str, rows: std::ops::Range<usize>) -> NodeId {
         let mut list = Node::new(Role::List);
-        list.set_label(strings_downloads::LIST_NAME);
-        list.set_size_of_set(screen.rows.len());
-        set_bounds(&mut list, layout, ids.whole);
-        let mut rows = Vec::new();
-        for (index, row) in screen.rows.iter().enumerate() {
-            let row_id = NodeId(ids.row + index as u64);
-            let text_id = NodeId(ids.text + index as u64);
+        list.set_label(name);
+        list.set_size_of_set(rows.len());
+        set_bounds(&mut list, self.layout, self.ids.whole);
+        let mut items = Vec::new();
+        // The screen apart from `self`, whose nodes are added to while its rows are read.
+        let screen = self.screen;
+        for (place, index) in rows.enumerate() {
+            let Some(row) = screen.rows.get(index) else {
+                continue;
+            };
+            let row_id = NodeId(self.ids.row + index as u64);
+            let text_id = NodeId(self.ids.text + index as u64);
             let mut item = Node::new(Role::ListItem);
             item.set_label(row.name.clone());
             item.set_description(row.description());
-            item.set_position_in_set(index);
-            set_bounds(&mut item, layout, ids.whole);
-            let mut text = Node::new(Role::Label);
-            text.set_value(row.description());
-            set_bounds(&mut text, layout, ids.whole);
-            nodes.push((text_id, text));
-            let mut kids = vec![text_id];
-            for button in 0..row.buttons.len() {
-                let id = (ids.stop)(stop_at);
-                let mut node = Node::new(Role::Button);
-                node.set_label(screen.name_of(DownloadStop::Row { row: index, button }));
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
-                set_bounds(&mut node, layout, (ids.stop_part)(stop_at));
-                nodes.push((id, node));
-                kids.push(id);
-                stop_at += 1;
+            item.set_position_in_set(place);
+            set_bounds(&mut item, self.layout, self.ids.whole);
+            let mut kids = vec![self.words(text_id, Role::Label, &row.description())];
+            for stop in screen.row_stops(index) {
+                kids.extend(self.stop(stop));
             }
             item.set_children(kids);
-            nodes.push((row_id, item));
-            rows.push(row_id);
+            self.nodes.push((row_id, item));
+            items.push(row_id);
         }
-        list.set_children(rows);
-        nodes.push((ids.list, list));
-        children.push(ids.list);
+        list.set_children(items);
+        self.nodes.push((id, list));
+        id
     }
-    // The buttons that are not a row's.
-    for stop in stops.iter().skip(stop_at) {
-        let id = (ids.stop)(stop_at);
-        let mut node = Node::new(Role::Button);
-        node.set_label(screen.name_of(*stop));
-        node.add_action(Action::Click);
-        node.add_action(Action::Focus);
-        set_bounds(&mut node, layout, (ids.stop_part)(stop_at));
-        nodes.push((id, node));
-        children.push(id);
-        stop_at += 1;
+}
+
+/// The nodes of the panel, in the order it is read: the rows, "Show all downloads", "Clear the
+/// list" and what that does not do.
+fn panel_nodes(made: &mut Made<'_>) -> Vec<NodeId> {
+    let mut children = Vec::new();
+    if let Some(words) = made.screen.empty_words() {
+        children.push(made.words(DOWNLOADS_PANEL_EMPTY, Role::Label, words));
+    } else {
+        let rows = 0..made.screen.rows.len();
+        children.push(made.list(DOWNLOADS_PANEL_LIST, strings_downloads::LIST_NAME, rows));
+    }
+    children.extend(made.stop(DownloadStop::ShowAll));
+    children.extend(made.stop(DownloadStop::Clear));
+    if made.screen.total > 0 {
+        children.push(made.words(
+            DOWNLOADS_PANEL_NOTE,
+            Role::Label,
+            strings_downloads::CLEAR_NOTE,
+        ));
+    }
+    children
+}
+
+/// The nodes of the page: the search field, the head, and each heading with its list.
+fn page_nodes(made: &mut Made<'_>) -> Vec<NodeId> {
+    let screen = made.screen;
+    let mut children = Vec::new();
+    children.extend(made.stop(DownloadStop::Search));
+    children.push(made.words(DOWNLOADS_PAGE_TITLE, Role::Heading, screen.heading()));
+    children.push(made.words(
+        DOWNLOADS_PAGE_SENTENCE,
+        Role::Label,
+        strings_downloads::SENTENCE,
+    ));
+    children.extend(made.stop(DownloadStop::Clear));
+    children.extend(made.stop(DownloadStop::OpenFolder));
+    if let Some(words) = screen.empty_words() {
+        children.push(made.words(DOWNLOADS_PAGE_EMPTY, Role::Label, words));
+    }
+    for (number, group) in screen.groups.iter().enumerate() {
+        let heading = NodeId(DOWNLOAD_PAGE_HEADING + number as u64);
+        let list = NodeId(DOWNLOAD_PAGE_LIST + number as u64);
+        children.push(made.words(heading, Role::Heading, &group.heading));
+        children.push(made.list(list, &group.heading, group.rows.clone()));
     }
     children
 }
 
 /// The nodes of the downloads button, of its panel while it is open, and of the page of
 /// downloads while a tab shows it (rules DL5 to DL8 of `docs/design/ux/downloads.md`). The panel
-/// is a dialog, and the page a document, named "Downloads"; each holds the same list, made from
-/// the same data that the window draws it from.
+/// is a dialog, and the page a document, named "Downloads"; each is made from the same data that
+/// the window draws it from.
 pub(super) fn downloads_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(NodeId, Node)>) {
     if let Some(bar) = &state.downloads {
         let mut button = Node::new(Role::Button);
@@ -122,20 +186,19 @@ pub(super) fn downloads_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(N
             let mut dialog = Node::new(Role::Dialog);
             dialog.set_label(screen.heading());
             set_bounds(&mut dialog, layout, Part::DownloadsPanel);
-            let children = download_list(
+            let children = panel_nodes(&mut Made {
                 screen,
+                stops: screen.stops(),
                 layout,
                 nodes,
-                &DownloadIds {
-                    list: DOWNLOADS_PANEL_LIST,
-                    empty: DOWNLOADS_PANEL_EMPTY,
+                ids: DownloadIds {
                     row: DOWNLOAD_PANEL_ROW,
                     text: DOWNLOAD_PANEL_TEXT,
                     stop: download_panel_stop_node,
                     whole: Part::DownloadsPanel,
                     stop_part: Part::DownloadsPanelStop,
                 },
-            );
+            });
             dialog.set_children(children);
             nodes.push((DOWNLOADS_PANEL, dialog));
         }
@@ -144,20 +207,19 @@ pub(super) fn downloads_nodes(state: &State, layout: &Layout, nodes: &mut Vec<(N
         let mut document = Node::new(Role::Document);
         document.set_label(screen.heading());
         set_bounds(&mut document, layout, Part::DownloadsPage);
-        let children = download_list(
+        let children = page_nodes(&mut Made {
             screen,
+            stops: screen.stops(),
             layout,
             nodes,
-            &DownloadIds {
-                list: DOWNLOADS_PAGE_LIST,
-                empty: DOWNLOADS_PAGE_EMPTY,
+            ids: DownloadIds {
                 row: DOWNLOAD_PAGE_ROW,
                 text: DOWNLOAD_PAGE_TEXT,
                 stop: ours_button_node,
                 whole: Part::DownloadsPage,
                 stop_part: Part::DownloadsPageStop,
             },
-        );
+        });
         document.set_children(children);
         nodes.push((DOWNLOADS_PAGE, document));
     }

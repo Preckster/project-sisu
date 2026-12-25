@@ -14,7 +14,7 @@
 //! presses, and does what it answers: allows or refuses what the engine asked, draws the question.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::location::{Source, System};
 use super::world::TAKE_BACK_WEEKS;
@@ -47,6 +47,8 @@ fn no_day() -> Date {
 pub struct Permissions {
     world: World,
     clock: Instant,
+    /// The time at which a test holds the clock ([`Permissions::hold_clock`]).
+    held_at: Option<u64>,
     /// The tab that the calls are about.
     tab: TabId,
     /// The question that is open in that tab, with its half second.
@@ -80,6 +82,7 @@ impl Permissions {
         Permissions {
             world,
             clock: Instant::now(),
+            held_at: None,
             tab: TAB,
             open: None,
             address: None,
@@ -160,9 +163,31 @@ impl Permissions {
 
     /// The clock, in milliseconds since the window started, given to the rules.
     fn now(&mut self) -> u64 {
-        let now = u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now = self.held_at.unwrap_or_else(|| self.elapsed());
         self.world.set_now(now);
         now
+    }
+
+    fn elapsed(&self) -> u64 {
+        u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Stops the clock of the rules, for a test whose outcome must not depend on how fast the
+    /// machine is: no time passes for them until [`Permissions::release_clock`].
+    pub fn hold_clock(&mut self) {
+        self.held_at = Some(self.now());
+    }
+
+    /// Lets a held clock run again, from `later` milliseconds after the time it was held at. A
+    /// clock that is not held is left as it is.
+    pub fn release_clock(&mut self, later: u64) {
+        if let Some(held_at) = self.held_at.take() {
+            let since_start = Duration::from_millis(held_at.saturating_add(later));
+            // The clock counts from its start, so the start is moved.
+            if let Some(start) = Instant::now().checked_sub(since_start) {
+                self.clock = start;
+            }
+        }
     }
 
     /// Takes what the profile holds, and the settings of the profile that decide what sites may
@@ -428,6 +453,14 @@ impl Permissions {
             self.open = Some(Open::new(now));
         }
         outcome
+    }
+
+    /// A page's read of the clipboard that the engine refused for want of an act of the user
+    /// (pages in content processes): what the panel and the label show of it is what they show
+    /// of a read with no click.
+    pub fn refused_read(&mut self) -> Outcome {
+        self.now();
+        self.world.refused_read(self.tab)
     }
 
     /// The page was given what it asked for, which is use (rule PU3).
@@ -769,6 +802,20 @@ mod tests {
         );
         // "Allow this time" writes nothing (PA4).
         assert!(!permissions.take_changed());
+    }
+
+    #[test]
+    fn no_time_passes_on_a_held_clock_and_it_goes_on_from_where_it_is_released() {
+        let mut permissions = on_example("2026-12-12");
+        permissions.hold_clock();
+        permissions.click_on_page();
+        permissions.request(Feature::Geolocation);
+        std::thread::sleep(Duration::from_millis(GUARD_MS + 20));
+        let (pressed, _) = permissions.press(Answer::Once);
+        assert_eq!(pressed, Pressed::Dropped);
+        permissions.release_clock(GUARD_MS);
+        let (pressed, _) = permissions.press(Answer::Once);
+        assert_eq!(pressed, Pressed::Answered(Answer::Once));
     }
 
     #[test]

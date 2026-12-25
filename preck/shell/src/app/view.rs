@@ -95,6 +95,7 @@ impl App {
                     marks: &self.tab_marks(),
                     pointed: self.pointed_tab(),
                     hints: tab_menu.is_none(),
+                    marked: self.drag_mark(),
                     groups: &groups,
                     label_keyboard: match focus {
                         Focus::Group(id) => Some(id),
@@ -413,9 +414,18 @@ impl App {
             },
             // The page of downloads, drawn by the window. The engine is asked for nothing.
             Content::Downloads => match &state.downloads_page {
-                Some(screen) => {
-                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed, rows)
-                },
+                Some(screen) => download_view::page(
+                    paint,
+                    screen,
+                    stop,
+                    Message::DownloadsPagePressed,
+                    rows,
+                    download_view::Around {
+                        narrow,
+                        scale: self.pixel_scale(),
+                        close: Message::DownloadsMenuClose,
+                    },
+                ),
                 None => Space::new().into(),
             },
         };

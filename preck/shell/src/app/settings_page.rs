@@ -11,6 +11,7 @@ use super::*;
 use crate::data_folder::Nothing;
 use crate::download_manager;
 use crate::settings::describe::Region;
+use crate::settings::proxy;
 use crate::sidebar::Stands;
 
 impl App {
@@ -202,8 +203,10 @@ impl App {
         };
         // A space in the search field, in the field of "Add a site" or in the field of the place
         // is a space.
-        let typing =
-            page.focus == SettingsStop::Search || page.adding.is_some() || page.placing.is_some();
+        let typing = page.focus == SettingsStop::Search ||
+            page.adding.is_some() ||
+            page.placing.is_some() ||
+            matches!(page.focus, SettingsStop::Field(_));
         if key == SettingsKey::Space && typing {
             return self.settings_text(" ");
         }
@@ -222,6 +225,9 @@ impl App {
         if self.history_has_the_keyboard() {
             return self.history_input(input);
         }
+        if self.downloads_search_has_the_keyboard() {
+            return self.downloads_input(input);
+        }
         if !self.settings_has_the_keyboard() {
             return Task::none();
         }
@@ -232,7 +238,11 @@ impl App {
                 let Some(page) = self.settings.as_mut() else {
                     return Task::none();
                 };
-                if let Some(field) = &page.adding {
+                if let SettingsStop::Field(field) = page.focus {
+                    let mut text = page.server_text(field);
+                    text.pop();
+                    page.type_server(&text);
+                } else if let Some(field) = &page.adding {
                     let mut text = field.text.clone();
                     text.pop();
                     page.type_site(&text);
@@ -259,7 +269,10 @@ impl App {
         if page.is_waiting_for_keys() {
             return Task::none();
         }
-        if let Some(field) = &page.adding {
+        if let SettingsStop::Field(field) = page.focus {
+            let text = format!("{}{typed}", page.server_text(field));
+            page.type_server(&text);
+        } else if let Some(field) = &page.adding {
             let text = format!("{}{typed}", field.text);
             page.type_site(&text);
         } else if let Some(field) = &page.placing {
@@ -385,6 +398,38 @@ impl App {
         self.text_scale = text_scale;
     }
 
+    /// What was typed in a field of the proxy server is taken when the keyboard leaves the page,
+    /// as it is when the keyboard goes to another stop of the page.
+    pub(super) fn take_settings_draft(&mut self) {
+        let Some(page) = self.settings.as_mut() else {
+            return;
+        };
+        if page.draft.is_none() {
+            return;
+        }
+        page.take_draft();
+        let profile = page.profile.clone();
+        if profile != self.loaded.profile {
+            self.apply_profile(&profile);
+        }
+        self.refresh_settings();
+    }
+
+    /// Tells the engine what the settings say of the proxy, and the page of a failed load which
+    /// words to use. The engine closes what is open when this changes (XP10).
+    pub(super) fn apply_proxy(&mut self) {
+        let profile = &self.loaded.profile;
+        let choice = profile.in_force(&self.context, proxy::CHOICE);
+        self.notice.set_proxy(match choice.as_str() {
+            proxy::SYSTEM => notice::ProxyChoice::System,
+            proxy::UNCHOSEN => notice::ProxyChoice::Unreadable,
+            _ => notice::ProxyChoice::Other,
+        });
+        if let Some(engine) = &self.engine {
+            engine.set_proxy(&proxy::preferences(&self.context, profile));
+        }
+    }
+
     /// Does what each setting says, with the window and the engine (rule EE5).
     pub(super) fn apply_profile(&mut self, profile: &crate::settings::profile::Profile) {
         let sites: std::collections::BTreeSet<String> =
@@ -393,6 +438,7 @@ impl App {
             self.site.set_off_sites(sites);
         }
         self.loaded.keep(profile);
+        self.apply_proxy();
         // The colours are the profile's, and change at once.
         self.restyle();
         self.apply_permission_settings();
@@ -437,5 +483,121 @@ impl App {
     /// set for it (`app/zoom.rs`).
     pub(super) fn apply_zoom(&mut self) {
         self.set_default_zoom();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::*;
+    use crate::settings::page::ServerField;
+
+    /// A window with two tabs on a profile folder: the first shows the settings, where a proxy
+    /// server has been typed and not yet taken.
+    fn typing_a_server(folder: &Path) -> App {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let options = Options {
+            profile: Some(folder.to_owned()),
+            ..Options::default()
+        };
+        let (mut app, _) = App::without_engine(options, system);
+        // A page of the web: showing it leaves the keyboard on the page.
+        app.tabs.open(Tab {
+            content: Content::Web,
+            address: "https://example.org/".to_owned(),
+            ..Tab::default()
+        });
+        let second = app.tabs.iter().nth(1).expect("a second tab").id;
+        app.permissions.open_tab(second);
+        let _ = app.open_settings(OpenAt::Proxy);
+        let page = app.settings.as_mut().expect("the page of settings");
+        page.choose(proxy::CHOICE, proxy::MANUAL);
+        page.focus_stop(SettingsStop::Field(ServerField::Host));
+        page.type_server("proxy.example");
+        assert!(page.draft.is_some());
+        assert!(!server_of(&app.loaded.profile).contains("proxy.example"));
+        app
+    }
+
+    fn server_of(profile: &crate::settings::profile::Profile) -> String {
+        profile.own.get(proxy::SERVER).cloned().unwrap_or_default()
+    }
+
+    fn server_on_disk(folder: &Path) -> String {
+        let loaded = crate::settings::window::load(Some(folder), None, &BTreeSet::new());
+        server_of(&loaded.profile)
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_another_tab_is_shown() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        let _ = app.show_tab(1);
+        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_its_tab_is_closed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        let _ = app.close_tab(0);
+        assert!(app.settings.is_none());
+        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    /// Leaves the settings for another page in the same tab, and expects the typed server to
+    /// have been taken.
+    fn taken_when_left_by(leave: impl FnOnce(&mut App)) {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut app = typing_a_server(folder.path());
+        leave(&mut app);
+        assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_downloads_open_in_its_tab_and_back() {
+        taken_when_left_by(|app| {
+            let _ = app.open_downloads();
+            assert!(server_of(&app.loaded.profile).contains("proxy.example"));
+            let _ = app.close_downloads_page();
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_history_opens_in_its_tab() {
+        taken_when_left_by(|app| {
+            let _ = app.open_history();
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_when_bookmarks_open_in_its_tab() {
+        taken_when_left_by(|app| {
+            let _ = app.open_bookmarks(BookmarkOpenAt::Top);
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_taken_on_back_out_of_the_settings() {
+        taken_when_left_by(|app| {
+            let _ = app.close_settings_page();
+            assert!(app.settings.is_none());
+        });
+    }
+
+    #[test]
+    fn a_typed_server_is_written_when_the_window_is_closed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let app = typing_a_server(folder.path());
+        drop(app);
+        assert!(server_on_disk(folder.path()).contains("proxy.example"));
     }
 }

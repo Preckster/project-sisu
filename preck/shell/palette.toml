@@ -162,6 +162,7 @@ panel_max_height = 460.0
 # The panels that open from the toolbar (the site's, the downloads, a notification), the card of
 # a question, the find bar's field and count, and the button of the downloads with its line.
 panel_width = 380.0
+downloads_panel_width = 400.0
 question_width = 420.0
 # The site's panel and the card of a question (issue #552): the panel's width and the height at
 # which it scrolls, the size of its heading, the room in each of its parts, above and below and
@@ -186,6 +187,15 @@ bar_right = 6.0
 # The space between their parts, which with the two rings makes the 10 of the sketch.
 bar_gap = 2.0
 downloads_line_height = 3.0
+# The panel of downloads: the room at its sides, measured from its edge, and the room over and
+# under its foot and between the foot's buttons and its note. The bar of a download's row: its
+# height, the room over it and the roundness of its ends.
+downloads_panel_side = 16.0
+downloads_foot_pad = 12.0
+downloads_foot_gap = 8.0
+downloads_bar_height = 4.0
+downloads_bar_gap = 6.0
+downloads_bar_radius = 2.0
 # The sides of the icons (`src/icons.rs`): on the button that closes a tab, on the button that
 # opens one, on a tab, the star in the address field, and the site button's shape.
 icon_close = 12.0
@@ -269,6 +279,8 @@ list_head_bottom = 16.0
 list_group_top = 20.0
 list_group_bottom = 8.0
 list_row_pad = 8.0
+# Of a row of a download that has a bar.
+list_running_pad = 12.0
 list_row_gap = 12.0
 list_time_width = 36.0
 list_tile = 32.0
@@ -282,6 +294,34 @@ list_cross_icon = 15.0
 list_menu_width = 220.0
 list_menu_gap = 10.0
 list_bar_pad = 8.0
+
+# The first-run screen (issue #553): the window as it is drawn, the room round its column, the
+# space between its parts, within a part and between a heading and the line over it; the height
+# of a line of its words, as a share of their size.
+first_run_width = 470.0
+first_run_height = 560.0
+first_run_top = 22.0
+first_run_side = 26.0
+first_run_bottom = 20.0
+first_run_gap = 14.0
+first_run_part_gap = 8.0
+first_run_heading_gap = 2.0
+first_run_line = 1.45
+# Its buttons: the small ones inside the column and the ones under it, with the room at their
+# sides.
+first_run_small_button = 30.0
+first_run_small_side = 12.0
+first_run_button = 36.0
+first_run_button_side = 16.0
+# A dashed box: the room inside it, a dash and the space after it.
+first_run_box_pad = 12.0
+first_run_box_side = 14.0
+first_run_dash = 4.0
+first_run_dash_gap = 3.0
+# A mode: the space between its circle and its words, the circle's edge and the dot in it.
+first_run_mode_gap = 12.0
+first_run_radio_edge = 2.0
+first_run_dot = 8.0
 
 # Two colours that say nothing and that no text or line is read against, so nothing measures
 # them: the white that a page is shown on until it has painted, and the shadow under the tab that

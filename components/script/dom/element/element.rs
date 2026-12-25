@@ -19,7 +19,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use cssparser::match_ignore_ascii_case;
 use dom_struct::dom_struct;
 use embedder_traits::EmbedderMsg;
-use euclid::Rect;
+use euclid::{Rect, Vector2D};
 use hashlink::LruCache;
 use html5ever::serialize::TraversalScope;
 use html5ever::serialize::TraversalScope::{ChildrenOnly, IncludeNode};
@@ -76,6 +76,7 @@ use style::{ArcSlice, CaseSensitivityExt, dom_apis, thread_state};
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use stylo_dom::ElementState;
+use webrender_api::units::LayoutVector2D;
 use xml5ever::serialize::TraversalScope::{
     ChildrenOnly as XmlChildrenOnly, IncludeNode as XmlIncludeNode,
 };
@@ -986,16 +987,25 @@ impl Element {
         container: Option<&Element>,
         inner_target_rect: Option<Rect<Au, CSSPixel>>,
     ) {
-        let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
-            None => self.upcast::<Node>().border_box(cx).unwrap_or_default(),
-            Some(inner_target_rect) => inner_target_rect.translate(
-                self.upcast::<Node>()
-                    .content_box(cx)
-                    .unwrap_or_default()
-                    .origin
-                    .to_vector(),
-            ),
+        // A box that glides has not moved yet. The boxes around it are given the target where
+        // it will be: `way_left` is how far the inner ones have yet to go.
+        let get_target_rect = |cx: &mut JSContext, way_left: LayoutVector2D| {
+            let target_rect = match inner_target_rect {
+                None => self.upcast::<Node>().border_box(cx).unwrap_or_default(),
+                Some(inner_target_rect) => inner_target_rect.translate(
+                    self.upcast::<Node>()
+                        .content_box(cx)
+                        .unwrap_or_default()
+                        .origin
+                        .to_vector(),
+                ),
+            };
+            target_rect.translate(Vector2D::new(
+                Au::from_f32_px(-way_left.x),
+                Au::from_f32_px(-way_left.y),
+            ))
         };
+        let mut way_left = LayoutVector2D::zero();
 
         // Step 1: For each ancestor element or viewport that establishes a scrolling box `scrolling
         // box`, in order of innermost to outermost scrolling box, run these substeps:
@@ -1013,15 +1023,13 @@ impl Element {
             // determine the scroll-into-view position of `target` with `behavior` as the scroll
             // behavior, `block` as the block flow position, `inline` as the inline base direction
             // position and `scrolling box` as the scrolling box.
-            let target_rect = get_target_rect(cx);
+            let target_rect = get_target_rect(cx, way_left);
             let position =
                 scrolling_box.determine_scroll_into_view_position(cx, block, inline, target_rect);
 
             // Step 1.3: If `position` is not the same as `scrolling box`’s current scroll position, or
             // `scrolling box` has an ongoing smooth scroll,
-            //
-            // TODO: Handle smooth scrolling.
-            if position != scrolling_box.scroll_position(cx) {
+            if position != scrolling_box.scroll_position(cx) || scrolling_box.is_gliding() {
                 //  ↪ If `scrolling box` is associated with an element
                 //    Perform a scroll of the element’s scrolling box to `position`,
                 //    with the `element` as the associated element and `behavior` as the
@@ -1033,6 +1041,7 @@ impl Element {
                 //    Step 3: Perform a scroll of the viewport to `position`, with `root element`
                 //    as the associated element and `behavior` as the scroll behavior.
                 scrolling_box.scroll_to(cx, position, behavior);
+                way_left += scrolling_box.way_left(cx, position, behavior);
             }
 
             // Step 1.4: If `container` is not null and either `scrolling box` is a shadow-including
@@ -1053,7 +1062,7 @@ impl Element {
             return;
         };
 
-        let inner_target_rect = Some(get_target_rect(cx));
+        let inner_target_rect = Some(get_target_rect(cx, way_left));
         let mut realm = enter_auto_realm(cx, frame_element);
         let cx = &mut realm;
         frame_element.scroll_into_view_with_options(
@@ -2086,6 +2095,12 @@ impl Element {
                 .map(|animation| DomRoot::from_ref(&**animation))
                 .collect()
         })
+    }
+
+    pub(crate) fn current_script_animation_values(
+        &self,
+    ) -> Option<ServoArc<Locked<PropertyDeclarationBlock>>> {
+        self.rare_data().as_ref()?.script_animation_values.clone()
     }
 
     pub(crate) fn set_script_animation_values(

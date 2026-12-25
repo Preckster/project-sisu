@@ -114,6 +114,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/lib/");
     }
 
+    // On Linux the program exports none of zlib's names, which the system's libraries would take
+    // for the C zlib's (issue #1251, the file says why).
+    if target_os == "linux" && target_env != "ohos" {
+        let version_script = Path::new(&manifest_dir).join("../../etc/zlib-names-local.ver");
+        println!("cargo:rerun-if-changed={}", version_script.display());
+        println!(
+            "cargo:rustc-link-arg-bins=-Wl,--version-script={}",
+            version_script.display()
+        );
+    }
+
     // On OpenHarmony, libservoshell.so is loaded by ArkTS as a NAPI module.
     // Passing a version script allows us to inform the linker about required
     // symbol visibility (only one), which improves stripping of unused sections.

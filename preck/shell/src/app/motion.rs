@@ -180,6 +180,11 @@ impl App {
                         _ => None,
                     },
                     Message::DownloadsPanelPressed,
+                    download_view::Around {
+                        narrow: self.is_narrow(),
+                        scale,
+                        close: Message::DownloadsMenuClose,
+                    },
                 ),
             ))
             .padding(look::GAP)

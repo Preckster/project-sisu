@@ -21,7 +21,10 @@ mod system_font_service {
     use std::time::Duration;
 
     use app_units::Au;
-    use fonts::{FontIdentifier, LocalFontIdentifier, SystemFontService, SystemFontServiceMessage};
+    use fonts::{
+        FontIdentifier, LocalFontIdentifier, ProcessFontRequest, SystemFontService,
+        SystemFontServiceMessage,
+    };
     use paint_api::{CrossProcessPaintApi, PaintMessage};
     use profile_traits::mem::{ProfilerChan, ProfilerMsg};
     use servo_base::generic_channel::{self, GenericCallback, GenericSender};
@@ -37,6 +40,7 @@ mod system_font_service {
     struct Service {
         sender: GenericSender<SystemFontServiceMessage>,
         loaded: Arc<Mutex<Vec<PathBuf>>>,
+        deleted: Arc<Mutex<Vec<FontInstanceKey>>>,
     }
 
     fn painter() -> PainterId {
@@ -46,6 +50,8 @@ mod system_font_service {
     fn start() -> Service {
         let loaded = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&loaded);
+        let deleted = Arc::new(Mutex::new(Vec::new()));
+        let deletions = Arc::clone(&deleted);
         let mut next_key = 0;
         // `Paint`, a stand-in: it gives keys, and writes down the fonts that it is asked to load.
         let paint = CrossProcessPaintApi::new(
@@ -70,6 +76,12 @@ mod system_font_service {
                         .unwrap_or_else(PoisonError::into_inner)
                         .push(handle.path);
                 },
+                PaintMessage::RemoveFonts(_, _, instances) => {
+                    deletions
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend(instances);
+                },
                 _ => {},
             })
             .expect("a callback"),
@@ -78,7 +90,11 @@ mod system_font_service {
         let (profiler, port) = generic_channel::channel::<ProfilerMsg>().expect("a channel");
         thread::spawn(move || while port.recv().is_ok() {});
         let sender = SystemFontService::spawn(paint, ProfilerChan(profiler)).0;
-        Service { sender, loaded }
+        Service {
+            sender,
+            loaded,
+            deleted,
+        }
     }
 
     fn fonts_of_the_support_directory() -> PathBuf {
@@ -181,6 +197,110 @@ mod system_font_service {
                 .try_recv_timeout(Duration::from_secs(10))
                 .unwrap_or_else(|_| panic!("a key: the service is alive"));
         }
+    }
+
+    /// What the content process with the number `process` is answered, as its gate sends it.
+    impl Service {
+        fn send_for(&self, process: u64, request: ProcessFontRequest) {
+            self.sender
+                .send(SystemFontServiceMessage::ForProcess(process, request))
+                .expect("the service takes it");
+        }
+
+        fn data_for(&self, process: u64, identifier: LocalFontIdentifier) -> bool {
+            let (reply, answers) = generic_channel::channel().expect("a channel");
+            self.send_for(process, ProcessFontRequest::GetFontData(identifier, reply));
+            answers
+                .try_recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("an answer"))
+                .is_some()
+        }
+
+        fn instance_for(
+            &self,
+            process: u64,
+            identifier: LocalFontIdentifier,
+        ) -> Option<FontInstanceKey> {
+            let (reply, answers) = generic_channel::channel().expect("a channel");
+            self.send_for(
+                process,
+                ProcessFontRequest::GetFontInstance(
+                    painter(),
+                    FontIdentifier::Local(identifier),
+                    Au::from_px(16),
+                    FontInstanceOptions::default(),
+                    FontInstancePlatformOptions::default(),
+                    Vec::new(),
+                    reply,
+                ),
+            );
+            answers.try_recv_timeout(Duration::from_secs(10)).ok()
+        }
+
+        /// The first system font that the service names to `process` for a serif.
+        fn listed_for(&self, process: u64) -> LocalFontIdentifier {
+            let (reply, answers) = generic_channel::channel().expect("a channel");
+            self.send_for(
+                process,
+                ProcessFontRequest::GetFontTemplates(
+                    None,
+                    SingleFontFamily::Generic(GenericFontFamily::Serif),
+                    reply,
+                ),
+            );
+            answers
+                .try_recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("an answer"))
+                .into_iter()
+                .find_map(|template| match template.identifier {
+                    FontIdentifier::Local(identifier) => Some(identifier),
+                    _ => None,
+                })
+                .expect("a system font for a serif: this test needs one")
+        }
+    }
+
+    #[test]
+    fn what_one_process_asked_for_changes_no_answer_to_another() {
+        let service = start();
+        let font = service.listed_for(1);
+        assert!(service.data_for(1, font.clone()));
+        let first = service.instance_for(1, font.clone()).expect("an instance");
+
+        // The second process was not told of the font: it is answered as if nobody was.
+        assert!(!service.data_for(2, font.clone()));
+        assert_eq!(service.instance_for(2, font.clone()), None);
+
+        assert_eq!(service.listed_for(2), font);
+        assert!(service.data_for(2, font.clone()));
+        let second = service.instance_for(2, font.clone()).expect("an instance");
+        assert_ne!(first, second, "each process has a key of its own");
+        assert_eq!(service.instance_for(1, font.clone()), Some(first));
+        assert_eq!(service.instance_for(2, font.clone()), Some(second));
+        assert_eq!(
+            service
+                .loaded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            1,
+            "painting loads the font once for both"
+        );
+
+        service
+            .sender
+            .send(SystemFontServiceMessage::ProcessEnded(1))
+            .expect("the service takes it");
+        // Its names went with it, and the second process's stayed.
+        assert!(!service.data_for(1, font.clone()));
+        assert_eq!(service.instance_for(2, font), Some(second));
+        assert_eq!(
+            *service
+                .deleted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            [first]
+        );
     }
 
     #[test]

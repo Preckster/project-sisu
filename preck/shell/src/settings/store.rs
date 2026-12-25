@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::profile::{Answer, Context, Lists, Made, Profile, TakenBackNote};
+use super::proxy;
 use super::tree::Mode;
 use crate::tab::saved::SavedTabs;
 
@@ -196,6 +197,7 @@ fn text_of(profile: &Profile) -> String {
             "site_data.keep_for_sites": profile.lists.keep,
             "the answers": answers,
             "taken back": taken_back,
+            "network.proxy_bypass": profile.lists.bypass,
         },
         "made": {
             "updates.automatic": profile.made.checks.0,
@@ -252,6 +254,13 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
                 continue;
             }
             let value = value.as_str().ok_or("a value is not text")?;
+            // Rule XP3 of `docs/design/proxy.md`: a choice of the proxy that is not known is
+            // a file that cannot be read, never a direct connection.
+            if name == proxy::CHOICE &&
+                ![proxy::NONE, proxy::SYSTEM, proxy::MANUAL].contains(&value)
+            {
+                return Err("the proxy setting is not one that this version knows".to_owned());
+            }
             own.insert(name.clone(), value.to_owned());
         }
     }
@@ -321,6 +330,10 @@ fn parse(text: &str, context: &Context) -> Result<Profile, String> {
             off_sites: Vec::new(),
             answers,
             taken_back,
+            bypass: strings_of(
+                lists.get("network.proxy_bypass"),
+                "the sites that do not use the proxy",
+            )?,
         },
         keys,
         fixed: BTreeMap::new(),

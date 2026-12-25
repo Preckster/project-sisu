@@ -29,6 +29,45 @@ use webrender_api::{
 /// Layout makes no gradient with more.
 pub const MOST_GRADIENT_STOPS: usize = 720;
 
+/// How deep the spatial nodes, the clips and the stacking contexts of a display list may be
+/// nested, each counted apart. For spatial nodes and stacking contexts this is the limit for all
+/// the pages of a window that are embedded in each other, taken together: painting goes down
+/// through them in one recursion.
+pub const MOST_NESTED: usize = 512;
+
+/// How many stacking contexts, counted with their filters, and how many spatial nodes are around
+/// something.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Nesting {
+    pub stacking_contexts: usize,
+    pub spatial_nodes: usize,
+}
+
+impl Nesting {
+    /// What is nested like `inner` in something that is nested like `self`.
+    pub fn with(self, inner: Self) -> Self {
+        Self {
+            stacking_contexts: self
+                .stacking_contexts
+                .saturating_add(inner.stacking_contexts),
+            spatial_nodes: self.spatial_nodes.saturating_add(inner.spatial_nodes),
+        }
+    }
+
+    pub fn is_too_deep(self) -> bool {
+        self.stacking_contexts > MOST_NESTED || self.spatial_nodes > MOST_NESTED
+    }
+}
+
+/// How deep a display list goes.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct DisplayListDepth {
+    /// The most of each kind that are in each other.
+    pub deepest: Nesting,
+    /// The pages that the list embeds, in the order of its items, each with what is around it.
+    pub embedded: Vec<(PipelineId, Nesting)>,
+}
+
 /// A scroll type, describing whether what kind of action originated this scroll request.
 /// This is a bitflag as it is also used to track what kinds of [`ScrollType`]s scroll
 /// nodes are sensitive to.
@@ -626,6 +665,22 @@ impl ScrollTree {
             next = node.parent;
         }
         None
+    }
+
+    /// The offset of the node with this id, and the offset that it would have after it was
+    /// asked to go to `to`. Nothing is moved.
+    pub fn reachable_offset(
+        &self,
+        external_id: ExternalScrollId,
+        to: LayoutVector2D,
+        context: ScrollType,
+    ) -> Option<(LayoutVector2D, LayoutVector2D)> {
+        self.nodes.iter().find_map(|node| match node.info {
+            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == external_id => {
+                Some((info.offset, info.clamped_offset(info.offset, to, context)))
+            },
+            _ => None,
+        })
     }
 
     /// The first node, from this one up, that a person can scroll, and whether sideways and

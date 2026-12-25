@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::drawing::Drawer;
+use crate::drawing::{Adapter, Drawer};
 
 /// How long the page is scrolled.
 const SCROLL: Duration = Duration::from_secs(10);
@@ -222,6 +222,8 @@ struct Seen {
     engine: Vec<Duration>,
     copy: Vec<Duration>,
     window: Vec<Duration>,
+    /// From the clock's start of a picture to the start of the engine's drawing.
+    after_the_clock: Vec<Duration>,
 }
 
 /// Takes down what happened, part by part. What happens between parts is not counted.
@@ -289,6 +291,13 @@ impl Recorder {
         }
     }
 
+    /// The engine began to draw this long after the clock started the picture.
+    pub fn after_the_clock(&mut self, after: Option<Duration>) {
+        if let Some(seen) = self.seen() {
+            seen.after_the_clock.extend(after);
+        }
+    }
+
     /// The window drew a picture that is not the one before it.
     pub fn picture(&mut self, at: Duration) {
         if let Some(seen) = self.seen() {
@@ -344,8 +353,12 @@ pub struct Facts {
     pub page: (u32, u32),
     /// Pictures a second that the screen can show, if the system says.
     pub refresh: Option<u32>,
+    /// Whether the screen itself starts the pictures, and not a timer.
+    pub by_the_screen: bool,
     /// What draws the window, once it has drawn the page.
     pub window_drawer: Option<Drawer>,
+    /// What `wgpu` draws with, where it draws the window.
+    pub window_adapter: Option<Adapter>,
 }
 
 /// Whether OpenGL's name of what draws is one of the processor's.
@@ -381,9 +394,19 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
     };
     let _ = writeln!(out, "the page is drawn by: {engine_draws}");
     let window_drawn = match facts.window_drawer {
-        Some(Drawer::Card) => "wgpu (the graphics card, or the system's stand-in for one)",
-        Some(Drawer::Processor) => "the processor",
-        None => "not known",
+        Some(Drawer::Card) => match &facts.window_adapter {
+            Some(Adapter { name, stand_in }) if !name.is_empty() => {
+                let what = if *stand_in {
+                    "the system's stand-in"
+                } else {
+                    "the graphics card"
+                };
+                format!("{what} ({name})")
+            },
+            _ => "wgpu (the graphics card, or the system's stand-in for one)".to_string(),
+        },
+        Some(Drawer::Processor) => "the processor".to_string(),
+        None => "not known".to_string(),
     };
     let _ = writeln!(out, "the window is drawn by: {window_drawn}");
     let _ = writeln!(out, "processor cores: {}", facts.cores);
@@ -400,6 +423,16 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
             let _ = writeln!(out, "screen: refresh rate not known on this system");
         },
     }
+
+    let _ = writeln!(
+        out,
+        "the pictures are started by: {}",
+        if facts.by_the_screen {
+            "the screen itself"
+        } else {
+            "a timer of the program (no wait for the screen here)"
+        }
+    );
 
     let mut dearest: Option<(Duration, &str, Part)> = None;
     for part in Part::ALL {
@@ -423,6 +456,26 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
             milliseconds(percentile(&between, 50)),
             milliseconds(percentile(&between, 99))
         );
+        if part == Part::Scroll {
+            // Where the screen's rate is not known, neither is what was missed.
+            if let Some(rate) = facts.refresh {
+                let period = Duration::from_secs(1) / rate.max(1);
+                let missed: u128 = between
+                    .iter()
+                    .map(|gap| {
+                        ((gap.as_nanos() + period.as_nanos() / 2) / period.as_nanos())
+                            .saturating_sub(1)
+                    })
+                    .sum();
+                let _ = writeln!(out, "  pictures of the screen with no new one: {missed}");
+            }
+            let _ = writeln!(
+                out,
+                "  from the start of a picture to the engine's drawing: median {}, slowest 1% {}",
+                milliseconds(percentile(&seen.after_the_clock, 50)),
+                milliseconds(percentile(&seen.after_the_clock, 99))
+            );
+        }
         // A picture is on the screen when the window has been drawn, not when it begins.
         let window = percentile(&seen.window, 50);
         let shown = |answer: Duration| answer + window.unwrap_or_default();
@@ -565,6 +618,57 @@ mod tests {
             )
         );
         assert!(report.contains("costs most while scrolling: the window's drawing (5.0 ms)"));
+    }
+
+    /// Where the time goes: what starts the pictures, what draws the window, what the screen
+    /// showed twice and how late the engine began.
+    #[test]
+    fn the_report_says_what_times_the_pictures() {
+        let mut record = Recorder::default();
+        record.begin(Part::Scroll, ms(0));
+        // At 100 a second: on time, one picture missed, three missed, and one that is only a
+        // little late (1.4 pictures), which is none missed.
+        for (picture, late) in [(10, 1), (20, 2), (40, 9), (80, 3), (94, 2)] {
+            record.after_the_clock(Some(ms(late)));
+            record.picture(ms(picture));
+        }
+        record.after_the_clock(None);
+        record.end(ms(100));
+        let facts = Facts {
+            refresh: Some(100),
+            by_the_screen: true,
+            window_drawer: Some(Drawer::Card),
+            ..Facts::default()
+        };
+        let text = report(&facts, &record);
+        assert!(
+            text.contains("the pictures are started by: the screen itself"),
+            "{text}"
+        );
+        assert!(text.contains("the window is drawn by: wgpu"), "{text}");
+        assert!(
+            text.contains("pictures of the screen with no new one: 4"),
+            "{text}"
+        );
+        assert!(
+            text.contains("to the engine's drawing: median 2.0 ms, slowest 1% 9.0 ms"),
+            "{text}"
+        );
+
+        let facts = Facts {
+            window_drawer: Some(Drawer::Processor),
+            ..Facts::default()
+        };
+        let text = report(&facts, &record);
+        assert!(
+            text.contains("started by: a timer of the program"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the window is drawn by: the processor"),
+            "{text}"
+        );
+        assert!(!text.contains("with no new one"), "{text}");
     }
 
     #[test]
@@ -731,5 +835,49 @@ mod tests {
             text.contains("the window is drawn by: the processor"),
             "{text}"
         );
+    }
+
+    /// The line about the window, where `wgpu` draws it with `adapter`.
+    fn window_line(name: &str, stand_in: bool) -> String {
+        let facts = Facts {
+            window_drawer: Some(Drawer::Card),
+            window_adapter: Some(Adapter {
+                name: name.to_string(),
+                stand_in,
+            }),
+            ..Facts::default()
+        };
+        let text = report(&facts, &Recorder::default());
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("the window is drawn by: "));
+        line.unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn the_report_names_the_graphics_card() {
+        assert_eq!(
+            window_line("NVIDIA GeForce RTX 3060", false),
+            "the window is drawn by: the graphics card (NVIDIA GeForce RTX 3060)"
+        );
+    }
+
+    #[test]
+    fn the_report_names_the_stand_in() {
+        assert_eq!(
+            window_line("Microsoft Basic Render Driver", true),
+            "the window is drawn by: the system's stand-in (Microsoft Basic Render Driver)"
+        );
+    }
+
+    #[test]
+    fn an_adapter_with_no_name_is_not_named() {
+        for stand_in in [false, true] {
+            assert_eq!(
+                window_line("", stand_in),
+                "the window is drawn by: wgpu (the graphics card, or the system's stand-in \
+                 for one)"
+            );
+        }
     }
 }

@@ -720,6 +720,28 @@ impl Paint {
         }
     }
 
+    /// What has arrived of a download, on its row's bar.
+    pub fn arrived(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| self.bar_part(Some(Role::Ring))
+    }
+
+    /// The whole length of a row's bar, under what has arrived. In high contrast it is not
+    /// drawn: the line that divides has there the colour of what has arrived.
+    pub fn not_arrived(self) -> impl Fn(&Theme) -> container::Style {
+        move |_| self.bar_part((!self.colours.high_contrast()).then_some(Role::Edge))
+    }
+
+    fn bar_part(self, colour: Option<Role>) -> container::Style {
+        container::Style {
+            background: colour.map(|colour| Background::Color(self.colour(colour))),
+            border: Border {
+                radius: look::DOWNLOADS_BAR_RADIUS.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        }
+    }
+
     /// A choice of a group (the report page): a ring with a dot in it when it is the one chosen.
     pub fn radio(self) -> impl Fn(&Theme, radio::Status) -> radio::Style {
         move |_, status| {
@@ -843,6 +865,23 @@ mod tests {
         let hovered =
             light.tool_button(look::BUTTON_RADIUS)(&light.theme(), button::Status::Hovered);
         assert!(hovered.background.is_some());
+    }
+
+    #[test]
+    fn what_has_arrived_of_a_download_can_be_told_from_the_rest_in_every_look() {
+        for scheme in Scheme::ALL {
+            for variant in Variant::ALL {
+                let paint = Paint::new(Colours::new(scheme, variant, &System::default()));
+                let theme = paint.theme();
+                let under = Some(Background::Color(paint.colour(Role::Panel)));
+                let arrived = paint.arrived()(&theme).background;
+                // Where the rest is not drawn, what lies under it is seen.
+                let rest = paint.not_arrived()(&theme).background.or(under);
+                assert!(arrived.is_some(), "{scheme:?} {variant:?}");
+                assert_ne!(arrived, rest, "{scheme:?} {variant:?}");
+                assert_ne!(arrived, under, "{scheme:?} {variant:?}");
+            }
+        }
     }
 
     #[test]

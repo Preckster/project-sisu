@@ -76,6 +76,12 @@ Then come two pages with a frame whose address the lists stop (issue #853), one 
 It needs no display, since the engine draws in software, and no network beyond the loopback address.
 It runs on Linux only: the engine's build for it is the one the window's step has made, and the loopback server is the only part that would differ on Windows.
 
+## `cargo test -p preck-shell --test keep_awake`
+
+What the window asks of a Linux desktop while a page holds a screen wake lock (issue #1152, `preck/shell/tests/keep_awake.rs`), against a screen saver that stands in, on a message bus of the test's own (`dbus-daemon`).
+Without a screen saver on the bus there is nothing to give the engine; with one, a lock holds it off, the end of the lock gives it back, and so does the end of the engine.
+It needs no display.
+
 ## `cargo test -p preck-shell --test kept_page`
 
 What websites keep from one run to the next (issue #1126, [`design/ux/data-folder.md`](../../design/ux/data-folder.md), `preck/shell/tests/kept_page.rs`).
@@ -92,7 +98,7 @@ The page test of permission questions (issue #322, sections 14.2 to 14.4 of [`de
 The test starts a small server on the loopback address, and a page that asks for notifications and writes the answer it got into its title, and does what the window does with the engine (`Held::step`, `Permissions`, the profile folder).
 With no click first, the request is refused quietly, the page's title says `asked:default` (the request was refused and nothing is remembered, so the page may ask again), there is no question, and the panel has the row "asked, not answered" (rule PG3).
 After a click the question appears, for "Show notifications?", and the page is not answered until the person answers;
-a press on "Allow this time" in the first half second does nothing (rule PQ10). "Allow this time" gives the page what it asked for in this tab and writes nothing to the profile;
+a press on "Allow this time" in the first half second does nothing (rule PQ10; the test holds the clock of the rules for this press, `Permissions::hold_clock`, so a slow machine does not change the outcome, issue #1545). "Allow this time" gives the page what it asked for in this tab and writes nothing to the profile;
 after a restart the question comes again. "Block" refuses, is written, and after a restart the page is refused at once with the label "Notifications blocked" and the row "blocked"; "Remove" forgets it, in the file too. "Always allow" gives the page what it asked for, is written with the day of last use, and after a restart the page is allowed with no question.
 A key press brings the question as a click does, with a page that asks 300 milliseconds after a key went down on it (issue #331);
 Escape, and Shift pressed on its own, do not, and that page is refused quietly (rule PG1).

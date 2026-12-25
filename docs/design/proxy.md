@@ -6,7 +6,7 @@
 
 # Design: proxy settings
 
-- **Status:** a specification. Of section 8, steps 2 to 7 and 9 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582), [#583](https://github.com/Preckster/project-sisu/issues/583), [#587](https://github.com/Preckster/project-sisu/issues/587), [#586](https://github.com/Preckster/project-sisu/issues/586)); what section 1 measured is from before them
+- **Status:** a specification. Of section 8, steps 2 to 7, 9 and 11 are built ([#580](https://github.com/Preckster/project-sisu/issues/580), [#581](https://github.com/Preckster/project-sisu/issues/581), [#584](https://github.com/Preckster/project-sisu/issues/584), [#582](https://github.com/Preckster/project-sisu/issues/582), [#583](https://github.com/Preckster/project-sisu/issues/583), [#587](https://github.com/Preckster/project-sisu/issues/587), [#586](https://github.com/Preckster/project-sisu/issues/586), [#588](https://github.com/preck-dev/project-sisu/issues/588)); what section 1 measured is from before them
 - **Date:** 22 December 2026
 - **Issue:** [#539](https://github.com/Preckster/project-sisu/issues/539), part 1
 - **Builds on:** [settings](ux/settings.md) (the group "Network" of General is its half of this design) and [own requests](own-requests.md), rules UR2 and UC7

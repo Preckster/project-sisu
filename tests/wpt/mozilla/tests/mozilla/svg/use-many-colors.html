@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<html>
+<meta charset="utf-8">
+<meta name="timeout" content="long">
+<title>Very many use elements that pass different colors on</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+</style>
+<svg class="sprite">
+  <symbol id="clipped" viewBox="0 0 10 10"><clipPath id="clip"><rect width="10" height="3"/><rect y="3" width="10" height="3"/><rect y="6" width="10" height="2"/><rect y="8" width="10" height="2"/></clipPath><rect fill="currentColor" clip-path="url(#clip)" width="10" height="10"/></symbol>
+</svg>
+
+<!-- 800 copies of one symbol, each with another color. The last one is green. -->
+<svg id="colors" viewBox="0 0 10 10"></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa00"/></svg>
+<script>
+  const color = i => i == 799 ? "#00aa00" : `rgb(255, ${i % 256}, ${i >> 8})`;
+  const uses = Array.from({ length: 800 }, (_, i) => `<use style="color: ${color(i)}" href="#clipped"/>`);
+  document.getElementById("colors").innerHTML = uses.join("");
+</script>
+</html>

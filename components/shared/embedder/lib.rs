@@ -38,7 +38,7 @@ use servo_base::generic_channel::{
 };
 use servo_base::id::{CursorId, PipelineId, WebViewId};
 use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
-use servo_url::ServoUrl;
+use servo_url::{OriginSnapshot, ServoUrl};
 use strum::{EnumMessage, IntoStaticStr};
 use style::queries::values::PrefersColorScheme;
 use style_traits::CSSPixel;
@@ -533,6 +533,10 @@ pub enum EmbedderMsg {
         ClipboardReader,
         GenericCallback<Result<String, String>>,
     ),
+    /// The first process refused a page's read of the clipboard, so that the window does not get
+    /// the request: it is told of the document that read, to show that it asked. Only the first
+    /// process makes this message, and nothing answers it.
+    ClipboardReadRefused(WebViewId, PermissionSource),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
     /// Register a new cursor image in the embedder
@@ -543,8 +547,9 @@ pub enum EmbedderMsg {
     /// not a link, and the page did not prevent the press (issue #1227). It names that press.
     UnusedMiddlePress(WebViewId, InputEventId),
     /// A link was clicked with the middle button, and the page did not prevent it: the document
-    /// that holds the link (its pipeline, and its address last) and the address of the link.
-    MiddleClickedLink(WebViewId, PipelineId, Url, Url),
+    /// that holds the link (its pipeline, then after the link's address its own), the address
+    /// of the link, and what the link's load says of that document.
+    MiddleClickedLink(WebViewId, PipelineId, Url, Url, LinkLoad),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
     /// that there is no favicon, `None` is sent.
     SetFavicon(WebViewId, Option<Image>),
@@ -1404,6 +1409,19 @@ impl ScriptToEmbedderChan {
     }
 }
 
+/// What the load of a link says of the page that has it, for an embedder that opens the link in a
+/// `WebView` of its own: give it to `WebViewBuilder::opened_by_link` as it came. The default says
+/// nothing of the page.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct LinkLoad {
+    /// The origin of the page: `Sec-Fetch-Site` and `Origin` are by it.
+    pub origin: Option<OriginSnapshot>,
+    /// The address that `Referer` is made from, if the link may send one.
+    pub referrer: Option<ServoUrl>,
+    /// The `Referrer-Policy` of that request, as the header writes it.
+    pub referrer_policy: String,
+}
+
 /// Used for communicating the details of a new `WebView` created by the embedder
 /// back to the constellation.
 #[derive(Deserialize, Serialize)]
@@ -1414,6 +1432,8 @@ pub struct NewWebViewDetails {
     /// Whether this is a private page. Read for a `WebView` that the embedder opens itself; one
     /// that a page opened has its opener's kind.
     pub is_private: bool,
+    /// Set if the embedder opens the `WebView` for a link of a page.
+    pub link: Option<LinkLoad>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

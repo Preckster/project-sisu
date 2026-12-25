@@ -27,14 +27,17 @@ split and the lockdown are off by default; the figures are for deciding when tha
 - **The lockdown follows**, when its hardening is done. The hang of site 22 (below) is a fault of its own (#1268)
   and holds up neither default, unless its cause turns out to be the lockdown.
 
-**Not measured yet:** the web platform tests in the three modes, which issue #942 asks for as well.
+- **The web platform tests show no fault that speaks against the split or the lockdown as such.** 66,879 of 67,193
+  tests ended the same in the three modes at once. What the split loses for certain is mostly what the first process
+  refuses on purpose, or belongs to features that are switched off. Six points are left to look at
+  ([below](#web-platform-tests)); the first and the third should be settled before the split becomes the default.
 
 ## How it was measured
 
 A release build of `servoshell` without GStreamer, as a published build is, of `dev` at `97fa5edbe2`,
 without a window (`--headless`) and with software rendering. The scripts are in
 [`process-split/`](process-split/): `job.sh` builds and runs, `measure.py` measures, `tables.py` makes the
-tables. `wpt.sh` is for the web platform tests and has not been run yet.
+tables. `wpt.sh` runs the web platform tests; they ran later, on `dev` at `d1d98b00e3`.
 
 The modes take turns inside each round and a different one begins each time, so that a slow moment of the
 machine does not fall on one mode only. Each figure is the median of the rounds.
@@ -214,12 +217,70 @@ x 1.01 and x 1.31 on Windows, without three sites there:
 **Refused by the broker.** In 4 of the 288 visits with content processes a message was refused because the
 process did not hold the origin or address that it named: one visit to site 12 and three to site 22.
 
-**An honest page can be refused** (#1410). `document.open()` gives a frame at `about:blank` the address of the page
-that wrote it, the first process is not told, and it then refuses the frame's `history.replaceState()`.
-`process-split/refusals.py` showed this on Linux with the split; in one process nothing was refused. It also visited
-both sites ten times more with the split: site 22 had a refusal of the same message in four visits, site 12 in none.
-One of those four did not end its load, the other three did. Whether site 22 is refused for the same reason is not
-known.
+**One honest page was refused, and is not any more.** `document.open()` gives a frame at `about:blank` the address
+of the page that wrote it, the first process was not told, and it then refused the frame's `history.replaceState()`.
+`process-split/refusals.py` showed this on Linux with the split (run 51622870398); in one process nothing was
+refused. It also visited both sites ten times more: site 22 had a refusal of the same message in four visits, site 12
+in none. [#1410](../design/process-broker/1410-document-open.md) mends it: with it, nothing was refused in the case
+or in ten visits to site 22 (run 51699659964, Linux).
+
+## Web platform tests
+
+`wpt.sh` on Linux, in a release build without GStreamer, of `dev` at `d1d98b00e3` (25 December 2026): every test once
+in each mode, and those that did not end the same a second time. The tests of sound and video are left out. The run
+turns on features that our browser keeps off (WebXR, service workers), as Servo's settings for these tests do.
+
+| First run | One process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: |
+| Tests | 67,193 | 67,193 | 67,193 |
+| Subtests passed | 2,096,720 | 2,095,928 | 2,095,925 |
+| Tests that ended with TIMEOUT | 1,363 | 1,417 | 1,421 |
+| Tests that ended with CRASH | 29 | 28 | 28 |
+
+**314 tests differed** (0.5 %). All six results of each are in
+[`wpt-differing.tsv`](process-split/wpt-differing.tsv). After the second run:
+
+| | Tests | Of these WebXR |
+| --- | ---: | ---: |
+| The three modes agreed the second time | 89 | 0 |
+| Better with the split, the same in both runs and with the lockdown | 44 | 24 |
+| **Worse with the split, the same in both runs and with the lockdown** | **133** | 68 |
+| The split and the lockdown differ from each other, the same in both runs | 7 | 0 |
+| Results that changed between the two runs | 41 | 0 |
+
+**The lockdown adds almost nothing to what the split does.** Four tests were worse with it than with the split in
+both runs: two of IndexedDB, one of a service worker's update and one picture of a flex box. Two runs are too few to
+say that the lockdown is the cause.
+
+**The 133 that are worse:**
+
+| Tests | What | Cause |
+| ---: | --- | --- |
+| 68 | WebXR | Off in our browser. The first process refuses a session that no person asked for. |
+| 34 | Service workers | Off in our browser. They time out. For the cookie store the log says why: the worker's process registers a cookie listener with a number that the first process does not take for its own. For the others the cause is not known. |
+| 22 | Answers of other sites | Check 12 of [the broker](../design/process-broker.md) (opaque response blocking), on purpose. Eight set a cookie with a `no-cors` request first, whose answer is refused. Scripts with a general type are #949. For the two of `prefetch` the cause is inferred from the subtests. |
+| 4 | WebGL | One is slow and does not hang ([known](../design/process-split/wpt-multiprocess/multiprocess-only/webgl.md)). Three ask for more pixels than one process may have (134,217,728), with a very large canvas or with many. For two of these three that is read from the code, not from the log. |
+| 5 | Others | Below. |
+
+20 of the 44 that are better have nothing to do with WebXR. 15 of them test what check 12 does, which one process does
+not have.
+
+**Left to look at.** None is known to break a site that we aim at:
+
+1. **A single answer of more than 32 MiB is dropped** (`MOST_UNSENT_BYTES`). `fecomponenttransfer-tablevalues-crash`
+   has an SVG attribute of 32 MB. It passed in 2 s in one process; with the split the log says that the answer was
+   dropped, and the runner gave up after 22 s. On 18 December it still passed with the split. That a large `data:`
+   address meets the same limit is likely and has not been tried.
+2. **A style sheet of another site with a wrong type gives `load` and not `error`** (four tests). Check 12 empties the
+   answer and takes its type away, and an empty sheet without a type counts as loaded. No content gets through.
+3. **`window-open-popup`:** after Back in a window that the page opened, reading its `location` is a SecurityError,
+   though both are of the same site.
+4. **`before-after-pseudo-element-scrolling`:** the picture differs from the expected one, in all four runs with
+   content processes and in neither without.
+5. **`css-images` (fetch metadata):** 20 of 100 subtests pass in one process, and 0 or 1 with the split. The test asks
+   for each picture right after its frame's `load`. The results changed a little, so it is not among the 133.
+6. **Two that depend on the moment:** `activeelement-after-focusing-different-site-iframe-contentwindow`, where the
+   focus reaches a frame of another site later, and `intersection-observer/v2/animated-opacity`. Causes not looked for.
 
 ## What the figures do not say
 

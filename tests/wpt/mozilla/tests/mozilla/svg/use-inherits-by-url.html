@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>What a use element shows inherits from it, also where url() refers to it</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .color { color: #00aa00; }
+  .fill { fill: #00aa00; }
+  .white { fill: white; }
+  .stroke { stroke: #00aa00; stroke-width: 10px; }
+  .hidden { visibility: hidden; }
+</style>
+<svg viewBox="0 0 10 10"><use class="color" href="#gradient"/></svg>
+<svg viewBox="0 0 10 10"><use class="color" href="#filter"/></svg>
+<svg viewBox="0 0 10 10"><use class="fill" href="#pattern"/></svg>
+<svg viewBox="0 0 10 10"><use class="white" href="#mask"/></svg>
+<svg viewBox="0 0 10 10"><use class="stroke" href="#marker"/></svg>
+<!-- What is hidden does not count in a clipPath, so nothing of the red is left. -->
+<svg viewBox="0 0 10 10"><rect fill="#00aa00" width="10" height="10"/><use class="hidden" href="#clip"/></svg>
+
+<svg class="sprite">
+  <symbol id="gradient" viewBox="0 0 10 10"><radialGradient id="a"><stop stop-color="currentColor"/></radialGradient><rect fill="url(#a)" width="10" height="10"/></symbol>
+  <symbol id="filter" viewBox="0 0 10 10"><filter id="b" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feFlood flood-color="currentColor"/></filter><rect fill="red" filter="url(#b)" width="10" height="10"/></symbol>
+  <symbol id="pattern" viewBox="0 0 10 10"><pattern id="c" patternUnits="userSpaceOnUse" width="10" height="10"><rect width="10" height="10"/></pattern><rect fill="url(#c)" width="10" height="10"/></symbol>
+  <symbol id="mask" viewBox="0 0 10 10"><mask id="d"><rect width="10" height="10"/></mask><rect fill="#00aa00" mask="url(#d)" width="10" height="10"/></symbol>
+  <symbol id="marker" viewBox="0 0 10 10"><marker id="e" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="5" refY="5"><path d="M0 5h10"/></marker><path style="stroke: none" marker-start="url(#e)" d="M5 5h1"/></symbol>
+  <symbol id="clip" viewBox="0 0 10 10"><clipPath id="f"><rect width="10" height="10"/></clipPath><rect style="visibility: visible" fill="red" clip-path="url(#f)" width="10" height="10"/></symbol>
+</svg>

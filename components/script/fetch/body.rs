@@ -294,6 +294,28 @@ impl TransmitBodyConnectHandler {
     }
 }
 
+/// A request body of bytes that are at hand, for a form that is sent again (issue #926): the
+/// page that first wrote it may be gone.
+pub(crate) fn in_memory_request_body(data: GenericSharedMemory) -> RequestBody {
+    let total_bytes = data.len();
+    let (chunk_request_sender, chunk_request_receiver) = ipc::channel().unwrap();
+    let mut body_handler =
+        TransmitBodyConnectHandler::new(SendableBody::InMemory { data, done: false });
+    ROUTER.add_typed_route(
+        chunk_request_receiver,
+        Box::new(move |message| match message.unwrap() {
+            BodyChunkRequest::Connect(sender) => body_handler.start_reading(sender),
+            BodyChunkRequest::Extract(receiver) => body_handler.re_extract(receiver),
+            BodyChunkRequest::Chunk => body_handler.transmit_body_chunk(),
+        }),
+    );
+    RequestBody::new(
+        chunk_request_sender,
+        NetBodySource::Object,
+        Some(total_bytes),
+    )
+}
+
 /// The handler of read promises of body streams used in
 /// <https://fetch.spec.whatwg.org/#concept-request-transmit-body>.
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -402,6 +424,7 @@ impl ExtractedBody {
     pub(crate) fn into_net_request_body(
         self,
         cx: &mut JSContext,
+        keep_alive: bool,
     ) -> (RequestBody, DomRoot<ReadableStream>) {
         let ExtractedBody {
             stream,
@@ -426,7 +449,8 @@ impl ExtractedBody {
         });
 
         // A `Blob` that is a file is read as a whole here: its stream can be read only once,
-        // and a redirect sends the body again.
+        // and a redirect sends the body again. So the bytes of a `keepalive` body do not wait
+        // for tasks of the page, which do not run once the page is closed (issue #1061).
         let mut unreadable = false;
         let in_memory = in_memory.or_else(|| match blob?.get_bytes() {
             Ok(bytes) => Some(GenericSharedMemory::from_bytes(&bytes)),
@@ -440,6 +464,13 @@ impl ExtractedBody {
             BodySource::Null => NetBodySource::Null,
             BodySource::Object => NetBodySource::Object,
         };
+
+        // A `keepalive` request can be sent when the process of its page is gone, so its bytes
+        // go along with it (issue #1061).
+        let kept = in_memory
+            .as_ref()
+            .filter(|_| keep_alive)
+            .map(|data| data.to_vec());
 
         let body = match in_memory {
             Some(data) => SendableBody::InMemory { data, done: false },
@@ -473,6 +504,9 @@ impl ExtractedBody {
         // Return `components::net` view into this request body,
         // which can be used by `net` to transmit it over the network.
         let request_body = RequestBody::new(chunk_request_sender, net_source, total_bytes);
+        if let Some(bytes) = kept {
+            request_body.keep(&bytes);
+        }
 
         // Also return the stream for this body, which can be used by script to consume it.
         (request_body, stream)

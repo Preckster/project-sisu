@@ -25,7 +25,7 @@ Usage:
   preck-headless load <URL|FILE> [--screenshot FILE] [--text FILE]
   preck-headless element <URL|FILE> <CSS-SELECTOR>
   preck-headless webdriver [--port PORT] [--address IP]
-  preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation]
+  preck-headless smoke [--pages DIR] [--out DIR] [--skip-isolation] [--page NAME]...
   preck-headless licences [--output FILE]
 
 Commands:
@@ -43,6 +43,7 @@ Commands:
              reach the port can drive the engine and read local files.
   smoke      Load the test pages and check them, then check that a second run shares nothing
              with the first. Exit code 0: all passed; 1: a check failed; 2: could not run.
+             With --page NAME (may be repeated) only those pages run.
   licences   Write the page of third-party licences (HTML) to a file: the licences of the packages
              this program is built from. It needs no network and no other file. The file is
              LICENCES.html in the current directory unless --output names another; --output -
@@ -223,12 +224,17 @@ fn run(command: &str, mut args: Args) -> Result<ExitCode> {
                 .unwrap_or_else(default_pages_dir);
             let out_dir = args.value("--out")?.map(PathBuf::from);
             let skip_isolation = args.flag("--skip-isolation");
+            let mut only_pages = Vec::new();
+            while let Some(page) = args.value("--page")? {
+                only_pages.push(page);
+            }
             args.finish()?;
             let results = smoke::run(&SmokeOptions {
                 pages_dir,
                 load: options,
                 out_dir,
                 skip_isolation,
+                only_pages,
             })?;
             let failed = results.iter().filter(|result| !result.passed()).count();
             println!("smoke: {} passed, {failed} failed", results.len() - failed);

@@ -51,7 +51,11 @@ impl App {
                 .map(|(contrast, cues, motion)| Message::SystemContrast(contrast, cues, motion)),
         );
         if let Some(run) = &self.smooth {
-            subscriptions.push(run.subscription());
+            let rate = self
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.clock().timing().rate);
+            subscriptions.push(run.subscription(rate));
         }
         if self.script.is_some() {
             // The script is looked at once for every picture the window draws, which also gives
