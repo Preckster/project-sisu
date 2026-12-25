@@ -628,6 +628,10 @@ const READ_WHAT_WAS_KEPT: &str = r#"
   if (gl.drawBuffers) {
     if (gl.getParameter(gl.READ_BUFFER) !== gl.NONE) wrong.push("another read buffer");
     if (gl.getParameter(gl.DRAW_BUFFER0) !== gl.NONE) wrong.push("another draw buffer");
+    // GL has that choice too, not only what the page is told: this clear draws nothing.
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 1, 1, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawBuffers([gl.BACK]);
     gl.readBuffer(gl.BACK);
   }
@@ -673,14 +677,16 @@ const READ_WHAT_WAS_KEPT: &str = r#"
 })()
 "#;
 
-/// Draws a white square over the green one, in the corner that the scissor box still cuts out. The
-/// page does not choose a draw buffer again.
+/// Reads the middle of the drawing, then draws a white square over the green one, in the corner
+/// that the scissor box still cuts out. The page does not choose a read or draw buffer again.
 const DRAW_OVER_THE_CORNER: &str = r#"
 (() => {
   const gl = window.gl;
+  const pixel = new Uint8Array(4);
+  gl.readPixels(50, 50, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
   gl.clearColor(1, 1, 1, 1);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  return gl.getError();
+  return `${pixel.join()} ${gl.getError()}`;
 })()
 "#;
 
@@ -757,11 +763,14 @@ fn assert_the_drawing_is_kept(context: &str) {
         Ok(JSValue::String(String::new())),
     );
     assert_eq!(picture(), [BLUE, GREEN]);
-    assert_eq!(
-        evaluate_javascript(&servo_test, webview.clone(), DRAW_OVER_THE_CORNER),
-        Ok(JSValue::Number(0.0)),
-    );
-    assert_eq!(picture(), [BLUE, WHITE]);
+    // Several times, so that a surface that was drawn into before comes back.
+    for _ in 0..4 {
+        assert_eq!(
+            evaluate_javascript(&servo_test, webview.clone(), DRAW_OVER_THE_CORNER),
+            Ok(JSValue::String("0,0,255,255 0".into())),
+        );
+        assert_eq!(picture(), [BLUE, WHITE]);
+    }
 
     assert_eq!(
         evaluate_javascript(&servo_test, webview.clone(), READ_THE_DATA_URL),
