@@ -14,7 +14,7 @@ Two branches are protected, and so is `servo-upstream`:
 - **`main`**, which moves only at a release. It has the same rules, with one change: only a merge commit can land a pull request on it.
 - **`servo-upstream`**, unchanged since #4.
 
-This section gives the changes needed from the state of the repository on 9 December 2026, read with `gh api repos/Preckster/project-sisu/rulesets`. There are three rulesets: `29120974` (`dev: pull requests and checks`), `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). The first two were made from the commands of issue #25 and require `Style`, `Dependencies` and `Sign-off`. Read any of them with `gh api repos/preck-dev/project-sisu/rulesets/<id>`.
+This page gives the changes needed from the state of the repository on 9 December 2026, read with `gh api repos/Preckster/project-sisu/rulesets`. There are three rulesets: `29120974` (`dev: pull requests and checks`), `29118210` (`main: pull requests and checks`) and `29118211` (`servo-upstream: no force pushes, no deletion`). The first two were made from the commands of issue #25 and require `Style`, `Dependencies` and `Sign-off`. Read any of them with `gh api repos/preck-dev/project-sisu/rulesets/<id>`.
 
 The change is to add the three jobs of issue #16 to the required checks of `dev` and `main`. It is applied after the pull request that adds the jobs has been merged and the jobs have proved stable, not before: a required check that no workflow produces would never report, and nothing could be merged.
 
@@ -161,7 +161,7 @@ The first two should each print the six names, `Style`, `Dependencies`, `Sign-of
 | Setting | Value | Why |
 | --- | --- | --- |
 | Changes only through pull requests (`pull_request`) | on, with 0 required approvals | `CONTRIBUTING.md`: "Nothing lands on `dev` or `main` without a pull request." Zero approvals, because GitHub does not let an author approve their own pull request, and today the pull requests are opened and merged from the owner's account. The review still happens, in the pull request, but GitHub does not count it. Raise the number when there is a second maintainer. |
-| Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` today; with issue #16, also `Clippy`, `Linux build and test` and `Windows build and test` | The point of this page. A pull request cannot be merged until all of them have passed on its latest commit. |
+| Required checks (`required_status_checks`) | `Style`, `Dependencies`, `Sign-off` today; with issue #16, also `Clippy`, `Linux build and test` and `Windows build and test` | The point of [the six checks](../checks.md#the-six-checks). A pull request cannot be merged until all of them have passed on its latest commit. |
 | Checks pinned to GitHub Actions (`integration_id: 15368`) | on | Anyone with write access can set a commit status by hand. Pinning the source means only the real workflow's result counts. |
 | Branch must be up to date (`strict_required_status_checks_policy`) | off | [Below](#why-a-branch-need-not-be-up-to-date). |
 | No bypass (`bypass_actors: []`) | nobody | With an empty list, even the owner's account goes through a pull request. Note that an administrator can still edit the ruleset itself. |
@@ -210,6 +210,7 @@ The shape of the bodies of both commands was compared with GitHub's published de
 
 ## Sources
 
+- GitHub's REST API description (the schema the bodies were compared with): https://github.com/github/rest-api-description/blob/main/descriptions/api.github.com/api.github.com.2022-11-28.json
 - [2] GitHub Docs: REST API endpoints for rules, "Create a repository ruleset": https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset
 - [3] GitHub Docs: Available rules for rulesets: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
 - [4] GitHub Docs: REST API endpoints for rules, "Update a repository ruleset": https://docs.github.com/en/rest/repos/rules#update-a-repository-ruleset
