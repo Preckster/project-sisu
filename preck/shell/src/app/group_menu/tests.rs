@@ -22,6 +22,9 @@ fn grouped() -> (App, GroupId) {
         contrast: appearance::contrast(),
     };
     let (mut app, _) = App::without_engine(Options::default(), system);
+    // The tests of the movement do not depend on what the system says about it.
+    app.less_motion = false;
+    app.restyle();
     for _ in 0..2 {
         app.tabs.open(Tab::default());
     }
@@ -252,7 +255,8 @@ fn the_menu_comes_and_goes_in_the_time_of_the_menu_of_a_tab() {
 #[test]
 fn with_less_motion_the_menu_only_appears() {
     let (mut app, group) = grouped();
-    app.paint = app.paint.with_motion(false);
+    app.less_motion = true;
+    app.restyle();
     let mut drawn = Drawn::new();
     let start = Instant::now();
     assert!(!drawn.picture(&app, start).0);

@@ -532,6 +532,9 @@ fn an_app() -> App {
 #[test]
 fn a_question_that_has_come_does_not_come_again_elsewhere() {
     let mut app = an_app();
+    // It comes whatever the system says about movement.
+    app.less_motion = false;
+    app.restyle();
     // Only a tab that shows a site has its question in the window.
     app.tabs.active_mut().content = Content::Web;
     app.permissions.show(Some("https://example.org/"));

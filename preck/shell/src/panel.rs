@@ -761,6 +761,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "window")]
     #[test]
     fn the_knob_of_the_panels_switch_slides() {
         use std::time::{Duration, Instant};
