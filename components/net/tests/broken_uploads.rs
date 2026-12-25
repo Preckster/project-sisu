@@ -35,6 +35,7 @@ use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::TEST_WEBVIEW_ID;
+use servo_config::prefs::Preferences;
 use servo_url::ServoUrl;
 
 use crate::{fetch_with_context, new_fetch_context};
@@ -60,6 +61,19 @@ enum Break {
     Cancel,
     /// The process is gone.
     Gone,
+    /// The process is there, but says no more (#1423).
+    Stall,
+}
+
+/// The time limit for a silent process, in the tests that wait for it. `nextest` runs each test
+/// in a process of its own.
+const STALL_LIMIT: Duration = Duration::from_secs(2);
+
+fn limit_stalls() {
+    servo_config::prefs::set(Preferences {
+        network_request_body_timeout: STALL_LIMIT.as_secs(),
+        ..Preferences::default()
+    });
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -224,6 +238,9 @@ fn arrives(got: &Mutex<Vec<u8>>, part: &[u8]) {
 }
 
 fn breaks_off(kind: Kind, how: Break) {
+    if how == Break::Stall {
+        limit_stalls();
+    }
     let server = reading_server(None);
     let (request, body, asked) = upload(&server.url, kind);
     let (answered, cancellation) = start(request);
@@ -256,6 +273,7 @@ fn breaks_off(kind: Kind, how: Break) {
             sender = None;
             asked = None;
         },
+        Break::Stall => {},
     }
 
     let answer = answered.recv_timeout(WAIT);
@@ -311,6 +329,71 @@ breaks_off_tests! {
     test_broken_upload_streamed_stream_closed: Streamed, StreamClosed;
     test_broken_upload_streamed_cancel: Streamed, Cancel;
     test_broken_upload_streamed_gone: Streamed, Gone;
+    test_broken_upload_collected_stall: Collected, Stall;
+    test_broken_upload_streamed_stall: Streamed, Stall;
+}
+
+/// A process that stalls after the answer has begun ends the fetch and the upload.
+#[test]
+fn test_broken_upload_streamed_stall_after_the_answer_began() {
+    limit_stalls();
+    let (answer_early, answer_began) = unbounded();
+    let server = reading_server(Some(answer_early));
+    let (request, _body, asked) = upload(&server.url, Kind::Streamed);
+    let (answered, _cancellation) = start(request);
+
+    let sender = connected(&asked);
+    chunk(&sender, FIRST);
+    asks_for_a_chunk(&asked);
+    answer_began.recv_timeout(WAIT).expect("the headers");
+
+    assert_eq!(
+        answered.recv_timeout(WAIT),
+        Ok(Some(NetworkError::ConnectionFailure))
+    );
+    assert_eq!(
+        server.ended.recv_timeout(WAIT),
+        Ok(()),
+        "the connection stays open"
+    );
+    let got = server.got.lock().unwrap();
+    assert!(
+        find(&got, LAST_CHUNK).is_none(),
+        "the server takes the body for a whole one: {:?}",
+        String::from_utf8_lossy(&got)
+    );
+    drop((sender, asked));
+}
+
+/// A body that takes longer than the limit, but of which something comes all the time.
+fn slow_is_whole(kind: Kind) {
+    limit_stalls();
+    let server = reading_server(None);
+    let (request, _body, asked) = upload(&server.url, kind);
+    let (answered, _) = start(request);
+
+    let sender = connected(&asked);
+    let start = Instant::now();
+    while start.elapsed() < STALL_LIMIT * 2 {
+        thread::sleep(STALL_LIMIT / 4);
+        chunk(&sender, FIRST);
+        asks_for_a_chunk(&asked);
+    }
+    sender.send(BodyChunkResponse::Done).expect("sent");
+
+    assert_eq!(answered.recv_timeout(WAIT), Ok(None));
+    let got = server.got.lock().unwrap();
+    assert!(whole_request(&got), "{:?}", String::from_utf8_lossy(&got));
+}
+
+#[test]
+fn test_broken_upload_not_collected_slow() {
+    slow_is_whole(Kind::Collected);
+}
+
+#[test]
+fn test_broken_upload_not_streamed_slow() {
+    slow_is_whole(Kind::Streamed);
 }
 
 /// A cancel after the answer has begun ends the fetch and the upload.
@@ -544,6 +627,23 @@ fn test_broken_upload_cancel_resets_an_http2_stream_that_is_answered() {
     assert_eq!(
         upload.answered.recv_timeout(WAIT),
         Ok(Some(NetworkError::LoadCancelled))
+    );
+    assert_eq!(
+        upload.ended.recv_timeout(WAIT),
+        Ok(false),
+        "the stream was not reset"
+    );
+}
+
+/// HTTP/2, after the answer has begun: a stall does not reach hyper by the fetch's end either.
+#[test]
+fn test_broken_upload_stall_resets_an_http2_stream_that_is_answered() {
+    limit_stalls();
+    let upload = http2_upload(true);
+
+    assert_eq!(
+        upload.answered.recv_timeout(WAIT),
+        Ok(Some(NetworkError::ConnectionFailure))
     );
     assert_eq!(
         upload.ended.recv_timeout(WAIT),
