@@ -4,7 +4,7 @@
 
 use js::gc::HandleValue;
 use script_bindings::reflector::{DomObject, reflect_dom_object};
-use servo_base::generic_channel::{GenericCallback};
+use servo_base::generic_channel::GenericCallback;
 use servo_base::text::Utf8CodeUnits;
 use servo_bluetooth_traits::{BluetoothError, BluetoothRequest, GATTType};
 use servo_bluetooth_traits::{BluetoothResponse, BluetoothResponseResult};
