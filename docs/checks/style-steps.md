@@ -19,6 +19,7 @@ Each step of `.github/workflows/style.yml` has one item here, under the name it 
 - `Tests of the binding generator (components/script_bindings/codegen/tests)`: its output against golden files (below).
 - `Wait for a server of a check (etc/ci/wait_for_server.py)`: the tests of the wait for [the servers that a check starts](../checks.md#the-servers-that-a-check-starts).
 - `Rules of the build cache (etc/ci/check_build_cache.py)`: what the workflows may do with the build cache (below).
+- `A limit on every step that runs tests (etc/ci/check_step_limits.py)`: each such step has a `timeout-minutes` ([What every workflow has in common](workflows.md)).
 - `Tests of the runner of a job started by hand (etc/ci/job_run.py)`: see [Jobs by hand](../checks.md#jobs-by-hand).
 - `Tests of the clean-up of the branches of jobs (etc/ci/job_branches.py)`: which branches of jobs are deleted, see [Jobs by hand](../checks.md#jobs-by-hand).
 - `Tests of the check of a release's tag (etc/ci/check_release_version.py)`: the tag against the version of the program, see [Releases](../checks.md#releases).
