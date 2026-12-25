@@ -3660,22 +3660,8 @@ impl WebGLImpl {
     /// The driver's own words for why a program did not link go to the browser's log. A page is
     /// not told them: their wording can tell which driver it is (issue #1757).
     fn log_link_failure(gl: &Gl, program_id: WebGLProgramId) {
-        let program = program_id.glow();
-        unsafe {
-            warn!(
-                "LinkProgram failed, the driver says: {}",
-                gl.get_program_info_log(program)
-            );
-            // A shader that the driver did not compile says more than the program does.
-            for shader in gl.get_attached_shaders(program) {
-                if !gl.get_shader_compile_status(shader) {
-                    warn!(
-                        "CompileShader failed, the driver says: {}",
-                        gl.get_shader_info_log(shader)
-                    );
-                }
-            }
-        }
+        let log = unsafe { gl.get_program_info_log(program_id.glow()) };
+        warn!("LinkProgram failed, the driver says: {log}");
     }
 
     fn create_framebuffer(gl: &Gl, chan: &GenericSender<Option<WebGLFramebufferId>>) {
