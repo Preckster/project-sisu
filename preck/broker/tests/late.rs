@@ -726,7 +726,7 @@ fn a_prefetch_read_before_the_close_is_not_passed_on() {
 #[test]
 fn a_late_namespace_request_is_not_counted() {
     let (record, _) = process();
-    let (constellation, port) = channel::<PipelineNamespaceRequest>().expect("a channel");
+    let (constellation, port) = crossbeam_channel::unbounded();
     let gate = admit_namespace_requests(&record, constellation);
     // The gate waits in `recv` by now.
     thread::sleep(Duration::from_millis(300));
@@ -736,7 +736,7 @@ fn a_late_namespace_request_is_not_counted() {
         .expect("the gate takes it");
     assert!(dropped(&answer));
     // The gate drops the request before it would count it: wait before the count is looked at.
-    assert!(port.try_recv_timeout(Duration::from_millis(300)).is_err());
+    assert!(port.recv_timeout(Duration::from_millis(300)).is_err());
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
 

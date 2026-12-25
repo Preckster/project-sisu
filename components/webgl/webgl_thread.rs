@@ -59,6 +59,7 @@ use webrender_api::{
 };
 
 use crate::draws::{DrawState, SetRestartIndex, Vertices, succeeds};
+use crate::gpu_name::coarse_gpu_name;
 use crate::preserved_drawing::{HeldDrawing, with_surface_color};
 use crate::shaders::Shaders;
 use crate::webgl_limits::GLLimitsDetect;
@@ -2379,12 +2380,18 @@ impl WebGLImpl {
                 sender.send_or_warn(value)
             },
             WebGLCommand::GetParameterString(param, ref sender) => {
-                let gl_param = match param {
-                    webgl::ParameterString::UnmaskedVendor => gl::VENDOR,
-                    webgl::ParameterString::UnmaskedRenderer => gl::RENDERER,
+                // The driver's own words stay here: the page gets a coarse name (issue #1735).
+                let name = unsafe {
+                    coarse_gpu_name(
+                        &gl.get_parameter_string(gl::VENDOR),
+                        &gl.get_parameter_string(gl::RENDERER),
+                    )
                 };
-                let value = unsafe { gl.get_parameter_string(gl_param) };
-                sender.send_or_warn(value)
+                let value = match param {
+                    webgl::ParameterString::UnmaskedVendor => name.vendor,
+                    webgl::ParameterString::UnmaskedRenderer => name.renderer,
+                };
+                sender.send_or_warn(value.to_owned())
             },
             WebGLCommand::GetProgramValidateStatus(program, ref sender) => {
                 sender.send_or_warn(unsafe { gl.get_program_validate_status(program.glow()) })
