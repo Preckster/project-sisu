@@ -313,11 +313,18 @@ const PROTOTYPES_FOLLOWED: usize = 1000;
 /// global object, or the `Object.prototype` of its realm. Only the stored slot is read, so no script runs. Boa
 /// puts the `Object.prototype` of the realm that makes a proxy in that slot, which no operation of a proxy reads
 /// and revoking leaves, so this finds the realm of a revoked proxy too.
+///
+/// The walk ends with nothing at a window proxy or a `Location`: the slot of such a proxy has the
+/// `Object.prototype` of whatever realm was current when it was made, which need not be its window's.
 fn realm_of_prototypes(ctx: &mut Context, object: &JsObject) -> Option<Realm> {
     let (map, get, _) = realm_map(ctx)?;
     let mut next = Some(object.clone());
     for _ in 0..PROTOTYPES_FOLLOWED {
         let object = next?;
+        #[cfg(target_pointer_width = "64")]
+        if super::dom::is_window_guarded(&object) {
+            return None;
+        }
         let found = get.call(&map, &[JsValue::from(object.clone())], ctx).ok()?;
         if let Some(holder) = found.as_object() {
             return holder
