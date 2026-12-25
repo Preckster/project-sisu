@@ -1313,6 +1313,7 @@ mod test {
             let rect = Box2D::from_origin_and_size(Point2D::zero(), Size2D::new(SIZE, SIZE));
             let img = framebuffer
                 .read_to_image(rect.to_i32())
+                .0
                 .expect("Should have been able to read back image.");
             assert_eq!(img.width(), SIZE);
             assert_eq!(img.height(), SIZE);

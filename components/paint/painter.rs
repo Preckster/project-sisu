@@ -185,7 +185,7 @@ fn create_webrender(
             // from `FontKey`, `FontInstanceKey`, and `ImageKey` back to `PainterId`.
             namespace_alloc_by_client: true,
             render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
-            scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing.clone()))),
+            scene_builder_hooks: Some(Box::new(SceneBuilderThreadHooks(drawing))),
             shared_font_namespace: Some(painter_id.into()),
             ..Default::default()
         },
