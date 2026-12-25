@@ -816,6 +816,12 @@ mod tests {
         });
         let screen = state.screen(&page).expect("a page of ours");
         assert_eq!(screen.sentences.len(), 2, "{screen:?}");
+
+        // Another failure of the proxy's asks for nothing.
+        let reason = "Nothing was sent, because the proxy could not be reached.";
+        page.failure = Some(error(address, reason));
+        let screen = state.screen(&page).expect("a page of ours");
+        assert_eq!(words_of(&screen), ["Try again", "Open settings", "Details"]);
     }
 
     fn page_at(address: &str, failure: Option<LoadFailure>) -> PageState {
