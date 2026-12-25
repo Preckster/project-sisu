@@ -96,7 +96,7 @@ Without the loop both free lists and mimalloc are 1.26 times faster (sum of the 
 | All else: lists of properties and elements, the syntax tree, the compiler, scopes | 64.6% | 72.9% |
 
 - **Free lists only for the collector and the texts reach 16% of the blocks**, and they keep little of the gain (next table).
-- **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is written and not yet tested or counted.
+- **The first row needs no allocator at all.** A built-in function can get up to four arguments without a block. This is the fork's topic `few-arguments`, which is merged there together with `fewer-blocks` (less copying in the parser and the compiler). Counted on the 99 sites, first visit, against `borrowed-keys`: 0.06% fewer instructions in the mean of the sites for the first alone, 0.61% for both (0.52% of the sum). The file is `step5-fewer-blocks-counted.tsv`.
 
 **Lists only for the collector and the texts are not enough.** Measured in a second run on 24 December 2026 on another of GitHub's machines with Windows, with the same program and a newer state of the fork (`05b291ee`), nine runs in turns, milliseconds on the clock, median (smallest to largest):
 
@@ -112,7 +112,7 @@ Without the loop both free lists and mimalloc are 1.26 times faster (sum of the 
 
 The times and peaks are in `allocator-windows-lists.tsv`.
 
-**The proposal for Windows, in this order.**
+**The proposal for Windows, in this order.** The first two were done by 25 December 2026, the third was tried and dropped (next section).
 
 1. **Ask for fewer blocks**, beginning with `few-arguments`. No unsafe code, nothing changes for the collector or the heap, and it should help on every system.
 2. **Then measure again**, on Windows, what the system's heap still costs.
@@ -120,9 +120,9 @@ The times and peaks are in `allocator-windows-lists.tsv`.
 
 **From 22 December, on the older figures.** The browser (`servoshell`) allocates with jemalloc on Linux (`servo-allocator`). `preck-js-measure` did not: the figures of `boa-vs-spidermonkey.md` are with the C library's allocator, which is slower for Boa. The program now has the browser's allocator. On the ten sites of section 3 that takes 1.35 times less processor time (115,346 ms before, 85,546 ms after, median of three runs), and on the hot loops 1.31 times *more* (8,163 ms and 10,693 ms). **This is not a step towards the goal.** `servoshell` had that speed all along, so it went into the program before the baseline was taken.
 
-### Free lists for the whole program on Windows: the design
+### Free lists for the whole program on Windows: tried and dropped
 
-A proposal, not built. No code of it goes into the browser before the second review for memory safety.
+**Lists that are safe enough for the browser save no time, so they are not built.** The system's heap stays, and with it its protection. The simple lists would still save about a sixth of the time of this program, but they may not go into the browser.
 
 **Fewer blocks did not make the lists needless.** Measured in a third run on 25 December 2026 on one of GitHub's machines with Windows: the same program, nine runs in turns, milliseconds on the clock, median (smallest to largest). "Before" is the fork with `borrowed-keys`, the lists are the simple ones of the first two runs:
 
@@ -135,27 +135,32 @@ A proposal, not built. No code of it goes into the browser before the second rev
 
 With `few-arguments` the lists still make the program 1.27 times faster, far more than the 5% that the proposal set as its limit. The file is `allocator-windows-few.tsv`.
 
-**What is proposed.** A thread keeps some of the blocks that it frees, and gives them out again without asking the system.
+**So bounded lists were tried,** a probe that gives up what makes the simple ones dangerous:
 
-1. **Every block is one of the system's heap.** Nothing is cut out of larger pieces. So `HeapSize` and `HeapValidate`, which the memory report calls for each block (`usable_size` in `components/allocator`), stay right, and a kept block can go back to the system at any time. The simple lists of the table do not allow either.
-2. **Nothing is written into a freed block.** The addresses are in a table beside the blocks. Simple lists put the link to the next one into the freed block, where a write after the free can change it and so choose the next address that is given out.
-3. **One of the kept blocks is given out by chance,** and only when at least 16 of its size are kept; with fewer the system is asked. The system's heap gives small blocks out by chance too. Simple lists, last in and first out, give back the block that was freed a moment ago, which is what an attack on a use after free needs.
-4. **A limit for each size and one for all together,** in bytes. When a size is full, half of it goes back to the system. The limit for each size alone is not enough: with sizes in steps of 16 bytes up to 1 KiB, 256 blocks of each are 8 MiB for each thread and 4,096 are 130 MiB.
-5. **The end of a thread gives everything back.** A block that another thread freed is in the table of that thread, as the system's heap allows.
-6. **The start of the chance comes from the system's random numbers,** once for each thread, never from an address.
-7. **It stands in `components/allocator`, for Windows only.** Linux has jemalloc in `servoshell`. C and C++ code (SpiderMonkey, the media code) calls the system's heap itself and is not touched, neither its speed nor its protection.
+- Every block is one of the system's heap, and nothing is cut out of larger pieces. `HeapSize` and `HeapValidate`, which the memory report calls for each block (`usable_size` in `components/allocator`), stay right, and a block can go back to the system at any time.
+- Nothing is written into a freed block. The addresses are in a table beside the blocks. Simple lists put the link to the next block into the freed one, where a write after the free can change it and so choose the next address that is given out.
+- One of the kept blocks of a size is given out by chance. Simple lists give back the block that was freed a moment ago, which is what an attack on a use after free needs.
+- A thread keeps at most 256 or 4,096 blocks of each size (steps of 16 bytes up to 1 KiB). When a size is full, half of it goes back to the system.
 
-**What it still weakens, for the second review to weigh.**
+It was still weaker than a design for the browser would have to be: it gives out a block also when it is the only one kept, its chance starts from an address, and a thread that ends gives nothing back.
 
-- The system's heap can notice that a block is freed twice, or an address that is none of its blocks. A kept block is not looked at until it goes back, and by then it may have been given out twice. A bit for each kept block would find the simplest case; what it costs is not known.
-- A freed block that is kept stays readable and keeps its old content. The system's heap mostly leaves it as it is too, but may give the page back.
-- The chance is among the kept blocks of one size (16 or more), not among all free places of the heap.
+A fourth run on 25 December 2026, on another of these machines, in the same way. All rows but the first have `few-arguments` and `fewer-blocks`:
 
-**What the review has to decide:** whether the gain is worth this in the processes that run pages, and whether the process with the most rights (the broker) has the lists at all. The recommendation is no for the broker: it runs no scripts and gains nothing.
+| | Eleven packages | The loop | All | How many times faster than `fewer-blocks` | Peak of memory after the packages | Peak after the loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `few-arguments` | 2,015 (2,000 to 2,103) | 2,163 (2,151 to 2,180) | 4,181 (4,164 to 4,268) | 0.99 | 340 MiB | 340 MiB |
+| `fewer-blocks` | 1,979 (1,965 to 1,992) | 2,143 (2,126 to 2,235) | 4,121 (4,091 to 4,220) | 1 | 340 MiB | 340 MiB |
+| with simple lists | 1,676 (1,659 to 1,699) | 1,793 (1,777 to 1,814) | 3,469 (3,436 to 3,503) | **1.19** | 330 MiB | 389 MiB |
+| with bounded lists, 256 of a size | 1,930 (1,902 to 1,941) | 2,232 (2,220 to 2,278) | 4,156 (4,128 to 4,219) | **0.99** | 353 MiB | 353 MiB |
+| with bounded lists, 4,096 of a size | 1,936 (1,916 to 1,952) | 2,222 (2,191 to 2,360) | 4,159 (4,127 to 4,296) | **0.99** | 354 MiB | 354 MiB |
 
-**How it is tested:** the tests of the engine and the memory report with the lists on; a test each for the limit, for the end of a thread, for a block freed by another thread, and for a size with fewer than 16 kept; then the table above again.
+- **On the packages the bounded lists save 2%, on the loop they lose 4%,** and they take 13 MiB more. The limit was 5% of the whole.
+- **More room does not help:** 4,096 blocks of a size are no better than 256.
+- **Not measured: which of the rules costs the gain.** The simple lists differ in all four, and they also get new blocks without asking the system each time. A likely reason is that this, and giving back the block that is still in the processor's cache, is most of what they save. Both are what the browser cannot have.
 
-@@BOUNDED@@
+The file is `allocator-windows-bounded.tsv`. The program is not in the repository.
+
+**What is left for Windows:** asking for fewer blocks where a profile shows many of them. That needs no unsafe code, but the two topics so far brought only 1 to 2% each on the packages and the loop together.
 
 ## 2. The baseline
 
