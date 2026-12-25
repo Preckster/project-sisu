@@ -1,3 +1,9 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
 # Routes of an IPC router that are made without a group, and why no content process writes into them.
 # Read by etc/ci/check_router_groups.py (issue #1450): file | word | number of places | reason.
 # "Several processes" below: content processes are given other channels then. With one process there
