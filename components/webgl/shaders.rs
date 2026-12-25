@@ -162,6 +162,8 @@ mod tests {
             max_vertex_texture_image_units: 16,
             max_combined_texture_image_units: 32,
             max_draw_buffers: 4,
+            max_vertex_uniform_blocks: 12,
+            max_fragment_uniform_blocks: 14,
             ..Default::default()
         }
     }
@@ -579,6 +581,60 @@ mod tests {
         }
     }
 
+    /// A shader may declare as many uniform blocks as the page is told that it may use. Each element
+    /// of an array of blocks is one of them.
+    #[test]
+    fn check_34_the_limit_for_the_number_of_uniform_blocks() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        for (kind, largest, main) in [
+            (VERTEX, 12, "void main() { gl_Position = vec4(1.0); }"),
+            (
+                FRAGMENT,
+                14,
+                "out highp vec4 color; void main() { color = vec4(1.0); }",
+            ),
+        ] {
+            let single = |count| -> String {
+                (0..count)
+                    .map(|i| format!("uniform Block{i} {{ highp vec4 value{i}; }}; "))
+                    .collect()
+            };
+            let array = |count| format!("uniform Array {{ highp vec4 value; }} blocks[{count}]; ");
+            for (blocks, is_translated) in [
+                (single(largest), true),
+                (single(largest + 1), false),
+                (array(largest), true),
+                (array(largest + 1), false),
+                (single(largest - 2) + &array(2), true),
+                (single(largest - 2) + &array(3), false),
+            ] {
+                let source = format!("#version 300 es\n{blocks}{main}");
+                let translated = translate(context, kind, &source, NONE);
+                assert_eq!(translated.is_some(), is_translated, "{source}");
+            }
+        }
+    }
+
+    /// Each use of an input is looked up in the list of all, so the work grows faster than the source.
+    #[test]
+    fn check_34_the_limit_for_the_work() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        for (count, is_translated) in [(3_000, true), (9_000, false)] {
+            let inputs: String = (0..count)
+                .map(|i| format!("in highp float v{i}; "))
+                .collect();
+            let sum = format!("sum += v{}; ", count - 1).repeat(count);
+            let source = format!(
+                "#version 300 es\n{inputs} out highp vec4 color; \
+                 void main() {{ highp float sum = 0.0; {sum} color = vec4(sum); }}"
+            );
+            let work = MacroWork::of(&source).expect("a source that is clear");
+            assert!(!work.is_too_much(), "{work:?}");
+            let translated = translate(context, FRAGMENT, &source, NONE);
+            assert_eq!(translated.is_some(), is_translated, "{count}");
+        }
+    }
+
     /// What the script does with a vertex shader of WebGL 2.
     fn compile(source: &str, longest: Duration) -> Compilation {
         let limits = limits();
@@ -595,7 +651,7 @@ mod tests {
     /// It takes far longer than the 10 ms, also where the clock goes on in steps of 16 ms.
     #[test]
     fn check_34_a_shader_that_takes_the_script_too_long_is_not_sent() {
-        let declarations: String = (0..5_000).map(|i| format!("float x{i}, y{i}; ")).collect();
+        let declarations: String = (0..19_000).map(|i| format!("float x{i}, y{i}; ")).collect();
         let source = format!("void main() {{ {declarations} gl_Position = vec4(1.0); }}\n");
 
         let refused = compile(&source, Duration::from_millis(10));
