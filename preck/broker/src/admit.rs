@@ -14,10 +14,12 @@ use background_hang_monitor_api::HangAlert;
 use crossbeam_channel::Sender;
 use embedder_traits::{EmbedderMsg, EventLoopWaker, ScriptToEmbedderChan};
 use fonts_traits::{SystemFontServiceMessage, SystemFontServiceProxySender};
+use ipc_channel::router::ROUTER;
 use net_traits::ResourceThreads;
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 use profile_traits::{mem, time};
-use servo_base::generic_channel::{GenericSend, GenericSender, SendError};
+use serde::{Deserialize, Serialize};
+use servo_base::generic_channel::{self, GenericCallback, GenericSend, GenericSender, SendError};
 use servo_base::id::PipelineNamespaceRequest;
 use servo_constellation_traits::{
     ScriptToConstellationMessage, ScriptToConstellationSender, ServiceWorkerManagerMsg,
@@ -383,4 +385,43 @@ pub fn may_start_worker(requester: &ProcessRecord, origin: &ImmutableOrigin) -> 
             false
         },
     }
+}
+
+/// A callback of the first process that the content process of `record` alone sends its messages
+/// to, run by the router in that process's group (#1450): what the router keeps of an unfinished
+/// message of the process counts against it, and against nobody else. For a channel that needs no
+/// gate of its own. A channel that all processes shared would be in a group that they all share.
+pub fn admit_callback<T, F>(
+    record: &Arc<ProcessRecord>,
+    callback: F,
+) -> Result<GenericCallback<T>, SendError>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+    F: FnMut(Result<T, SendError>) + Send + 'static,
+{
+    GenericCallback::new_in_group(record.router_group(), callback)
+}
+
+/// The process's own sender in place of `target`, a sender of the first process that has no rules
+/// of its own here: what the process writes is passed on as it is, by a route in the process's
+/// group (see [`admit_callback`]). Only when the engine runs in several processes.
+pub fn admit_relay<T>(record: &Arc<ProcessRecord>, target: GenericSender<T>) -> GenericSender<T>
+where
+    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
+{
+    let (sender, receiver) =
+        generic_channel::channel::<T>().expect("a channel for the content process");
+    let receiver = receiver.into_ipc().expect("several processes");
+    ROUTER.add_typed_route_in_group(
+        receiver,
+        record.router_group(),
+        Box::new(move |message| match message {
+            // An error of the send means that the first process is shutting down.
+            Ok(message) => {
+                let _ = target.send(message);
+            },
+            Err(error) => log::warn!("A message of a content process cannot be read: {error}"),
+        }),
+    );
+    sender
 }
