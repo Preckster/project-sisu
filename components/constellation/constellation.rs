@@ -1728,10 +1728,8 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
-                // What the page that is left asked of the history does not follow the person.
-                if let Some(webview) = self.webviews.get_mut(&webview_id) {
-                    webview.drop_history_calls_of_pages();
-                }
+                // What waits in the history does not follow the newer wish of the person.
+                let dropped = self.drop_queued_history_traversals(webview_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                 // bypassing schedule_navigation.
                 self.load_url(
@@ -1742,6 +1740,9 @@ where
                     TargetSnapshotParams::default(),
                     LoadAskedBy::Person,
                 );
+                if dropped {
+                    self.end_navigation_if_nothing_navigates(webview_id);
+                }
             },
             // Create a new top level browsing context. Will use response_chan to return
             // the browsing context id.
@@ -6625,6 +6626,31 @@ where
         }
     }
 
+    /// The person asked for something newer than what still waits in the history of a tab: none
+    /// of it is applied. The embedder is told that its traversals are over. Returns whether
+    /// there was one.
+    fn drop_queued_history_traversals(&mut self, webview_id: WebViewId) -> bool {
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return false;
+        };
+        webview.traversals_wait_for_frame = None;
+        let dropped: Vec<_> = webview
+            .session_history_traversal_request_queue
+            .drain(..)
+            .collect();
+        for request in &dropped {
+            self.notify_embedder_of_completed_session_history_traversal_request(request);
+        }
+        !dropped.is_empty()
+    }
+
+    /// Report the end of a navigation that nothing else is going to report.
+    fn end_navigation_if_nothing_navigates(&mut self, webview_id: WebViewId) {
+        if !self.webview_is_navigating(webview_id) {
+            self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
+        }
+    }
+
     /// Whether this webview will report the end of a navigation itself.
     /// See [`ConstellationWebView::is_navigating`].
     fn webview_is_navigating(&self, webview_id: WebViewId) -> bool {
@@ -6884,6 +6910,10 @@ where
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.history_state_id = history_state_id;
             pipeline.set_url(url.clone());
+            // Told where it is, the document is not held any more.
+            if let Some(webview) = self.webviews.get_mut(&pipeline.webview_id) {
+                webview.not_put_back.remove(&pipeline_id);
+            }
         }
         let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
@@ -7094,7 +7124,9 @@ where
             },
         };
 
-        // What is pending ends, and the page that is shown is loaded again.
+        // What is pending ends, and the page that is shown is loaded again. What waits in the
+        // history does not follow the reload, which reports the end of the navigation itself.
+        self.drop_queued_history_traversals(webview_id);
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), false, None);
         if !pipelines_to_close.is_empty() {
@@ -7226,6 +7258,7 @@ where
                 .get(source)
                 .is_none_or(|pipeline| pipeline.webview_id != webview_id)
         });
+        let dropped = self.drop_queued_history_traversals(webview_id);
 
         let (_, pipelines_to_close) =
             self.end_pending_load(webview_id, BrowsingContextId::from(webview_id), true, None);
@@ -7233,6 +7266,9 @@ where
             self.notify_history_changed(webview_id);
             self.set_frame_tree_for_webview(webview_id);
             self.close_ended_pipelines(webview_id, pipelines_to_close);
+        }
+        if dropped {
+            self.end_navigation_if_nothing_navigates(webview_id);
         }
 
         if self.send_message_to_pipeline(

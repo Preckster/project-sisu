@@ -376,7 +376,13 @@ impl ConstellationWebView {
         history_state_id: HistoryStateId,
         url: ServoUrl,
     ) {
-        let behind = self.entries_behind_the_documents_shown().unwrap_or(0);
+        // Only a document that is held was not told that the history went back: its entry is
+        // still the one it added. Any other is on the entry that it was last put on.
+        let behind = if self.not_put_back.contains(&pipeline_id) {
+            self.entries_behind_the_documents_shown().unwrap_or(0)
+        } else {
+            0
+        };
         self.session_history
             .replace_history_state(pipeline_id, history_state_id, url, behind);
     }
