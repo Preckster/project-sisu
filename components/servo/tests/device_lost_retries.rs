@@ -36,6 +36,8 @@ struct Refusing {
     refuse: Cell<usize>,
     /// The next WebRender made on a new device panics.
     panic_once: Cell<bool>,
+    /// The next new device is lost while WebRender is made on it.
+    lose_once: Cell<bool>,
     renewed: Cell<usize>,
     in_software: Cell<usize>,
 }
@@ -58,6 +60,9 @@ impl RenderingContext for Refusing {
     fn prepare_for_rendering(&self) {
         if !self.is_device_lost() && self.panic_once.take() {
             panic!("the device goes again while WebRender is made");
+        }
+        if !self.is_device_lost() && self.lose_once.take() {
+            self.inner.lose_for_testing();
         }
         self.inner.prepare_for_rendering()
     }
@@ -145,6 +150,7 @@ fn test_a_device_that_cannot_be_had_is_asked_for_again_then_the_processor_draws(
             .expect("a rendering context"),
         refuse: Cell::default(),
         panic_once: Cell::default(),
+        lose_once: Cell::default(),
         renewed: Cell::default(),
         in_software: Cell::default(),
     });
@@ -175,10 +181,16 @@ fn test_a_device_that_cannot_be_had_is_asked_for_again_then_the_processor_draws(
     assert_eq!((context.renewed.get(), context.in_software.get()), (5, 0));
     assert_eq!(told.by_processor.get(), 0);
 
+    // So is a new device that is lost while WebRender is made on it.
+    context.lose_once.set(true);
+    assert!(lose() == before, "the picture changed");
+    assert_eq!((context.renewed.get(), context.in_software.get()), (7, 0));
+    assert_eq!((told.stopped.get(), told.by_processor.get()), (0, 0));
+
     // Refused for good: three attempts, then the processor, and that is said.
     context.refuse.set(usize::MAX);
     assert!(lose() == before, "the picture changed");
-    assert_eq!((context.renewed.get(), context.in_software.get()), (8, 1));
+    assert_eq!((context.renewed.get(), context.in_software.get()), (10, 1));
     assert_eq!(told.by_processor.get(), 1);
 
     // Once.

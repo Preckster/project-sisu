@@ -611,6 +611,10 @@ impl Painter {
             webview_renderer.set_webrender(self.webrender_document, self.drawing.clone());
         }
         self.clear_background();
+        // Lost again already. The caller writes this attempt over the loss just noted.
+        if self.device_lost.get() {
+            return Err("the new graphics device is lost already".to_string());
+        }
 
         for transaction in self.fonts.replay() {
             self.send_transaction(transaction);

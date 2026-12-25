@@ -515,8 +515,8 @@ impl SoftwareRenderingContext {
     /// Like [`Self::new`], on the system's graphics adapter and not the software one: the card
     /// that saves power, or with `high_performance` the fast one. There is still no window.
     ///
-    /// What is drawn with this context reaches the card's driver. The engine draws no more
-    /// once that device is lost.
+    /// What is drawn with this context reaches the card's driver. Once that device is lost the
+    /// engine asks for a new one with [`RenderingContext::renew`].
     pub fn new_on_system_adapter(
         size: PhysicalSize<u32>,
         high_performance: bool,
