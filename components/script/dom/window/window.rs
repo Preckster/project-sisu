@@ -108,6 +108,7 @@ use style::properties::style_structs::Font;
 use style::selector_parser::{PseudoElement, SelectorParser};
 use style::str::HTML_SPACE_CHARACTERS;
 use style::stylesheets::{Origin as StyleOrigin, UrlExtraData};
+use style::values::computed::ScrollBehavior as ComputedScrollBehavior;
 use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use time::Duration as TimeDuration;
@@ -170,6 +171,7 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::html::form_controls::htmlbuttonelement::HTMLButtonElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
@@ -392,6 +394,17 @@ pub(crate) struct Window {
     /// The [`ViewportDetails`] of this [`Window`]'s frame.
     #[no_trace]
     viewport_details: Cell<ViewportDetails>,
+
+    /// The scroll nodes that were sent gliding, where painting may still have them on their
+    /// way. A scroll of one of them that is not smooth has to stop that.
+    #[no_trace]
+    #[ignore_malloc_size_of = "a few numbers"]
+    gliding: RefCell<HashSet<ExternalScrollId>>,
+
+    /// How many stops of a glide painting has yet to answer, for each node that has any.
+    #[no_trace]
+    #[ignore_malloc_size_of = "a few numbers"]
+    stops_unanswered: RefCell<FxHashMap<ExternalScrollId, u32>>,
 
     /// A handle for communicating messages to the bluetooth thread.
     #[no_trace]
@@ -2796,7 +2809,13 @@ impl Window {
         // Step 10: If position is the same as the viewport’s current scroll position, and
         // the viewport does not have an ongoing smooth scroll, abort these steps.
         let scroll_offset = self.scroll_offset(cx);
-        if x == scroll_offset.x && y == scroll_offset.y {
+        if x == scroll_offset.x &&
+            y == scroll_offset.y &&
+            !self
+                .gliding
+                .borrow()
+                .contains(&self.pipeline_id().root_scroll_id())
+        {
             return;
         }
 
@@ -2821,9 +2840,13 @@ impl Window {
         x: f32,
         y: f32,
         scroll_id: ExternalScrollId,
-        _behavior: ScrollBehavior,
+        behavior: ScrollBehavior,
         element: Option<&Element>,
     ) {
+        // A number that is finite as `f64` may be infinite as `f32`: it means the end.
+        let x = x.clamp(f32::MIN, f32::MAX);
+        let y = y.clamp(f32::MIN, f32::MAX);
+
         // Step 1. Abort any ongoing smooth scroll for box.
         // TODO: Implement this when we have smooth scrolling.
 
@@ -2845,15 +2868,35 @@ impl Window {
         // then perform a smooth scroll of box to position; otherwise, perform an instant
         // scroll of box to position.
         //
-        // TODO(mrobinson, #18709): Add smooth scrolling support to WebRender so that we
-        // can properly process ScrollBehavior here.
-        let (reflow_phases_run, _) = self.reflow(
-            cx,
-            ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
-        );
-        if reflow_phases_run.needs_frame() {
-            self.paint_api()
-                .generate_frame(vec![self.webview_id().into()]);
+        // A smooth scroll is made where the page is drawn, which reports the offsets and so
+        // fires the scroll events. With less motion every scroll is instant.
+        if self.scrolls_smoothly(cx, behavior, element) {
+            self.prepare_to_glide(cx, scroll_id);
+            self.paint_api().smooth_scroll_node(
+                self.webview_id(),
+                self.pipeline_id(),
+                scroll_id,
+                Vector2D::new(x, y),
+            );
+            return;
+        }
+
+        let reflow_phases_run = self.reflow_for_scroll(cx, scroll_id, Vector2D::new(x, y));
+        // Painting may have the node on its way somewhere else, also when the offset that
+        // script knows did not change.
+        let was_gliding = self.gliding.borrow_mut().remove(&scroll_id);
+        if was_gliding || self.stops_unanswered.borrow().contains_key(&scroll_id) {
+            *self
+                .stops_unanswered
+                .borrow_mut()
+                .entry(scroll_id)
+                .or_default() += 1;
+            self.paint_api().stop_scroll_glide(
+                self.webview_id(),
+                self.pipeline_id(),
+                scroll_id,
+                Vector2D::new(x, y),
+            );
         }
 
         // Step 6. Wait until either the position has finished updating, or scrollPromise
@@ -2872,6 +2915,154 @@ impl Window {
 
         // Step 7.2. Resolve scrollPromise with a non-interrupted scroll result.
         // TODO: Implement this when we have smooth scrolling.
+    }
+
+    /// Lay out as needed to put the node at `position`, and show it.
+    fn reflow_for_scroll(
+        &self,
+        cx: &mut JSContext,
+        scroll_id: ExternalScrollId,
+        position: Vector2D<f32, LayoutPixel>,
+    ) -> ReflowPhasesRun {
+        let (reflow_phases_run, _) =
+            self.reflow(cx, ReflowGoal::UpdateScrollNode(scroll_id, position));
+        if reflow_phases_run.needs_frame() {
+            self.paint_api()
+                .generate_frame(vec![self.webview_id().into()]);
+        }
+        reflow_phases_run
+    }
+
+    /// Wait for no answer to a stop any more. One that was asked for while the page was being
+    /// left may have been dropped, and then none comes.
+    pub(crate) fn forget_scroll_stops(&self) {
+        self.stops_unanswered.borrow_mut().clear();
+    }
+
+    /// Whether to take in a report of painting about this node. One that was made before
+    /// painting heard of a stop would put the node back where the glide had it. `stopped`
+    /// says that the report answers a stop.
+    pub(crate) fn hears_scroll_report(&self, scroll_id: ExternalScrollId, stopped: bool) -> bool {
+        let mut unanswered = self.stops_unanswered.borrow_mut();
+        let Some(count) = unanswered.get_mut(&scroll_id) else {
+            return true;
+        };
+        if !stopped {
+            return false;
+        }
+        *count -= 1;
+        if *count > 0 {
+            return false;
+        }
+        unanswered.remove(&scroll_id);
+        true
+    }
+
+    /// Give painting the page as it is now, before it is asked to move a node of it.
+    fn prepare_to_glide(&self, cx: &mut JSContext, scroll_id: ExternalScrollId) {
+        let offset = self.scroll_offset_query_with_external_scroll_id(cx, scroll_id);
+        self.reflow_for_scroll(cx, scroll_id, offset);
+        self.gliding.borrow_mut().insert(scroll_id);
+    }
+
+    /// Whether a scroll of the box of `element`, or of the viewport, with this behavior
+    /// glides.
+    fn scrolls_smoothly(
+        &self,
+        cx: &mut JSContext,
+        behavior: ScrollBehavior,
+        element: Option<&Element>,
+    ) -> bool {
+        pref!(layout_scroll_glide_enabled) &&
+            !pref!(layout_prefers_reduced_motion) &&
+            match behavior {
+                ScrollBehavior::Smooth => true,
+                ScrollBehavior::Instant => false,
+                ScrollBehavior::Auto => self.asks_for_smooth_scrolling(cx, element),
+            }
+    }
+
+    /// Whether the box of `element`, or the viewport, was sent gliding and may still be on
+    /// its way.
+    pub(crate) fn is_gliding(&self, element: Option<&Element>) -> bool {
+        let scroll_id = self.scroll_id_of_box(element);
+        self.gliding.borrow().contains(&scroll_id)
+    }
+
+    /// The way that a box has yet to go after it was just asked to scroll to `position`:
+    /// none, unless it glides there.
+    pub(crate) fn way_left(
+        &self,
+        cx: &mut JSContext,
+        element: Option<&Element>,
+        position: Vector2D<f32, LayoutPixel>,
+        behavior: ScrollBehavior,
+    ) -> Vector2D<f32, LayoutPixel> {
+        if !self.scrolls_smoothly(cx, behavior, element) {
+            return Vector2D::zero();
+        }
+        let scroll_id = self.scroll_id_of_box(element);
+        let offset = self.scroll_offset_query_with_external_scroll_id(cx, scroll_id);
+        self.layout
+            .borrow()
+            .reachable_scroll_offset(scroll_id, position)
+            .map_or_else(Vector2D::zero, |destination| destination - offset)
+    }
+
+    /// Whether the computed `scroll-behavior` of the element, or of the root element for the
+    /// viewport, is `smooth`.
+    fn asks_for_smooth_scrolling(&self, cx: &mut JSContext, element: Option<&Element>) -> bool {
+        let root = self.Document().GetDocumentElement();
+        element
+            .or(root.as_deref())
+            .and_then(|element| element.style(cx))
+            .is_some_and(|style| {
+                style.get_box().slow_clone_scroll_behavior() == ComputedScrollBehavior::Smooth
+            })
+    }
+
+    /// A scrolling key moves the box of `element`, or the viewport, by `delta`.
+    pub(crate) fn scroll_by_key(
+        &self,
+        cx: &mut JSContext,
+        element: Option<&Element>,
+        delta: Vector2D<f32, LayoutPixel>,
+        repeat: bool,
+    ) {
+        let scroll_id = self.scroll_id_of_box(element);
+        self.prepare_to_glide(cx, scroll_id);
+        self.paint_api().scroll_node_by_key(
+            self.webview_id(),
+            self.pipeline_id(),
+            scroll_id,
+            delta,
+            repeat,
+        );
+    }
+
+    /// The viewport of this `WebView` was sent gliding by a key.
+    pub(crate) fn viewport_scrolled_by_key(&self) {
+        self.gliding
+            .borrow_mut()
+            .insert(self.pipeline_id().root_scroll_id());
+    }
+
+    /// The scroll node of the box of `element`, or of the viewport.
+    fn scroll_id_of_box(&self, element: Option<&Element>) -> ExternalScrollId {
+        match element {
+            Some(element) => self.scroll_id_of(element),
+            None => self.pipeline_id().root_scroll_id(),
+        }
+    }
+
+    fn scroll_id_of(&self, element: &Element) -> ExternalScrollId {
+        ExternalScrollId(
+            combine_id_with_fragment_type(
+                element.upcast::<Node>().to_opaque().id(),
+                FragmentType::FragmentBody,
+            ),
+            self.pipeline_id().into(),
+        )
     }
 
     pub(crate) fn device_pixel_ratio(&self) -> Scale<f32, CSSPixel, DevicePixel> {
@@ -3459,13 +3650,7 @@ impl Window {
         y: f32,
         behavior: ScrollBehavior,
     ) {
-        let scroll_id = ExternalScrollId(
-            combine_id_with_fragment_type(
-                element.upcast::<Node>().to_opaque().id(),
-                FragmentType::FragmentBody,
-            ),
-            self.pipeline_id().into(),
-        );
+        let scroll_id = self.scroll_id_of(element);
 
         // Step 6.
         // > Perform a scroll of box to position, element as the associated element and behavior as
@@ -4381,6 +4566,10 @@ impl Window {
             match action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                    // Only the embedder asks for this, for the person.
+                    if let Some(button) = target.downcast::<HTMLButtonElement>() {
+                        button.resend_the_form_of_a_notice();
+                    }
                 },
                 Action::Focus => {
                     let Some(document) = self.document.get() else {
@@ -4607,6 +4796,8 @@ impl Window {
             visible_part: Default::default(),
             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
             viewport_details: Cell::new(viewport_details),
+            gliding: Default::default(),
+            stops_unanswered: Default::default(),
             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
             current_state: Cell::new(WindowState::Alive),
             #[cfg(feature = "devtools")]

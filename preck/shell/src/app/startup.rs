@@ -45,6 +45,9 @@ impl App {
         let start = app.choose_start_page();
         let size = first_page_size(app.options.size, app.text_scale);
         limit::step("starting the engine");
+        // The engine starts with the proxy of the settings, so that nothing leaves before it is
+        // told of them.
+        let proxy = crate::settings::proxy::preferences(&app.context, &app.loaded.profile);
         let less_motion = settings_window::asks_less_motion(&app.loaded.profile, &app.context);
         let storage = app
             .options
@@ -64,11 +67,13 @@ impl App {
             app.text_scale,
             start,
             hook,
+            Some(&proxy),
             less_motion,
             storage,
         ) {
             Ok(engine) => {
                 limit::step("opening the window");
+                engine.set_system_less_motion(app.less_motion);
                 app.engine = Some(engine);
                 app.apply_zoom();
                 app.apply_source();
@@ -112,7 +117,8 @@ impl App {
     pub(super) fn without_engine(options: Options, system: look::System) -> (App, Option<Hook>) {
         limit::step("reading the profile");
         let (hook, site, blocker_failed) = start_blocker(&options);
-        let context = settings_window::context();
+        let mut context = settings_window::context();
+        context.system.named = crate::engine::system_proxy();
         let loaded = settings_window::load(
             options.profile.as_deref(),
             settings_window::fixed_file_beside_the_program().as_deref(),
@@ -206,6 +212,7 @@ impl App {
             tabs_said: None,
             chrome: (OWN_TITLE_BAR && !options.system_title_bar).then(Chrome::default),
             hand: Hand::default(),
+            drag: Default::default(),
             tab_scroll: 0.0,
             restore: None,
             after_restart: None,
@@ -233,6 +240,7 @@ impl App {
         };
         app.show_rings();
         app.apply_permission_settings();
+        app.apply_proxy();
         app.apply_blocking();
         app.restyle();
         (app, hook)

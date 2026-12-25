@@ -829,6 +829,7 @@ impl ResourceChannelManager {
                     .unwrap()
                     .forget_page(pipeline_id);
                 self.page_is_gone(pipeline_id);
+                http_state.road().limits.page_gone(pipeline_id);
             },
             CoreResourceMsg::DeleteCookiesForSites(sites, sender) => {
                 http_state

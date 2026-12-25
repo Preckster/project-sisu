@@ -17,9 +17,11 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 use std::io::Write;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use http::HeaderMap;
 use net_traits::CoreResourceMsg;
 use net_traits::pub_domains::{reg_suffix, registered_domain_name};
@@ -29,8 +31,8 @@ use net_traits::request::{
 use servo_base::Epoch;
 use servo_base::generic_channel::{GenericSender, RouterGroup};
 use servo_base::id::{
-    BrowsingContextId, CookieStoreId, HistoryStateId, PainterId, PipelineId, PipelineNamespaceId,
-    ScriptEventLoopId, WebViewId,
+    BrowsingContextId, CookieStoreId, HistoryStateId, Index, PainterId, PipelineId,
+    PipelineNamespaceId, ScriptEventLoopId, WebViewId,
 };
 use servo_constellation_traits::{LoadData, LoadOrigin};
 use servo_url::origin::Scheme;
@@ -115,6 +117,19 @@ const MOST_RELEASED_PIPELINES: usize = 1024;
 /// runs, so this is how many pages may connect and go after that one before what the worker says
 /// counts.
 const MOST_GONE_PIPELINES: usize = 16_384;
+
+/// A number for [`ProcessRecord::page_of_unknown_numbers`], another for each record. It is in a
+/// namespace that the constellation, which counts them up from 0, gives to nothing.
+fn new_page_of_unknown_numbers() -> PipelineId {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    PipelineId {
+        namespace_id: PipelineNamespaceId(u32::MAX),
+        index: Index::new(NEXT.fetch_add(1, Ordering::Relaxed)).expect("fewer than 2^32 processes"),
+    }
+}
+
+/// The `keepalive` requests of one process that are passed on after its record was closed.
+const MOST_PASSED_AFTER_CLOSE: u32 = 64;
 
 /// How many web views a record remembers that a page of the process has left (check 42). The
 /// oldest is forgotten first, and a request that names it is then refused. The constellation puts
@@ -434,6 +449,29 @@ struct HeldPipeline {
     pushed_urls: Vec<String>,
 }
 
+/// A page that began as `about:blank` or `about:srcdoc` in a frame or a window that another page
+/// of the process made. That page's `document.open()` gives it that page's address (#1410).
+struct BlankPage {
+    /// The page whose frame it is, or that opened its window.
+    maker: PipelineId,
+    /// The origin of the blank document, if it is one that has an address on the web.
+    origin: ImmutableOrigin,
+    /// The blank address itself.
+    address: String,
+    /// The history entries that were passed on before the constellation put the page into the
+    /// process.
+    pushed_urls: Vec<String>,
+    /// Which was noted earlier: the lowest makes room first ([`MOST_BLANK_PAGES`]).
+    noted: u64,
+}
+
+/// How many blank pages a record notes. A process can name pages that the constellation never
+/// makes, which nothing releases.
+pub const MOST_BLANK_PAGES: usize = 1024;
+
+/// How many blank pages, one in the other, are followed up to the one that has an address.
+const MOST_BLANK_PAGES_ABOVE: usize = 32;
+
 /// The pages that the constellation made in frames of the process's pages (check 18), by their
 /// numbers. The page in a frame may be another process's.
 ///
@@ -512,11 +550,17 @@ struct Inputs {
     activation: Option<Stamp>,
     paste: Option<Stamp>,
     command: Option<Instant>,
+    /// When the window was last told that a read of the clipboard by the page was refused.
+    refused_read_told: Option<Instant>,
     /// The activations that no middle-clicked link has used, oldest first. Kept apart from
     /// `activation`: a link must not take the page's read of the clipboard, nor the reverse, and
     /// a busy page says two links after both clicks.
     link_acts: VecDeque<Instant>,
 }
+
+/// How long after the window was told of a page's refused read of the clipboard it is not told
+/// again: a process that reads without end fills the window's queue no faster than this.
+pub(crate) const TOLD_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// How many activations of one page are kept for middle-clicked links.
 const MOST_LINK_ACTS: usize = 8;
@@ -736,6 +780,8 @@ struct Held {
     recent_refusals: VecDeque<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
+    /// How many requests were passed on after the record was closed (#1061).
+    passed_after_close: u32,
     /// The process's media process (check 19).
     media: Media,
     /// How many media processes the process has been given, and when the last of them were,
@@ -796,6 +842,10 @@ struct Held {
     last_frame: Option<BrowsingContextId>,
     /// The pages that the constellation made in the frames of this process's pages (check 18).
     frames: Frames,
+    /// The blank pages that may take their maker's address by `document.open()` (check 15).
+    blank_pages: HashMap<PipelineId, BlankPage>,
+    /// How many times a blank page was noted.
+    blank_pages_noted: u64,
     /// How many requests for a bottle have a thread of the first process that waits for the
     /// answer (check 30).
     pending_bottle_requests: usize,
@@ -829,6 +879,10 @@ struct Held {
     request_set: HashSet<RequestId>,
     /// Those of them that are `keepalive`, which may outlive the process for a moment.
     keepalive_requests: HashSet<RequestId>,
+    /// The `keepalive` requests that were passed on too late for the list of the close, and
+    /// wait for their `Cancel` ([`ProcessRecord::cancel_late`]). Shared with the thread that
+    /// sends it, which so does not keep the record alive.
+    cancelled_later: Arc<Mutex<Vec<RequestId>>>,
     /// Where the requests went, so that they are cancelled when the process ends.
     network: Option<GenericSender<CoreResourceMsg>>,
     /// Whether what a page can fill has had to forget something, or turn something away
@@ -877,6 +931,8 @@ pub struct ProcessRecord {
     label: String,
     /// Which record this is, for the numbers that are counters (`crate::ids`).
     owner: Owner,
+    /// See [`ProcessRecord::page_of_unknown_numbers`].
+    page_of_unknown_numbers: PipelineId,
     held: Mutex<Held>,
     /// What the process was given of the things that draw (checks 33 and 34, `crate::gpu`).
     pub(crate) gpu: Mutex<crate::gpu::Gpu>,
@@ -929,6 +985,7 @@ impl ProcessRecord {
             unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
+            page_of_unknown_numbers: new_page_of_unknown_numbers(),
             held: Mutex::default(),
             gpu: Mutex::default(),
             fonts: Mutex::default(),
@@ -973,6 +1030,7 @@ impl ProcessRecord {
             unreadable: OnceLock::new(),
             label,
             owner: Owner::next(),
+            page_of_unknown_numbers: new_page_of_unknown_numbers(),
             held: Mutex::default(),
             gpu: Mutex::default(),
             fonts: Mutex::default(),
@@ -1402,6 +1460,11 @@ impl ProcessRecord {
         if !held.closed {
             held.told_to_end = None;
         }
+        let pushed_urls = held
+            .blank_pages
+            .get_mut(&pipeline)
+            .map(|blank| std::mem::take(&mut blank.pushed_urls))
+            .unwrap_or_default();
         held.pipelines
             .entry(pipeline)
             .or_insert_with(|| HeldPipeline {
@@ -1421,7 +1484,7 @@ impl ProcessRecord {
                 closing: false,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
-                pushed_urls: Vec::new(),
+                pushed_urls,
             });
         drop(held);
         self.note_step(pipeline, Step::Held);
@@ -1439,6 +1502,8 @@ impl ProcessRecord {
         held.inputs.remove(&pipeline);
         held.frames.forget_those_of(pipeline.into());
         self.frames_changed.notify_all();
+        held.blank_pages
+            .retain(|page, blank| *page != pipeline && blank.maker != pipeline);
         // A page that has left the process takes with it the copy of session storage that was
         // allowed for the window that it was the first page of (check 22).
         held.session_copies
@@ -1500,9 +1565,13 @@ impl ProcessRecord {
     }
 
     /// Whether the record held `pipeline` once, and the constellation closed it so long ago that
-    /// the process may not name it any more.
+    /// the process may not name it any more. Who made its number is not asked: a frame of the same
+    /// site has a number of the process's own, which stays the process's after the frame has gone.
     pub(crate) fn has_gone(&self, pipeline: PipelineId) -> bool {
-        !self.holds_pipeline(pipeline) && self.held().gone.contains(&pipeline)
+        let held = self.held();
+        !held.pipelines.contains_key(&pipeline) &&
+            !Self::recently_released(&held).any(|(id, _)| id == pipeline) &&
+            held.gone.contains(&pipeline)
     }
 
     /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's
@@ -1746,6 +1815,7 @@ impl ProcessRecord {
         if held.pipelines.contains_key(&pipeline) || !Self::made_by_process(&held, pipeline) {
             return;
         }
+        held.blank_pages.remove(&pipeline);
         if held.given_away.len() >= MOST_GIVEN_AWAY_PIPELINES {
             let oldest = held.given_away.pop_front();
             held.given_away_up_to = held.given_away_up_to.max(oldest);
@@ -2053,6 +2123,29 @@ impl ProcessRecord {
         pages
     }
 
+    /// Whether the process may name `pipeline` as the page of a request (check 19): a page that
+    /// it was given, however long ago it went, or a number that it made. A record that has no
+    /// namespace (a worker's manager) says yes to every one.
+    pub(crate) fn may_ask_for(&self, pipeline: PipelineId) -> bool {
+        self.was_given_pipeline(pipeline) || {
+            let held = self.held();
+            held.own_namespace.is_none() || Self::made_by_process(&held, pipeline)
+        }
+    }
+
+    /// Whether the constellation has put `pipeline` into the process, at any time (of the last
+    /// [`MOST_GONE_PIPELINES`] that have gone).
+    pub(crate) fn was_given_pipeline(&self, pipeline: PipelineId) -> bool {
+        let held = self.held();
+        held.pipelines.contains_key(&pipeline) || held.gone.contains(&pipeline)
+    }
+
+    /// The page that the `keepalive` requests count for which name no page that the process was
+    /// given, or one that went longer ago than [`RELEASED_GRACE`].
+    pub fn page_of_unknown_numbers(&self) -> PipelineId {
+        self.page_of_unknown_numbers
+    }
+
     /// Whether `pipeline` is one that the process holds, or made, whatever its web view.
     pub fn holds_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
@@ -2290,6 +2383,88 @@ impl ProcessRecord {
             .chain(info.pushed_urls.iter())
     }
 
+    /// `page` is made with `load` and `sandboxing`, in a frame of `maker` or as a window that
+    /// `maker` opened. If it begins blank, `maker`'s `document.open()` gives it `maker`'s address,
+    /// and no message says so: the record notes who made it (check 15, #1410). Not for a page
+    /// whose origin is sandboxed (nobody is same-origin with it, so nobody can open it), and not
+    /// for a `maker` that the record knows nothing of (it has no address to lend). At most
+    /// [`MOST_BLANK_PAGES`] are noted, the oldest making room.
+    pub fn note_blank_page(
+        &self,
+        page: PipelineId,
+        maker: PipelineId,
+        load: &LoadData,
+        sandboxing: SandboxingFlagSet,
+    ) {
+        let mut held = self.held();
+        held.blank_pages.remove(&page);
+        let blank = load.url.scheme() == "about" && matches!(load.url.path(), "blank" | "srcdoc");
+        if !blank || sandboxing.contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
+        {
+            return;
+        }
+        let LoadOrigin::Script(origin) = &load.load_origin else {
+            return;
+        };
+        if !held.pipelines.contains_key(&maker) && !held.blank_pages.contains_key(&maker) {
+            return;
+        }
+        if held.blank_pages.len() >= MOST_BLANK_PAGES &&
+            let Some(oldest) = held
+                .blank_pages
+                .iter()
+                .min_by_key(|(_, blank)| blank.noted)
+                .map(|(page, _)| *page)
+        {
+            held.blank_pages.remove(&oldest);
+        }
+        held.blank_pages_noted += 1;
+        let noted = held.blank_pages_noted;
+        held.blank_pages.insert(
+            page,
+            BlankPage {
+                maker,
+                origin: origin.immutable().clone(),
+                address: navigation_key(&load.url),
+                pushed_urls: Vec::new(),
+                noted,
+            },
+        );
+    }
+
+    /// The addresses of `pipeline`'s page itself. A blank page that the process has just made
+    /// has them before the constellation has put it into the process: its script runs on.
+    fn own_addresses(held: &Held, pipeline: PipelineId) -> impl Iterator<Item = &String> {
+        let info = held.pipelines.get(&pipeline);
+        let blank = match info {
+            Some(_) => None,
+            None => held.blank_pages.get(&pipeline),
+        };
+        info.into_iter().flat_map(Self::addresses_of).chain(
+            blank
+                .into_iter()
+                .flat_map(|blank| std::iter::once(&blank.address).chain(&blank.pushed_urls)),
+        )
+    }
+
+    /// The addresses that `document.open()` may have given `pipeline`'s page, if it is a blank
+    /// page of the origin of `url`: those of the pages above it, up to the first blank one of
+    /// another origin. What is above it, and at which addresses, is the first process's own
+    /// record. The caller takes only addresses of that origin.
+    fn lent_addresses<'a>(
+        held: &'a Held,
+        pipeline: PipelineId,
+        url: &ServoUrl,
+    ) -> impl Iterator<Item = &'a String> {
+        let origin = url.origin();
+        std::iter::successors(held.blank_pages.get(&pipeline), move |blank| {
+            held.blank_pages.get(&blank.maker)
+        })
+        .take(MOST_BLANK_PAGES_ABOVE)
+        .take_while(move |blank| blank.origin == origin)
+        .flat_map(move |blank| Self::own_addresses(held, blank.maker))
+    }
+
     /// Whether `pipeline`'s page may change its history entry to `url` (`PushHistoryState`,
     /// `ReplaceHistoryState`): the HTML standard allows only an address that is same-origin with
     /// the document's (for a `file:` page, any `file:` address of the same host), or the
@@ -2300,11 +2475,22 @@ impl ProcessRecord {
     /// bank's address.
     pub fn may_change_history_to(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let held = self.held();
-        let Some(info) = held.pipelines.get(&pipeline) else {
-            return false;
-        };
         let key = navigation_key(url);
-        Self::addresses_of(info).any(|known| *known == key || same_origin_for_history(known, url))
+        // The page's own addresses first: most messages need no others. The lent ones are not
+        // parsed, as there may be thousands: an address begins with its origin as `ServoUrl`
+        // writes it (one with a user name does not, and is lent only as it is).
+        Self::own_addresses(&held, pipeline)
+            .any(|known| *known == key || same_origin_for_history(known, url)) ||
+            {
+                let origin = format!("{}/", url.origin().ascii_serialization());
+                Self::lent_addresses(&held, pipeline, url).any(|known| {
+                    *known == key ||
+                        known
+                            .strip_prefix("blob:")
+                            .unwrap_or(known)
+                            .starts_with(&origin)
+                })
+            }
     }
 
     /// Whether `pipeline`'s page may navigate to the fragment of `url` (`NavigatedToFragment`):
@@ -2312,23 +2498,34 @@ impl ProcessRecord {
     pub fn may_navigate_to_fragment_of(&self, pipeline: PipelineId, url: &ServoUrl) -> bool {
         let key = navigation_key(url);
         let held = self.held();
-        held.pipelines
-            .get(&pipeline)
-            .is_some_and(|info| Self::addresses_of(info).any(|known| *known == key))
+        Self::own_addresses(&held, pipeline)
+            .chain(Self::lent_addresses(&held, pipeline, url))
+            .any(|known| *known == key)
     }
 
     /// A history message of `pipeline`'s page for `url` was passed on: the page is at `url` from
     /// now on, so a navigation to a fragment of it is one of the page's own.
     pub fn note_history_address(&self, pipeline: PipelineId, url: &ServoUrl) {
         let key = navigation_key(url);
-        if let Some(info) = self.held().pipelines.get_mut(&pipeline) &&
-            !Self::addresses_of(info).any(|known| *known == key)
-        {
-            if info.pushed_urls.len() >= MOST_PUSHED_PER_PIPELINE {
-                info.pushed_urls.remove(0);
+        let mut held = self.held();
+        let held = &mut *held;
+        let pushed = if let Some(info) = held.pipelines.get_mut(&pipeline) {
+            if Self::addresses_of(info).any(|known| *known == key) {
+                return;
             }
-            info.pushed_urls.push(key);
+            &mut info.pushed_urls
+        } else if let Some(blank) = held.blank_pages.get_mut(&pipeline) {
+            if blank.pushed_urls.contains(&key) {
+                return;
+            }
+            &mut blank.pushed_urls
+        } else {
+            return;
+        };
+        if pushed.len() >= MOST_PUSHED_PER_PIPELINE {
+            pushed.remove(0);
         }
+        pushed.push(key);
     }
 
     /// Whether the constellation named `url` for `pipeline`, and the process has not fetched it
@@ -2568,6 +2765,35 @@ impl ProcessRecord {
             },
             _ => false,
         }
+    }
+
+    /// Whether the window is to be told now that a read of the clipboard by `pipeline`, a page
+    /// that the process holds, was refused: not if it was told less than [`TOLD_AGAIN_AFTER`]
+    /// ago.
+    pub(crate) fn tell_of_a_refused_read(&self, pipeline: PipelineId) -> bool {
+        let mut held = self.held();
+        // A page that has left is not given an entry that nothing would remove.
+        if !held.pipelines.contains_key(&pipeline) {
+            return false;
+        }
+        let now = Instant::now();
+        let told = &mut held.inputs.entry(pipeline).or_default().refused_read_told;
+        if told.is_some_and(|at| now.saturating_duration_since(at) < TOLD_AGAIN_AFTER) {
+            return false;
+        }
+        *told = Some(now);
+        true
+    }
+
+    /// Whether one more request of a record that is closed may be passed on, and if so counts
+    /// it (#1061): none for a process that was ended for breaking the rules (check 50).
+    pub(crate) fn admit_after_close(&self) -> bool {
+        let mut held = self.held();
+        if held.broke_the_rules || held.passed_after_close >= MOST_PASSED_AFTER_CLOSE {
+            return false;
+        }
+        held.passed_after_close += 1;
+        true
     }
 
     /// The person's read of the clipboard: whether a page of `webview` was given a paste command
@@ -3018,7 +3244,8 @@ impl ProcessRecord {
     /// `network` is where the process's requests are passed on to. When the record is closed,
     /// those that were passed on are cancelled there: the network would keep them, and their
     /// descriptors, for as long as their servers do, and the next process would start with a
-    /// share of its own.
+    /// share of its own. It is also told that
+    /// [`page_of_unknown_numbers`](ProcessRecord::page_of_unknown_numbers) is gone.
     pub fn cancel_at_close(&self, network: GenericSender<CoreResourceMsg>) {
         self.held().network = Some(network);
     }
@@ -3041,6 +3268,12 @@ impl ProcessRecord {
         if !now.is_empty() {
             let _ = network.send(CoreResourceMsg::Cancel(now));
         }
+        // No pipeline of the constellation's stands for this page, so nobody else says that it
+        // is gone. The network then ends its requests some time from now, also those that the
+        // record has forgotten and cannot name.
+        let _ = network.send(CoreResourceMsg::ForgetPreloadsOfPage(
+            self.page_of_unknown_numbers,
+        ));
         if later.is_empty() {
             return;
         }
@@ -3056,6 +3289,40 @@ impl ProcessRecord {
                  {error}",
                 self.label
             );
+        }
+    }
+
+    /// The `keepalive` request `id` went to `network` after the record was closed, so it is not
+    /// on the list that the close cancels. It is cancelled [`KEEPALIVE_AFTER_CLOSE`] later, so
+    /// that a site cannot end and come back to a fresh share (#532). One thread for the record
+    /// takes all that are listed by then; without a thread they are cancelled at once.
+    pub(crate) fn cancel_late(&self, network: &GenericSender<CoreResourceMsg>, id: RequestId) {
+        let list = Arc::clone(&self.held().cancelled_later);
+        {
+            let mut ids = list.lock().unwrap_or_else(PoisonError::into_inner);
+            ids.push(id);
+            if ids.len() > 1 {
+                return;
+            }
+        }
+        let take = |list: &Mutex<Vec<RequestId>>| {
+            std::mem::take(&mut *list.lock().unwrap_or_else(PoisonError::into_inner))
+        };
+        let (later, listed) = (network.clone(), Arc::clone(&list));
+        let spawned = std::thread::Builder::new()
+            .name(format!("Gate:keepalive:{}", self.label))
+            .spawn(move || {
+                std::thread::sleep(KEEPALIVE_AFTER_CLOSE);
+                // A network that is gone has no request left.
+                let _ = later.send(CoreResourceMsg::Cancel(take(&listed)));
+            });
+        if let Err(error) = spawned {
+            eprintln!(
+                "preck-broker: content process {}: no thread to cancel its keepalive requests \
+                 later: {error}",
+                self.label
+            );
+            let _ = network.send(CoreResourceMsg::Cancel(take(&list)));
         }
     }
 
@@ -3232,9 +3499,15 @@ impl ProcessRecord {
             .report()
     }
 
-    /// Say that a message was not passed on: keep it, count it, and write it to the log.
+    /// Say that a message was not passed on: keep it, count it, and write it to the log. A
+    /// message that the first process could not take for a cause of its own (no descriptor or
+    /// memory left) is kept and logged and does not count towards ending the process, which did
+    /// nothing wrong (issue #1372). Every gate comes through here with its `(unreadable)`.
     pub fn refuse(&self, channel: &'static str, message: &'static str, reason: String) {
-        self.refuse_as(channel, message, reason, true);
+        // Only for `(unreadable)`, whose reason is the transport's: another reason may quote
+        // what a process sent.
+        let our_own = message == "(unreadable)" && reason.contains(ipc_channel::RECEIVERS_FAULT);
+        self.refuse_as(channel, message, reason, !our_own);
     }
 
     /// [`refuse`](ProcessRecord::refuse) for what a page's script can make an honest engine

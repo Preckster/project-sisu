@@ -192,11 +192,20 @@ impl Blobs {
 
     /// What a script reads of the blob: its type, the size that is announced, and the bytes.
     fn read(&self, id: Uuid) -> Result<(String, u64, Vec<u8>), BlobURLStoreError> {
+        self.read_part(id, RelativePos::full_range())
+    }
+
+    fn read_part(
+        &self,
+        id: Uuid,
+        range: RelativePos,
+    ) -> Result<(String, u64, Vec<u8>), BlobURLStoreError> {
         let (sender, receiver) =
             GenericCallback::new_blocking(profile_traits::time::ProfilerChan(None)).unwrap();
         self.send(FileManagerThreadMsg::ReadFile(
             sender,
             id,
+            range,
             self.origin.clone(),
         ));
         let mut meta = None;
@@ -360,6 +369,31 @@ fn a_blob_answers_with_its_own_type_or_none() {
         // A script is told the slice's type too.
         let slice = blobs.slice(typed, 0, Some(2), "text/html");
         assert_eq!(blobs.read(slice).unwrap().0, "text/html", "{backing:?}");
+    }
+}
+
+/// A script's stream of a slice that has no URL asks for a part of what it was cut from.
+#[test]
+fn a_part_of_a_blob_is_read() {
+    for backing in BACKINGS {
+        let blobs = Blobs::new();
+        let whole = blobs.add(backing, b"0123456789", "digits", "");
+        let slice = blobs.slice(whole, 2, Some(8), "");
+        for (id, start, end, bytes) in [
+            (whole, 2, Some(5), &b"234"[..]),
+            (whole, -3, None, b"789"),
+            (slice, 1, Some(-1), b"3456"),
+            (slice, 0, Some(100), b"234567"),
+            (slice, 6, None, b""),
+        ] {
+            let range = RelativePos::from_opts(Some(start), end);
+            let (_, size, read) = blobs.read_part(id, range).unwrap();
+            assert_eq!(
+                (size, read.as_slice()),
+                (bytes.len() as u64, bytes),
+                "{backing:?} {start} {end:?}"
+            );
+        }
     }
 }
 
