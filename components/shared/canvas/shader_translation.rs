@@ -23,6 +23,11 @@ use crate::webgl::{GLLimits, GlType, ShaderExtensions, WebGLSLVersion, WebGLVers
 
 static INITIALIZATION: Once = Once::new();
 
+/// The most bytes of one variable or uniform block, in the `std140` layout (#1579,
+/// `docs/design/process-broker/1579-bounds-for-the-translation.md`). ANGLE has the same limit for
+/// variables that are no uniforms.
+const LARGEST_VARIABLE: usize = 1024 * 1024;
+
 /// What the shaders of a context are translated for.
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderTarget<'a> {
@@ -110,6 +115,7 @@ impl ShaderTarget<'_> {
             EXT_frag_depth: extensions.frag_depth as c_int,
 
             FragmentPrecisionHigh: 1,
+            MaxVariableSizeInBytes: LARGEST_VARIABLE,
             ..Default::default()
         };
         if self.webgl_version == WebGLVersion::WebGL2 {

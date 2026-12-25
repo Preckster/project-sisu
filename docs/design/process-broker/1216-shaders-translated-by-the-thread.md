@@ -87,7 +87,7 @@ Measured with an optimised build on a machine with 32 cores, with other work bes
 ## What is left
 
 * **ANGLE now reads a page's source in the first process.** It is a large program in C++, and a fault in it would be a fault there. Before, the compiler of the graphics driver read what a content process sent in the same place, with only the lines with a `#` checked. It is as large, differs on each computer, and was not made for hostile input. Now it reads only what ANGLE wrote.
-* **Some sources stay slow to translate**, below all of the limits, and a source can still end the thread, as with the driver's compiler before. The thread is every page's. That is a ticket of its own (#1579), to be done before the process split is the default. It decides between a changed ANGLE and a process of its own for WebGL, which would also be the remedy for the point above.
+* **Some sources stay slow to translate**, below all of the limits, and a source can still end the thread, as with the driver's compiler before. The thread is every page's. That is a ticket of its own (#1579), to be done before the process split is the default: [the proposal](1579-bounds-for-the-translation.md) is a changed ANGLE now, and a process of its own for WebGL later, which would also be the remedy for the point above.
 * **What a driver makes of ANGLE's text** is up to the driver.
 
 ## Tests

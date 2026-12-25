@@ -555,6 +555,20 @@ mod tests {
         }
     }
 
+    /// An element of an array has 16 bytes in this layout, so the first one just fits.
+    #[test]
+    fn check_34_the_limit_for_the_size_of_a_variable() {
+        let context = (WebGLVersion::WebGL2, GlType::Gl, GLSL_460);
+        for (elements, is_translated) in [(65_536, true), (65_537, false)] {
+            let source = format!(
+                "#version 300 es\nlayout(std140) uniform Block {{ float values[{elements}]; }}; \
+                 void main() {{ gl_Position = vec4(values[1]); }}"
+            );
+            let translated = translate(context, VERTEX, &source, NONE);
+            assert_eq!(translated.is_some(), is_translated, "{elements}");
+        }
+    }
+
     /// ANGLE reads bytes, and each byte of such a character is a token.
     #[test]
     fn check_34_characters_outside_ascii_count_for_each_byte() {
