@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use embedder_traits::user_contents::UserContentManagerId;
-use embedder_traits::{InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails};
+use embedder_traits::{InputEvent, LoadStatus, MouseLeftViewportEvent, Theme, ViewportDetails};
 use euclid::Size2D;
 use log::{debug, warn};
 use paint_api::{PaintMessage, PaintProxy};
@@ -36,6 +36,10 @@ pub(crate) struct ConstellationWebView {
 
     /// Whether this is a private web view. The last one to close ends the private session.
     pub is_private: bool,
+
+    /// The last load status sent to the embedder. This is initialized to `LoadStatus::Started` to
+    /// match the embedder.
+    load_status: LoadStatus,
 
     /// The [`PipelineId`] of the currently active pipeline at the top level of this WebView.
     pub active_top_level_pipeline_id: Option<PipelineId>,
@@ -145,6 +149,7 @@ impl ConstellationWebView {
         Self {
             webview_id,
             is_private,
+            load_status: LoadStatus::Started,
             user_content_manager_id,
             active_top_level_pipeline_id: None,
             active_top_level_pipeline_epoch: Epoch::default(),
@@ -197,6 +202,14 @@ impl ConstellationWebView {
             theme: Cell::new(self.theme),
             has_system_focus: Cell::new(self.has_system_focus),
         }
+    }
+
+    pub(crate) fn load_status(&self) -> LoadStatus {
+        self.load_status
+    }
+
+    pub(crate) fn set_load_status(&mut self, load_status: LoadStatus) {
+        self.load_status = load_status;
     }
 
     /// Set whether or not this [`ConstellationWebView`] is hidden, returning true if the
@@ -695,7 +708,9 @@ pub(crate) struct OngoingHistoryTraversalRequest {
 mod tests {
     use std::time::Duration;
 
-    use embedder_traits::{EventLoopWaker, MouseMoveEvent, PaintHitTestResult, WebViewPoint};
+    use embedder_traits::{
+        EventLoopWaker, MouseMoveEvent, PaintHitTestResult, TouchAction, WebViewPoint,
+    };
     use euclid::Point2D;
     use paint_api::CrossProcessPaintApi;
     use preck_broker::ProcessRecord;
@@ -770,6 +785,7 @@ mod tests {
                     pipeline_id,
                     point_in_viewport: point,
                     external_scroll_id: ExternalScrollId(0, pipeline_id.into()),
+                    touch_action: TouchAction::Auto,
                 }),
                 pressed_mouse_buttons: Default::default(),
                 active_keyboard_modifiers: Default::default(),

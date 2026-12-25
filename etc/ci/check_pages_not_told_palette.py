@@ -27,12 +27,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import zlib
 
 PALETTES = ["fjord", "birch", "aurora", "kaamos"]
+LAYOUT_SECONDS = 3
 
 PAGE = b"""<!doctype html><meta charset="utf-8"><title>probe</title><div id="d">x</div>
+<script src="/laid-out.js"></script>
 <script>
 const told = {};
 for (const query of ["(prefers-color-scheme: dark)", "(prefers-color-scheme: light)",
@@ -60,12 +63,19 @@ class Server(http.server.BaseHTTPRequestHandler):
     told: list[dict] = []
 
     def do_GET(self) -> None:
+        kind, body = "text/html", PAGE
+        if self.path == "/laid-out.js":
+            # The page asks only once the window has been laid out (issue #1310): a theme that
+            # changed the size of the page would not show in an answer given before that. The
+            # parser waits for this script, and the window is laid out meanwhile.
+            time.sleep(LAYOUT_SECONDS)
+            kind, body = "text/javascript", b""
         self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(PAGE)))
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(PAGE)
+        self.wfile.write(body)
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
