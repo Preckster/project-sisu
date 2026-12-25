@@ -135,7 +135,7 @@
     results.push("moved: " + await go(-1));
 
     // A frame that was redirected to another site is in that site's process from the start: it
-    // saves its state there, and has it again when it is loaded again.
+    // saves its state there, and has it again if that process still runs when it is loaded again.
     makeFrame(location.origin + "/history-elsewhere");
     await until(() => said("loaded"));
     await after(() => tell("push", "one"), "pushed");

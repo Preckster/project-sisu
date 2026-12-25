@@ -1764,10 +1764,17 @@ fn check_frame_history(server: &Server, frame: &str, options: &LoadOptions) -> C
         "after 204: g still shown; ",
         "moved: moved loaded null null#one, 1 load; ",
     );
-    let elsewhere = concat!(
-        r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
-        "k loaded null null, 1 load",
-    );
+    // With several processes, the `same` frame is the only one of the other site: that site's
+    // process ends when the frame goes on to `j`, and the state is not named to the next one.
+    // The `other` frame goes on to a page of the same site, so the process stays.
+    let elsewhere = if options.shell.multiprocess && frame == "same" {
+        "i loaded null null#two, 1 load; k loaded null null, 1 load"
+    } else {
+        concat!(
+            r##"i loaded {"v":"two"} {"v":"two"}#two, 1 load; "##,
+            "k loaded null null, 1 load",
+        )
+    };
     let wanted = format!(
         "{before}elsewhere: {elsewhere}; another process: {another_process}; \
          q loaded null null, 1 load."
