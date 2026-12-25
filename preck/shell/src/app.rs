@@ -871,6 +871,9 @@ struct App {
     /// Whether the window has the keyboard. A tab of a window without it is behind, for what a
     /// page asks (rules WN4 and PG4).
     focused: bool,
+    /// Set once the window is open and has been shown: the page test waits for it. A window on
+    /// a start page has no `page_size`, which only the view of a web page reports.
+    shown: bool,
     /// Set by the command "New window" until the window has been opened (`app/windows.rs`).
     wants_window: bool,
     /// The settings that this window last did what they say with (`app/settings_page.rs`).
@@ -1511,6 +1514,7 @@ impl App {
                 }
                 // The window was opened hidden for the adapter's sake. Show it now.
                 limit::step("showing the window");
+                self.shown = true;
                 let show = match self.access.window {
                     Some(id) if bridge::HIDE_UNTIL_INSTALLED => {
                         window::set_mode(id, window::Mode::Windowed)

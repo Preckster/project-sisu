@@ -21,7 +21,7 @@ use crate::commands::{Key, Shortcut};
 /// What is waited for next.
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    /// The first window is laid out.
+    /// The first window is shown.
     First,
     /// Its page has set a cookie.
     Set,
@@ -205,14 +205,12 @@ impl Windows {
             (Step::First, [(_, a)]) if a.problem.is_some() => {
                 return self.check_fails("the engine did not start");
             },
-            (Step::First, [(_, a)]) if a.page_size.is_some() => {
-                (Step::Set, self.check_opens(0, "set"))
-            },
+            (Step::First, [(_, a)]) if a.shown => (Step::Set, self.check_opens(0, "set")),
             (Step::Set, [(id, a)]) if titled(a, "set") => {
                 let id = *id;
                 (Step::Second, self.one(id, key('n', false)))
             },
-            (Step::Second, [(first, _), (_, b)]) if b.page_size.is_some() => {
+            (Step::Second, [(first, _), (_, b)]) if b.shown => {
                 if b.tabs.len() != 1 ||
                     b.tabs.active().content != Content::Start(StartPage::NewTab) ||
                     b.focus != Focus::Address

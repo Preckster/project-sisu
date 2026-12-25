@@ -191,6 +191,7 @@ impl App {
         let applied = loaded.borrow().profile.clone();
         let mut app = App {
             focused: true,
+            shown: false,
             wants_window: false,
             applied,
             bookmarks,
