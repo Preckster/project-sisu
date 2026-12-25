@@ -2006,13 +2006,7 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
-                let cuts_ties = self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-                    let shown_origin = match &pipeline.load_data.load_origin {
-                        LoadOrigin::Script(origin) => Some(origin.immutable()),
-                        LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
-                    };
-                    goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
-                });
+                let cuts_ties = self.leaves_site(webview_id, pipeline_id, &load_data.url);
                 // What waits in the history does not follow the newer wish of the person.
                 let dropped = self.drop_queued_history_traversals(webview_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
@@ -5159,6 +5153,7 @@ where
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             webview.lost_page = Some(LostPage {
                 pipeline_id,
+                opener,
                 load_data: old_load_data.clone(),
                 entry: replace.clone(),
             });
@@ -6187,12 +6182,28 @@ where
             })
             .unwrap_or(change.viewport_details);
 
+        // An address of the same site that the person asked for, and that leads to another one:
+        // the tab's ties are cut as for an address of that site.
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.cuts_ties.is_none() &&
+            change.asked_by == LoadAskedBy::Person &&
+            change.browsing_context_id == top_level &&
+            !load_data.reload_navigation &&
+            self.browsing_contexts.get(&top_level).is_some_and(|shown| {
+                self.leaves_site(webview_id, shown.pipeline_id, &load_data.url)
+            })
+        {
+            change.cuts_ties = Some(TiesCut {
+                group: Default::default(),
+            });
+        }
+
         self.new_pipeline(
             new_pipeline_id,
             change.browsing_context_id,
             webview_id,
             parent_pipeline_id,
-            opener,
+            opener.filter(|_| change.cuts_ties.is_none()),
             change.viewport_details,
             load_data,
             is_private,
@@ -7153,7 +7164,13 @@ where
             asked_by == LoadAskedBy::Person && self.lost_page(webview_id, source_id).is_some();
         let (browsing_context_id, opener) = match self.pipelines.get(&source_id) {
             Some(pipeline) => (pipeline.browsing_context_id, pipeline.opener),
-            None if from_lost_page => (BrowsingContextId::from(webview_id), None),
+            None if from_lost_page => (
+                BrowsingContextId::from(webview_id),
+                self.webviews
+                    .get(&webview_id)
+                    .and_then(|webview| webview.lost_page.as_ref())
+                    .and_then(|lost| lost.opener),
+            ),
             None => {
                 warn!("{}: Loaded after closure", source_id);
                 return None;
@@ -7437,6 +7454,29 @@ where
 
                 Some(new_pipeline_id)
             },
+        }
+    }
+
+    /// Whether `destination`, asked for by the person, is of another site than the page
+    /// `shown_id`: the one that the tab shows, or the one that a crash has just taken from it.
+    fn leaves_site(
+        &self,
+        webview_id: WebViewId,
+        shown_id: PipelineId,
+        destination: &ServoUrl,
+    ) -> bool {
+        let judge = |url: &ServoUrl, load_data: &LoadData| {
+            let shown_origin = match &load_data.load_origin {
+                LoadOrigin::Script(origin) => Some(origin.immutable()),
+                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+            };
+            goes_to_another_site(url, shown_origin, destination)
+        };
+        match self.pipelines.get(&shown_id) {
+            Some(shown) => judge(shown.url(), &shown.load_data),
+            None => self
+                .lost_page(webview_id, shown_id)
+                .is_some_and(|(lost, _)| judge(&lost.url, &lost)),
         }
     }
 
@@ -9604,11 +9644,13 @@ where
                 },
             };
 
-        // Looked at before the history changes: whether the tab has ties now.
+        // Looked at before the history changes: whether the tab has ties now. A page that a
+        // crash took is gone, and what opened the tab is still in its group.
         let tied = change.cuts_ties.is_some() &&
-            old_pipeline_id
-                .and_then(|id| self.pipelines.get(&id))
-                .is_some_and(|old| self.has_ties(change.webview_id, old.opener));
+            old_pipeline_id.is_some_and(|id| {
+                let opener = self.pipelines.get(&id).and_then(|old| old.opener);
+                self.has_ties(change.webview_id, opener)
+            });
 
         if let Some(old_pipeline_id) = old_pipeline_id {
             // A window shows another page than its first one: nothing may be copied into its
