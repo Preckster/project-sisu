@@ -495,10 +495,7 @@ impl Painter {
             return false;
         }
         // WebGL contexts, and video that is drawn with GL, would be left on the old device.
-        if self
-            .record
-            .has_gl_images(&paint.webrender_external_image_id_manager())
-        {
+        if self.would_leave_images_behind(paint) {
             warn!("{}: not renewed, a page draws with GL", self.painter_id);
             self.renewal.set(None);
             return false;
@@ -565,14 +562,21 @@ impl Painter {
         }
     }
 
+    /// Whether the window shows a picture that a new device would not have.
+    fn would_leave_images_behind(&self, paint: &Paint) -> bool {
+        self.record.has_images_left_behind(
+            &paint.webrender_external_image_id_manager(),
+            self.rendering_context.webgl_outlives_renewal(),
+        )
+    }
+
     /// The window has gone to another graphics adapter: draws on that one from now on (#1763),
     /// by the way of a lost device, but one that does not count towards the processor. A page
-    /// that draws with GL stays where it is, as it could not be taken along.
+    /// that draws with GL that could not be taken along stays where it is.
     pub(crate) fn follow_adapter(&mut self, paint: &Paint) {
         if self.drawing.has_ended() ||
             !self.rendering_context.adapter_changed() ||
-            self.record
-                .has_gl_images(&paint.webrender_external_image_id_manager())
+            self.would_leave_images_behind(paint)
         {
             return;
         }

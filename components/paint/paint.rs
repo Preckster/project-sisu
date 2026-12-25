@@ -323,6 +323,9 @@ impl Paint {
 
     /// Puts the connection and adapter of a renewed context in place of the old ones, or
     /// WebGL would open the old adapter again. Says whether there are any.
+    ///
+    /// Only the device for contexts that are made from now on is dropped: each WebGL context
+    /// that there is keeps its own, and goes on where that device is not lost.
     pub(crate) fn replace_surfman_details(
         &self,
         painter_id: PainterId,
@@ -877,28 +880,18 @@ impl Paint {
         // this type of received. In addition, if any of these frames need a repaint, that reflected
         // when calling `handle_new_webrender_frame_ready`.
         let mut saw_webrender_frame_ready_for_painter = HashMap::new();
-        messages.retain(|message| match message {
-            PaintMessage::NewWebRenderFrameReady(
-                painter_id,
-                _document_id,
-                need_repaint,
-                generation,
-            ) => {
-                // A report of a WebRender that has been replaced counts for nothing.
-                if let Some(painter) = self
-                    .maybe_painter(*painter_id)
-                    .filter(|painter| painter.webrender_generation == *generation)
-                {
-                    painter.decrement_pending_frames();
-                    *saw_webrender_frame_ready_for_painter
-                        .entry(*painter_id)
-                        .or_insert(*need_repaint) |= *need_repaint;
-                }
-
-                false
-            },
-            _ => true,
+        let reports = take_frame_reports(&mut messages, |painter_id| {
+            self.maybe_painter(painter_id)
+                .map(|painter| painter.webrender_generation)
         });
+        for (painter_id, need_repaint) in reports {
+            if let Some(painter) = self.maybe_painter(painter_id) {
+                painter.decrement_pending_frames();
+                *saw_webrender_frame_ready_for_painter
+                    .entry(painter_id)
+                    .or_insert(need_repaint) |= need_repaint;
+            }
+        }
 
         for message in messages {
             self.handle_browser_message(message);
@@ -1177,6 +1170,31 @@ impl Paint {
     }
 }
 
+/// Takes the reports of new frames out of `messages` and gives those that count, each with
+/// whether a repaint is needed. A report of a WebRender that has been replaced counts for
+/// nothing: `generation_of` says which one a painter has now.
+fn take_frame_reports(
+    messages: &mut Vec<PaintMessage>,
+    generation_of: impl Fn(PainterId) -> Option<u32>,
+) -> Vec<(PainterId, bool)> {
+    let mut reports = Vec::new();
+    messages.retain(|message| match message {
+        PaintMessage::NewWebRenderFrameReady(
+            painter_id,
+            _document_id,
+            need_repaint,
+            generation,
+        ) => {
+            if generation_of(*painter_id) == Some(*generation) {
+                reports.push((*painter_id, *need_repaint));
+            }
+            false
+        },
+        _ => true,
+    });
+    reports
+}
+
 /// More losses of the graphics device than this within [`LOSSES_COUNTED_FOR`] and the
 /// processor is asked to draw: a page may be bringing them about.
 const MOST_LOSSES: usize = 6;
@@ -1195,7 +1213,31 @@ pub(crate) fn note_loss(losses: &mut Vec<Instant>, device_since: Instant, now: I
 
 #[cfg(test)]
 mod loss_tests {
+    use webrender_api::{DocumentId, IdNamespace};
+
     use super::*;
+
+    #[test]
+    fn a_report_of_a_replaced_webrender_does_not_count() {
+        let painter = PainterId::next();
+        let gone = PainterId::next();
+        let report = |painter, need_repaint, generation| {
+            PaintMessage::NewWebRenderFrameReady(
+                painter,
+                DocumentId::new(IdNamespace(1), 1),
+                need_repaint,
+                generation,
+            )
+        };
+        let mut messages = vec![
+            report(painter, true, 1),
+            report(painter, false, 2),
+            report(gone, true, 2),
+        ];
+        let reports = take_frame_reports(&mut messages, |asked| (asked == painter).then_some(2));
+        assert_eq!(reports, [(painter, false)]);
+        assert!(messages.is_empty(), "no report is left to be handled");
+    }
 
     #[test]
     fn the_seventh_loss_in_two_minutes_is_one_too_many() {

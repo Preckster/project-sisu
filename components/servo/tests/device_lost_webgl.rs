@@ -1,0 +1,179 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The graphics device of a window with WebGL is lost (#1416). On Windows WebGL is on the
+//! software adapter: the window is renewed, and the contexts and their pictures stay. Elsewhere
+//! WebGL is on the device that is lost, and drawing ends.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use image::RgbaImage;
+use paint_api::rendering_context::SoftwareRenderingContext;
+use servo::{
+    Preferences, ScreenshotCaptureError, ServoDelegate, ServoError, WebView, WebViewBuilder,
+};
+use url::Url;
+
+use crate::common::{
+    ServoTest, WebViewDelegateImpl, show_webview_and_wait_for_rendering_to_be_ready,
+};
+
+const WITHIN: Duration = Duration::from_secs(30);
+
+/// A red canvas that the window shows, and a green one that it does not, which therefore has
+/// no image in WebRender.
+const PAGE: &str = "data:text/html,<body style='margin:0'>\
+    <canvas id=c width=50 height=50></canvas>\
+    <script>\
+    function fill(gl, r, g, b) { gl.clearColor(r, g, b, 1); gl.clear(gl.COLOR_BUFFER_BIT); }\
+    var shown = c.getContext('webgl'); fill(shown, 1, 0, 0);\
+    var hidden = new OffscreenCanvas(4, 4).getContext('webgl'); fill(hidden, 0, 1, 0);\
+    </script>";
+
+#[derive(Default)]
+struct Told {
+    stopped: Cell<usize>,
+    by_processor: Cell<usize>,
+}
+
+impl ServoDelegate for Told {
+    fn notify_error(&self, error: ServoError) {
+        match error {
+            ServoError::DrawingStopped => self.stopped.set(self.stopped.get() + 1),
+            ServoError::PagesDrawnByProcessor => self.by_processor.set(self.by_processor.get() + 1),
+            _ => {},
+        }
+    }
+}
+
+fn picture(servo_test: &ServoTest, webview: &WebView) -> Result<RgbaImage, ScreenshotCaptureError> {
+    let result = Rc::new(RefCell::new(None));
+    let callback_result = result.clone();
+    webview.take_screenshot(None, move |screenshot| {
+        *callback_result.borrow_mut() = Some(screenshot);
+    });
+    let asked = Instant::now();
+    servo_test.spin(|| result.borrow().is_none() && asked.elapsed() < WITHIN);
+    result.take().expect("no answer to a screenshot")
+}
+
+/// Shows [`PAGE`] in `context`.
+fn show(context: Rc<SoftwareRenderingContext>) -> (ServoTest, Rc<Told>, WebView) {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.network_proxy_mode = "none".into();
+        preferences.dom_offscreen_canvas_enabled = true;
+        builder.preferences(preferences)
+    });
+    let told = Rc::new(Told::default());
+    servo_test.servo().set_delegate(told.clone());
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), context)
+        .delegate(delegate.clone())
+        .url(Url::parse(PAGE).unwrap())
+        .build();
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    (servo_test, told, webview)
+}
+
+/// With the pages on a card, as far as the runner has one, and so with WebGL's pictures
+/// copied to it; then on the processor, which takes over after too many losses.
+#[cfg(windows)]
+#[test]
+fn test_a_window_with_webgl_is_renewed() {
+    use dpi::PhysicalSize;
+    use embedder_traits::RefreshDriver;
+    use servo::JSValue;
+
+    use crate::common::evaluate_javascript;
+
+    /// Pictures at once: nothing here waits for a screen.
+    struct AtOnce;
+
+    impl RefreshDriver for AtOnce {
+        fn observe_next_frame(&self, start_frame: Box<dyn Fn() + Send + 'static>) {
+            start_frame();
+        }
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    let context = Rc::new(
+        SoftwareRenderingContext::new_on_system_adapter(
+            PhysicalSize::new(200, 200),
+            false,
+            Rc::new(AtOnce),
+        )
+        .expect("a rendering context"),
+    );
+    let (servo_test, told, webview) = show(context.clone());
+    let before = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(before.get_pixel(10, 10).0, RED);
+
+    // Loses the device and returns the picture that the next one gives.
+    let lose = || {
+        assert!(context.lose_by_driver_for_testing());
+        webview.paint();
+        picture(&servo_test, &webview).expect("a picture from the new device")
+    };
+    let run = |script: &str| {
+        evaluate_javascript(&servo_test, webview.clone(), script).expect("the script")
+    };
+    let pixel_of = |name: &str| {
+        run(&format!(
+            "var p = new Uint8Array(4); \
+             {name}.readPixels(0, 0, 1, 1, {name}.RGBA, {name}.UNSIGNED_BYTE, p); p.join()"
+        ))
+    };
+
+    assert!(lose() == before, "the picture changed");
+    assert_eq!(pixel_of("hidden"), JSValue::String("0,255,0,255".into()));
+    // The context that was there draws on, and one that is made now draws too.
+    run("fill(shown, 0, 0, 1); \
+         var n = document.createElement('canvas'); n.width = n.height = 50; \
+         document.body.append(n); fill(n.getContext('webgl'), 1, 0, 0);");
+    let drawn = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(drawn.get_pixel(10, 10).0, BLUE);
+    assert_eq!(drawn.get_pixel(60, 40).0, RED);
+
+    // The seventh loss moves the pages to the processor.
+    for _ in 0..6 {
+        assert!(lose() == drawn, "the picture changed");
+    }
+    assert!(!context.draws_on_card());
+    assert_eq!((told.by_processor.get(), told.stopped.get()), (1, 0));
+    run("fill(shown, 1, 0, 0);");
+    let on_processor = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(on_processor.get_pixel(10, 10).0, RED);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn test_a_window_with_webgl_is_not_renewed() {
+    use dpi::PhysicalSize;
+
+    let context = Rc::new(
+        SoftwareRenderingContext::new(PhysicalSize::new(200, 200)).expect("a rendering context"),
+    );
+    let (servo_test, told, webview) = show(context.clone());
+    let before = picture(&servo_test, &webview).expect("a picture");
+    assert_eq!(before.get_pixel(10, 10).0, [255, 0, 0, 255]);
+
+    context.lose_for_testing();
+    webview.paint();
+    let lost = Instant::now();
+    servo_test.spin(|| told.stopped.get() == 0 && lost.elapsed() < WITHIN);
+    assert_eq!((told.stopped.get(), told.by_processor.get()), (1, 0));
+    assert_eq!(
+        picture(&servo_test, &webview),
+        Err(ScreenshotCaptureError::DrawingStopped)
+    );
+}
