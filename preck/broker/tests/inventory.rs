@@ -12,9 +12,20 @@
 //! also a `match` without a wildcard arm. A new *channel* is not caught by that; whoever gives a
 //! content process one adds its list here (`InitialScriptState` is where to look).
 //!
-//! Not lists here, because no content process holds the channel: `ConstellationCanvasMsg` (the
-//! constellation's own) and `GLPlayerMsg` (check 35). Answers that a content process writes into a
-//! sender that the first process sent it are values and not messages of a channel (F40).
+//! Not lists here:
+//!
+//! - `ConstellationCanvasMsg` (the constellation's own) and `GLPlayerMsg` (check 35): no content
+//!   process holds the channel. Answers that a content process writes into a sender that the first
+//!   process sent it are values and not messages of a channel (F40).
+//! - `preck_process`'s `FromChild`, from a content process to the launcher while it starts: the
+//!   type is the crate's own, and the launcher (`wait_for_step`) refuses what is out of turn.
+//! - On Windows, the control pipe over which a child asks the first process for channels and hands
+//!   it handles: requests of the `ipc-channel` fork itself, not a type of this repository
+//!   (`docs/decisions/0004-windows-transport.md`).
+//! - `ToBackend`, on a connection to client storage: `NewClientStorageConnection`, which would give
+//!   one, is refused (2, 3).
+//! - `opaque_body`, the handle to the body of an opaque answer: it comes with a kept answer, and the
+//!   mark that asks for one is always cleared (F43, section 6.0a).
 
 /// Where one message stands. The texts are for the reader of the lists; the tests read the rows.
 #[allow(dead_code)]
@@ -32,7 +43,7 @@ enum Stands {
     Own(&'static str),
     /// It names nothing that another process has.
     NamesNothing(&'static str),
-    /// Another process reads it, with rules of its own.
+    /// Another process reads it, not the first.
     NotToTheFirstProcess(&'static str),
 }
 
@@ -64,8 +75,6 @@ macro_rules! inventory {
     };
 }
 
-// The constellation: `ScriptToConstellationMessage`.
-
 // The embedder: `EmbedderMsg`.
 inventory! {
     embedder: embedder_traits::EmbedderMsg;
@@ -80,6 +89,7 @@ inventory! {
     Refused("27") => [ClipboardReadRefused, NotifyLoadStatusChanged, GetSelectedBluetoothDevice, OnDevtoolsStarted, RequestDevtoolsConnection],
 }
 
+// The constellation: `ScriptToConstellationMessage`.
 inventory! {
     constellation: servo_constellation_traits::ScriptToConstellationMessage;
     Checked("10") => [ConnectSharedWorker],
@@ -109,7 +119,18 @@ inventory! {
 // A service worker's manager to the constellation.
 inventory! {
     service_worker_manager: servo_constellation_traits::ServiceWorkerManagerMsg;
-    Open("F21") => [UpdateWorkerState, UpdateFound],
+    Partly("the manager's own gate, #1307", "F20") => [UpdateWorkerState, UpdateFound],
+}
+
+// What a worker's manager sends to a page's process, over a channel that the page made.
+inventory! {
+    shared_worker_client: servo_constellation_traits::SharedWorkerClientMessage;
+    NotToTheFirstProcess("a page's process reads it") => [Connected, Error, CspViolations],
+}
+
+inventory! {
+    service_worker_result: servo_constellation_traits::ServiceWorkerAlgorithmResult;
+    NotToTheFirstProcess("a page's process reads it") => [Job, MatchServiceWorkerRegistration, MessageFromWorker],
 }
 
 // The network: `CoreResourceMsg`, and what goes over the channels that a request brings.
@@ -328,6 +349,8 @@ const HELD_UNCHECKED: &[(&str, &str)] = &[
 const INVENTORY: &[(&str, &[(&str, Stands)])] = &[
     ("constellation", constellation::ROWS),
     ("service_worker_manager", service_worker_manager::ROWS),
+    ("shared_worker_client", shared_worker_client::ROWS),
+    ("service_worker_result", service_worker_result::ROWS),
     ("network", network::ROWS),
     ("file_manager", file_manager::ROWS),
     ("web_socket", web_socket::ROWS),
