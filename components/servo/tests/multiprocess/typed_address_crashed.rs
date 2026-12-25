@@ -295,6 +295,8 @@ fn test_a_typed_address_cuts_ties_when_the_old_page_crashes_while_it_loads() {
         test.server.held.load(Ordering::SeqCst) == 1
     });
     kill(process);
+    // A script runs only once the tab is said to be loaded, so this also sees that the address
+    // that is still on its way does not withhold that of the crash page.
     test.comes_true(
         &popup,
         "!!document.body?.textContent.includes('Servo crashed!')",
