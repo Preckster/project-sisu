@@ -639,6 +639,8 @@ These are the follow-ups. The ticket asks that the unchecked messages are filed 
 
 - **F52.** **Done by #728 ([its own page](process-broker/728-messages-for-a-port.md)).** The constellation kept the messages for a port on its way without a limit, and a content process chooses whether the port ever arrives.
 
+- **F53.** **Which sending ends a content process holds ([#1566](https://github.com/preck-dev/project-sisu/issues/1566)).** The smoke test compares a content process's handles with a written list, and requires of a channel that is shared that the process holds its sending end. It does not tell one channel from another: the first process does not write down which channel ends it gave to which process. That is owned by the work on the gates, that is by this page. To do: for each content process the first process records the channels whose sending ends it gave it, and either the list's check compares them or each gate shows that no other can reach the process. *Why it matters:* A gate judges what comes through it. A sending end that a process should not have goes round it.
+
 ### 6.0 Where the first process waits for a process to write (#558)
 
 Read once, by searching for blocking receives in the crates that run in the first process. The first row is changed by #558, the second by #645, those about WebGL by #779 and #858, and the one about GL video by #840; the others are **found by reading, not measured**.
