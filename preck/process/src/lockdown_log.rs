@@ -665,7 +665,7 @@ mod tests {
     /// which goes before an error code, and no thread could be made.
     #[test]
     fn clone3_is_on_the_list_though_no_log_shows_it() {
-        let listed = allow_list::content_rules(0, false).unwrap();
+        let listed = allow_list::content_rules(false).unwrap();
         assert!(listed.contains_key(&libc::SYS_clone3));
     }
 

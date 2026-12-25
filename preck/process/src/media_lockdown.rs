@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::{fs, io};
 
 use libc::{c_int, c_long};
-use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, apply_filter_all_threads};
+use seccompiler::{BpfProgram, apply_filter_all_threads};
 
 use crate::kind::ChildKind;
 use crate::lockdown::Lockdown;
@@ -887,6 +887,8 @@ fn restrict_with_landlock(list: &[PathBuf], own_threads: Option<&Path>) -> io::R
 }
 
 fn build_filters() -> io::Result<Vec<BpfProgram>> {
+    let mut programs = linux::keep_the_handler_and_hide_clone3()?;
+    programs.push(allow_list::threads_only()?);
     programs.push(allow_list::filter(allow_list::media_rules()?)?);
     Ok(programs)
 }
