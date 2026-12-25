@@ -214,7 +214,7 @@ use crate::pipeline::{Pipeline, TabPage};
 use crate::private_session::{NewPrivateSessionThreads, PrivateSessionThreads};
 use crate::serviceworker::ServiceWorkerUnprivilegedContent;
 use crate::session_history::{
-    LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut,
+    LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut, address_before,
 };
 use crate::sharedworker::{
     SharedWorkerManagerHandle, SharedWorkerManagerHost, SharedWorkerRecord,
@@ -803,18 +803,6 @@ const WARNINGS_BUFFER_SIZE: usize = 32;
 /// `EXIT_COMPONENT_WAIT`, after which the hang monitor ends scripts that still run and their
 /// synchronous requests; what it cannot end is left behind after this time.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
-
-/// The address of the entry that a document leaves for `new_url`, where `told` is the one that
-/// is known here. `document.open()` gives a blank document another address and says nothing of
-/// it: an address that cannot be rewritten to the new one is not the document's any more.
-fn address_before(told: ServoUrl, new_url: &ServoUrl) -> ServoUrl {
-    if told.can_be_rewritten_to(new_url) {
-        return told;
-    }
-    let mut url = new_url.clone();
-    url.set_fragment(None);
-    url
-}
 
 impl<STF, SWF> Constellation<STF, SWF>
 where
@@ -2435,8 +2423,17 @@ where
                 initial_about_blank,
             ),
             // Handle navigating to a fragment
-            ScriptToConstellationMessage::NavigatedToFragment(new_url, replacement_enabled) => {
-                self.handle_navigated_to_fragment(source_pipeline_id, new_url, replacement_enabled);
+            ScriptToConstellationMessage::NavigatedToFragment(
+                new_url,
+                replacement_enabled,
+                url_before,
+            ) => {
+                self.handle_navigated_to_fragment(
+                    source_pipeline_id,
+                    new_url,
+                    replacement_enabled,
+                    url_before,
+                );
             },
             // Handle a forward or back request
             ScriptToConstellationMessage::TraverseHistory(request) => {
@@ -2446,8 +2443,13 @@ where
                 }
             },
             // Handle a push history state request.
-            ScriptToConstellationMessage::PushHistoryState(history_state_id, url) => {
-                self.handle_push_history_state_msg(source_pipeline_id, history_state_id, url);
+            ScriptToConstellationMessage::PushHistoryState(history_state_id, url, url_before) => {
+                self.handle_push_history_state_msg(
+                    source_pipeline_id,
+                    history_state_id,
+                    url,
+                    url_before,
+                );
             },
             ScriptToConstellationMessage::ReplaceHistoryState(history_state_id, url) => {
                 self.handle_replace_history_state_msg(source_pipeline_id, history_state_id, url);
@@ -6694,12 +6696,14 @@ where
         pipeline_id: PipelineId,
         new_url: ServoUrl,
         history_handling: NavigationHistoryBehavior,
+        url_before: ServoUrl,
     ) {
         let ended = history_handling != NavigationHistoryBehavior::Replace &&
             self.end_traversal_of_frames(pipeline_id);
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
-                let old_url = address_before(pipeline.set_url(new_url.clone()), &new_url);
+                let old_url =
+                    address_before(pipeline.set_url(new_url.clone()), url_before, &new_url);
                 // The new entry has no state, as the document knows.
                 let old_state_id = pipeline.history_state_id.take();
                 (pipeline.webview_id, old_state_id, old_url)
@@ -7527,12 +7531,13 @@ where
         pipeline_id: PipelineId,
         history_state_id: HistoryStateId,
         url: ServoUrl,
+        url_before: ServoUrl,
     ) {
         let ended = self.end_traversal_of_frames(pipeline_id);
         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
             Some(pipeline) => {
                 let old_history_state_id = pipeline.history_state_id;
-                let old_url = address_before(pipeline.set_url(url.clone()), &url);
+                let old_url = address_before(pipeline.set_url(url.clone()), url_before, &url);
                 pipeline.history_state_id = Some(history_state_id);
                 (pipeline.webview_id, old_history_state_id, old_url)
             },

@@ -150,7 +150,7 @@ fn back_in_an_opened_document(multiprocess: bool) {
         "history.pushState(2, '', '/pushed')",
     ] {
         let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
-            .url(url.join("/page").expect("a URL").into_url())
+            .url(url.join("/page?q").expect("a URL").into_url())
             .build();
         assert!(wait_for_title(&servo_test, &webview, "page"));
         let run = |script: &str| {
@@ -170,7 +170,7 @@ fn back_in_an_opened_document(multiprocess: bool) {
             assert_eq!(last, wanted, "after `{change}`");
         };
         let at = "const there = frame.contentWindow; \
-                  there.location.pathname + there.location.hash + ' ' + there.log";
+                  there.location.pathname + there.location.search + there.location.hash + ' ' + there.log";
 
         run("const inner = frame.contentDocument; inner.open(); \
              inner.write('<p id=part>written'); inner.close();")
@@ -180,7 +180,7 @@ fn back_in_an_opened_document(multiprocess: bool) {
              there.onpopstate = event => there.log.push(String(event.state));")
         .expect("it listens");
         run("frame.contentWindow.history.back();").expect("it goes back");
-        wait_for(at, "/page null");
+        wait_for(at, "/page?q null");
     }
     let _ = server.close();
 }
