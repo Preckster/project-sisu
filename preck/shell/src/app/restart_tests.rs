@@ -45,12 +45,7 @@ fn groups(app: &App) -> Vec<(String, Option<(String, Colour, bool)>)> {
     saved
         .tabs
         .iter()
-        .map(|(address, group)| {
-            (
-                address.clone(),
-                group.map(|at| saved.groups[at].clone()),
-            )
-        })
+        .map(|(address, group)| (address.clone(), group.map(|at| saved.groups[at].clone())))
         .collect()
 }
 
@@ -76,12 +71,7 @@ fn one_run(run: &str, folder: &Path) {
     }
     // None of them is loaded, and putting one into a group from its menu loads none.
     let (group, _) = app.tabs.new_group(0).expect("the first tab");
-    let waiting = |app: &App| {
-        app.tabs
-            .iter()
-            .filter(|tab| tab.unloaded.is_some())
-            .count()
-    };
+    let waiting = |app: &App| app.tabs.iter().filter(|tab| tab.unloaded.is_some()).count();
     assert_eq!(waiting(&app), 3);
     let place = app
         .tabs
@@ -99,7 +89,9 @@ fn one_run(run: &str, folder: &Path) {
         .flat_map(|index| engine.requested_of(index))
         .collect();
     assert!(
-        !asked.iter().any(|url| url.starts_with("http://127.0.0.1:9/")),
+        !asked
+            .iter()
+            .any(|url| url.starts_with("http://127.0.0.1:9/")),
         "{asked:?}"
     );
 }

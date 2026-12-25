@@ -311,10 +311,12 @@ fn tab<'a, M: Clone + 'a>(
     // The fade is outside the tooltip, which comes and goes as the room for the words changes,
     // and the line's place is there also without the line: a tab that is made of other widgets
     // than before starts its colours anew.
+    let marked = tabs.marked == Some(Hit::Tab(index));
+    // A drag is the pointer's, which takes the keyboard's ring away: the mark is drawn anyway.
     let cell = ring(
-        paint,
+        paint.with_rings(paint.rings() || marked),
         Element::new(Faded::told(face, shares, pointed, paint.fades(), 0)),
-        keyboard || tabs.marked == Some(Hit::Tab(index)),
+        keyboard || marked,
     );
     // The line is laid over the space between this tab and the one before it.
     let line: Element<'a, M> = if line {
@@ -368,8 +370,9 @@ fn list<'a, M: Clone + 'a>(
                 let Some(label) = label_of(group) else {
                     continue;
                 };
-                let ringed = tabs.label_keyboard == Some(group) ||
-                    tabs.marked == Some(Hit::Label(group));
+                let marked = tabs.marked == Some(Hit::Label(group));
+                let ringed = tabs.label_keyboard == Some(group) || marked;
+                let paint = paint.with_rings(paint.rings() || marked);
                 (
                     Key::Label(group),
                     group_view::label(paint, label, ringed, tabs.hints),

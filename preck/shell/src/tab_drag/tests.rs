@@ -7,7 +7,7 @@
 use super::*;
 use crate::group_row::{Sizes, entries};
 use crate::tab::group::Colour;
-use crate::tab::{Tab, Tabs};
+use crate::tab::{Tab, TabId, Tabs};
 
 const SIZES: Sizes = Sizes {
     room: 4000.0,
@@ -29,7 +29,7 @@ fn lay_out(tabs: &Tabs) -> Strip {
 /// A list of tabs, and the numbers that they had in the order they were opened.
 struct Row {
     tabs: Tabs,
-    ids: Vec<u64>,
+    ids: Vec<TabId>,
 }
 
 impl Row {
@@ -102,7 +102,9 @@ impl Row {
             if let Some(group) = group {
                 let (first, last) = self.tabs.span(*group).expect("has tabs");
                 assert!(
-                    groups[first..=last].iter().all(|other| *other == Some(*group)),
+                    groups[first..=last]
+                        .iter()
+                        .all(|other| *other == Some(*group)),
                     "{at}: {groups:?}"
                 );
             }
@@ -145,7 +147,10 @@ fn gr6_an_open_group_is_joined_between_its_label_and_its_first_tab() {
     assert_eq!(row.state(), start);
     // Past the label it is in the group, in the same place in the list.
     assert_eq!(row.drag(0, row.at(Hit::Label(group), 0.8)), None);
-    assert_eq!(row.state(), [(0, Some(group)), (1, Some(group)), (2, Some(group))]);
+    assert_eq!(
+        row.state(),
+        [(0, Some(group)), (1, Some(group)), (2, Some(group))]
+    );
 }
 
 #[test]

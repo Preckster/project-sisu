@@ -10,12 +10,11 @@
 use iced::Point;
 
 use super::*;
-use crate::appearance;
 use crate::cli::Options;
 use crate::commands::{Key, Shortcut};
 use crate::group_row::Entry;
-use crate::look;
 use crate::tab::Tab;
+use crate::{appearance, look};
 
 /// A window with four tabs, the first of them shown and the two in the middle in a group.
 fn window() -> (App, GroupId) {
@@ -101,7 +100,8 @@ fn gr5_a_tab_held_on_another_is_marked_and_dropped_makes_a_group() {
     press(&mut app, Hit::Tab(0));
     let onto = at(&app, Hit::Tab(3), 0.5);
     // Coming from the left, past the group: the tab moves on the way, so go by the far end.
-    move_to(&mut app, at(&app, Hit::Tab(3), 0.9));
+    let x = at(&app, Hit::Tab(3), 0.9);
+    move_to(&mut app, x);
     assert_eq!(app.tabs.place_of(ids[0]), Some(3));
     let back = at(&app, Hit::Tab(2), 0.5);
     assert!(back < onto);
@@ -111,7 +111,10 @@ fn gr5_a_tab_held_on_another_is_marked_and_dropped_makes_a_group() {
     assert_eq!(app.drag_mark(), Some(Hit::Tab(2)));
     release(&mut app);
     let group = app.tabs.get(2).and_then(|tab| tab.group).expect("a group");
-    assert_eq!(state(&app)[2..], [(ids[3], Some(group)), (ids[0], Some(group))]);
+    assert_eq!(
+        state(&app)[2..],
+        [(ids[3], Some(group)), (ids[0], Some(group))]
+    );
     assert_eq!(app.tabs_said.as_deref(), Some("Tab group Orange made."));
     assert_eq!(app.drag_mark(), None);
 }
@@ -121,7 +124,8 @@ fn gr5_letting_go_without_the_mark_groups_nothing() {
     let (mut app, _) = window();
     press(&mut app, Hit::Tab(3));
     let before = state(&app);
-    move_to(&mut app, at(&app, Hit::Tab(0), 0.5));
+    let x = at(&app, Hit::Tab(0), 0.5);
+    move_to(&mut app, x);
     release(&mut app);
     assert_eq!(state(&app), before);
     // The hold that ran out afterwards marks nothing.
@@ -133,11 +137,14 @@ fn gr5_letting_go_without_the_mark_groups_nothing() {
 fn gr5_a_hold_that_was_left_marks_nothing() {
     let (mut app, _) = window();
     press(&mut app, Hit::Tab(3));
-    move_to(&mut app, at(&app, Hit::Tab(0), 0.5));
+    let x = at(&app, Hit::Tab(0), 0.5);
+    move_to(&mut app, x);
     let first = app.drag.hold;
     // Off the middle half, and back: the time starts again.
-    move_to(&mut app, at(&app, Hit::Tab(0), 0.9));
-    move_to(&mut app, at(&app, Hit::Tab(0), 0.5));
+    let x = at(&app, Hit::Tab(0), 0.9);
+    move_to(&mut app, x);
+    let x = at(&app, Hit::Tab(0), 0.5);
+    move_to(&mut app, x);
     send(&mut app, Message::TabHeld(first));
     assert_eq!(app.drag_mark(), None);
     wait(&mut app);
@@ -152,7 +159,8 @@ fn gr5_a_tab_dropped_on_a_folded_label_joins_the_group_and_opens_it() {
     let ids: Vec<TabId> = state(&app).iter().map(|tab| tab.0).collect();
     let _ = app.toggle_group(group);
     press(&mut app, Hit::Tab(3));
-    move_to(&mut app, at(&app, Hit::Label(group), 0.5));
+    let x = at(&app, Hit::Label(group), 0.5);
+    move_to(&mut app, x);
     wait(&mut app);
     assert_eq!(app.drag_mark(), Some(Hit::Label(group)));
     release(&mut app);
@@ -170,13 +178,15 @@ fn gr5_escape_puts_back_the_place_and_the_group_that_the_drag_took_apart() {
     let before = state(&app);
     let named = app.tabs.group(group).cloned();
     press(&mut app, Hit::Tab(1));
-    move_to(&mut app, at(&app, Hit::Tab(3), 0.9));
+    let x = at(&app, Hit::Tab(3), 0.9);
+    move_to(&mut app, x);
     assert_eq!(app.tabs.group(group), None, "its only tab left");
     escape(&mut app);
     assert_eq!(state(&app), before);
     assert_eq!(app.tabs.group(group).cloned(), named);
     // The drag is over.
-    move_to(&mut app, at(&app, Hit::Tab(3), 0.9));
+    let x = at(&app, Hit::Tab(3), 0.9);
+    move_to(&mut app, x);
     assert_eq!(state(&app), before);
 }
 
