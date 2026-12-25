@@ -47,12 +47,16 @@ promise_test(async () => {
   assert_equals($("lines").scrollHeight, 80);
 }, "Inline boxes on hidden lines have their rectangles");
 
+// Not as in Chrome, which paints and hits this content once it is scrolled to. Here it is
+// hidden, as it was when it was left out of the fragment tree.
 promise_test(async () => {
   await document.fonts.ready;
   for (const [id, box] of [["third", "blocks"], ["on-line", "lines"], ["last", "lines"]]) {
-    $(box).scrollIntoView();
+    $(id).scrollIntoView();
+    assert_greater_than($(box).scrollTop, 0, `${id} is scrolled into the box`);
     const rect = $(id).getBoundingClientRect();
     assert_not_equals(document.elementFromPoint(rect.left + 1, rect.top + 1), $(id), id);
+    $(box).scrollTop = 0;
   }
   scrollTo(0, 0);
 }, "Hidden content cannot be hit, not even a positioned box with a stacking context");
