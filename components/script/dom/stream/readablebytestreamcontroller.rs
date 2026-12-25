@@ -1499,13 +1499,6 @@ impl ReadableByteStreamController {
             .set(self.queue_total_size.get() + byte_length as f64);
     }
 
-    pub(crate) fn in_memory(&self) -> bool {
-        let Some(underlying_source) = self.underlying_source.get() else {
-            return false;
-        };
-        underlying_source.in_memory()
-    }
-
     pub(crate) fn get_in_memory_bytes(&self, cx: &mut JSContext) -> Option<Vec<u8>> {
         let underlying_source = self.underlying_source.get()?;
         if !underlying_source.in_memory() {
