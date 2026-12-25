@@ -4,7 +4,7 @@
      License, v. 2.0. If a copy of the MPL was not distributed with this
      file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 
-# Check 65: what waits for a request that is turned away (#1731)
+# Check 66: what waits for a request that is turned away (#1731)
 
 A gate turns a message away when a sender in it is over a bound, and some gates answer it all the
 same (section 5.0 of [the first process's checks](../process-broker.md) lists them). One rule holds
@@ -23,7 +23,7 @@ for all of them, in `gate.rs`:
 The storage thread answers an index operation with an error too when the database is gone
 (`AsyncSchemaOperation::notify_error`).
 
-Tests: `check_65_*` (`preck/broker/tests/turned_away.rs`), `check_63_*`
+Tests: `check_66_*` (`preck/broker/tests/turned_away.rs`), `check_63_*`
 (`preck/broker/tests/indexeddb_bounds.rs`),
 `test_an_index_operation_on_a_database_that_is_gone_is_answered`
 (`components/storage/tests/storage_thread.rs`).

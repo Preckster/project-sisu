@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! **Check 65, a fetch that is turned away** (issue #1731): what waits in the first process for
+//! **Check 66, a fetch that is turned away** (issue #1731): what waits in the first process for
 //! its answer is the sender and the answer, counted with the answer's size and its descriptor,
 //! and every one is answered, also when the process's share of descriptors is used up.
 
@@ -128,7 +128,7 @@ fn full_gate(record: &Arc<ProcessRecord>) -> FullGate {
 }
 
 #[test]
-fn check_65_a_fetch_that_is_turned_away_keeps_its_answer_only_and_is_counted() {
+fn check_66_a_fetch_that_is_turned_away_keeps_its_answer_only_and_is_counted() {
     const SIZE: usize = 4 * 1024 * 1024;
     const FETCHES: usize = 32;
     let _one = one_at_a_time();
@@ -167,7 +167,7 @@ fn check_65_a_fetch_that_is_turned_away_keeps_its_answer_only_and_is_counted() {
 }
 
 #[test]
-fn check_65_without_a_descriptor_left_the_gate_waits_and_every_fetch_is_answered() {
+fn check_66_without_a_descriptor_left_the_gate_waits_and_every_fetch_is_answered() {
     let _one = one_at_a_time();
     // 120 descriptors for content processes: 32 for the process itself, 4 for each of the 12
     // senders of the gate, and so 40 owed answers of 1 each.
