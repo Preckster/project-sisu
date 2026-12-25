@@ -1077,8 +1077,11 @@ impl ParserContext {
 
     /// <https://html.spec.whatwg.org/multipage/#creating-a-policy-container-from-a-fetch-response>
     fn create_policy_container_from_fetch_response(metadata: &Metadata) -> PolicyContainer {
-        // TODO Step 1. If response's URL's scheme is "blob", then return a clone of response's
+        // Step 1. If response's URL's scheme is "blob", then return a clone of response's
         // URL's blob URL entry's environment's policy container.
+        if let Some(blob) = &metadata.blob_url_policy {
+            return blob.policy_container.clone();
+        }
 
         // Step 2. Let result be a new policy container.
         // TODO Step 6. Parse Integrity-Policy headers with response and result.

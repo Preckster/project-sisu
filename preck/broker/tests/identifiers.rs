@@ -28,6 +28,7 @@ use net_traits::blob_url_store::{BlobBuf, BlobResolver, BlobURLStoreError, UrlWi
 use net_traits::filemanager_thread::{
     FileManagerThreadError, FileManagerThreadMsg, GetTokenForFileReply, RelativePos,
 };
+use net_traits::policy_container::BlobUrlPolicy;
 use net_traits::request::{
     InsecureRequestsPolicy, Origin, PreloadId, PreloadKey, PreloadedResources, RedirectMode,
     Referrer, RequestBuilder, RequestClient, RequestId, RequestMode,
@@ -1151,6 +1152,20 @@ fn blob_arms(of: &ImmutableOrigin) -> Vec<(&'static str, CoreResourceMsg, Answer
             "DecRef",
             CoreResourceMsg::ToFileManager(FileManagerThreadMsg::DecRef(id, o(), dec_ref)),
             answered_with_an_origin_error(dec_ref_answer),
+        ),
+        (
+            "SetBlobURLPolicy",
+            CoreResourceMsg::ToFileManager(FileManagerThreadMsg::SetBlobURLPolicy(
+                id,
+                Box::new(BlobUrlPolicy {
+                    policy_container: Default::default(),
+                    insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+                    upgrade_insecure_navigations_set: Default::default(),
+                }),
+                o(),
+            )),
+            // Nothing waits for it.
+            Box::new(|| true),
         ),
         (
             "ActivateBlobURL",

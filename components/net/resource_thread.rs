@@ -337,7 +337,9 @@ fn refuse_to_keep(msg: CoreResourceMsg) -> Option<CoreResourceMsg> {
         CoreResourceMsg::SetHistoryState(..) |
         CoreResourceMsg::NetworkMediator(..) |
         CoreResourceMsg::ToFileManager(
-            FileManagerThreadMsg::PromoteMemory(..) | FileManagerThreadMsg::SelectFiles(..),
+            FileManagerThreadMsg::PromoteMemory(..) |
+            FileManagerThreadMsg::SetBlobURLPolicy(..) |
+            FileManagerThreadMsg::SelectFiles(..),
         ) => None,
         // The request is cancelled before it starts, but its preload would still be noted.
         CoreResourceMsg::Fetch(mut request_builder, channels) => {

@@ -392,7 +392,7 @@ What a content process can send to the first process is what it holds the sendin
 | Message | Checked | By |
 | --- | --- | --- |
 | `SelectFiles` | **Yes** | a page that the constellation put into the process, an origin whose site it holds, and paths named without a picker only as a WebDriver session named them for the page (25) |
-| `ReadFile`, `PromoteMemory`, `AddSlicedURLEntry`, `DecRef`, `ActivateBlobURL`, `RevokeBlobURL` | **Yes** | an origin whose site the process holds (23) |
+| `ReadFile`, `PromoteMemory`, `AddSlicedURLEntry`, `DecRef`, `ActivateBlobURL`, `RevokeBlobURL`, `SetBlobURLPolicy` | **Yes** | an origin whose site the process holds (23) |
 | `GetTokenForFile` | **Its answer** | passed on; the token in the answer is the process's, and the senders in it are gates (24) |
 | `RevokeTokenForFile` | **No** | refused: nothing sends it, and a token is revoked through the gate of the answer (24) |
 

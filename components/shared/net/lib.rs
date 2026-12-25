@@ -1567,6 +1567,8 @@ pub struct Metadata {
     pub tls_security_info: Option<TlsSecurityInfo>,
     /// Redirect taint of response
     pub redirect_taint: RedirectTaint,
+    /// The policies of the maker of a `blob:` URL, see [`policy_container::BlobUrlPolicy`].
+    pub blob_url_policy: Option<Box<policy_container::BlobUrlPolicy>>,
 }
 
 impl Metadata {
@@ -1586,6 +1588,7 @@ impl Metadata {
             redirected: false,
             tls_security_info: None,
             redirect_taint: Default::default(),
+            blob_url_policy: None,
         }
     }
 

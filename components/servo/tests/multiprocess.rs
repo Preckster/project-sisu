@@ -39,6 +39,7 @@ mod multiprocess {
     pub(crate) mod back_over_pushed_state;
     pub(crate) mod back_while_loading;
     pub(crate) mod bitmaprenderer;
+    pub(crate) mod blob_policy;
     pub(crate) mod blob_slices;
     pub(crate) mod blob_slices_collected;
     pub(crate) mod broken_off_answers;

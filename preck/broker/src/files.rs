@@ -217,6 +217,9 @@ pub fn check(record: &ProcessRecord, message: &FileManagerThreadMsg) -> Result<(
         FileManagerThreadMsg::DecRef(_, origin, _) => {
             blob_of_a_held_origin(record, "DecRef", origin)
         },
+        FileManagerThreadMsg::SetBlobURLPolicy(_, _, origin) => {
+            blob_of_a_held_origin(record, "SetBlobURLPolicy", origin)
+        },
         FileManagerThreadMsg::ActivateBlobURL(_, _, origin) => {
             blob_of_a_held_origin(record, "ActivateBlobURL", origin)
         },
@@ -252,6 +255,7 @@ pub(crate) fn too_late(record: &ProcessRecord, message: &FileManagerThreadMsg) -
         FileManagerThreadMsg::PromoteMemory(..) |
         FileManagerThreadMsg::AddSlicedURLEntry(..) |
         FileManagerThreadMsg::DecRef(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::ActivateBlobURL(..) |
         FileManagerThreadMsg::RevokeBlobURL(..) |
         FileManagerThreadMsg::GetTokenForFile(..) |
@@ -281,6 +285,7 @@ pub fn answer_refusal(message: FileManagerThreadMsg) {
         // Dropped: the reply channel closes, and the one that waits for the token sees that.
         FileManagerThreadMsg::GetTokenForFile(..) |
         FileManagerThreadMsg::PromoteMemory(..) |
+        FileManagerThreadMsg::SetBlobURLPolicy(..) |
         FileManagerThreadMsg::RevokeTokenForFile(..) => {},
     }
 }
