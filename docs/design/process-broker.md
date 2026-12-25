@@ -15,7 +15,7 @@ Issue #95, step 11 of [`process-split.md`](process-split.md) (gap G7 of its sect
 
 Nothing here is called a security boundary. The audit of section 8 of [`process-lockdown-windows.md`](process-lockdown-windows.md) has not been done. This note says what is checked, what is not, and how each check was shown to work.
 
-**Where a new check is written:** on a page of its own, `process-broker/<issue>-<words>.md`, named by the issue and not by a letter. Here it gets only its line in the table of checks (section 3), with a link to that page, and a row F in section 6 if something is left (in its place by number, with an empty line on each side). No new section is added under 4.
+**Where a new check is written:** on a page of its own, `process-broker/<issue>-<words>.md`, named by the issue: its rule, its tests and its mutants. This page gets no line for it, because pull requests that add rows at the end of one table conflict with each other (issue #1511). The table of checks (section 3) holds the numbered checks of before that and takes no new rows; a later check is known by the number of its issue, and the folder is the list of them. A change to a check that has a row edits that row. If something is left, it gets a row F in section 6 (in its place by number, with an empty line on each side). No new section is added under 4.
 
 ## 1. The gap
 
@@ -283,7 +283,7 @@ With nothing removed all pass: 29 unit tests (12 in `src/record.rs`, 17 in `src/
 
 ### The pages of the checks from 13 on
 
-Until December 2026 these were sections 4.1a to 4.1y of this page. New pages are linked from the table of checks, not from here.
+Until December 2026 these were sections 4.1a to 4.1y of this page. Later pages are not listed here: they are in [the folder](process-broker/).
 
 | Was | Page |
 | --- | --- |
