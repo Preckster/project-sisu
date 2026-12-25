@@ -134,6 +134,10 @@ jobs:
       - name: Tests of the check of a release's tag (etc/ci/check_release_version.py)
         run: python3 etc/ci/check_release_version.py --self-test
 
+      # What a release build runs so that no legal text is still to be written (issue #553).
+      - name: Tests of the check of the legal texts (etc/ci/check_legal_texts.py)
+        run: python3 etc/ci/check_legal_texts.py --self-test
+
       # What names the tests that passed only on a retry in the two build workflows (issue #879).
       - name: Tests of the list of retried tests (etc/ci/flaky_tests.py)
         run: python3 etc/ci/flaky_tests.py --self-test

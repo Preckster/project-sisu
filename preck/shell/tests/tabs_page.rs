@@ -217,6 +217,7 @@ fn three_tabs_switch_close_reopen_and_are_there_after_a_restart() {
         1.0,
         Url::parse(&address("one")).unwrap(),
         Some(hook),
+        None,
         false,
     )
     .expect("the engine starts");

@@ -133,6 +133,7 @@ fn every_page_and_frame_is_told_of_less_motion_only_while_the_setting_is_on() {
         1.0,
         address.clone(),
         None,
+        None,
         true,
     )
     .expect("the engine starts");

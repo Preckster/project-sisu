@@ -126,6 +126,9 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) crashes: Cell<usize>,
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
+    /// The addresses that a navigation was asked for.
+    pub(crate) navigations: RefCell<Vec<url::Url>>,
+    pub(crate) deny_navigations: Cell<bool>,
     pub(crate) middle_presses: Cell<usize>,
     /// The press that the last of those named.
     pub(crate) middle_press: Cell<Option<InputEventId>>,
@@ -152,6 +155,8 @@ impl WebViewDelegateImpl {
         self.crashes.set(0);
         *self.input_event_result.borrow_mut() = None;
         self.input_events_handled.set(0);
+        self.navigations.borrow_mut().clear();
+        self.deny_navigations.set(false);
         self.middle_presses.set(0);
         self.middle_press.set(None);
         self.middle_links.borrow_mut().clear();
@@ -177,12 +182,27 @@ impl WebViewDelegateImpl {
 }
 
 impl WebViewDelegate for WebViewDelegateImpl {
+    fn request_navigation(&self, _webview: WebView, request: servo::NavigationRequest) {
+        self.navigations.borrow_mut().push(request.url.clone());
+        if self.deny_navigations.get() {
+            request.deny();
+        } else {
+            request.allow();
+        }
+    }
+
     fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
         self.middle_press.set(Some(press));
         self.middle_presses.set(self.middle_presses.get() + 1);
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url, document_url: url::Url) {
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: url::Url,
+        document_url: url::Url,
+        _link: servo::LinkLoad,
+    ) {
         self.middle_links.borrow_mut().push((url, document_url));
     }
 

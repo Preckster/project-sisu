@@ -79,7 +79,9 @@ fn check(build: impl FnOnce(&mut DisplayListBuilder)) -> Checked<Vec<(u32, u32)>
 
 /// The pages that the list embeds, by WebRender's two numbers.
 fn embedded_pages(list: &BuiltDisplayList, page: PipelineId) -> Checked<Vec<(u32, u32)>> {
-    let pages = read(list, page, |_| ())?.embedded.into_iter();
+    let pages = read(list, page, &|key| key == IMAGE, |_| ())?
+        .embedded
+        .into_iter();
     Ok(pages.map(|(named, _)| (named.0, named.1)).collect())
 }
 
@@ -825,7 +827,7 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
     use MixBlendMode::{Multiply, Normal};
     use TransformStyle::{Flat, Preserve3D};
     let depth = |build: Step| {
-        let depth = read(&list(build), PAGE, |_| ()).expect("a whole list");
+        let depth = read(&list(build), PAGE, &|_| true, |_| ()).expect("a whole list");
         (depth.deepest, depth.embedded)
     };
     let nested = |stacking_contexts, spatial_nodes| Nesting {
@@ -857,7 +859,7 @@ fn check_18_the_depth_of_a_list_is_that_of_its_layers() {
             push(builder);
             builder.pop_stacking_context();
         });
-        let depth = read(&whole, PAGE, |_| ()).expect(what);
+        let depth = read(&whole, PAGE, &|_| true, |_| ()).expect(what);
         assert_eq!(depth.deepest, nested(count, 2), "{what}");
     }
     // An embedded page is as deep as its place, not as the deepest that the list has.
@@ -1188,6 +1190,57 @@ fn check_18_a_list_names_and_defines_clips_in_turn() {
             defined,
             Err("defines a clip chain out of turn"),
             "{chain:?}"
+        );
+    }
+}
+
+/// Each kind of item that names an image (issue #1421), with the image that `check` gives the
+/// process and with another.
+#[test]
+fn check_18_a_list_names_only_the_images_of_its_process() {
+    fn image(builder: &mut DisplayListBuilder, key: ImageKey) {
+        let alpha = AlphaType::PremultipliedAlpha;
+        let auto = ImageRendering::Auto;
+        builder.push_image(&common(), bounds(), auto, alpha, key, ColorF::WHITE);
+    }
+    fn repeating_image(builder: &mut DisplayListBuilder, key: ImageKey) {
+        builder.push_repeating_image(
+            &common(),
+            bounds(),
+            bounds().size(),
+            LayoutSize::zero(),
+            ImageRendering::Auto,
+            AlphaType::PremultipliedAlpha,
+            key,
+            ColorF::WHITE,
+        );
+    }
+    fn border(builder: &mut DisplayListBuilder, key: ImageKey) {
+        let widths = webrender_api::units::LayoutSideOffsets::new(2.0, 2.0, 2.0, 2.0);
+        let source = NinePatchBorderSource::Image(key, ImageRendering::Auto);
+        builder.push_border(&common(), bounds(), widths, nine_patch(source, 8));
+    }
+    fn mask(builder: &mut DisplayListBuilder, key: ImageKey) {
+        let mask = ImageMask {
+            image: key,
+            rect: bounds(),
+        };
+        builder.define_clip_image_mask(root().spatial_id, mask, &[], FillRule::Nonzero);
+    }
+    type Push = fn(&mut DisplayListBuilder, ImageKey);
+    let kinds: [(&str, Push); 4] = [
+        ("an image", image),
+        ("a repeating image", repeating_image),
+        ("a border of an image", border),
+        ("a mask", mask),
+    ];
+    let other = ImageKey(IdNamespace(1), 2);
+    for (what, push) in kinds {
+        assert_eq!(check(|builder| push(builder, IMAGE)), Ok(vec![]), "{what}");
+        assert_eq!(
+            check(|builder| push(builder, other)),
+            Err(NOT_ITS_IMAGE),
+            "{what}"
         );
     }
 }

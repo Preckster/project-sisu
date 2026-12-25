@@ -29,9 +29,10 @@ tests![
 ];
 
 /// The page gives a port to a frame of another site, which sends it on to a worker that does not
-/// take it: in the task in which it got the port, or with `?later` after it has taken it. The page posts more into it than one process may have waiting, then sends 100
-/// messages through a second port to a worker of its own. With `?closed` it removes the frame
-/// before it posts: the port stays on its way, and no page of the other site is left.
+/// take it: in the task in which it got the port, or with `?later` after it has taken it. The page
+/// posts more into it than one process may have waiting, then sends 100 messages through a second
+/// port to a worker of its own. With `?closed` it removes the frame before it posts: the port stays
+/// on its way, and no page of the other site is left.
 const PAGE: &str = r#"<!doctype html><title>starting</title><body><script>
     const frame = document.createElement("iframe");
     frame.src = `http://127.0.0.1:${location.port}/frame.html${location.search}`;

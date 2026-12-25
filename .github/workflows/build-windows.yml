@@ -399,10 +399,23 @@ jobs:
           Get-Content $errFile -ErrorAction SilentlyContinue
           "preck-headless smoke --sandbox as a user who is no administrator ended with $code"
 
+          # What is left is named before it is ended (issue #1584): the command line says
+          # whether it is servoshell or a content process, the age and the parent which run of
+          # the test started it, and suspended threads that it was never let run.
           $left = @(Get-Process -Name servoshell, preck-headless -ErrorAction SilentlyContinue)
           if ($left.Count -gt 0) {
-            $left | Stop-Process -Force
-            throw "The step left $($left.Count) process(es) running; they have been ended."
+            foreach ($one in $left) {
+              $about = Get-CimInstance Win32_Process -Filter "ProcessId = $($one.Id)" -ErrorAction SilentlyContinue
+              if ($null -eq $about) {
+                "left running: $($one.ProcessName) $($one.Id), which ended before it could be asked about"
+                continue
+              }
+              $age = [int]((Get-Date) - $about.CreationDate).TotalSeconds
+              $suspended = @($one.Threads | Where-Object { $_.ThreadState -eq 'Wait' -and $_.WaitReason -eq 'Suspended' })
+              "left running: $($one.ProcessName) $($one.Id), $age s old, parent $($about.ParentProcessId), $($suspended.Count) of $($one.Threads.Count) thread(s) suspended: $($about.CommandLine)"
+            }
+            $left | Stop-Process -Force -ErrorAction SilentlyContinue
+            throw "The step left $($left.Count) process(es) running ($(($left | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')); they have been ended."
           }
           # The test has to have run as that user, with content processes under the pieces: a
           # step that passed without those lines would have tested something else.
@@ -610,6 +623,8 @@ jobs:
           Test-Shell --check-tabs --profile $profile
           Test-Shell --check-tabs-again --profile $profile
           Test-Shell --check-downloads --profile (Join-Path $env:RUNNER_TEMP 'preck-split-downloads-profile') --downloads-folder (Join-Path $env:RUNNER_TEMP 'preck-split-downloads')
+          # Issue #945: the window's own option for the lockdown.
+          Test-Shell --sandbox --check
 
       - name: Keep the pictures of the page test of downloads (kept for 14 days)
         if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
