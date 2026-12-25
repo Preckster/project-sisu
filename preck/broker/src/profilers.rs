@@ -452,6 +452,10 @@ pub fn namespace_gate_at(
                 if record.is_closed() {
                     return;
                 }
+                // What is held for the rate is what the process has sent already (#1334).
+                if record.broke_the_rules() {
+                    held.clear();
+                }
                 // How long to wait for the next request; none if nothing is held (then block).
                 let look = match held.front() {
                     None => None,
