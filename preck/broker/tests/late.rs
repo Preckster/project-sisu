@@ -676,6 +676,24 @@ fn a_fetch_read_before_the_close_and_its_cancel_are_not_counted() {
     assert_eq!(record.refused(), 0, "{:?}", record.refusals());
 }
 
+/// A `keepalive` prefetch that was read while the record was open: the rules do not pass it on
+/// for a record that is closed by then either.
+#[test]
+fn a_prefetch_read_before_the_close_is_not_passed_on() {
+    let (record, webview) = process();
+    let (to_network, port) = channel::<CoreResourceMsg>().expect("a channel");
+    let gate = preck_broker::resource::gate(&record, to_network, |record, message| {
+        record.close();
+        preck_broker::resource::rule(record, message)
+    });
+    let mut builder = fetch_builder(webview, RequestMode::NoCors);
+    builder.keep_alive = true;
+    gate.send(CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch))
+        .expect("the gate takes it");
+    assert!(port.try_recv_timeout(Duration::from_secs(2)).is_err());
+    assert_eq!(record.refused(), 0, "{:?}", record.refusals());
+}
+
 /// Every process may ask for a namespace, so a request that is read after the collection is
 /// dropped.
 #[test]
