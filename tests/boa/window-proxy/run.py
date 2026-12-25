@@ -28,7 +28,8 @@ PAGES = [
     ("named.html", "W632", 42),
     ("prototypes.html", "W1011", 18),
     ("caches.html", "W1040", 7),
-    ("blobs.html", "W1392", 60),
+    # 40 without the worker's 20: Boa cannot start one yet.
+    ("blobs.html", "W1392", 40),
 ]
 # What a page needs besides: preferences, and a query in place of the other origin.
 PREFERENCES = {

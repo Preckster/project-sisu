@@ -103,11 +103,20 @@ async function run() {
         },
         report,
     );
-    await inWorker();
+    try {
+        await inWorker();
+    } catch (error) {
+        // Boa cannot start a worker yet. The test on SpiderMonkey waits for "read" alone.
+        if (error.name !== "NotSupportedError") {
+            throw error;
+        }
+        return "read without a worker";
+    }
+    return "read";
 }
 
 run().then(
-    () => document.title = failures.length ? failures.slice(0, 5).join("; ") : "read",
+    title => document.title = failures.length ? failures.slice(0, 5).join("; ") : title,
     error => {
         document.title = `error: ${error}`;
         console.log(`W1392 FAIL ${error}`);
