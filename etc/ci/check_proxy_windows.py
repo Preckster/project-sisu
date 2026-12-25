@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""With a proxy set, nothing of the browser window goes past it, on Windows (docs/releasing.md, step 17).
+
+Usage: python etc/ci/check_proxy_windows.py target\\debug\\preck-shell.exe RESULTS_FOLDER
+       python etc/ci/check_proxy_windows.py --self-test
+
+It needs an administrator on a Windows that nothing else uses: it clears the Security log and the log of the DNS
+client, turns the audit of the firewall's connections on and captures the computer's packets. Each run is recorded
+three ways: the firewall's log (event 5156, and 5157 for a blocked one) names the program of every connection, the
+log of the DNS client (event 3006) names the program that asked for a name, and `pktmon` holds the packets that
+left the computer, whoever sent them.
+
+The page and its rows are those of `check_proxy_leaks.py`, and after them a download. A second page is a real HTTPS
+page, for the certificate checks, and a third run only starts the browser and closes it. Each is run without a proxy
+(the control, which must show the program's lookups and direct connections, or nothing here proves anything), with
+an HTTP proxy and with a SOCKS5 proxy, both set in the settings of the profile. A run with no browser shows what the
+computer does by itself. `report.txt` in RESULTS_FOLDER holds every run; the captures are not kept.
+"""
+
+import csv
+import io
+import ipaddress
+import os
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ElementTree
+from dataclasses import dataclass, field
+
+import check_proxy_leaks as linux
+
+# The one real page. Its host and those of what it loads are the only ones that the proxy connects to.
+REAL_PAGE = "https://www.digicert.com/"
+REAL_HOST = "www.digicert.com"
+DOWNLOAD_HOST = "download.invalid"
+DOWNLOAD_BODY = b"the downloaded file\n" * 1000
+# After the rows of the Linux test: say that the page got that far, and then ask for a file.
+MORE_OF_THE_PAGE = f"""<script>
+setTimeout(() => fetch('/done'), 10000);
+setTimeout(() => {{ location.href = 'http://{DOWNLOAD_HOST}/file.bin'; }}, 14000);
+</script>
+"""
+# Rows whose lookup the control must show, so that the other runs cannot pass without having tried them.
+MUST_BE_LOOKED_UP = [
+    "frame.invalid",
+    "image.invalid",
+    "script.invalid",
+    "fetch.invalid",
+    "ws.invalid",
+    "wss.invalid",
+    DOWNLOAD_HOST,
+]
+# The audit subcategory "Filtering Platform Connection"; by its number, which is the same in every language.
+AUDIT = "{0CCE9226-69AE-11D9-BED3-505054503030}"
+DNS_LOG = "Microsoft-Windows-DNS-Client/Operational"
+PROGRAM = "preck-shell.exe"
+
+
+@dataclass(frozen=True)
+class Connection:
+    """An event 5156 or 5157."""
+
+    pid: int
+    program: str
+    outbound: bool
+    protocol: int
+    address: str
+    port: int
+    blocked: bool = False
+
+
+@dataclass(frozen=True)
+class Query:
+    """A name that the DNS client was asked for (event 3006)."""
+
+    pid: int
+    name: str
+
+
+@dataclass(frozen=True)
+class Packet:
+    """What a packet of the capture was sent to, and the name it asked for when it is a DNS query."""
+
+    protocol: int
+    address: str
+    port: int
+    name: str
+    opens: bool
+
+
+@dataclass
+class Record:
+    """What one run recorded."""
+
+    connections: list[Connection] = field(default_factory=list)
+    queries: list[Query] = field(default_factory=list)
+    packets: list[Packet] = field(default_factory=list)
+    # The program's processes, and the process of this test, which is the proxy.
+    program_pids: set[int] = field(default_factory=set)
+    proxy_pid: int = 0
+
+
+def events(xml: str):
+    """The events of `wevtutil qe /f:xml`, which writes one element after another, as (id, process, data)."""
+    space = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+    for event in ElementTree.fromstring(f"<all>{xml}</all>"):
+        system = event.find(space + "System")
+        execution = system.find(space + "Execution")
+        data = {item.get("Name"): item.text or "" for item in event.iter(space + "Data")}
+        pid = int(execution.get("ProcessID")) if execution is not None else 0
+        yield int(system.find(space + "EventID").text), pid, data
+
+
+def read_connections(xml: str) -> list[Connection]:
+    found = []
+    for number, _, data in events(xml):
+        if number not in (5156, 5157):
+            continue
+        outbound = data["Direction"] == "%%14593"
+        found.append(
+            Connection(
+                int(data["ProcessID"]),
+                data["Application"].rsplit("\\", 1)[-1].lower(),
+                outbound,
+                int(data["Protocol"]),
+                data["DestAddress"],
+                int(data["DestPort"]),
+                number == 5157,
+            )
+        )
+    return found
+
+
+def read_queries(xml: str) -> list[Query]:
+    return [
+        Query(pid, data["QueryName"].lower().rstrip("."))
+        for number, pid, data in events(xml)
+        if number == 3006 and data.get("QueryName")
+    ]
+
+
+def read_packet(frame: bytes) -> Packet | None:
+    """One Ethernet frame with TCP or UDP in it."""
+    if len(frame) < 14:
+        return None
+    kind, at = struct.unpack_from("!H", frame, 12)[0], 14
+    if kind == 0x8100:
+        kind, at = struct.unpack_from("!H", frame, 16)[0], 18
+    if kind == 0x0800 and len(frame) >= at + 20:
+        protocol = frame[at + 9]
+        address = str(ipaddress.ip_address(frame[at + 16 : at + 20]))
+        at += (frame[at] & 0x0F) * 4
+    elif kind == 0x86DD and len(frame) >= at + 40:
+        protocol = frame[at + 6]
+        address = str(ipaddress.ip_address(frame[at + 24 : at + 40]))
+        at += 40
+    else:
+        return None
+    if protocol not in (6, 17) or len(frame) < at + (14 if protocol == 6 else 8):
+        return None
+    port = struct.unpack_from("!H", frame, at + 2)[0]
+    if protocol == 6:
+        # A SYN without an ACK: this packet opens a connection.
+        return Packet(protocol, address, port, "", frame[at + 13] & 0x12 == 0x02)
+    return Packet(protocol, address, port, linux.query_name(frame[at + 8 :]), False)
+
+
+def read_capture(data: bytes) -> list[Packet]:
+    """The packets of a pcapng file, as `pktmon etl2pcap` writes it."""
+    found: list[Packet] = []
+    at, order, links = 0, "<", []
+    while at + 12 <= len(data):
+        kind = struct.unpack_from(order + "I", data, at)[0]
+        if kind == 0x0A0D0D0A:
+            order = "<" if data[at + 8 : at + 12] == b"\x4d\x3c\x2b\x1a" else ">"
+            links = []
+        length = struct.unpack_from(order + "I", data, at + 4)[0]
+        if length < 12:
+            break
+        if kind == 1:
+            links.append(struct.unpack_from(order + "H", data, at + 8)[0])
+        elif kind == 6:
+            interface, size = struct.unpack_from(order + "I", data, at + 8)[0], 0
+            size = struct.unpack_from(order + "I", data, at + 20)[0]
+            if interface < len(links) and links[interface] == 1:
+                packet = read_packet(data[at + 28 : at + 28 + size])
+                if packet:
+                    found.append(packet)
+        at += length
+    # pktmon records a packet at each part of the network stack that it passes.
+    return list(dict.fromkeys(found))
+
+
+def is_loopback(address: str) -> bool:
+    return ipaddress.ip_address(address.split("%")[0]).is_loopback
+
+
+def is_test_name(name: str) -> bool:
+    """A name that only the proxy of this test can answer, also with a search domain of the system behind it."""
+    return any(label in ("invalid", "onion") for label in name.split("."))
+
+
+def of_the_program(record: Record) -> tuple[list[Connection], set[str]]:
+    """The connections that the firewall names the program for, and the names the program asked for."""
+    connections = [c for c in record.connections if c.program == PROGRAM]
+    pids = record.program_pids | {c.pid for c in connections}
+    return connections, {q.name for q in record.queries if q.pid in pids}
+
+
+def leaks(record: Record, proxy: tuple[str, int]) -> list[str]:
+    """What a run with a proxy recorded and must not have."""
+    connections, names = of_the_program(record)
+    found = []
+    for c in connections:
+        if not is_loopback(c.address):
+            direction = "to" if c.outbound else "from"
+            blocked = " (blocked by the firewall)" if c.blocked else ""
+            found.append(f"the program: protocol {c.protocol} {direction} {c.address} port {c.port}{blocked}")
+    found += [f"the program asked for the name {name}" for name in sorted(names)]
+    asked = {q.name for q in record.queries if is_test_name(q.name)}
+    asked |= {p.name for p in record.packets if is_test_name(p.name)}
+    found += [f"a name of the page was looked up: {name}" for name in sorted(asked - names)]
+    real = {q.name for q in record.queries if q.name == REAL_HOST and q.pid != record.proxy_pid}
+    found += [f"{name} was looked up by another process than the proxy" for name in sorted(real - names)]
+    if connections and not any((c.address, c.port) == proxy for c in connections):
+        found.append("the program connected, but not to the proxy")
+    return sorted(set(found))
+
+
+def control_failures(record: Record, page: str) -> list[str]:
+    """What the run without a proxy must show, or the runs with one would pass by seeing nothing."""
+    connections, names = of_the_program(record)
+    failures = []
+    if page == "page":
+        for row in MUST_BE_LOOKED_UP:
+            if not linux.asked_name(names, row):
+                failures.append(f"the DNS client's log does not show the program asking for {row}")
+        if not any(linux.asked_name({p.name}, row) for p in record.packets for row in MUST_BE_LOOKED_UP):
+            failures.append("the capture holds no query for a name of the page")
+    if page == "https":
+        if REAL_HOST not in names:
+            failures.append(f"the DNS client's log does not show the program asking for {REAL_HOST}")
+        direct = {(c.address, c.port) for c in connections if c.outbound and not is_loopback(c.address)}
+        if not any(port == 443 for _, port in direct):
+            failures.append("the firewall's log shows no direct connection of the program to port 443")
+        if not any(p.opens and (p.address, p.port) in direct for p in record.packets):
+            failures.append("the capture holds no opening of a connection that the firewall's log gives the program")
+    return failures
+
+
+class Server(linux.Server):
+    """The proxy and site of the Linux test, which also sends a file and connects to real hosts."""
+
+    def __init__(self) -> None:
+        self.real: set[str] = set()
+        super().__init__()
+
+    def pipe(self, one: socket.socket, other: socket.socket) -> None:
+        while True:
+            ready = select.select([one, other], [], [], 30)[0]
+            if not ready:
+                return
+            for source in ready:
+                data = source.recv(65536)
+                if not data:
+                    return
+                (other if source is one else one).sendall(data)
+
+    def forward(self, connection: socket.socket, host: str, port: int, first: bytes = b"") -> None:
+        self.real.add(host)
+        with socket.create_connection((host, port), 20) as upstream:
+            upstream.sendall(first)
+            self.pipe(connection, upstream)
+
+    def socks(self, connection: socket.socket) -> None:
+        connection.sendall(b"\x05\x00")
+        request = connection.recv(65536)
+        if request[3:4] != b"\x03":
+            self.asked.add("(a SOCKS5 request without a name)")
+            return
+        host = request[5 : 5 + request[4]].decode()
+        port = struct.unpack_from("!H", request, 5 + request[4])[0]
+        self.asked.add(host)
+        connection.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+        if is_test_name(host):
+            self.http(connection, connection.recv(65536), host)
+        else:
+            self.forward(connection, host, port)
+
+    def http(self, connection: socket.socket, data: bytes, tunnel: str = "") -> None:
+        words = data.split(b"\r\n")[0].decode(errors="replace").split(" ")
+        if not tunnel and len(words) == 3:
+            method, target = words[0], words[1]
+            if method == "CONNECT":
+                host, _, port = target.rpartition(":")
+                if not is_test_name(host):
+                    self.asked.add(host)
+                    connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    self.forward(connection, host, int(port))
+                    return
+            elif target.startswith("http://"):
+                address, _, path = target[len("http://") :].partition("/")
+                host, _, port = address.partition(":")
+                if not is_test_name(host):
+                    self.asked.add(host)
+                    line = f"{method} /{path} {words[2]}".encode()
+                    self.forward(connection, host, int(port or 80), line + data[data.index(b"\r\n") :])
+                    return
+        super().http(connection, data, tunnel)
+
+    def answer(self, connection: socket.socket, method: str, host: str, path: str, headers: dict[str, str]) -> None:
+        if path == "/page":
+            kind, more, body = "text/html", "", (linux.PAGE + MORE_OF_THE_PAGE).encode()
+        elif host == DOWNLOAD_HOST:
+            kind, body = "application/octet-stream", DOWNLOAD_BODY
+            more = 'Content-Disposition: attachment; filename="file.bin"\r\n'
+        else:
+            super().answer(connection, method, host, path, headers)
+            return
+        connection.sendall(
+            f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n"
+            f"{more}Connection: close\r\n\r\n".encode() + body
+        )
+
+
+def command(*words: str, check: bool = True) -> str:
+    done = subprocess.run(words, capture_output=True, stdin=subprocess.DEVNULL)
+    if check and done.returncode:
+        raise RuntimeError(f"{' '.join(words)}: {done.returncode}: {(done.stdout + done.stderr)[-500:]!r}")
+    return done.stdout.decode("utf-8", "replace")
+
+
+def processes() -> dict[int, str]:
+    listed = command("tasklist", "/FO", "CSV", "/NH")
+    return {int(row[1]): row[0].lower() for row in csv.reader(io.StringIO(listed)) if len(row) > 1}
+
+
+def recorded(folder: str, case: str, act) -> tuple[Record, dict[int, str]]:
+    """Record all three ways while `act` runs. `act` adds the processes it sees to the dictionary it is given."""
+    names = processes()
+    command("ipconfig", "/flushdns")
+    # Certificate lists and answers that Windows keeps would hide that it fetches them.
+    command("certutil", "-urlcache", "*", "delete", check=False)
+    command("wevtutil", "cl", "Security")
+    command("wevtutil", "cl", DNS_LOG)
+    trace = os.path.join(folder, f"{case}.etl")
+    command("pktmon", "start", "--capture", "--pkt-size", "0", "--file-size", "1024", "--file-name", trace)
+    try:
+        act(names)
+        # The firewall's events are written a moment after what they report.
+        time.sleep(3)
+    finally:
+        command("pktmon", "stop")
+    wanted = "*[System[(EventID=5156 or EventID=5157)]]"
+    record = Record(
+        connections=read_connections(command("wevtutil", "qe", "Security", f"/q:{wanted}", "/f:xml")),
+        queries=read_queries(command("wevtutil", "qe", DNS_LOG, "/f:xml")),
+        proxy_pid=os.getpid(),
+    )
+    capture = os.path.join(folder, f"{case}.pcapng")
+    command("pktmon", "etl2pcap", trace, "--out", capture)
+    with open(capture, "rb") as file:
+        record.packets = read_capture(file.read())
+    names.update(processes())
+    for connection in record.connections:
+        names.setdefault(connection.pid, connection.program)
+    record.program_pids = {pid for pid, name in names.items() if name == PROGRAM}
+    return record, names
+
+
+def browser(binary: str, folder: str, case: str, values: str, address: str, server, env: dict[str, str]):
+    """What to do in one run: start the window, let the page do its work, close the window."""
+    problems: list[str] = []
+    profile = os.path.join(folder, case)
+    downloads = os.path.join(profile, "downloads")
+    os.makedirs(downloads, exist_ok=True)
+    with open(os.path.join(profile, "settings.json"), "w") as file:
+        file.write(linux.settings_file(values))
+
+    def act(names: dict[int, str]) -> None:
+        words = [binary, "--profile", profile, "--downloads-folder", downloads]
+        with open(os.path.join(folder, f"{case}.out"), "w") as output:
+            window = subprocess.Popen(words + ([address] if address else []), env=env, stdout=output, stderr=output)
+            end = time.monotonic() + (45 if address else 20)
+            while time.monotonic() < end and window.poll() is None:
+                names.update(processes())
+                time.sleep(0.5)
+            if window.poll() is not None:
+                problems.append(f"the window ended by itself with status {window.returncode}")
+                return
+            # Without /F this asks the window to close, as its close button does.
+            command("taskkill", "/PID", str(window.pid), check=False)
+            try:
+                window.wait(30)
+            except subprocess.TimeoutExpired:
+                problems.append("the window did not close and was ended")
+                command("taskkill", "/F", "/T", "/PID", str(window.pid), check=False)
+                window.wait(30)
+
+    def after() -> list[str]:
+        if address.endswith("/page"):
+            if not any(path == "/done" for _, path in server.requests):
+                problems.append("the page did not get to the end")
+            downloaded = os.path.join(downloads, "file.bin")
+            if server.asked and DOWNLOAD_HOST in server.asked:
+                if not os.path.exists(downloaded) or os.path.getsize(downloaded) != len(DOWNLOAD_BODY):
+                    problems.append("the download did not arrive")
+        return problems
+
+    return act, after
+
+
+def described(record: Record, names: dict[int, str]) -> list[str]:
+    """Everything a run recorded, one line each."""
+    connections = sorted(
+        {
+            (c.program, c.protocol, "out" if c.outbound else "in", c.address, c.port)
+            for c in record.connections
+            # What other programs say over this computer itself cannot leave it.
+            if c.program == PROGRAM or not is_loopback(c.address)
+        }
+    )
+    lines = [f"  firewall: {p} protocol {n} {d} {a} port {port}" for p, n, d, a, port in connections]
+    lines += sorted({f"  DNS client: {names.get(q.pid, q.pid)} asked for {q.name}" for q in record.queries})
+    lines += sorted({f"  capture: DNS query for {p.name}" for p in record.packets if p.name})
+    lines += sorted({f"  capture: connection opened to {p.address} port {p.port}" for p in record.packets if p.opens})
+    udp = {(p.address, p.port) for p in record.packets if p.protocol == 17 and p.port != 53}
+    lines += [f"  capture: UDP to {a} port {port}" for a, port in sorted(udp)]
+    return lines
+
+
+def measure(binary: str, results: str) -> int:
+    command("auditpol", "/set", f"/subcategory:{AUDIT}", "/success:enable", "/failure:enable")
+    command("wevtutil", "sl", "Security", "/ms:536870912")
+    command("wevtutil", "sl", DNS_LOG, "/e:true")
+    report = open(os.path.join(results, "report.txt"), "w", encoding="utf-8")
+
+    def say(line: str) -> None:
+        print(line, flush=True)
+        report.write(line + "\n")
+        report.flush()
+
+    failed = []
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        record, names = recorded(folder, "idle", lambda names: time.sleep(45))
+        say("== no browser")
+        for line in described(record, names):
+            say(line)
+        for kind in ("control", "http", "socks5"):
+            for page in ("page", "https", "start"):
+                case = f"{kind}-{page}"
+                server = Server()
+                proxy = ("127.0.0.1", server.port)
+                values = '"network.proxy": "none"'
+                if kind != "control":
+                    server_url = f"{kind}://127.0.0.1:{server.port}"
+                    values = f'"network.proxy": "manual", "network.proxy_server": "{server_url}"'
+                env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy") and k != "HOST_FILE"}
+                address = {"page": "http://page.invalid/page", "https": REAL_PAGE, "start": ""}[page]
+                if kind == "control" and page == "page":
+                    hosts = os.path.join(folder, "hosts")
+                    with open(hosts, "w") as file:
+                        file.write("127.0.0.1 page.invalid\n")
+                    env["HOST_FILE"] = hosts
+                    address = f"http://page.invalid:{server.port}/page"
+                act, after = browser(binary, folder, case, values, address, server, env)
+                record, names = recorded(folder, case, act)
+                problems = after()
+                if kind == "control":
+                    problems += control_failures(record, page)
+                else:
+                    problems += leaks(record, proxy)
+                    if page == "page":
+                        wanted = [row.name for row in linux.ROWS if row.name in MUST_BE_LOOKED_UP] + [DOWNLOAD_HOST]
+                        problems += [f"the proxy was not asked for {n}" for n in wanted if n not in server.asked]
+                    if page == "https" and REAL_HOST not in server.real:
+                        problems.append(f"the proxy was not asked for {REAL_HOST}")
+                server.close()
+                say(f"== {case}: {'FAILED' if problems else 'ok'}")
+                for problem in problems:
+                    say(f"  ! {problem}")
+                say(f"  the proxy was asked for: {', '.join(sorted(server.asked)) or 'nothing'}")
+                for line in described(record, names):
+                    say(line)
+                if problems:
+                    failed.append(case)
+                    with open(os.path.join(folder, f"{case}.out"), errors="replace") as output:
+                        say(f"  the end of the browser's output:\n{output.read()[-2000:]}")
+    say(f"failed: {', '.join(failed)}" if failed else "every run is ok")
+    report.close()
+    return 1 if failed else 0
+
+
+def self_test() -> int:
+    """The reading of the three records and the judging of them, on made-up input."""
+    space = "http://schemas.microsoft.com/win/2004/08/events/event"
+
+    def event(number: int, pid: int, **data: str) -> str:
+        items = "".join(f"<Data Name='{name}'>{value}</Data>" for name, value in data.items())
+        return (
+            f"<Event xmlns='{space}'><System><EventID>{number}</EventID><Execution ProcessID='{pid}'/></System>"
+            f"<EventData>{items}</EventData></Event>"
+        )
+
+    def connection(number: int, application: str, address: str, port: int) -> str:
+        return event(
+            number,
+            4,
+            ProcessID="10",
+            Application=application,
+            Direction="%%14593",
+            Protocol="6",
+            DestAddress=address,
+            DestPort=str(port),
+        )
+
+    program = "\\device\\harddiskvolume4\\a\\target\\debug\\preck-shell.exe"
+    connections = read_connections(connection(5156, program, "192.0.2.7", 443) + connection(5157, "x", "::1", 1))
+    queries = read_queries(event(3006, 10, QueryName="Ws.Invalid.") + event(3008, 11, QueryName="other.invalid"))
+
+    name = b"\x02ws\x07invalid\x00"
+    dns = b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + name + b"\x00\x01\x00\x01"
+
+    def frame(protocol: int, port: int, rest: bytes) -> bytes:
+        head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 0, 0, 0, 64, protocol, 0, b"\x0a\0\0\x01", b"\xc0\0\x02\x07")
+        return b"\0" * 12 + b"\x08\x00" + head + struct.pack("!HH", 5000, port) + rest
+
+    def block(kind: int, body: bytes) -> bytes:
+        body += b"\0" * (-len(body) % 4)
+        return struct.pack("<II", kind, len(body) + 12) + body + struct.pack("<I", len(body) + 12)
+
+    def packet(data: bytes) -> bytes:
+        return block(6, struct.pack("<IIIII", 0, 0, 0, len(data), len(data)) + data)
+
+    syn = frame(6, 443, struct.pack("!IIBBHHH", 0, 0, 0x50, 0x02, 0, 0, 0))
+    query = frame(17, 53, struct.pack("!HH", len(dns) + 8, 0) + dns)
+    capture = block(0x0A0D0D0A, b"\x4d\x3c\x2b\x1a\x01\0\0\0" + b"\xff" * 8) + block(1, struct.pack("<HHI", 1, 0, 0))
+    packets = read_capture(capture + packet(syn) + packet(syn) + packet(query))
+
+    proxy = ("127.0.0.1", 8000)
+    to_proxy = Connection(10, PROGRAM, True, 6, *proxy)
+    clean = Record([to_proxy, Connection(5, "svchost.exe", True, 6, "192.0.2.9", 80)], [], [], {10}, 1)
+
+    def with_(**change) -> Record:
+        return Record(**{**clean.__dict__, **change})
+
+    everything = [Query(10, row) for row in MUST_BE_LOOKED_UP]
+    looked = [Packet(17, "192.0.2.53", 53, "ws.invalid", False)]
+    direct = Connection(10, PROGRAM, True, 6, "192.0.2.7", 443)
+    opened = [Packet(6, "192.0.2.7", 443, "", True)]
+    checks = [
+        ("the firewall's events are read", connections[0] == Connection(10, PROGRAM, True, 6, "192.0.2.7", 443)),
+        ("a blocked one too", connections[1].blocked and len(connections) == 2),
+        ("only the DNS client's event 3006 is a question", queries == [Query(10, "ws.invalid")]),
+        (
+            "the capture is read, and a packet counts once",
+            packets
+            == [Packet(6, "192.0.2.7", 443, "", True), Packet(17, "192.0.2.7", 53, "ws.invalid", False)],
+        ),
+        ("a run that only uses the proxy is clean", leaks(clean, proxy) == []),
+        ("a direct connection is a leak", len(leaks(with_(connections=[to_proxy, direct]), proxy)) == 1),
+        (
+            "a lookup by the program is a leak",
+            len(leaks(with_(queries=[Query(10, "example.org")]), proxy)) == 1,
+        ),
+        ("a name of the page in the capture is a leak", len(leaks(with_(packets=looked), proxy)) == 1),
+        ("a lookup of the page's name by any process", len(leaks(with_(queries=[Query(7, "a.onion")]), proxy)) == 1),
+        ("the real host looked up by another", len(leaks(with_(queries=[Query(7, REAL_HOST)]), proxy)) == 1),
+        ("the proxy may look the real host up", leaks(with_(queries=[Query(1, REAL_HOST)]), proxy) == []),
+        (
+            "a program that connects elsewhere on this computer only",
+            len(leaks(with_(connections=[Connection(10, PROGRAM, True, 6, "127.0.0.1", 9)]), proxy)) == 1,
+        ),
+        ("a control that shows it all passes", control_failures(with_(queries=everything, packets=looked), "page") == []),
+        ("a silent control fails", len(control_failures(clean, "page")) == len(MUST_BE_LOOKED_UP) + 1),
+        (
+            "a control of the real page",
+            control_failures(with_(connections=[direct], queries=[Query(10, REAL_HOST)], packets=opened), "https") == [],
+        ),
+        ("a silent control of the real page fails", len(control_failures(clean, "https")) == 3),
+    ]
+    failures = [name for name, passed in checks if not passed]
+    for failure in failures:
+        print(f"self-test failed: {failure}", file=sys.stderr)
+    return 1 if failures else 0
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
+    if len(sys.argv) != 3 or sys.platform != "win32":
+        print(__doc__, file=sys.stderr)
+        return 2
+    os.makedirs(sys.argv[2], exist_ok=True)
+    return measure(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))
+
+
+if __name__ == "__main__":
+    # The threads of the proxy must not keep the process alive.
+    threading.excepthook = lambda _: None
+    sys.exit(main())
