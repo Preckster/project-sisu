@@ -1111,6 +1111,7 @@ fn obtain_response_setup_router_callback(
         body_port,
         group,
         Box::new(move |message| {
+            let _end = unreadable_report.end_at_panic();
             info!("Received message");
             // The process writes these, and this runs on the router, which is one thread for
             // every process: a message that cannot be read ends this request only.

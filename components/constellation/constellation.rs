@@ -4041,6 +4041,10 @@ where
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
                             record.router_group(),
+                            {
+                                let writer = record.unreadable_report();
+                                move || writer.end_at_panic()
+                            },
                             |message| match message {
                                 Ok(message) => Some(message),
                                 Err(error) => {

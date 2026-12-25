@@ -797,6 +797,9 @@ struct Held {
     recent_refusals: VecDeque<Instant>,
     /// Whether there were that many within [`REFUSAL_WINDOW`] (check 50).
     broke_the_rules: bool,
+    /// Whether a callback of the router for a route that the process writes has panicked, and
+    /// the route is gone (#917).
+    callback_panicked: bool,
     /// How many requests were passed on after the record was closed (#1061).
     passed_after_close: u32,
     /// The process's media process (check 19).
@@ -1740,12 +1743,14 @@ impl ProcessRecord {
     }
 
     /// Why the first process has to end the process now, if it has to (check 50): it has broken
-    /// the rules too often, or it was told to end `grace` ago or longer. The thread of the
+    /// the rules too often, a callback for its messages panicked (#917), or it was told to end `grace` ago or longer. The thread of the
     /// process's lifeline asks.
     pub fn why_to_end(&self, grace: Duration) -> Option<&'static str> {
         let held = self.held();
         if held.broke_the_rules {
             Some("it was refused too often")
+        } else if held.callback_panicked {
+            Some("a callback for its messages panicked")
         } else if held
             .told_to_end
             .is_some_and(|since| since.elapsed() >= grace)
@@ -2977,7 +2982,10 @@ impl ProcessRecord {
     /// it (#1061): none for a process that was ended for breaking the rules (check 50).
     pub(crate) fn admit_after_close(&self) -> bool {
         let mut held = self.held();
-        if held.broke_the_rules || held.passed_after_close >= MOST_PASSED_AFTER_CLOSE {
+        if held.broke_the_rules ||
+            held.callback_panicked ||
+            held.passed_after_close >= MOST_PASSED_AFTER_CLOSE
+        {
             return false;
         }
         held.passed_after_close += 1;
@@ -3746,11 +3754,19 @@ impl ProcessRecord {
             .get_or_init(|| {
                 // Not the record itself: a listener must not keep a lost process's record.
                 let record = Arc::downgrade(self);
-                UnreadableListener::new(move |error| {
-                    if let Some(record) = record.upgrade() {
-                        record.refuse(resource::CHANNEL, "(unreadable)", error.to_owned());
-                    }
-                })
+                let panicked = record.clone();
+                UnreadableListener::new(
+                    move |error| {
+                        if let Some(record) = record.upgrade() {
+                            record.refuse(resource::CHANNEL, "(unreadable)", error.to_owned());
+                        }
+                    },
+                    move || {
+                        if let Some(record) = panicked.upgrade() {
+                            record.held().callback_panicked = true;
+                        }
+                    },
+                )
             })
             .report()
     }

@@ -285,19 +285,23 @@ impl CrossProcessPaintApi {
     /// with the message itself (`docs/design/process-broker.md`). The rule is also given what
     /// cannot be read, to refuse it; an error that it returns is not passed on.
     ///
-    /// `group` is the process's own on the router (issue #645).
-    pub fn new_checked<R>(
+    /// `group` is the process's own on the router (issue #645). What `watch` returns is held
+    /// while the router runs the callback, so that its drop sees a panic in it (issue #917).
+    pub fn new_checked<R, W, G>(
         sender: Sender<Result<PaintMessage, SendError>>,
         waker: Box<dyn EventLoopWaker>,
         group: RouterGroup,
+        watch: W,
         mut rule: R,
     ) -> Result<Self, SendError>
     where
         R: FnMut(Result<PaintMessage, SendError>) -> Option<PaintMessage> + Send + 'static,
+        W: Fn() -> G + Send + 'static,
     {
         let callback = GenericCallback::new_in_group(
             group,
             move |message: Result<PaintMessage, SendError>| {
+                let _watch = watch();
                 let Some(message) = rule(message) else {
                     return;
                 };

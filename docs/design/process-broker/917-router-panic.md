@@ -10,11 +10,15 @@ Part of [the checks of the first process](../process-broker.md), and the second 
 
 **What happens.** `ipc-channel`'s router reads many channels on one thread. Our fork (topic `callback-panic` in its `PRECK.md`) catches a panic in a callback. It writes a line to standard error with the type of the route's messages and what the panic said, drops the callback with what it holds, and never calls it again. The other routes go on. A panic in the drop of a callback is caught too. The route's channel stays open: what its writer sends is read and dropped, and the writer is not told.
 
+**The process whose route it was is ended** where the route is in that process's group of the router: the router tells nobody, and the process would go on with its rights and without the route (with painting's channel, a tab that is never drawn again). The callback holds `UnreadableReport::end_at_panic`, whose drop sees the panic and notes it on the process's record; the thread of its lifeline then ends it, within about five seconds, as it ends one that was refused too often. The tab shows the crashed page. This covers painting's channel (of a content process and of a service worker manager), a request body's chunks, a WebSocket's actions, a service worker manager's channel for namespaces, the developer tools' channel of a content process or a shared worker manager, the handle for an opaque response's body, and whatever else is made with `admit_callback` or `admit_relay`.
+
+It does **not** cover the other rows of the table. Of those that a content process writes: a storage connection, `route_preserving_errors`, and the handle of a cache, which no content process is given today (F43); a gate that gives it out again has to add this.
+
 **The release build unwinds.** No profile of the root `Cargo.toml` sets `panic`, and the release and production builds take no flag that does, so a panic unwinds and is caught. A build with `panic = "abort"` would end at the panic itself; this change would do nothing there. A panic hook that ends the program also comes first: `servoshell` does so with `--hard-fail` and one process, which the web platform tests use.
 
 **A test run does not pass over it.** With `PRECK_IPC_ROUTER_PANIC=abort` in the environment, the process is ended after the line. The Linux and Windows build workflows and the jobs by hand set it. The release workflow does not. A test run by hand has to set it itself. A content process inherits it where its environment is inherited.
 
-**What a caught panic leaves behind**, for the callbacks of [the table](835-unreadable-messages.md), found by reading them. No panic is known in any of them. The locks of `preck-broker` that they take are recovered when poisoned, and the others are `parking_lot`'s, which are not poisoned.
+**What a caught panic leaves behind**, until the process is ended where it is, for the callbacks of [the table](835-unreadable-messages.md), found by reading them. No panic is known in any of them. The locks of `preck-broker` that they take are recovered when poisoned, and the others are `parking_lot`'s, which are not poisoned.
 
 | Callback | What is left, and what then does not happen |
 | --- | --- |
@@ -39,6 +43,6 @@ Part of [the checks of the first process](../process-broker.md), and the second 
 | The fetch thread's answers | One route for every fetch of the process: none of them gets an answer any more. |
 | A request body made from a string | That body is never sent, and its request waits. |
 
-None of these leaves a lock held or poisoned that another process's work needs. In the rows in bold a page can take what it sees as right: a WebSocket that says nothing as one that is open, and an early answer as one to the whole body. A route that can panic there should be mended in the callback, as #835 did.
+None of these leaves a lock held or poisoned that another process's work needs. In the rows in bold a page can take what it sees as right until its process is ended: a WebSocket that says nothing as one that is open, and an early answer as one to the whole body. A route that can panic there should be mended in the callback, as #835 did.
 
-**Tests.** The fork's `src/router_tests.rs`, which the Windows checks run at the pinned commit. Linux runs them with the mutants in a job by hand.
+**Tests.** The fork's `src/router_tests.rs`, which the Windows checks run at the pinned commit; Linux runs them with the mutants in a job by hand. `preck/broker/tests/router_panic.rs`: a panic in a callback made with `admit_callback` and in painting's channel ends that process, and another process's route is still read. The other covered routes have no test of their own.
