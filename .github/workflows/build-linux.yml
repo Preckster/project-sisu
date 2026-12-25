@@ -1053,6 +1053,17 @@ jobs:
         timeout-minutes: 10
         run: cargo test --locked -p preck-shell --test minimised_page
 
+      # The page test of `--sandbox` on a system with neither a user namespace nor Landlock
+      # (issue #1171, docs/checks.md): the test takes both away from itself with a system call
+      # filter. No content process starts, the site is asked for nothing, and the window has the
+      # page that says why. It needs no display.
+      - name: A system that cannot lock a content process down (cargo test)
+        if: ${{ !cancelled() && github.job == 'pages' }}
+        env:
+          RUSTFLAGS: -D warnings
+        timeout-minutes: 10
+        run: cargo test --locked -p preck-shell --test no_lockdown_page
+
       # The page test of notifications (issue #333, docs/checks.md): a page makes a notification,
       # from a server on the loopback address, after it was refused (no click first, and "Block")
       # and after it was allowed ("Always allow", and again after the window is started again from
@@ -1154,8 +1165,24 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
           PRECK_SHELL_TEST_MULTIPROCESS: '1'
-        timeout-minutes: 30
-        run: cargo test --locked -p preck-shell --tests --no-fail-fast
+        timeout-minutes: 45
+        # Issue #1171: the tests run twice, without the lockdown and with the content processes
+        # under it, as `preck-shell --sandbox` has them, so that a failure says whose it is.
+        run: |
+          # Not to end at the first failure: the second run is made whatever the first did.
+          set +e
+          failed=()
+          for lockdown in without under; do
+            if [ "$lockdown" = under ]; then export PRECK_SHELL_TEST_SANDBOX=1; fi
+            echo "::group::The page tests $lockdown the lockdown"
+            cargo test --locked -p preck-shell --tests --no-fail-fast
+            if [ $? -ne 0 ]; then failed+=("$lockdown the lockdown"); fi
+            echo '::endgroup::'
+          done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::the page tests of preck-shell failed: ${failed[*]}"
+            exit 1
+          fi
 
       # The generated glue of the real interfaces runs (issue 18 of milestone 4,
       # docs/design/boa-swap/milestone-4.md, docs/design/boa-swap/milestone-4-glue.md): tests in
