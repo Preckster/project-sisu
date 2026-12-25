@@ -31,6 +31,7 @@ use crate::common::{
     ServoTest, WebViewDelegateImpl, click_at_point, evaluate_javascript,
     show_webview_and_wait_for_rendering_to_be_ready,
 };
+use crate::{first_page_seen, page_limit};
 
 tests![
     test_a_trimmed_page_is_loaded_again,
@@ -166,8 +167,10 @@ fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
         webview.page_title().as_deref() == Some(title) &&
             webview.load_status() == LoadStatus::Complete
     };
-    servo_test.spin(|| !there() && start.elapsed() < Duration::from_secs(10));
+    let limit = page_limit(Duration::from_secs(10));
+    servo_test.spin(|| !there() && start.elapsed() < limit);
     assert!(there(), "gave up waiting for {title}");
+    first_page_seen();
 }
 
 fn requests_for(requests: &Requests, path: &str) -> Vec<Request> {

@@ -23,6 +23,7 @@ use crate::common::{
     ServoTest, WebViewDelegateImpl, click_at_point, evaluate_javascript,
     show_webview_and_wait_for_rendering_to_be_ready,
 };
+use crate::{first_page_seen, page_limit};
 
 tests![test_a_form_is_sent_again_only_with_the_button];
 
@@ -88,12 +89,10 @@ fn answer(stream: TcpStream, requests: &Requests) {
 }
 
 fn spin_for(servo_test: &ServoTest, what: &str, done: impl Fn() -> bool) {
+    let limit = page_limit(Duration::from_secs(10));
     let start = Instant::now();
     servo_test.spin(move || {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "gave up waiting for {what}"
-        );
+        assert!(start.elapsed() < limit, "gave up waiting for {what}");
         !done()
     });
 }
@@ -108,6 +107,7 @@ fn wait_for_page(servo_test: &ServoTest, webview: &WebView, title: &str) {
         webview.page_title().as_deref() == Some(title) &&
             webview.load_status() == LoadStatus::Complete
     });
+    first_page_seen();
 }
 
 /// The methods and bodies of the requests for `path`.

@@ -24,7 +24,7 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::{ServoTest, evaluate_javascript};
-use crate::{comes_true, spin_for_at_most};
+use crate::{comes_true, first_page_seen, page_limit, spin_for_at_most};
 
 tests![
     test_stop_ends_the_reload_of_a_frame_in_one_process,
@@ -297,10 +297,11 @@ fn test_stop_ends_the_reload_of_a_frame(multiprocess: bool) {
     let (webview, navigations) = open(&servo_test, page);
 
     // The reload of the frame. Its first load, by the `src`, is not asked about here.
-    let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(8)), || {
         !navigations.0.borrow().iter().any(|path| path == "/frame")
     });
     assert!(!late, "{:?}", navigations.0.borrow());
+    first_page_seen();
     webview.stop();
 
     // The page is no longer busy and has answered.
@@ -330,10 +331,11 @@ fn test_stop_after_the_answer_leaves_the_iframe_to_load_again(multiprocess: bool
     let (_server, page, asked) = server("", "location.href = '/second'", 100, false);
     let (webview, _navigations) = open(&servo_test, page);
 
-    let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(8)), || {
         times(&asked, "/second") < 2
     });
     assert!(!late, "{:?}", asked.lock().unwrap());
+    first_page_seen();
     webview.stop();
     spin_for_at_most(&servo_test, Duration::from_secs(4), || true);
     assert_eq!(log(&servo_test, &webview), "first window first");
@@ -355,10 +357,11 @@ fn test_a_refused_javascript_src_keeps_the_reload_that_waits(multiprocess: bool)
     let (webview, _navigations) = open(&servo_test, page);
 
     // The server is asked after the page around the frame has answered.
-    let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(8)), || {
         times(&asked, "/frame") < 2
     });
     assert!(!late, "{:?}", asked.lock().unwrap());
+    first_page_seen();
     evaluate_javascript(
         &servo_test,
         webview.clone(),
@@ -460,10 +463,11 @@ fn test_the_old_page_that_ends_late_leaves_the_new_src(multiprocess: bool) {
     let (_server, page, asked) = server(on_go, IN_ITS_LOAD, 0, false);
     let (webview, _navigations) = open(&servo_test, page);
 
-    let late = spin_for_at_most(&servo_test, Duration::from_secs(7), || {
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(7)), || {
         times(&asked, "/new") == 0
     });
     assert!(!late, "{:?}", asked.lock().unwrap());
+    first_page_seen();
     // The new page is not answered yet, and the old one has ended: nothing has loaded.
     spin_for_at_most(&servo_test, Duration::from_secs(1), || true);
     assert_eq!(log_while_loading(&servo_test, &webview), "");
@@ -520,10 +524,11 @@ fn test_a_204_while_history_loads_the_frame_again(multiprocess: bool) {
     let (_server, page, asked) = server("", "location.href = '/asks-once-loaded'", 100, false);
     let (webview, _navigations) = open(&servo_test, page);
 
-    let late = spin_for_at_most(&servo_test, Duration::from_secs(8), || {
+    let late = spin_for_at_most(&servo_test, page_limit(Duration::from_secs(8)), || {
         times(&asked, "/nothing") == 0
     });
     assert!(!late, "{:?}", asked.lock().unwrap());
+    first_page_seen();
     assert_eq!(log(&servo_test, &webview), "first window first");
 
     // The first page takes 2 s to come again, so the 204 comes while it is on its way.

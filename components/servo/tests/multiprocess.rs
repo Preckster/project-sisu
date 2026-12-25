@@ -196,12 +196,15 @@ fn wait_for_title(servo_test: &ServoTest, webview: &servo::WebView, title: &str)
     false
 }
 
-/// Whether `script` comes to answer `true` within 10 seconds. (`nextest` ends a test that is
+/// Whether `script` comes to answer `true` within 10 seconds, or within [`FIRST_PAGE_LIMIT`] for
+/// the first page of the test. (`nextest` ends a test that is
 /// too slow without its message; `.config/nextest.toml` gives the tests of media processes 60.)
 fn comes_true(servo_test: &ServoTest, webview: &servo::WebView, script: &str) -> bool {
+    let limit = page_limit(Duration::from_secs(10));
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < limit {
         if evaluate_javascript(servo_test, webview.clone(), script) == Ok(JSValue::Boolean(true)) {
+            first_page_seen();
             return true;
         }
         spin_for_at_most(servo_test, Duration::from_millis(100), || true);
