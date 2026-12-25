@@ -64,6 +64,9 @@ pub(crate) struct Fonts {
     pub(crate) given_instances: HashSet<FontInstanceKey>,
     fonts: HashSet<FontKey>,
     instances: HashSet<FontInstanceKey>,
+    /// The fonts that did not reach painting, because the share was used up (#744). No more
+    /// than `given_fonts`: only a key that the process was given gets this far.
+    lost: HashSet<FontKey>,
     pub(crate) drawable: HashSet<FontInstanceKey>,
 }
 
@@ -933,6 +936,13 @@ fn may_embed(
 /// An update of an image that the process has deleted was on its way: it is taken out of its
 /// message, and is no refusal. So is a deleted image that painting is asked to wait for.
 pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<PaintMessage> {
+    // An instance of a font that was lost is left out, and is no refusal (#744).
+    if let PaintMessage::AddFontInstance(_, _, font, ..) = &message {
+        let fonts = record.fonts();
+        if fonts.lost.contains(font) && !fonts.fonts.contains(font) {
+            return None;
+        }
+    }
     if let Err(refused) = check(record, &message) {
         record.turn_away(CHANNEL, &refused);
         return None;
@@ -947,8 +957,16 @@ pub fn rule(record: &Arc<ProcessRecord>, mut message: PaintMessage) -> Option<Pa
     if !is_shown {
         return None;
     }
-    // Before anything is noted of the message: one that is refused here has not happened.
+    // Before anything is noted of the message: one that is refused here has not happened. Only
+    // that what it would have added is lost, because the process goes on naming it.
     if let Err(reason) = hold_memory(record, &mut message) {
+        match &message {
+            PaintMessage::UpdateImages(_, updates) => record.lose_images(updates),
+            PaintMessage::AddFont(_, key, ..) => {
+                record.fonts().lost.insert(*key);
+            },
+            _ => {},
+        }
         record.refuse_asked(CHANNEL, variant_name(&message), reason);
         return None;
     }

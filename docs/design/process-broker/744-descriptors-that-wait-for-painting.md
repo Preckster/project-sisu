@@ -11,8 +11,13 @@ the end of F45. It builds on [the budget of check 55](532-descriptor-budget.md).
 
 **One rule for every descriptor of a message for painting while it waits.** It is taken from the
 process's share when the router has read the message, and given back when painting has taken it or
-it has become data. Over the share the message is refused whole, before anything is noted of it,
-and the refusal is not one that ends the process (check 50).
+it has become data. Over the share the message is refused whole, and the refusal is not one that
+ends the process (check 50).
+
+**The process does not hear of it, so what it says later is no fault.** The images that a refused
+`UpdateImages` adds, and the font of a refused `AddFont`, are marked as lost. Later updates and
+deletes of such an image, and instances of such a font, are left out and not counted; the rest of
+their message passes.
 
 | In the message | Count | Given back |
 | --- | --- | --- |

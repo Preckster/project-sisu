@@ -274,12 +274,20 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
+            let record = process_record.clone();
             Self::spawn_in_process(
                 constellation,
                 initial_script_state,
                 is_private,
                 process_record,
-            )?
+            )
+            // Whatever failed: the record holds its own gates, and only closing it ends them
+            // and gives their descriptors back (#744).
+            .inspect_err(|_| {
+                if let Some(record) = &record {
+                    record.close();
+                }
+            })?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -383,7 +391,6 @@ impl EventLoop {
             let Some(why) = record.start_failure()
         {
             error!("No content process is started: {why}");
-            record.close();
             return Err(SendError::Disconnected);
         }
         let process = crate::sandboxing::spawn_multiprocess(content)?;

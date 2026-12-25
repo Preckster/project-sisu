@@ -279,6 +279,36 @@ fn check_532_what_watches_an_answer_is_in_the_budget() {
     }
 }
 
+/// #744: the constellation closes the record of a process that it does not start. That ends the
+/// gates that were made for it, and all that was charged for them comes back.
+#[test]
+fn check_744_a_process_that_is_not_started_gives_back_its_descriptors() {
+    let _one = ipc();
+    let budget = DescriptorBudget::for_limit(8192);
+    let start = budget.used();
+    let record = ProcessRecord::quiet_with_budget(
+        "not-started",
+        AnswerBounds::with_channels(8),
+        Arc::clone(&budget),
+    );
+    let (resources, _requests) = channel().expect("a channel");
+    let (client_storage, _client) = channel().expect("a channel");
+    let (indexed_db, _indexed) = channel().expect("a channel");
+    let (web_storage, _web) = channel().expect("a channel");
+    let (cache_storage, _cache) = channel().expect("a channel");
+    let (embedder_chan, _embedder) = crossbeam_channel::unbounded();
+    drop(admit_with(
+        Arc::clone(&record),
+        &ResourceThreads::new(resources),
+        &StorageThreads::new(client_storage, indexed_db, web_storage, cache_storage),
+        embedder_chan,
+        Box::new(NoWaker),
+    ));
+    record.close();
+    drop(record);
+    wait_until("all of it to be given back", || budget.used() == start);
+}
+
 /// Many processes (cross-site frames), each waiting for as many answers as one may: what the
 /// first process makes for them is in the budget, so the budget's count stands for what the
 /// program really holds, with the gates of each process in its
