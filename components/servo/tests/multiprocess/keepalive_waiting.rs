@@ -16,17 +16,19 @@ use servo_config::opts;
 use url::Url;
 
 use crate::common::ServoTest;
-use crate::{spin_for_at_most, wait_for_title};
+use crate::spin_for_at_most;
 
 tests![test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed];
 
 /// More images than a content process has requests under way, none of which is ever answered,
 /// and a beacon when the page is left. An image's load is not cancelled by its page's script.
-const PAGE: &str = "<!DOCTYPE html><title>loading</title><body><script>\
-    for (let i = 0; i < 150; i++) { const image = new Image(); image.src = '/never?' + i; \
-    document.body.append(image); } \
+/// The images are asked for after the load: a page that has not finished loading has no
+/// `pagehide`.
+const PAGE: &str = "<!DOCTYPE html><body><script>\
     addEventListener('pagehide', () => navigator.sendBeacon('/beacon', 'told')); \
-    document.title = 'asked';</script>";
+    addEventListener('load', () => setTimeout(() => { \
+    for (let i = 0; i < 150; i++) { const image = new Image(); image.src = '/never?' + i; \
+    document.body.append(image); } }));</script>";
 
 #[derive(Default)]
 struct Received {
@@ -100,7 +102,6 @@ fn test_a_beacon_that_waits_for_a_turn_is_sent_after_its_page_is_closed() {
     let tab = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .url(url)
         .build();
-    assert!(wait_for_title(&servo_test, &tab, "asked"));
     let under_way = || received.lock().unwrap().never.len();
     spin_for_at_most(&servo_test, Duration::from_secs(10), || under_way() < 100);
     // All turns are taken: what the page asks for now has to wait.
