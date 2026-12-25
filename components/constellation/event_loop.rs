@@ -92,7 +92,12 @@ impl EventLoop {
         let (script_chan, script_port) =
             servo_base::generic_channel::channel().expect("Pipeline script chan");
 
-        let embedder_chan = constellation.embedder_proxy.sender.clone();
+        // With several processes, the channel of content processes, which has an end (#719).
+        let embedder_chan = if opts::get().multiprocess {
+            constellation.content_embedder_sender.clone()
+        } else {
+            constellation.embedder_proxy.sender.clone()
+        };
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
 
         let resource_threads = if is_private {

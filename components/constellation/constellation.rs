@@ -484,6 +484,9 @@ pub struct Constellation<STF, SWF> {
     /// Messages from the `Constellation` to the embedder are sent using the `constellation_to_embedder_proxy`
     pub(crate) embedder_proxy: EmbedderProxy,
 
+    /// [`InitialConstellationState::content_embedder_sender`].
+    pub(crate) content_embedder_sender: Sender<EmbedderMsg>,
+
     /// A channel through which messages can be sent to the embedder.
     pub(crate) constellation_to_embedder_proxy: GenericEmbedderProxy<ConstellationToEmbedderMsg>,
 
@@ -727,6 +730,10 @@ pub struct InitialConstellationState {
     /// Messages from the `Constellation` to the embedder are sent using the `constellation_to_embedder_proxy`
     pub embedder_proxy: EmbedderProxy,
 
+    /// Where the messages of content processes to the embedder go, with several processes. It
+    /// holds one message, so that the gate of a process waits while the window is behind (#719).
+    pub content_embedder_sender: Sender<EmbedderMsg>,
+
     /// A channel through which messages can be sent to the embedder.
     pub constellation_to_embedder_proxy: GenericEmbedderProxy<ConstellationToEmbedderMsg>,
 
@@ -809,6 +816,22 @@ const WARNINGS_BUFFER_SIZE: usize = 32;
 /// synchronous requests; what it cannot end is left behind after this time.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 
+/// A channel into the constellation that content processes send into (through their gates).
+/// With several processes, a sender waits while the constellation is behind, so that what a
+/// content process sends does not pile up in this process (#719). The constellation never sends
+/// into these channels itself. In a single process the queue stays without an end: a script
+/// thread and the constellation could otherwise each wait for the other to read.
+fn waiting<T>(receiver: generic_channel::GenericReceiver<T>) -> RoutedReceiver<T>
+where
+    T: for<'de> serde::Deserialize<'de> + serde::Serialize + Send + 'static,
+{
+    if opts::get().multiprocess {
+        receiver.route_bounded(1)
+    } else {
+        receiver.route_preserving_errors()
+    }
+}
+
 impl<STF, SWF> Constellation<STF, SWF>
 where
     STF: ScriptThreadFactory,
@@ -830,22 +853,22 @@ where
                 servo_base::threadboost::boost_thread(ThreadPriority::Elevated, BoostAffinity::Boost);
                 let (script_ipc_sender, script_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
-                let script_receiver = script_ipc_receiver.route_preserving_errors();
+                let script_receiver = waiting(script_ipc_receiver);
 
                 let (namespace_ipc_sender, namespace_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
-                let namespace_receiver = namespace_ipc_receiver.route_preserving_errors();
+                let namespace_receiver = waiting(namespace_ipc_receiver);
 
                 #[cfg(feature = "multiprocess")]
                 let (media_ipc_sender, media_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 #[cfg(feature = "multiprocess")]
-                let media_receiver = media_ipc_receiver.route_preserving_errors();
+                let media_receiver = waiting(media_ipc_receiver);
 
                 let (background_hang_monitor_ipc_sender, background_hang_monitor_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
                 let background_hang_monitor_receiver =
-                    background_hang_monitor_ipc_receiver.route_preserving_errors();
+                    waiting(background_hang_monitor_ipc_receiver);
 
                 let (sw_manager_sender, sw_manager_ipc_receiver) =
                     generic_channel::channel().expect("ipc channel failure");
@@ -928,6 +951,7 @@ where
                     embedder_to_constellation_receiver,
                     layout_factory,
                     embedder_proxy: state.embedder_proxy,
+                    content_embedder_sender: state.content_embedder_sender,
                     constellation_to_embedder_proxy: state.constellation_to_embedder_proxy,
                     paint_proxy: state.paint_proxy,
                     webviews: Default::default(),
