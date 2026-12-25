@@ -118,7 +118,7 @@ You do not need to build anything to try the window, or to test servoshell with 
 
 **Download from a release (issue #234).** Every published release has, in its list of files, `shell-<version>-windows-x64.zip` and `shell-<version>-windows-x64.zip.sha256`, made from the release's tag and attached by `.github/workflows/release-build.yml` ([checks.md](checks.md#releases)). Unlike the test download, no sign-in is needed, and it does not expire. It is a release build of `preck-shell.exe` only (no `servoshell.exe`), with the DLLs, the `resources` folder, `LICENSE`, `SOURCE.txt`, the folder `licences` and a `README.txt`, and the same remarks as above apply: unsigned, unfinished, SmartScreen. To check the zip, compare `(Get-FileHash -Algorithm SHA256 shell-<version>-windows-x64.zip).Hash` with the digits in the `.sha256` file (on Linux, `sha256sum -c shell-<version>-windows-x64.zip.sha256`). If a release has no zip yet, the workflow is still running or it failed: see [the runs of the workflow](https://github.com/preck-dev/project-sisu/actions/workflows/release-build.yml).
 
-**A release is older than `dev`, and may be older than this page.** The newest, 0.4.1, has the new design of the window and the search that [Using it](#using-it) describes. What was merged into `dev` after it is in a test build of `dev` only.
+**A release is older than `dev`, and may be older than this page.** The newest, 0.4.2, has the new design of the window and the search that [Using it](#using-it) describes. What was merged into `dev` after it is in a test build of `dev` only.
 
 ## Using it
 
