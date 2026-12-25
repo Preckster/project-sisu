@@ -155,12 +155,13 @@ impl Picture {
 
     /// The engine has gone to another adapter: what failed before may work now.
     pub fn try_again(&self) {
+        // Also where nothing has failed yet: the textures are the old adapter's, and a window
+        // that opened them now would give up with nothing to try it again.
         let mut state = self.state();
-        if matches!(state.way, Way::Copy(_)) {
-            state.way = Way::Untried;
-            state.slots = Slots::default();
-            state.wants_copy = false;
-        }
+        state.way = Way::Untried;
+        state.ring = None;
+        state.slots = Slots::default();
+        state.wants_copy = true;
     }
 
     /// Sharing does not work: the copy is used from now on.
@@ -296,26 +297,26 @@ impl Device {
             .as_ref()
             .is_none_or(|ring| ring.format != desc.Format || Some(ring.number) != current)
         {
-            let (textures, ring) = self.make_ring(&desc)?;
-            let mut state = picture.state();
-            state.ring = Some(Arc::new(ring));
-            state.slots = Slots::default();
-            self.ring = Some(textures);
+            self.new_ring(&desc, picture)?;
         }
-        let ring = self.ring.as_ref().expect("just made");
 
-        let (slot, free_after) = picture.state().slots.to_write();
+        let (mut slot, free_after) = picture.state().slots.to_write();
         // ANGLE's surfaces are under a keyed mutex, which the engine has let go of.
         let mutex = surface.cast::<IDXGIKeyedMutex>().ok();
-        // Waited for here and not on the card: a window that goes to a device which cannot
-        // open the textures never sets its fence, and a wait in the card's queue would then
-        // hang whatever reads from it.
-        wait_for_window(
+        // Waited for here and not on the card: a window that lost its device never sets its
+        // fence, and a wait in the card's queue would then hang whatever reads from it. New
+        // textures have nothing to wait for; a window that cannot open them gives up.
+        let released = &self.ring.as_ref().expect("just made").released;
+        if !window_lets_go(
             free_after,
             // SAFETY: a call that only reads.
-            || unsafe { ring.released.GetCompletedValue() },
+            || unsafe { released.GetCompletedValue() },
             Duration::from_secs(1),
-        )?;
+        ) {
+            self.new_ring(&desc, picture)?;
+            slot = picture.state().slots.to_write().0;
+        }
+        let ring = self.ring.as_ref().expect("just made");
         // SAFETY: all of these are objects of this device, which this thread alone uses (the
         // engine draws on it, and is not drawing now). The textures have one size and format.
         unsafe {
@@ -339,6 +340,20 @@ impl Device {
                 .map_err(|error| failed("the engine's fence cannot be set", error))?;
             self.context.Flush();
         }
+        Ok(())
+    }
+
+    /// Puts new textures and fences in the place of the old ones, for both sides.
+    fn new_ring(
+        &mut self,
+        surface: &D3D11_TEXTURE2D_DESC,
+        picture: &Picture,
+    ) -> Result<(), String> {
+        let (textures, ring) = self.make_ring(surface)?;
+        let mut state = picture.state();
+        state.ring = Some(Arc::new(ring));
+        state.slots = Slots::default();
+        self.ring = Some(textures);
         Ok(())
     }
 
@@ -450,16 +465,17 @@ fn lock_taken(answer: HRESULT) -> Result<(), String> {
     }
 }
 
-/// Waits until `completed`, the value of the window's fence, has reached `value`.
-fn wait_for_window(value: u64, completed: impl Fn() -> u64, limit: Duration) -> Result<(), String> {
+/// Waits until `completed`, the value of the window's fence, has reached `value`. `false` if it
+/// has not after `limit`.
+fn window_lets_go(value: u64, completed: impl Fn() -> u64, limit: Duration) -> bool {
     let asked = Instant::now();
     while completed() < value {
         if asked.elapsed() >= limit {
-            return Err("the window does not let go of a shared texture".to_string());
+            return false;
         }
         std::thread::yield_now();
     }
-    Ok(())
+    true
 }
 
 fn identity(luid: LUID) -> (u32, i32) {
@@ -796,9 +812,45 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_never_lets_go_is_given_up() {
+    fn a_window_that_never_lets_go_is_not_waited_for_for_ever() {
         let limit = Duration::from_millis(20);
-        assert_eq!(wait_for_window(2, || 2, limit), Ok(()));
-        assert!(wait_for_window(3, || 2, limit).is_err());
+        assert!(window_lets_go(2, || 2, limit));
+        assert!(!window_lets_go(3, || 2, limit));
+    }
+
+    fn ring_number(picture: &Picture) -> Option<u64> {
+        picture.state().ring.as_ref().map(|ring| ring.number)
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn textures_that_the_window_never_lets_go_are_replaced() {
+        let context = servo::SoftwareRenderingContext::new(dpi::PhysicalSize::new(64, 32))
+            .expect("the engine's context");
+        let picture = Picture::new(|| {});
+        let mut sender = Sender::default();
+        // The window's takes, with no window: its fence is never set.
+        for _ in 0..2 {
+            assert!(sender.send(&context, &picture), "{:?}", picture.way());
+            picture.state().slots.take();
+        }
+        let old = ring_number(&picture);
+        assert!(sender.send(&context, &picture), "{:?}", picture.way());
+        assert_ne!(ring_number(&picture), old);
+        assert_eq!(picture.way(), Way::Untried);
+    }
+
+    #[cfg(feature = "window")]
+    #[test]
+    fn another_adapter_drops_textures_that_have_not_failed_yet() {
+        let context = servo::SoftwareRenderingContext::new(dpi::PhysicalSize::new(64, 32))
+            .expect("the engine's context");
+        let picture = Picture::new(|| {});
+        assert!(Sender::default().send(&context, &picture));
+        picture.state().way = Way::Shared;
+        picture.try_again();
+        assert_eq!(picture.way(), Way::Untried);
+        assert_eq!(ring_number(&picture), None);
+        assert!(picture.take_wants_copy());
     }
 }

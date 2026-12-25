@@ -78,6 +78,16 @@ fn luid_of(_device: &wgpu::Device) -> Option<(u32, i32)> {
     None
 }
 
+/// The flags of the window's instance. Not the default, which in a debug build turns on
+/// Direct3D 12's debug layer, and that holds for the whole process.
+fn instance_flags() -> wgpu::InstanceFlags {
+    if cfg!(feature = "strict-assertions") {
+        wgpu::InstanceFlags::debugging()
+    } else {
+        wgpu::InstanceFlags::empty()
+    }
+}
+
 /// The LUID of the adapter that a window would take now, asked before there is a window: with
 /// the same backends and the same power preference, which Direct3D 12 needs no surface for.
 /// Without `stand_in`, `None` for an adapter that runs on the processor, which a window
@@ -85,6 +95,7 @@ fn luid_of(_device: &wgpu::Device) -> Option<(u32, i32)> {
 pub fn luid_to_be_taken(stand_in: bool) -> Option<(u32, i32)> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
+        flags: instance_flags(),
         ..Default::default()
     });
     futures::executor::block_on(async {
@@ -248,11 +259,7 @@ impl Compositor {
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
                 backends: settings.backends,
-                flags: if cfg!(feature = "strict-assertions") {
-                    wgpu::InstanceFlags::debugging()
-                } else {
-                    wgpu::InstanceFlags::empty()
-                },
+                flags: instance_flags(),
                 ..Default::default()
             },
         )

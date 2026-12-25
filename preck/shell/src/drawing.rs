@@ -79,6 +79,12 @@ pub fn adapters_note(
     }
 }
 
+/// Whether there is something to say of the window's adapter yet. `has_device` says that the
+/// window has a device, which need not have a LUID (one of Vulkan's or GL's has none).
+pub fn window_has_answered(window: Option<(u32, i32)>, has_device: bool, processor: bool) -> bool {
+    window.is_some() || has_device || processor
+}
+
 /// Has the engine take the adapter that the window is going to draw on. Call it before the
 /// engine is started, and after [`choose`].
 #[cfg(feature = "window")]
@@ -356,6 +362,14 @@ mod tests {
     use super::*;
 
     const NONE: fn(&str) -> bool = |_| false;
+
+    #[test]
+    fn a_window_whose_device_has_no_luid_is_still_spoken_of() {
+        assert!(!window_has_answered(None, false, false));
+        assert!(window_has_answered(None, true, false));
+        assert!(window_has_answered(None, false, true));
+        assert!(window_has_answered(Some((1, 0)), false, false));
+    }
 
     #[test]
     fn software_asks_for_the_processor_whatever_else_is_said() {

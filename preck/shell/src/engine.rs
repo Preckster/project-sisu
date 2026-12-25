@@ -2350,8 +2350,8 @@ impl Engine {
         };
         let window = iced_wgpu::adapter_luid();
         let processor = crate::drawing::said() == Some(crate::drawing::Drawer::Processor);
-        // The window has no device yet.
-        if window.is_none() && !processor {
+        let has_device = iced_wgpu::adapter_info().is_some();
+        if !crate::drawing::window_has_answered(window, has_device, processor) {
             return;
         }
         if window.is_some() {
