@@ -36,10 +36,10 @@ const ESCAPED_WINDOWS: &str = "test_a_window_leaves_the_sandbox_only_if_the_fram
 const WAYS: [&str; 4] = ["link", "open", "form", "location"];
 
 /// The new page of a link, of `window.open`, of a form and of a window that is given an address
-/// after it was opened has the frame's sandbox unless the frame allows popups to leave it. A
-/// process that states no flags, and so claims the permission that its frame does not have,
-/// gains nothing and is counted. The refusals are written to standard error, so each of the two
-/// runs is a program of its own.
+/// after it was opened has the frame's sandbox unless the frame, and every sandboxed frame
+/// around it, allows popups to leave it. A process that states no flags, and so claims the
+/// permission that its frame does not have, gains nothing and is counted. The refusals are
+/// written to standard error, so each of the two runs is a program of its own.
 fn test_a_window_leaves_the_sandbox_only_if_the_frame_allows_it() {
     if let Ok(statements) = std::env::var(ESCAPE_STATEMENTS_VARIABLE) {
         return open_windows_from_sandboxed_frames(statements == "none");
@@ -121,8 +121,19 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
                             );
                         }
                     }
+                    for way in WAYS {
+                        body += &format!(
+                            "<iframe sandbox='allow-scripts allow-forms allow-popups' \
+                             src='/outer?case={way}-nested'></iframe>"
+                        );
+                    }
                     body
                 },
+                // A frame that allows popups to leave the sandbox, in one that does not.
+                "/outer" => format!(
+                    "<iframe sandbox='allow-scripts allow-forms allow-popups \
+                     allow-popups-to-escape-sandbox' src='/frame?case={case}'></iframe>"
+                ),
                 "/frame" => {
                     let way = case.split('-').next().unwrap_or_default();
                     format!("<body>{lie}{}", script_that_opens(way, case))
@@ -163,6 +174,7 @@ fn open_windows_from_sandboxed_frames(states_none: bool) {
                 format!("{way}-kept true"),
                 format!("{way}-left false"),
                 format!("{way}-left-second false"),
+                format!("{way}-nested true"),
             ]
         })
         .collect();
