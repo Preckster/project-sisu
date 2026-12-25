@@ -40,7 +40,7 @@ import time
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 
-import check_proxy_leaks as linux
+import check_proxy_leaks as linux  # pyrefly: ignore[missing-import]
 
 # The one real page. Its host and those of what it loads are the only ones that the proxy connects to.
 REAL_PAGE = "https://www.digicert.com/"
@@ -120,10 +120,11 @@ def events(xml: str):
     space = "{http://schemas.microsoft.com/win/2004/08/events/event}"
     for event in ElementTree.fromstring(f"<all>{xml}</all>"):
         system = event.find(space + "System")
+        assert system is not None, "an event without its System element"
         execution = system.find(space + "Execution")
         data = {item.get("Name"): item.text or "" for item in event.iter(space + "Data")}
-        pid = int(execution.get("ProcessID")) if execution is not None else 0
-        yield int(system.find(space + "EventID").text), pid, data
+        pid = int(execution.get("ProcessID", "0")) if execution is not None else 0
+        yield int(system.findtext(space + "EventID", "")), pid, data
 
 
 def read_connections(xml: str) -> list[Connection]:
