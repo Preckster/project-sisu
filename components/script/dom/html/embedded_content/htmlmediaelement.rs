@@ -115,8 +115,10 @@ use crate::runtime::job_queue::MicrotaskRunnable;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 mod players;
+pub use players::{
+    HeldPicture, player_follows_element, position_when_ended, seek_is_done_without_player,
+};
 use players::{Place, PlayerState, PlayerUse};
-pub use players::{player_follows_element, seek_is_done_without_player};
 
 /// A CSS file to style the media controls.
 static MEDIA_CONTROL_CSS: &str = include_str!("../../../resources/media-controls.css");
@@ -2561,10 +2563,10 @@ impl HTMLMediaElement {
         // loop returns to step 1.
         // The last position that the media engine told can be a little before the end. It is at
         // the end now: an element that has ended is paused, and its player can be taken back.
-        let duration = self.duration.get();
-        if duration.is_finite() {
-            self.current_playback_position.set(duration);
-            self.official_playback_position.set(duration);
+        let end = position_when_ended(self.current_playback_position.get(), self.duration.get());
+        self.current_playback_position.set(end);
+        if self.duration.get().is_finite() {
+            self.official_playback_position.set(end);
         }
 
         // Step 3. Queue a media element task given the media element and the following steps:

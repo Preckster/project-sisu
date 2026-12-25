@@ -1381,6 +1381,8 @@ mod tests {
     fn a_disposal_that_hangs_is_released() {
         let (release_sender, release_receiver) = mpsc::channel::<()>();
         let (done_sender, done_receiver) = mpsc::channel();
+        // Dropping every sender would end the wait too, so one is kept.
+        let _kept = release_sender.clone();
         assert!(!dispose_with_patience(
             move || {
                 let _ = release_receiver.recv();

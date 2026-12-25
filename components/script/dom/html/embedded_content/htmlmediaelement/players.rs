@@ -103,6 +103,50 @@ pub fn player_follows_element(catching_up: bool) -> bool {
     !catching_up
 }
 
+/// The picture while a new player catches up: the one that is shown stays, and the latest that
+/// comes is held back.
+#[derive(Default, MallocSizeOf)]
+pub struct HeldPicture<T> {
+    frozen: bool,
+    pending: Option<T>,
+}
+
+impl<T> HeldPicture<T> {
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+
+    /// The picture to show now, if it is not held back.
+    pub fn offer(&mut self, picture: T) -> Option<T> {
+        if self.frozen {
+            self.pending = Some(picture);
+            return None;
+        }
+        Some(picture)
+    }
+
+    /// The player is told to seek: what it showed before must not be seen.
+    pub fn drop_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// The picture that was held back, to be shown now.
+    pub fn thaw(&mut self) -> Option<T> {
+        self.frozen = false;
+        self.pending.take()
+    }
+}
+
+/// Where an element is that has ended: at its duration, if it has one. `last_told` is what the
+/// media engine said last.
+pub fn position_when_ended(last_told: f64, duration: f64) -> f64 {
+    if duration.is_finite() {
+        duration
+    } else {
+        last_told
+    }
+}
+
 /// Whether a seek is done without asking the player. One that stopped at its end is at the start
 /// already and answers no seek there. A looping element plays on, so its player is told to seek:
 /// nothing else would start it again.
