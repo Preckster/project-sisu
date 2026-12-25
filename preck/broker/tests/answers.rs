@@ -292,7 +292,11 @@ fn check_f31_a_callback_that_is_never_read_does_not_stop_the_thread_that_answers
     wait_until("the constellation to answer all of them", || {
         answered.load(Ordering::SeqCst) == asks
     });
-    assert!(record.answers().dropped() + record.answers().unsent() > 0);
+    // The constellation is done when the answers are in the first process's senders. They are
+    // counted when the process's router has read them from there, which may be later.
+    wait_until("an answer to be queued or dropped", || {
+        record.answers().dropped() + record.answers().unsent() > 0
+    });
 }
 
 #[test]
@@ -705,6 +709,7 @@ fn check_f31_a_process_that_does_not_read_does_not_stop_the_embedder() {
 fn few_unsent() -> AnswerBounds {
     AnswerBounds {
         unsent_bytes: UNSENT_BYTES,
+        large_unsent_bytes: 0,
         ..AnswerBounds::default()
     }
 }

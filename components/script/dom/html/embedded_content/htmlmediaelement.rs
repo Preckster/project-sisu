@@ -2651,6 +2651,13 @@ impl HTMLMediaElement {
         }
 
         match self.direction_of_playback() {
+            // The player has played to the end of what arrived of a download that broke off.
+            // That is not the end of the media resource (issue #1435).
+            // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
+            // => "If the connection is interrupted after some media data has been received..."
+            PlaybackDirection::Forwards if self.download_broke_off() => {
+                self.media_data_processing_fatal_steps(cx, MEDIA_ERR_NETWORK)
+            },
             PlaybackDirection::Forwards => self.end_of_playback_in_forwards_direction(cx),
             PlaybackDirection::Backwards => self.end_of_playback_in_backwards_direction(),
         }
@@ -2675,6 +2682,14 @@ impl HTMLMediaElement {
             // => "If the media data is corrupted"
             self.media_data_processing_fatal_steps(cx, MEDIA_ERR_DECODE);
         }
+    }
+
+    /// Whether the download that feeds the player ended before the media resource did.
+    fn download_broke_off(&self) -> bool {
+        self.current_fetch_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|context| context.broken_off)
     }
 
     fn playback_metadata_updated(
@@ -4192,6 +4207,8 @@ pub(crate) struct HTMLMediaElementFetchContext {
     is_seekable: bool,
     /// Indicates whether the fetched stream is origin clean.
     origin_clean: bool,
+    /// Whether the answer ended before its body did.
+    broken_off: bool,
     /// The buffered data source which to be processed by media backend.
     data_source: RefCell<BufferedDataSource>,
     /// Fetch controller. Allows cancelling the current fetch request by
@@ -4209,6 +4226,7 @@ impl HTMLMediaElementFetchContext {
             cancel_reason: None,
             is_seekable: false,
             origin_clean: true,
+            broken_off: false,
             data_source: RefCell::new(BufferedDataSource::new()),
             fetch_controller: FetchController::new(request_id, false, core_resource_thread),
         }
@@ -4437,9 +4455,14 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
         let element = self.element.root();
 
         // Nothing here asks again for the rest, and a server may give up on a paused video:
-        // what arrived is played to its end.
+        // what arrived is played, and the error is fired where it ends (`playback_end`).
         let status = match status {
-            Err(NetworkError::BrokenOff) => Ok(()),
+            Err(NetworkError::BrokenOff) if self.fetched_content_length != 0 => {
+                if let Some(context) = element.current_fetch_context.borrow_mut().as_mut() {
+                    context.broken_off = true;
+                }
+                Ok(())
+            },
             status => status,
         };
 

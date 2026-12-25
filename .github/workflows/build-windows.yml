@@ -108,6 +108,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      # A panic in a callback of an IPC router ends the process, so that no test passes over it
+      # (docs/design/process-broker/917-router-panic.md).
+      PRECK_IPC_ROUTER_PANIC: abort
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -118,6 +121,9 @@ jobs:
       # each start unless the seed is fixed.
       SOURCE_DATE_EPOCH: "1796083200"
       PYTHONHASHSEED: "0"
+      # A step that reaches its limit is ended: what a Python check has printed must be in the log by
+      # then, not in a buffer of its process (docs/checks.md).
+      PYTHONUNBUFFERED: "1"
       # The runners have no graphics card. Asked for by name, wgpu draws with the system's
       # stand-in for one, so that the window checks go on trying it (issue #1221).
       ICED_BACKEND: wgpu
@@ -306,6 +312,7 @@ jobs:
 
       - name: Smoke test (.\mach smoketest)
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
         run: |
           .\mach smoketest
           if ($LASTEXITCODE -ne 0) { throw 'mach smoketest failed' }
@@ -444,6 +451,7 @@ jobs:
       # on the collected copy of the download, below.
       - name: Media probe (etc\ci\check-media-probe.ps1)
         if: ${{ !cancelled() && steps.build-headless.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
         run: |
           .\etc\ci\check-media-probe.ps1 -Headless target\debug\preck-headless.exe
           if (-not $?) { throw 'The media probe failed' }
@@ -604,6 +612,25 @@ jobs:
         with:
           name: preck-shell-tabs-pictures-${{ github.sha }}
           path: ${{ runner.temp }}\preck-shell-check-tabs*.png
+          retention-days: 14
+          if-no-files-found: warn
+
+      # The page test of a second window (issue #600, docs/design/ux/windows.md).
+      - name: A second window is opened and closed (preck-shell --check-windows)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        timeout-minutes: 10
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'preck-shell-windows.log'
+          target\debug\preck-shell.exe --check-windows --screenshot "$env:RUNNER_TEMP\preck-shell-check-windows.png" 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'preck-shell --check-windows failed' }
+          if (-not (Select-String -Path $log -Pattern 'preck-shell: the check passed' -Quiet)) { throw 'preck-shell --check-windows did not finish' }
+
+      - name: Keep the pictures of the page test of a second window (kept for 14 days)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'window' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preck-shell-check-windows-pictures-${{ github.sha }}
+          path: ${{ runner.temp }}\preck-shell-check-windows*.png
           retention-days: 14
           if-no-files-found: warn
 
@@ -1053,7 +1080,7 @@ jobs:
           # "Show all downloads" opens the page, which is compared with the file; "Clear the list"
           # is pressed through UI Automation and the row is gone. After the window has ended, the
           # file in the folder must carry the mark of the internet, the stream `Zone.Identifier`
-          # with `ZoneId=3` and the address of the file (rule DL12).
+          # with `ZoneId=3` and the site of the file, without its path (rule DL12).
           $downloadsFiles = Join-Path $env:RUNNER_TEMP 'uia-downloads-files'
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $downloadsFiles
           $downloadsProfile = Join-Path $env:RUNNER_TEMP 'uia-downloads-profile'
@@ -1092,7 +1119,7 @@ jobs:
           "Zone.Identifier of the downloaded file:"
           $zone
           if ($zone -notmatch 'ZoneId=3') { throw 'the downloaded file has no ZoneId=3 in its Zone.Identifier stream' }
-          if ($zone -notmatch 'HostUrl=http://127\.0\.0\.1:8732/download-sample\.bin') { throw 'the Zone.Identifier stream does not name the address of the file' }
+          if ($zone -notmatch '(?m)^HostUrl=http://127\.0\.0\.1:8732/\r?$') { throw 'the Zone.Identifier stream does not name the site of the file, or names more than the site' }
 
           # The census page (docs/design/accessibility-page-content/census/page.html, issue #121):
           # one of each kind of content, among them headings and links, a password field that
@@ -1279,6 +1306,7 @@ jobs:
           RUSTFLAGS: -D warnings
           NEXTEST_RETRIES: 3
           PRECK_TEST_ROOT_INSTALLED: 1
+        timeout-minutes: 90
         run: |
           $stacks = "$env:RUNNER_TEMP\test-stacks"
           New-Item -ItemType Directory -Force $stacks | Out-Null
@@ -1376,6 +1404,7 @@ jobs:
       # Cargo takes a crate inside a workspace's directory for a member of the workspace.
       - name: Tests of the ipc-channel fork (cargo test, in a checkout of the pinned commit)
         if: ${{ !cancelled() && github.job == 'unit' }}
+        timeout-minutes: 10
         run: |
           $pin = [regex]::Match((Get-Content Cargo.toml -Raw), 'ipc-channel = \{ git = "(https://github\.com/Preckster/ipc-channel)", rev = "([0-9a-f]{40})"')
           if (-not $pin.Success) { throw 'The pinned commit of the ipc-channel fork could not be read from Cargo.toml' }
@@ -1394,6 +1423,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-blocker
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-blocker failed' }
@@ -1405,6 +1435,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 25
         run: |
           cargo test --locked -p preck-broker -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-broker failed' }
@@ -1419,6 +1450,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-process -- --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-process failed' }
@@ -1429,6 +1461,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && github.job == 'build' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-shaping-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shaping-check failed' }
@@ -1439,6 +1472,7 @@ jobs:
         if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-shell --lib
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell --lib failed' }
@@ -1447,6 +1481,7 @@ jobs:
         if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-shell --no-default-features
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-shell failed' }
@@ -1480,6 +1515,7 @@ jobs:
         if: ${{ !cancelled() && github.job == 'window' }}
         env:
           RUSTFLAGS: -D warnings
+        timeout-minutes: 10
         run: |
           cargo test --locked -p preck-uia-check
           if ($LASTEXITCODE -ne 0) { throw 'cargo test -p preck-uia-check failed' }
@@ -1579,6 +1615,7 @@ jobs:
       # Issue #269: the same probe, with the engine of the collected copy and the same bare PATH.
       - name: Media probe on the collected copy (etc\ci\check-media-probe.ps1)
         if: ${{ success() && env.PUBLISH == 'true' && github.job == 'build' }}
+        timeout-minutes: 10
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'windows-test-build'
           $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
