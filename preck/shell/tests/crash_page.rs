@@ -396,11 +396,15 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     });
     until(&engine, "the page for the last crash", shown);
     engine.read("location.href = '/elsewhere'");
-    until(&engine, "another page that was not asked for here", |engine| {
-        engine.page().crashed.is_none() &&
-            loaded(engine, 0, "elsewhere") &&
-            text(engine) == "page elsewhere"
-    });
+    until(
+        &engine,
+        "another page that was not asked for here",
+        |engine| {
+            engine.page().crashed.is_none() &&
+                loaded(engine, 0, "elsewhere") &&
+                text(engine) == "page elsewhere"
+        },
+    );
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program
