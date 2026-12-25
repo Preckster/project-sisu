@@ -1,0 +1,473 @@
+// Copyright (c) Preck.Dev
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The program of the first-run screen: a window of its own (rule FL1), with no engine. It ends
+//! with the exit code of the mode (`first_run::exit_code`) once the screen is finished and
+//! written, and with 0 when the person quits.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use accesskit::Action as AccessAction;
+use iced::keyboard::key::Named;
+use iced::widget::operation;
+use iced::widget::scrollable::{AbsoluteOffset, RelativeOffset};
+use iced::window::{self, Screenshot};
+use iced::{Element, Size, Subscription, Task, event, keyboard, system, theme};
+
+use crate::bridge::{self, FromPlatform};
+use crate::cli::Options;
+use crate::first_run::{self, Arrow, Key, Outcome, Screen, Stop};
+use crate::first_run_view::{self, Press};
+use crate::paint::Paint;
+use crate::settings::tree::Mode;
+use crate::settings::window as settings_window;
+use crate::{appearance, fonts, look, strings};
+
+/// The exit code that the program ends with.
+static CODE: AtomicU8 = AtomicU8::new(0);
+
+/// The frames that are drawn before each step of a check, so that what the step before changed
+/// is on the screen.
+const FRAMES_A_STEP: u32 = 8;
+
+#[derive(Clone, Debug)]
+enum Message {
+    Press(Press),
+    Key(Key),
+    /// Down (`true`) or Up.
+    Arrow(bool),
+    /// An arrow or a paging key in a text that scrolls; `None` for Home and End.
+    Scroll(Option<f32>, bool),
+    PointerDown,
+    Opened(window::Id),
+    Attached(Result<bool, String>),
+    Platform(FromPlatform),
+    Dark(theme::Mode),
+    /// Only Windows tells us of a contrast theme.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Contrast(Option<look::SystemColours>, bool),
+    Frame,
+    Screenshot(Screenshot),
+}
+
+/// A step of `--check-first-run`, which goes through the screen with the keys.
+#[derive(Clone, Copy)]
+enum Step {
+    Send(Key),
+    Picture(&'static str),
+}
+
+fn check_steps() -> VecDeque<Step> {
+    use Key::{Enter, Escape, Next, ShiftTab, Tab};
+    use Step::{Picture, Send};
+    VecDeque::from([
+        Picture("step1"),
+        Send(Tab),
+        Send(Enter),
+        Picture("privacy"),
+        Send(Escape),
+        Send(Tab),
+        Send(Tab),
+        Send(Tab),
+        Send(Enter),
+        Picture("step2"),
+        Send(ShiftTab),
+        Send(Enter),
+        Picture("nothing-chosen"),
+        Send(Tab),
+        Send(Enter),
+        Picture("compare"),
+        Send(Escape),
+        Send(ShiftTab),
+        Send(Next),
+        Picture("chosen"),
+        Send(ShiftTab),
+        Send(Enter),
+    ])
+}
+
+struct FirstRun {
+    screen: Screen,
+    /// The folder that is written, or none where the run keeps nothing.
+    folder: Option<PathBuf>,
+    options: Options,
+    system: look::System,
+    paint: Paint,
+    by_keyboard: bool,
+    cues: bool,
+    window: Option<window::Id>,
+    attached: bool,
+    check: VecDeque<Step>,
+    frames: u32,
+    picture: Option<PathBuf>,
+}
+
+/// Opens the screen and runs until it is finished or closed. The exit code says which.
+pub fn run(options: Options) -> Result<u8, iced::Error> {
+    // The size of the drawing, unless one was asked for.
+    let (width, height) = if options.size == Options::default().size {
+        (look::FIRST_RUN_WIDTH, look::FIRST_RUN_HEIGHT)
+    } else {
+        (options.size.0 as f32, options.size.1 as f32)
+    };
+    iced::application(
+        move || FirstRun::boot(options.clone()),
+        FirstRun::update,
+        FirstRun::view,
+    )
+    .title(|_: &FirstRun| first_run::title())
+    .subscription(FirstRun::subscription)
+    .theme(|app: &FirstRun| app.paint.theme())
+    .font(fonts::REGULAR_BYTES)
+    .font(fonts::BOLD_BYTES)
+    .default_font(fonts::REGULAR)
+    .window(window::Settings {
+        size: Size::new(width, height),
+        min_size: Some(Size::new(
+            width.min(look::FIRST_RUN_WIDTH),
+            crate::toolbar::MIN_WINDOW.1,
+        )),
+        visible: !bridge::HIDE_UNTIL_INSTALLED,
+        ..window::Settings::default()
+    })
+    .run()?;
+    Ok(CODE.load(Ordering::Relaxed))
+}
+
+impl FirstRun {
+    fn boot(options: Options) -> (FirstRun, Task<Message>) {
+        let system = look::System {
+            dark: false,
+            contrast: appearance::contrast(),
+        };
+        let check = if options.check_first_run {
+            check_steps()
+        } else {
+            VecDeque::new()
+        };
+        let mut app = FirstRun {
+            screen: Screen::default(),
+            folder: (!options.no_profile)
+                .then(|| options.profile.clone())
+                .flatten(),
+            system,
+            paint: Paint::new(look::Colours::new(
+                look::Scheme::default(),
+                look::Variant::Light,
+                &system,
+            )),
+            by_keyboard: false,
+            cues: appearance::keyboard_cues(),
+            window: None,
+            attached: false,
+            check,
+            frames: 0,
+            picture: None,
+            options,
+        };
+        app.restyle();
+        (app, system::theme().map(Message::Dark))
+    }
+
+    fn restyle(&mut self) {
+        let scheme = self.options.palette.unwrap_or_default();
+        let variant = look::variant(self.options.colours, &self.system);
+        self.paint = Paint::new(look::Colours::new(scheme, variant, &self.system))
+            .with_motion(!appearance::reduced_motion())
+            .with_rings(self.by_keyboard || self.cues);
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        first_run_view::view(self.paint, &self.screen, first_run::https_only_is_built())
+            .map(Message::Press)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        let before = (self.screen.view, self.screen.focus, self.screen.clone());
+        let task = self.act(message);
+        if (self.screen.view, self.screen.focus) != (before.0, before.1) {
+            return Task::batch([task, self.show_focus()]);
+        }
+        if self.screen != before.2 {
+            self.publish();
+        }
+        task
+    }
+
+    /// Scrolls to where the keyboard is, and tells the screen reader.
+    fn show_focus(&mut self) -> Task<Message> {
+        self.publish();
+        let down = match self.screen.focus {
+            Stop::Heading | Stop::ShowPrivacy | Stop::Region => 0.0,
+            Stop::ShowTerms | Stop::Modes => 0.5,
+            Stop::Compare => 1.0,
+            // The buttons under the column are always in view.
+            Stop::Quit | Stop::Accept | Stop::Back | Stop::Start => return Task::none(),
+        };
+        operation::snap_to(
+            first_run_view::scroll_id(),
+            RelativeOffset {
+                x: None,
+                y: Some(down),
+            },
+        )
+    }
+
+    fn publish(&self) {
+        if self.attached {
+            let tree = first_run::tree(&self.screen, first_run::https_only_is_built());
+            bridge::publish(vec![tree]);
+        }
+    }
+
+    fn key(&mut self, key: Key) -> Task<Message> {
+        self.by_keyboard = true;
+        self.restyle();
+        let outcome = self.screen.key(key);
+        self.end(outcome)
+    }
+
+    fn end(&mut self, outcome: Outcome) -> Task<Message> {
+        match outcome {
+            Outcome::Stay => Task::none(),
+            Outcome::Quit => iced::exit(),
+            Outcome::Finish(mode) => self.finish(mode),
+        }
+    }
+
+    fn finish(&mut self, mode: Mode) -> Task<Message> {
+        // A check ends by itself and writes nothing: no start of a person's skips the screen.
+        if !self.options.check_first_run &&
+            let Some(folder) = &self.folder
+        {
+            let zone = jiff::tz::TimeZone::system();
+            let date = jiff::Timestamp::now()
+                .to_zoned_datetime(zone)
+                .date()
+                .to_string();
+            let context = settings_window::context();
+            if let Err(error) = first_run::finish(folder, mode, &context, &date) {
+                eprintln!("preck-shell: first-run: not written: {error}");
+                // The screen stays and says so (rule FM10).
+                self.screen.line = Some(format!(
+                    "{}{}",
+                    strings::first_run::NOT_WRITTEN,
+                    folder.display()
+                ));
+                return Task::none();
+            }
+        }
+        eprintln!("preck-shell: first-run: finished");
+        CODE.store(first_run::exit_code(mode), Ordering::Relaxed);
+        allow_the_next_window_to_the_front();
+        iced::exit()
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Press(Press::Stop(stop)) => {
+                let outcome = self.screen.press(stop);
+                self.end(outcome)
+            },
+            Message::Press(Press::Mode(mode)) => {
+                self.screen.press_mode(mode);
+                Task::none()
+            },
+            Message::Key(key) => self.key(key),
+            Message::Arrow(down) => match self.screen.arrow(down) {
+                Arrow::Key(key) => self.key(key),
+                Arrow::Scroll(lines) => {
+                    self.by_keyboard = true;
+                    self.restyle();
+                    let by = f32::from(lines) * look::TARGET;
+                    self.act(Message::Scroll(Some(by), false))
+                },
+            },
+            Message::Scroll(by, to_end) => {
+                if !self.screen.scrolls() {
+                    return Task::none();
+                }
+                match by {
+                    Some(y) => operation::scroll_by(
+                        first_run_view::scroll_id(),
+                        AbsoluteOffset { x: 0.0, y },
+                    ),
+                    None => operation::snap_to(
+                        first_run_view::scroll_id(),
+                        RelativeOffset {
+                            x: None,
+                            y: Some(if to_end { 1.0 } else { 0.0 }),
+                        },
+                    ),
+                }
+            },
+            Message::PointerDown => {
+                self.by_keyboard = false;
+                self.restyle();
+                Task::none()
+            },
+            Message::Opened(id) => {
+                self.window = Some(id);
+                window::run(id, |window| bridge::install(window)).map(Message::Attached)
+            },
+            Message::Attached(result) => {
+                self.attached = result.unwrap_or_else(|error| {
+                    eprintln!("preck-shell: no screen reader can read the window: {error}");
+                    false
+                });
+                self.publish();
+                eprintln!("preck-shell: first-run: the screen is open");
+                match self.window {
+                    Some(id) if bridge::HIDE_UNTIL_INSTALLED => Task::batch([
+                        window::set_mode(id, window::Mode::Windowed),
+                        window::gain_focus(id),
+                    ]),
+                    _ => Task::none(),
+                }
+            },
+            Message::Platform(FromPlatform::Activated) => {
+                self.publish();
+                Task::none()
+            },
+            Message::Platform(FromPlatform::Action(request)) => {
+                let Some(target) = first_run::target_of(&self.screen, request.target_node) else {
+                    return Task::none();
+                };
+                match (request.action, target) {
+                    (AccessAction::Click, Ok(stop)) => {
+                        let outcome = self.screen.press(stop);
+                        self.end(outcome)
+                    },
+                    (AccessAction::Click, Err(mode)) => {
+                        self.screen.press_mode(mode);
+                        Task::none()
+                    },
+                    (AccessAction::Focus, Ok(stop)) => {
+                        self.by_keyboard = true;
+                        self.restyle();
+                        self.screen.focus = stop;
+                        Task::none()
+                    },
+                    // Focus moves to a mode and chooses nothing (rule FK7).
+                    (AccessAction::Focus, Err(_)) => {
+                        self.by_keyboard = true;
+                        self.restyle();
+                        self.screen.focus = Stop::Modes;
+                        Task::none()
+                    },
+                    _ => Task::none(),
+                }
+            },
+            Message::Dark(mode) => {
+                self.system.dark = mode == theme::Mode::Dark;
+                self.restyle();
+                Task::none()
+            },
+            Message::Contrast(contrast, cues) => {
+                self.system.contrast = contrast;
+                self.cues = cues;
+                self.restyle();
+                Task::none()
+            },
+            Message::Frame => self.check_frame(),
+            Message::Screenshot(screenshot) => {
+                if let Some(path) = self.picture.take() &&
+                    let Err(error) = crate::app::save_screenshot(&path, &screenshot)
+                {
+                    eprintln!("preck-shell: first-run: {error}");
+                    return iced::exit();
+                }
+                Task::none()
+            },
+        }
+    }
+
+    fn check_frame(&mut self) -> Task<Message> {
+        self.frames += 1;
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        if self.frames < FRAMES_A_STEP || self.picture.is_some() {
+            return Task::none();
+        }
+        self.frames = 0;
+        match self.check.pop_front() {
+            Some(Step::Send(key)) => self.key(key),
+            Some(Step::Picture(name)) => {
+                let Some(file) = &self.options.screenshot else {
+                    return Task::none();
+                };
+                let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+                self.picture = Some(file.with_file_name(format!("{stem}-first-run-{name}.png")));
+                window::screenshot(id).map(Message::Screenshot)
+            },
+            None => Task::none(),
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            event::listen_with(input_of),
+            window::open_events().map(Message::Opened),
+            Subscription::run(bridge::events).map(Message::Platform),
+            system::theme_changes().map(Message::Dark),
+        ];
+        #[cfg(windows)]
+        subscriptions.push(
+            Subscription::run(appearance::changes)
+                .map(|(contrast, cues, _)| Message::Contrast(contrast, cues)),
+        );
+        if self.options.check_first_run {
+            subscriptions.push(window::frames().map(|_| Message::Frame));
+        }
+        Subscription::batch(subscriptions)
+    }
+}
+
+/// A key or a press of the pointer. The system's key for closing the window is the system's.
+fn input_of(event: iced::Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(named),
+            modifiers,
+            ..
+        }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+            let line = look::TARGET;
+            Some(match named {
+                Named::Tab if modifiers.shift() => Message::Key(Key::ShiftTab),
+                Named::Tab => Message::Key(Key::Tab),
+                Named::Enter => Message::Key(Key::Enter),
+                Named::Space => Message::Key(Key::Space),
+                Named::Escape => Message::Key(Key::Escape),
+                Named::ArrowRight => Message::Key(Key::Next),
+                Named::ArrowLeft => Message::Key(Key::Previous),
+                Named::ArrowDown => Message::Arrow(true),
+                Named::ArrowUp => Message::Arrow(false),
+                Named::PageDown => Message::Scroll(Some(line * 8.0), false),
+                Named::PageUp => Message::Scroll(Some(-line * 8.0), false),
+                Named::Home => Message::Scroll(None, false),
+                Named::End => Message::Scroll(None, true),
+                _ => return None,
+            })
+        },
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) |
+        iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::PointerDown),
+        _ => None,
+    }
+}
+
+/// On Windows the window that opens after this one is another program's: this one, which the
+/// person has just pressed, lets it come to the front.
+fn allow_the_next_window_to_the_front() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        // SAFETY: the call takes a process number and nothing else.
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+}
