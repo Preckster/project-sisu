@@ -1,0 +1,31 @@
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+
+# Check 53: how deep a message is nested (#1482)
+
+Part of [the broker's design](../process-broker.md).
+
+A message between processes is read whole before a gate looks at it. Some types can hold a value of their own kind, so the reader in our `ipc-channel` fork has a limit.
+
+**The limit is 256 levels** (`ipc_channel::MOST_NESTED_LEVELS`), for every type. A message with more is one that cannot be read, and is treated as every such message is. A level is what is inside a `Some`, a newtype struct, a sequence (tuples and structs too), a map or an enum.
+
+## The types that can hold themselves
+
+| Type | What is done |
+| --- | --- |
+| `CanvasCommand` (a batch of commands) | No longer possible: the variant is gone. A canvas message is a list of commands (`CanvasMsg`). |
+| `JSValue` (the result of a script) | The script gives at most 100 arrays and objects inside one another (`MOST_CLONED_INSIDE_ONE_ANOTHER`); more is a serialization error. |
+| `IndexedDBKeyType` | A key has at most 100 arrays inside one another (`MOST_ARRAYS_IN_A_KEY`); more is not a key. |
+| `DebuggerValue`, `ObjectPreview`, `PropertyDescriptor` (the console's preview) | At most 16 objects inside one another, prototypes among them (`MOST_OBJECTS_IN_A_PREVIEW`); further down the preview says `[…]`. |
+| `StructuredSerializedData`, `MessagePortImpl`, `PortMessageTask`, `TransformStreamData` (a transferred port holds its waiting messages) | The reader's limit only. Nesting has a use: a port may be sent in a message that waits in a port that is sent. |
+| `SendableFrameTree` | The reader's limit only. The constellation sends it to painting inside the first process, where it is not written as bytes. |
+| `PrefValue` | The reader's limit only. |
+
+The three caps of the script are under the limit, so that an honest page gets an answer of its own and not a message that is lost.
+
+## Tests
+
+The fork's `src/depth_tests.rs` holds the count, just below and just above. `preck/broker/tests/depth.rs` does the same for the three types of the browser, on a thread of 2 MiB.

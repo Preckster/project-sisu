@@ -56,7 +56,7 @@ fn most_links<T: Serialize + DeserializeOwned + 'static>(end: fn() -> T, next: f
 }
 
 #[test]
-fn check_51_the_result_of_a_script() {
+fn check_53_the_result_of_a_script() {
     // An array is two levels (the enum and its list), and the value at the end one.
     assert_eq!(
         most_links(
@@ -68,7 +68,7 @@ fn check_51_the_result_of_a_script() {
 }
 
 #[test]
-fn check_51_a_key_of_indexed_db() {
+fn check_53_a_key_of_indexed_db() {
     assert_eq!(
         most_links(
             || IndexedDBKeyType::Number(1.0),
@@ -79,7 +79,7 @@ fn check_51_a_key_of_indexed_db() {
 }
 
 #[test]
-fn check_51_a_value_of_the_console() {
+fn check_53_a_value_of_the_console() {
     let most = most_links(
         || DebuggerValue::VoidValue,
         |inside| DebuggerValue::ObjectValue {
