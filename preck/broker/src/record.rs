@@ -465,6 +465,9 @@ struct HeldPipeline {
     page: Option<PageAddress>,
     /// Whether the constellation has asked the process to close the page (check 50).
     closing: bool,
+    /// The sandboxing flags that the constellation made the page with. A frame in it has no
+    /// fewer (check 15).
+    sandboxing: SandboxingFlagSet,
     /// The address that the constellation put the page at ([`navigation_key`]).
     named_url: String,
     /// The addresses that the network's answers to this pipeline's navigation named: the address
@@ -858,8 +861,9 @@ struct Held {
     /// The ones that it closed lately, the oldest first. One that was closed longer than
     /// [`RELEASED_GRACE`] ago is not one any more.
     released: VecDeque<Released>,
-    /// The pages that it closed, however long ago, at most [`MOST_GONE_PIPELINES`] (check 50).
-    gone: VecDeque<PipelineId>,
+    /// The pages that it closed, however long ago, and the web view of each, at most
+    /// [`MOST_GONE_PIPELINES`] (check 50).
+    gone: VecDeque<(PipelineId, WebViewId)>,
     /// The web views of the pages that it closed, however long ago, the one that a page left last
     /// at the end (check 42).
     left_webviews: VecDeque<WebViewId>,
@@ -1028,7 +1032,7 @@ impl ProcessRecord {
         let held = self.held();
         held.pipelines
             .keys()
-            .chain(held.gone.iter())
+            .chain(held.gone.iter().map(|(page, _)| page))
             .copied()
             .collect()
     }
@@ -1623,6 +1627,8 @@ impl ProcessRecord {
     /// that is made in a page that was left does not, and has no grace, or such a page could keep
     /// the web view by making frames. The caller must know it now and cannot say it afterwards:
     /// the process may ask for something for the page as soon as it hears of it.
+    ///
+    /// The page has no sandboxing flags: [`hold_page`](ProcessRecord::hold_page) says which.
     pub fn hold_pipeline_as(
         &self,
         pipeline: PipelineId,
@@ -1630,6 +1636,22 @@ impl ProcessRecord {
         url: &ServoUrl,
         is_frame: bool,
         is_in_its_tab: bool,
+    ) {
+        let none = SandboxingFlagSet::empty();
+        self.hold_page(pipeline, webview, url, is_frame, is_in_its_tab, none);
+    }
+
+    /// As [`hold_pipeline_as`](ProcessRecord::hold_pipeline_as), saying the sandboxing flags
+    /// that the constellation makes the page with
+    /// ([`sandboxing_of`](ProcessRecord::sandboxing_of)).
+    pub fn hold_page(
+        &self,
+        pipeline: PipelineId,
+        webview: WebViewId,
+        url: &ServoUrl,
+        is_frame: bool,
+        is_in_its_tab: bool,
+        sandboxing: SandboxingFlagSet,
     ) {
         let mut held = self.held();
         held.released.retain(|gone| gone.pipeline != pipeline);
@@ -1659,6 +1681,7 @@ impl ProcessRecord {
                 },
                 page: None,
                 closing: false,
+                sandboxing,
                 named_url: navigation_key(url),
                 answered_urls: Vec::new(),
                 pushed_urls,
@@ -1720,7 +1743,11 @@ impl ProcessRecord {
             });
             held.left_webviews.retain(|left| *left != gone.webview_id);
             keep_newest(&mut held.left_webviews, MOST_LEFT_WEBVIEWS, gone.webview_id);
-            keep_newest(&mut held.gone, MOST_GONE_PIPELINES, pipeline);
+            keep_newest(
+                &mut held.gone,
+                MOST_GONE_PIPELINES,
+                (pipeline, gone.webview_id),
+            );
             // What is left may all be on its way out.
             held.note_if_told_to_end();
             drop(held);
@@ -1754,7 +1781,15 @@ impl ProcessRecord {
         let held = self.held();
         !held.pipelines.contains_key(&pipeline) &&
             !Self::recently_released(&held).any(|(id, _)| id == pipeline) &&
-            held.gone.contains(&pipeline)
+            held.gone.iter().any(|(page, _)| *page == pipeline)
+    }
+
+    /// Whether a refusal of a message that names `pipeline` and `webview` is left out of the
+    /// count (check 50): the page [has gone](ProcessRecord::has_gone), and it was in that web
+    /// view, which is known for as long as the page is. An honest process names no other one
+    /// with it, so another one counts, also if the process holds a page of it.
+    pub(crate) fn has_gone_from(&self, pipeline: PipelineId, webview: WebViewId) -> bool {
+        self.has_gone(pipeline) && self.held().gone.contains(&(pipeline, webview))
     }
 
     /// The constellation's gate passed on the registration of a service worker by `pipeline`,
@@ -1822,18 +1857,23 @@ impl ProcessRecord {
             .any(|(_, view)| PainterId::from(*view) == painter && held.left_webviews.contains(view))
     }
 
-    /// As [`has_gone`](ProcessRecord::has_gone), for a pipeline that painting names by WebRender's
-    /// two numbers, which are compared and not converted, as in
+    /// As [`has_gone_from`](ProcessRecord::has_gone_from), for a pipeline that painting names by
+    /// WebRender's two numbers, which are compared and not converted, as in
     /// [`holds_numbered_pipeline_of`](ProcessRecord::holds_numbered_pipeline_of).
-    pub(crate) fn has_gone_numbered(&self, namespace: u32, index: u32) -> bool {
+    pub(crate) fn has_gone_numbered_from(
+        &self,
+        namespace: u32,
+        index: u32,
+        webview: WebViewId,
+    ) -> bool {
         let number = ((namespace as u64) << 32) + index as u64;
         let gone = self
             .held()
             .gone
             .iter()
-            .copied()
+            .map(|(page, _)| *page)
             .find(|id| u64::from(*id) == number);
-        gone.is_some_and(|pipeline| self.has_gone(pipeline))
+        gone.is_some_and(|pipeline| self.has_gone_from(pipeline, webview))
     }
 
     /// Since when the process has been told to end, if it has been.
@@ -2427,7 +2467,8 @@ impl ProcessRecord {
     /// [`MOST_GONE_PIPELINES`] that have gone).
     pub(crate) fn was_given_pipeline(&self, pipeline: PipelineId) -> bool {
         let held = self.held();
-        held.pipelines.contains_key(&pipeline) || held.gone.contains(&pipeline)
+        held.pipelines.contains_key(&pipeline) ||
+            held.gone.iter().any(|(page, _)| *page == pipeline)
     }
 
     /// The page that the `keepalive` requests count for which name no page that the process was
@@ -2671,6 +2712,15 @@ impl ProcessRecord {
         std::iter::once(&info.named_url)
             .chain(info.answered_urls.iter())
             .chain(info.pushed_urls.iter())
+    }
+
+    /// The sandboxing flags that the constellation made `pipeline`'s page with. None for a page
+    /// that it has not put into the process, or has closed.
+    pub fn sandboxing_of(&self, pipeline: PipelineId) -> SandboxingFlagSet {
+        self.held()
+            .pipelines
+            .get(&pipeline)
+            .map_or(SandboxingFlagSet::empty(), |info| info.sandboxing)
     }
 
     /// `page` is made with `load` and `sandboxing`, in a frame of `maker` or as a window that
