@@ -128,10 +128,21 @@ pub enum PaintMessage {
         LayoutVector2D,
         ExternalScrollId,
     ),
-    /// Scroll the WebView's viewport by the given delta. This will also do panning
-    /// in the pinch zoom viewport if possible and the remaining delta will be used
-    /// to scroll the root layer.
-    ScrollViewportByDelta(WebViewId, LayoutVector2D),
+    /// A scrolling key moves a node by this much. `true` for a repeat of a held key.
+    ScrollNodeByKey(
+        WebViewId,
+        PipelineId,
+        ExternalScrollId,
+        LayoutVector2D,
+        bool,
+    ),
+    /// A script scrolls a node to this offset smoothly.
+    SmoothScrollNode(WebViewId, PipelineId, ExternalScrollId, LayoutVector2D),
+    /// A script scrolls a node, which may be gliding, to this offset at once.
+    StopScrollGlide(WebViewId, PipelineId, ExternalScrollId, LayoutVector2D),
+    /// A scrolling key moves the viewport of a `WebView` by this much, as
+    /// [`PaintMessage::ScrollNodeByKey`].
+    ScrollViewportByKey(WebViewId, LayoutVector2D, bool),
     /// Update the rendering epoch of the given `Pipeline`.
     UpdateEpoch {
         /// The [`WebViewId`] that this display list belongs to.
@@ -343,16 +354,76 @@ impl CrossProcessPaintApi {
         }
     }
 
-    /// Scroll the WebView's viewport by the given delta. This will also do panning
-    /// in the pinch zoom viewport if possible and the remaining delta will be used
-    /// to scroll the root layer.
+    /// Move a node for a scrolling key: it glides there. `repeat` for a held key.
+    pub fn scroll_node_by_key(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::ScrollNodeByKey(
+            webview_id,
+            pipeline_id,
+            scroll_id,
+            delta,
+            repeat,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// Scroll a node smoothly to this offset, as far as it can go.
+    pub fn smooth_scroll_node(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::SmoothScrollNode(
+            webview_id,
+            pipeline_id,
+            scroll_id,
+            offset,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// Put a node that may be gliding at this offset, where it stays.
+    pub fn stop_scroll_glide(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        scroll_id: ExternalScrollId,
+        offset: LayoutVector2D,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::StopScrollGlide(
+            webview_id,
+            pipeline_id,
+            scroll_id,
+            offset,
+        )) {
+            warn!("Error scrolling node: {error}");
+        }
+    }
+
+    /// Move the WebView's viewport for a scrolling key. This will also do panning in the pinch
+    /// zoom viewport if possible and the remaining delta will be used to scroll the root layer.
     ///
     /// Note the value provided here is in `DeviceIndependentPixels` and will first be
     /// converted to `DevicePixels` by the renderer.
-    pub fn scroll_viewport_by_delta(&self, webview_id: WebViewId, delta: LayoutVector2D) {
+    pub fn scroll_viewport_by_key(
+        &self,
+        webview_id: WebViewId,
+        delta: LayoutVector2D,
+        repeat: bool,
+    ) {
         if let Err(error) = self
             .0
-            .send(PaintMessage::ScrollViewportByDelta(webview_id, delta))
+            .send(PaintMessage::ScrollViewportByKey(webview_id, delta, repeat))
         {
             warn!("Error scroll viewport: {error}");
         }

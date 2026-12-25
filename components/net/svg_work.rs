@@ -54,7 +54,7 @@ const LAYOUT: u64 = 20;
 const PLACED_CHARACTER: u64 = 256;
 /// What a byte of a path costs beside itself if the element has a `pathLength`: `usvg` measures the
 /// path to stretch its dashes, and halves a curve until the result is good.
-const MEASURED_BYTE: u64 = 20;
+const MEASURED_BYTE: u64 = 40;
 /// Values up to this length are not counted again for each element that inherits them.
 const SHORT_VALUE: usize = 64;
 /// How many levels of elements a resource inside of another one counts for. `usvg` calls itself for
@@ -2272,6 +2272,12 @@ mod test {
             work("", &format!(r#"<path d="{data}" {attributes}/>"#))
         };
         assert!(path(r#"pathLength="1""#) >= path("") + 20_000 * MEASURED_BYTE);
+
+        // The slowest curves that were found: these two together took 1,683 units.
+        let curves = "c9e37 9e37 0 9e37 9e37 0c-9e37 9e37 0 9e37-9e37 0".repeat(1_000);
+        let path =
+            |attributes: &str| work("", &format!(r#"<path d="M0 0{curves}" {attributes}/>"#));
+        assert!(path(r#"pathLength="1""#) >= path("") + 1_000 * 1_683);
     }
 
     #[test]
