@@ -532,6 +532,8 @@ fn an_app() -> App {
 #[test]
 fn a_question_that_has_come_does_not_come_again_elsewhere() {
     let mut app = an_app();
+    // Only a tab that shows a site has its question in the window.
+    app.tabs.active_mut().content = Content::Web;
     app.permissions.show(Some("https://example.org/"));
     app.permissions.click_on_page();
     let _ = app.permissions.request(Feature::Geolocation);
@@ -544,8 +546,8 @@ fn a_question_that_has_come_does_not_come_again_elsewhere() {
     for message in said {
         let _ = app.update(message);
     }
-    // Widgets that are new, as they are at another place. Some of them ask for a second picture
-    // when they are first drawn; a question that came again would still be on its way in it.
+    // Widgets that are new, as they are at another place. Their first picture is set aside: a
+    // question that came again would still be on its way in the second.
     let later = start + Duration::from_secs(1);
     let mut moved = Drawn::new();
     let _ = moved.picture(&app, later);
