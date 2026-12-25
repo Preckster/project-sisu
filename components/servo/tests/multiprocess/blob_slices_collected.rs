@@ -15,11 +15,11 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request as HyperRequest, Response as HyperResponse};
 use net::test_util::{make_body, make_server};
 use preck_broker::trail;
-use servo::{Preferences, WebViewBuilder};
+use servo::{JSValue, Preferences, WebViewBuilder};
 use servo_config::opts;
 
-use crate::common::{ServoTest, WebViewDelegateImpl};
-use crate::wait_for_title;
+use crate::comes_true;
+use crate::common::{ServoTest, WebViewDelegateImpl, evaluate_javascript};
 
 tests![
     test_blobs_with_slices_are_kept_in_one_process,
@@ -60,12 +60,17 @@ fn blobs_with_slices_are_kept(multiprocess: bool) {
         .url(url)
         .delegate(Rc::new(WebViewDelegateImpl::default()))
         .build();
-    // The page collects garbage many times over: longer than one wait.
-    let read = (0..3).any(|_| wait_for_title(&servo_test, &webview, "read"));
-    let title = webview.page_title();
+    // The title says how the page fared: "read", or what went wrong. One wait only, as `nextest`
+    // ends a slow test without its message. An empty title is that of a page not yet read.
+    comes_true(
+        &servo_test,
+        &webview,
+        "!['', 'reading'].includes(document.title)",
+    );
+    let title = evaluate_javascript(&servo_test, webview.clone(), "document.title");
     let _ = server.close();
 
-    assert!(read, "title: {title:?}");
+    assert_eq!(title, Ok(JSValue::String("read".into())));
     assert_eq!(trail::refusals(), Vec::<String>::new());
 }
 
