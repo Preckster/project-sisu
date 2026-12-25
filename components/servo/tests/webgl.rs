@@ -391,25 +391,20 @@ fn test_shaders_of_both_languages_are_drawn() {
     );
 }
 
-/// The page is told so, and goes on. How fast the computer is, is not known here, so the shaders
-/// get longer until one is refused.
+/// The page is told so, and goes on.
 #[test]
-fn test_a_shader_that_takes_too_long_to_translate_is_refused() {
+fn test_a_shader_that_takes_too_much_work_to_translate_is_refused() {
     assert_draws(
         r##"
-  let log = "";
-  for (const count of [2500, 3500, 5000, 7000, 10000, 14000, 19000]) {
-    let body = "";
-    for (let i = 0; i < count; i++) body += `float x${i}, y${i}; `;
-    const shader = gl.createShader(gl.VERTEX_SHADER);
-    gl.shaderSource(shader, `void main() { ${body} gl_Position = vec4(1.0); }`);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      log = gl.getShaderInfoLog(shader);
-      break;
-    }
-  }
-  if (log != "ERROR: this shader takes too long to translate") wrong.push(`the log: ${log}`);
+  let inputs = "";
+  for (let i = 0; i < 9000; i++) inputs += `in highp float v${i}; `;
+  const shader = gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(shader, `#version 300 es\n${inputs} out highp vec4 color; void main() {
+    highp float sum = 0.0; ${"sum += v8999; ".repeat(9000)} color = vec4(sum); }`);
+  gl.compileShader(shader);
+  if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) wrong.push("it is not refused");
+  const log = gl.getShaderInfoLog(shader).trim();
+  if (log != "ERROR: this shader takes too much work to translate") wrong.push(`the log: ${log}`);
 
   buffer(gl.ARRAY_BUFFER, corners);
   gl.enableVertexAttribArray(0);
