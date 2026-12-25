@@ -931,7 +931,7 @@ fn a_late_read_of_pixels_is_dropped_and_not_counted() {
 
     let read = |named: CanvasId| {
         let (reply, answer) = channel::<SharedSnapshot>().expect("a channel");
-        gate.send((named, CanvasCommand::GetImageData(None, reply)))
+        gate.send((named, vec![CanvasCommand::GetImageData(None, reply)]))
             .expect("the gate takes it");
         answer
     };

@@ -43,9 +43,8 @@ addEventListener('message', event => ({
 </script>"#;
 
 /// The page around the frame. Its title is what the frame has told it, one page after the other.
-/// The frame shows `/first`, and is then given the `srcdoc` attribute. A sandbox is set only
-/// then: the engine replaces the history entry of a frame that was sandboxed before, as the page
-/// around it cannot read its document, and there would be nothing to go Back to.
+/// The frame shows `/first`, and is then given the `srcdoc` attribute, and a sandbox only
+/// then.
 const PAGE: &str = r#"<!DOCTYPE html><title>waiting</title><body><script>
 const said = [];
 const frame = document.createElement('iframe');

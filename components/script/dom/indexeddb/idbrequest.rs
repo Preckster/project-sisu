@@ -58,8 +58,7 @@ pub(crate) fn read_record_value(
     stored: &[u8],
     value: MutableHandleValue,
 ) -> Fallible<()> {
-    let data: StructuredSerializedData =
-        postcard::from_bytes(stored).map_err(|_| unreadable_record())?;
+    let data = StructuredSerializedData::from_stored_bytes(stored).ok_or_else(unreadable_record)?;
     // A value is stored without a transfer list, so a record that carries transferred objects is
     // not one that was stored here.
     if data.ports.is_some() ||
@@ -527,7 +526,7 @@ impl IDBRequest {
         });
 
         // Step 4: Add request to the end of transaction’s request list.
-        transaction.add_request(&request);
+        transaction.add_request();
 
         // Step 5: Run the operation, and queue a returning task in parallel
         // the result will be put into `receiver`

@@ -12,7 +12,6 @@ ERROR /console/console-countReset-logging.html
 ERROR /console/console-is-a-namespace.any.worker.html
 ERROR /console/console-label-conversion.any.worker.html
 ERROR /console/console-log-large-array.any.worker.html
-FAIL /console/console-log-symbol.any.html "Logging a symbol doesn't throw"
 ERROR /console/console-log-symbol.any.worker.html
 ERROR /console/console-namespace-object-class-string.any.worker.html
 ERROR /console/console-number-format-specifiers-symbol.html
@@ -50,7 +49,6 @@ FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking c
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=reset></INPUT></FORM> of parent <FORM><BUTTON type=reset></BUTTON></FORM>, only child should be activated."
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><BUTTON type=submit></BUTTON></FORM>, only child should be activated."
 FAIL /dom/events/Event-dispatch-single-activation-behavior.html "When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><INPUT type=image></INPUT></FORM>, only child should be activated."
-FAIL /dom/events/Event-dispatch-throwing-multiple-globals.html "exception thrown in event listener interface object should result in error event on listener's global"
 ERROR /dom/events/Event-isTrusted.any.worker.html
 FAIL /dom/events/Event-stopPropagation-cancel-bubbling.html "stopPropagation in a capture message handler on Window cancels bubble message handlers for postMessage()"
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (argument with default values)"
@@ -60,10 +58,7 @@ FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructo
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (null argument)"
 FAIL /dom/events/Event-subclasses-constructors.html "CompositionEvent constructor (undefined argument)"
 FAIL /dom/events/Event-subclasses-constructors.html "KeyboardEvent constructor (argument with non-default values)"
-FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm callable revoked Proxy"
-FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm non-callable revoked Proxy"
 FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm plain object with non-callable 'handleEvent' property"
-FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm plain object with revoked Proxy as 'handleEvent' property"
 FAIL /dom/events/EventListener-handleEvent-cross-realm.html "EventListener is cross-realm plain object without 'handleEvent' property"
 FAIL /dom/events/EventListener-handleEvent-not-callable-after-caught-exception.html "reports a TypeError when a previous listener caught an exception"
 FAIL /dom/events/EventListener-handleEvent-not-callable-after-caught-exception.html "reports a TypeError when the handleEvent getter caught an exception before returning a non-callable value"
@@ -83,7 +78,6 @@ ERROR /dom/events/click-on-absolute-pseudo.html
 ERROR /dom/events/event-global.worker.html
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Adopting the target into a removed iframe's document during dispatch"
 FAIL /dom/events/event-listener-not-fully-active-adopted-node.html "Node created in this realm and adopted into an iframe's document, iframe removed"
-ERROR /dom/events/event-listener-not-fully-active-callback.html
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a document that its iframe has navigated away from"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a nested iframe whose parent document is no longer fully active"
 FAIL /dom/events/event-listener-not-fully-active-navigated.html "Targets in a nested iframe whose parent iframe was removed"

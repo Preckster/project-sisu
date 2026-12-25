@@ -110,6 +110,9 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: "1"
+      # A panic in a callback of an IPC router ends the process, so that no test passes over it
+      # (docs/design/process-broker/917-router-panic.md).
+      PRECK_IPC_ROUTER_PANIC: abort
       # Line tables are enough for backtraces. On Windows, full debug
       # information made the test build three times slower (docs/checks.md).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -447,6 +450,17 @@ jobs:
           mkdir -p "$XDG_DATA_HOME"
           cp -r "$profile" "$XDG_DATA_HOME/web-browser"
           xvfb-run -a -s "-screen 0 1280x1024x24" bash etc/ci/check-tabs-without-profile.sh target/debug/preck-shell
+
+      # The page test of a second window (issue #600, docs/design/ux/windows.md): a cookie and
+      # a bookmark of the first window are in the second, and closing the last window ends the
+      # program. Its server is the program's own, on the loopback address.
+      - name: A second window is opened and closed (preck-shell --check-windows)
+        if: ${{ !cancelled() && steps.build-shell.conclusion == 'success' && github.job == 'build' }}
+        timeout-minutes: 10
+        run: |
+          log="$RUNNER_TEMP/preck-shell-windows.log"
+          xvfb-run -a -s "-screen 0 1280x1024x24" target/debug/preck-shell --check-windows --screenshot "$RUNNER_TEMP/preck-shell-check-windows.png" 2>&1 | tee "$log"
+          grep -q 'preck-shell: the check passed' "$log"
 
       # The page test of downloads (issue #348, docs/design/ux/downloads.md, docs/checks.md): a
       # server of the program's own on the loopback address sends a file slowly; the window takes

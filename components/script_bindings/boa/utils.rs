@@ -356,8 +356,7 @@ pub fn generic_constructor(
 
 /// The exception that is pending, cleared and made the reason of a new promise, which is put in `rval`
 /// (`exception_to_promise` of `utils.rs`, with a handle of `js::rust`). Returns false, with the exception
-/// pending again, if no promise can be made; false as well if no exception is pending, or if the stand-in has
-/// no value for it (a symbol or a big integer that was thrown, whose `TypeError` is then pending).
+/// pending again, if no promise can be made; false as well if no exception is pending.
 ///
 /// <https://searchfox.org/mozilla-central/rev/b220e40ff2ee3d10ce68e07d8a8a577d5558e2a2/dom/bindings/BindingUtils.cpp#3315>
 pub fn exception_to_promise(cx: &mut JSContext, mut rval: MutableHandleValue) -> bool {

@@ -213,7 +213,7 @@ use crate::frame_request::{FrameLoad, load_for_parent, route_frame_load};
 use crate::left_page::left_page_to_discard;
 use crate::load_checks::{is_address_of_a_page, is_initial_about_blank, load_after_crash};
 #[cfg(feature = "multiprocess")]
-use crate::media_processes::{MediaProcessSetup, MediaProcesses};
+use crate::media_processes::{MediaProcessSetup, MediaProcesses, web_view_of_page};
 #[cfg(feature = "multiprocess")]
 use crate::orphaned_ports::OrphanedPorts;
 use crate::pipeline::{Pipeline, TabPage};
@@ -1802,6 +1802,7 @@ where
         match request {
             MediaProcessRequest::Start {
                 event_loop,
+                page,
                 number,
                 reply,
             } => {
@@ -1815,19 +1816,35 @@ where
                 // after the process's `RemoveProcess`, which would leave a media process that
                 // no entry ends.
                 let record = record.filter(|record| record.media_start_wanted(number));
-                match (event_loop, record, &self.media_process) {
-                    (Some(event_loop), Some(record), Some(setup)) => self
+                // The page is one that the process holds, so that muting a page mutes it, and
+                // one that is open, so that its close ends what is started for it. A pipeline
+                // that is closing does not count: its exit ends what the process has for it.
+                let held = self
+                    .pipelines
+                    .values()
+                    .filter(|pipeline| Some(pipeline.event_loop.id()) == event_loop)
+                    .filter(|pipeline| !pipeline.event_loop.is_closing_pipeline(pipeline.id))
+                    .map(|pipeline| pipeline.webview_id);
+                let webview =
+                    web_view_of_page(page, held, |webview| self.webviews.contains_key(webview));
+                match (event_loop, record, webview, &self.media_process) {
+                    (Some(event_loop), Some(record), Some(webview), Some(setup)) => self
                         .media_processes
-                        .start(event_loop, number, record, setup, reply),
-                    // The content process is gone meanwhile.
-                    _ => {
+                        .start(event_loop, webview, number, record, setup, reply),
+                    // The content process or the page is gone meanwhile.
+                    (_, record, ..) => {
+                        if let Some(record) = record {
+                            record.media_ended(number);
+                        }
                         let _ = reply.send(None);
                     },
                 }
             },
-            MediaProcessRequest::Lost { event_loop, .. } => {
+            MediaProcessRequest::Lost {
+                event_loop, number, ..
+            } => {
                 if let Some(event_loop) = event_loop {
-                    self.media_processes.end(event_loop);
+                    self.media_processes.end_lost(event_loop, number);
                 }
             },
         }
@@ -2006,13 +2023,7 @@ where
                     None => return self.replace_first_page(webview_id, load_data),
                 };
                 self.forget_reload_asked_for(pipeline_id);
-                let cuts_ties = self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
-                    let shown_origin = match &pipeline.load_data.load_origin {
-                        LoadOrigin::Script(origin) => Some(origin.immutable()),
-                        LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
-                    };
-                    goes_to_another_site(pipeline.url(), shown_origin, &load_data.url)
-                });
+                let cuts_ties = self.leaves_site(webview_id, pipeline_id, &load_data.url);
                 // What waits in the history does not follow the newer wish of the person.
                 let dropped = self.drop_queued_history_traversals(webview_id);
                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
@@ -2041,6 +2052,15 @@ where
                 self.tell_event_loops_of_closed_tab(webview_id);
                 self.fire_beforeunload_in_closed_page(webview_id);
                 self.handle_close_top_level_browsing_context(webview_id);
+            },
+            EmbedderToConstellationMessage::SetWebViewMuted(webview_id, muted) => {
+                // Nothing is kept for a web view that is closed.
+                #[cfg(feature = "multiprocess")]
+                if self.webviews.contains_key(&webview_id) {
+                    self.media_processes.set_muted(webview_id, muted);
+                }
+                #[cfg(not(feature = "multiprocess"))]
+                let _ = (webview_id, muted);
             },
             EmbedderToConstellationMessage::SetWebViewHasSystemFocus(
                 webview_id,
@@ -4148,6 +4168,10 @@ where
                             self.paint_proxy.sender.clone(),
                             self.paint_proxy.event_loop_waker.clone(),
                             record.router_group(),
+                            {
+                                let writer = record.unreadable_report();
+                                move || writer.end_at_panic()
+                            },
                             |message| match message {
                                 Ok(message) => Some(message),
                                 Err(error) => {
@@ -4631,6 +4655,16 @@ where
 
         self.fail_javascript_evaluations(pipeline_id);
         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
+
+        // The media process of a page ends when its content process holds the page no more.
+        #[cfg(feature = "multiprocess")]
+        if !self.pipelines.values().any(|other| {
+            other.webview_id == pipeline.webview_id &&
+                other.event_loop.id() == pipeline.event_loop.id()
+        }) {
+            self.media_processes
+                .end_page(pipeline.event_loop.id(), pipeline.webview_id);
+        }
 
         // The network keeps the answers of the page's preloads; no request will use them now.
         // Every way a page goes ends here, the loss of its process too.
@@ -5155,6 +5189,7 @@ where
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             webview.lost_page = Some(LostPage {
                 pipeline_id,
+                opener,
                 load_data: old_load_data.clone(),
                 entry: replace.clone(),
             });
@@ -5570,6 +5605,10 @@ where
     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
         debug!("{webview_id}: Closing");
+
+        // Here, so that a page that closes itself ends its media process too.
+        #[cfg(feature = "multiprocess")]
+        self.media_processes.close_webview(webview_id);
 
         self.send_webdriver_load_status(webview_id, LoadStatus::Stopped);
         self.webdriver_load_status_senders.remove(&webview_id);
@@ -6183,12 +6222,28 @@ where
             })
             .unwrap_or(change.viewport_details);
 
+        // An address of the same site that the person asked for, and that leads to another one:
+        // the tab's ties are cut as for an address of that site.
+        let top_level = BrowsingContextId::from(webview_id);
+        if change.cuts_ties.is_none() &&
+            change.asked_by == LoadAskedBy::Person &&
+            change.browsing_context_id == top_level &&
+            !load_data.reload_navigation &&
+            self.browsing_contexts.get(&top_level).is_some_and(|shown| {
+                self.leaves_site(webview_id, shown.pipeline_id, &load_data.url)
+            })
+        {
+            change.cuts_ties = Some(TiesCut {
+                group: Default::default(),
+            });
+        }
+
         self.new_pipeline(
             new_pipeline_id,
             change.browsing_context_id,
             webview_id,
             parent_pipeline_id,
-            opener,
+            opener.filter(|_| change.cuts_ties.is_none()),
             change.viewport_details,
             load_data,
             is_private,
@@ -7149,7 +7204,13 @@ where
             asked_by == LoadAskedBy::Person && self.lost_page(webview_id, source_id).is_some();
         let (browsing_context_id, opener) = match self.pipelines.get(&source_id) {
             Some(pipeline) => (pipeline.browsing_context_id, pipeline.opener),
-            None if from_lost_page => (BrowsingContextId::from(webview_id), None),
+            None if from_lost_page => (
+                BrowsingContextId::from(webview_id),
+                self.webviews
+                    .get(&webview_id)
+                    .and_then(|webview| webview.lost_page.as_ref())
+                    .and_then(|lost| lost.opener),
+            ),
             None => {
                 warn!("{}: Loaded after closure", source_id);
                 return None;
@@ -7321,19 +7382,18 @@ where
                 // A body that the parent's event loop is sent keeps its writer. A frame that
                 // asked for itself has its body kept here, and the empty load has none.
                 let load_data = load_for_parent(load_data);
-                if !parent_loop.carry_body(parent_pipeline_id, browsing_context_id, &load_data) {
-                    warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
-                    return None;
-                }
-                let msg = ScriptThreadMessage::NavigateIframe(
+                match parent_loop.navigate_iframe(
                     parent_pipeline_id,
                     browsing_context_id,
                     load_data,
                     history_handling,
                     frame_request,
-                );
-                if let Err(e) = parent_loop.send(msg) {
-                    self.handle_send_error(parent_pipeline_id, e);
+                ) {
+                    Ok(true) => {},
+                    Ok(false) => {
+                        warn!("{parent_pipeline_id}: Too many bodies for iframes, the load fails");
+                    },
+                    Err(e) => self.handle_send_error(parent_pipeline_id, e),
                 }
 
                 None
@@ -7434,6 +7494,29 @@ where
 
                 Some(new_pipeline_id)
             },
+        }
+    }
+
+    /// Whether `destination`, asked for by the person, is of another site than the page
+    /// `shown_id`: the one that the tab shows, or the one that a crash has just taken from it.
+    fn leaves_site(
+        &self,
+        webview_id: WebViewId,
+        shown_id: PipelineId,
+        destination: &ServoUrl,
+    ) -> bool {
+        let judge = |url: &ServoUrl, load_data: &LoadData| {
+            let shown_origin = match &load_data.load_origin {
+                LoadOrigin::Script(origin) => Some(origin.immutable()),
+                LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
+            };
+            goes_to_another_site(url, shown_origin, destination)
+        };
+        match self.pipelines.get(&shown_id) {
+            Some(shown) => judge(shown.url(), &shown.load_data),
+            None => self
+                .lost_page(webview_id, shown_id)
+                .is_some_and(|(lost, _)| judge(&lost.url, &lost)),
         }
     }
 
@@ -9601,11 +9684,13 @@ where
                 },
             };
 
-        // Looked at before the history changes: whether the tab has ties now.
+        // Looked at before the history changes: whether the tab has ties now. A page that a
+        // crash took is gone, and what opened the tab is still in its group.
         let tied = change.cuts_ties.is_some() &&
-            old_pipeline_id
-                .and_then(|id| self.pipelines.get(&id))
-                .is_some_and(|old| self.has_ties(change.webview_id, old.opener));
+            old_pipeline_id.is_some_and(|id| {
+                let opener = self.pipelines.get(&id).and_then(|old| old.opener);
+                self.has_ties(change.webview_id, opener)
+            });
 
         if let Some(old_pipeline_id) = old_pipeline_id {
             // A window shows another page than its first one: nothing may be copied into its
