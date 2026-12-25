@@ -33,74 +33,10 @@ macro_rules! tests {
 
 mod common;
 
-/// The files of the tests. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for a
-/// file that is not named here, and for a test that its file does not name in `tests!`.
-mod multiprocess {
-    pub(crate) mod back_over_pushed_state;
-    pub(crate) mod back_while_loading;
-    pub(crate) mod bitmaprenderer;
-    pub(crate) mod blob_slices;
-    pub(crate) mod blob_slices_collected;
-    pub(crate) mod bluetooth_channel;
-    pub(crate) mod broken_off_answers;
-    pub(crate) mod cancelled_frame_load;
-    pub(crate) mod ends_with_last_page;
-    pub(crate) mod escaped_windows;
-    pub(crate) mod file_bodies;
-    pub(crate) mod file_dates;
-    pub(crate) mod font_record;
-    pub(crate) mod fonts_that_go;
-    pub(crate) mod form_resubmission;
-    pub(crate) mod frame_navigations;
-    pub(crate) mod frame_src_without_page;
-    pub(crate) mod frame_stop_reload;
-    pub(crate) mod history_fragment_state;
-    pub(crate) mod history_of_replaced_page;
-    pub(crate) mod history_replace_fragment;
-    pub(crate) mod history_replace_state;
-    pub(crate) mod images_of_its_own;
-    pub(crate) mod indexeddb_stored_values;
-    pub(crate) mod large_glyphs;
-    pub(crate) mod left_frame_of_another_site;
-    pub(crate) mod left_page_beforeunload;
-    pub(crate) mod left_page_frames;
-    pub(crate) mod link_headers;
-    pub(crate) mod link_in_new_tab;
-    pub(crate) mod link_upgrade;
-    pub(crate) mod load_without_page;
-    pub(crate) mod loaded_again;
-    pub(crate) mod lost_pages;
-    pub(crate) mod many_workers;
-    pub(crate) mod media_process;
-    pub(crate) mod media_process_sound_pipe;
-    pub(crate) mod no_cors_body;
-    pub(crate) mod no_cors_delete;
-    pub(crate) mod notify_crashed;
-    pub(crate) mod opened_documents;
-    pub(crate) mod opened_local_files;
-    pub(crate) mod page_zoom;
-    pub(crate) mod port_messages;
-    pub(crate) mod port_messages_kept;
-    pub(crate) mod preference_observer;
-    pub(crate) mod process_end;
-    pub(crate) mod quit_handlers;
-    pub(crate) mod redirect_to_another_site;
-    pub(crate) mod reload_after_crash;
-    pub(crate) mod reload_on_crash_news;
-    pub(crate) mod sandboxing_flags;
-    pub(crate) mod script_at_a_lost_process;
-    pub(crate) mod scroll_after_back;
-    pub(crate) mod shown_in_tab;
-    pub(crate) mod stalled_uploads;
-    pub(crate) mod text_of_its_own;
-    pub(crate) mod typed_address;
-    pub(crate) mod unanswered_script;
-    pub(crate) mod unbuilt_gates;
-    pub(crate) mod unopenable_link;
-    pub(crate) mod web_fonts;
-    pub(crate) mod webdriver_file_upload;
-    pub(crate) mod webrtc_proxy;
-}
+// `mod multiprocess { .. }`, one module for each file of `multiprocess/`: `../build.rs` writes it,
+// so a new file needs no line here. `etc/ci/check_multiprocess_tests.py` (the Style check) fails for
+// a test that its file does not name in `tests!`.
+include!(concat!(env!("OUT_DIR"), "/multiprocess_files.rs"));
 
 use std::path::Path;
 use std::process::Command;
