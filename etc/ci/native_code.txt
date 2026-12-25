@@ -1,0 +1,59 @@
+# Copyright (c) Preck.Dev
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# The crates that can bring C, C++ or assembly into a program. One line for each:
+#
+#     crate | kind | builds | what it is
+#
+# kind:   compiled  its C, C++ or assembly is compiled into the program (or into a DLL beside it)
+#         system    it links or loads a library that is not in the program
+#         rust      nothing of another language gets in; the line says why the crate looks as if it did
+# builds: window (preck-shell), servoshell, and boa (servoshell on Boa, which is not published yet);
+#         `/windows` or `/linux` after one that has the crate on that system only
+#
+# etc/ci/check_native_code.py fails when a crate is missing here, when its builds have changed and when
+# a line has no crate any more. To write a line, read the crate's build script. A new `compiled` crate
+# is a step away from where the browser is going: say in the pull request why it is needed, and give it
+# a row in docs/design/rust-swaps.md and in docs/licences-native.md.
+
+aws-lc-sys | compiled | window servoshell boa | AWS-LC, the cryptography of HTTPS: C and assembly.
+fontsan | compiled | window servoshell boa | The OpenType Sanitiser (C++), which checks the fonts of pages, and LZ4 (C).
+libsqlite3-sys | compiled | window servoshell boa | SQLite (C).
+libz-sys | compiled | window/windows servoshell/windows boa/windows | zlib (C), for ANGLE's DLL. What else needs zlib takes zlib-rs, which is Rust.
+mozangle | compiled | window servoshell boa | ANGLE (C++): the translator of WebGL shaders and, on Windows, the two DLLs.
+mozjs_sys | compiled | window servoshell | SpiderMonkey (C++), with ICU and what else is in its source tree.
+tikv-jemalloc-sys | compiled | servoshell/linux boa/linux | jemalloc (C), the allocator of servoshell on Linux.
+zstd-sys | compiled | window servoshell boa | Zstandard (C and one file of assembly), for answers from the network.
+
+# With Boa only.
+psm | compiled | boa | One small file of assembly that reads and switches the stack, for `stacker`.
+stacker | compiled | boa | One small file of C on Windows, which reads the limits of the stack. Used by Boa's syntax tree.
+wasmtime | compiled | boa | One function of C on Linux (which unwinder is linked). On Windows its build script compiles nothing.
+
+ash | system | window servoshell boa | The Vulkan loader, opened while the program runs. The feature that would link it (`linked`) is off.
+libudev-sys | system | servoshell/linux boa/linux | The system's libudev, for gamepads.
+openxr-sys | system | window/windows servoshell/windows boa/windows | The OpenXR loader, opened only for WebXR. The feature that would compile it (`static`) is off.
+winapi | system | window/windows servoshell/windows boa/windows | Links Windows' own DLLs by name.
+windows_x86_64_msvc | system | window/windows servoshell/windows boa/windows | Import libraries: the names of functions in Windows' own DLLs, no code.
+x11-dl | system | window/linux servoshell/linux boa/linux | The system's X11 libraries, opened while the program runs. It links only the system's libdl.
+yeslogic-fontconfig-sys | system | window/linux servoshell/linux boa/linux | The system's Fontconfig.
+
+aws-lc-rs | rust | window servoshell boa | The Rust interface of AWS-LC. Its `links` key keeps a second version out.
+encoding_c | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+encoding_c_mem | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+inotify-sys | rust | servoshell/linux boa/linux | Calls of the Linux kernel through libc. It links a library (libinotify) on NetBSD and OpenBSD only.
+mozjs_collator_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+mozjs_locale_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+mozjs_normalizer_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+mozjs_properties_glue | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+mozjs_unicode_bidi_ffi | rust | window servoshell | Rust with a C interface, for SpiderMonkey.
+rayon-core | rust | window servoshell boa | Its `links` key only keeps a second version out.
+rfd | rust | window servoshell boa | It links a library (AppKit) on macOS only.
+rtsan-standalone-sys | rust | window servoshell boa | Does nothing as long as `RTSAN_ENABLE` is not set for the build. If it is, on Linux, its build script downloads clang's RealtimeSanitizer (C++) and links it in: never set it for a published build.
+servo-script-bindings | rust | window servoshell boa | Its `links` key hands paths of the build on to other crates.
+stylo | rust | window servoshell boa | Its `links` key hands paths of the build on to other crates.
+wayland-backend | rust | window/linux servoshell/linux boa/linux | Its two files of C are compiled only with its feature `log`, which is off.
+wuff-capi | rust | window servoshell boa | WOFF2 in Rust with a C interface, for `fontsan`. It carries a header of C.

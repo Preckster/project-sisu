@@ -32,6 +32,13 @@ const IN_A_FRAME: Place = (
      srcdoc=\"",
     "\"></iframe>",
 );
+/// A frame that is directly in the box with `preserve-3d` is made flat like each child of it. This
+/// one is not.
+const IN_A_FRAME_IN_A_PLAIN_BOX: Place = (
+    "<div><iframe style='position: absolute; top: 0; left: 0; width: 100px; height: 100px; \
+     border: 0' srcdoc=\"",
+    "\"></iframe></div>",
+);
 
 const NOT_TURNED: &str = "";
 /// Not in the coordinate system of the page any more, for which WebRender has another way.
@@ -149,7 +156,12 @@ const IN_THE_PAGE: &[(&str, Place)] = &[
     (TURNED, DIRECTLY),
     (TURNED, IN_A_PLAIN_BOX),
 ];
-const IN_FRAMES: &[(&str, Place)] = &[(NOT_TURNED, IN_A_FRAME), (TURNED, IN_A_FRAME)];
+const IN_FRAMES: &[(&str, Place)] = &[
+    (NOT_TURNED, IN_A_FRAME),
+    (NOT_TURNED, IN_A_FRAME_IN_A_PLAIN_BOX),
+    (TURNED, IN_A_FRAME),
+    (TURNED, IN_A_FRAME_IN_A_PLAIN_BOX),
+];
 
 #[test]
 fn test_mask() {
@@ -159,6 +171,16 @@ fn test_mask() {
 #[test]
 fn test_mask_in_a_frame() {
     check(BOX, MASK, IN_FRAMES);
+}
+
+#[test]
+fn test_mask_after_another_stacking_context() {
+    // The first box has a stacking context, which has ended when the masked box is drawn.
+    let content = format!(
+        "<div style='position: absolute; top: 0; left: 0; width: 50px; height: 100px; \
+         background: rgb(200, 100, 50); opacity: 0.5'></div>{BOX}"
+    );
+    check(&content, MASK, IN_THE_PAGE);
 }
 
 #[test]
@@ -207,10 +229,7 @@ fn test_mix_blend_mode() {
 
 #[test]
 fn test_mix_blend_mode_in_a_frame() {
-    // The root element of a page is not a blend container. Without the isolated box, the page in
-    // the frame would blend with the page around it, also without `preserve-3d`.
-    let content = format!("<div style='isolation: isolate'>{TWO_BOXES}</div>");
-    check(&content, "mix-blend-mode: multiply", IN_FRAMES);
+    check(TWO_BOXES, "mix-blend-mode: multiply", IN_FRAMES);
 }
 
 #[test]
