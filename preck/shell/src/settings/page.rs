@@ -459,13 +459,23 @@ impl Page {
             proxy::SYSTEM => {
                 match &system.named {
                     Some(named) => {
-                        if !named.servers.is_empty() {
+                        if let Some(only) = named.only {
+                            let other = if only == "http:" { "https:" } else { "http:" };
+                            lines.push(words::fill(
+                                words::SYSTEM_ONLY,
+                                &[
+                                    ("server", &named.servers.join(", ")),
+                                    ("only", only),
+                                    ("other", other),
+                                ],
+                            ));
+                        } else if !named.servers.is_empty() {
                             lines.push(words::fill(
                                 words::SYSTEM_USES,
                                 &[("server", &named.servers.join(", "))],
                             ));
                         }
-                        if named.unusable {
+                        if named.unusable && named.only.is_none() {
                             lines.push(words::SYSTEM_UNREADABLE.to_owned());
                         }
                         if named.star {
@@ -522,14 +532,21 @@ impl Page {
             return;
         };
         let mut server = proxy::Server::of(&self.profile);
-        let held = match field {
-            ServerField::Host => &mut server.host,
-            ServerField::Port => &mut server.port,
-        };
-        if *held == text {
+        let before = server.clone();
+        match field {
+            // `server:port` typed as the server gives the port its field too.
+            ServerField::Host => match proxy::host_and_port(&text) {
+                Some((host, port)) => {
+                    server.host = host.to_owned();
+                    server.port = port.to_owned();
+                },
+                None => server.host = text,
+            },
+            ServerField::Port => server.port = text,
+        }
+        if server == before {
             return;
         }
-        *held = text;
         let mut next = self.profile.clone();
         next.own.insert(proxy::SERVER.to_owned(), server.stored());
         self.set_profile(next);

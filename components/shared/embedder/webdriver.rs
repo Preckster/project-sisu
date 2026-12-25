@@ -289,6 +289,16 @@ pub enum WebDriverScriptCommand {
     ),
 }
 
+/// The paths that the text of an Element Send Keys command names, if its element is a file input:
+/// one for each line that is not empty. The page's script thread selects these, and with several
+/// processes the first process gives the page no others (`preck-broker`, check 25), so both read
+/// the text here.
+///
+/// <https://w3c.github.io/webdriver/#dfn-element-send-keys>
+pub fn files_of_send_keys(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n').filter(|line| !line.is_empty())
+}
+
 pub type WebDriverJSResult = Result<JSValue, JavaScriptEvaluationError>;
 
 #[derive(Debug, Deserialize, Serialize)]

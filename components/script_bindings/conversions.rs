@@ -619,7 +619,19 @@ pub fn is_array_like<D: crate::DomTypes>(cx: &mut JSContext, value: HandleValue)
     false
 }
 
-// not yet ported: 6e
+#[cfg(not(feature = "spidermonkey"))]
+/// Get the `WindowProxy` that a `HandleValue` is, as SpiderMonkey's below. No realm is asked, as its
+/// `IsWindowProxy` asks none: the caller gets which browsing context it is and nothing of its window.
+/// Caller is responsible for throwing a JS exception if needed in case of error.
+pub(crate) unsafe fn windowproxy_from_handlevalue<D: crate::DomTypes>(
+    v: HandleValue,
+) -> Result<DomRoot<D::WindowProxy>, ()> {
+    if !v.get().is_object() {
+        return Err(());
+    }
+    <D as crate::interfaces::DomHelpers<D>>::window_proxy_of_object(v.get().to_object()).ok_or(())
+}
+
 #[cfg(feature = "spidermonkey")]
 /// Get a `DomRoot<T>` for a WindowProxy accessible from a `HandleValue`.
 /// Caller is responsible for throwing a JS exception if needed in case of error.
