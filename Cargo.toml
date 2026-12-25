@@ -466,6 +466,24 @@ opt-level = 3
 [profile.dev.package.iced_tiny_skia]
 opt-level = 3
 
+# Boa is written in Rust, so unlike SpiderMonkey's C++ a debug build leaves it unoptimised unless it is named here.
+# Without optimisation, filling an array of ten million elements took 15 s, and tests of the web platform that
+# take a second on SpiderMonkey ran out of time (issue #634). Only a build with the feature `boa` has these crates.
+[profile.dev.package.boa_ast]
+opt-level = 3
+[profile.dev.package.boa_engine]
+opt-level = 3
+[profile.dev.package.boa_gc]
+opt-level = 3
+[profile.dev.package.boa_interner]
+opt-level = 3
+[profile.dev.package.boa_parser]
+opt-level = 3
+[profile.dev.package.boa_string]
+opt-level = 3
+[profile.dev.package.regress]
+opt-level = 3
+
 # Force tikv-jemalloc-sys to build with at least -O1.
 # This can help with build environments that force _FORTIFY_SOURCE, such as Nix.
 # More details: <https://github.com/tikv/jemallocator/issues/108>

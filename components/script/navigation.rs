@@ -309,11 +309,12 @@ pub(crate) fn determine_the_origin(
     };
 
     // Step 3. If url is about:srcdoc, then:
-    if url.as_str() == "about:srcdoc" {
-        // Step 3.1 Assert: sourceOrigin is non-null.
-        let source_origin =
-            source_origin.expect("Can't have a null source origin for about:srcdoc");
-        // Step 3.2 Return sourceOrigin
+    // Step 3.1 Assert: sourceOrigin is non-null.
+    // Step 3.2 Return sourceOrigin
+    // Only the error page of a top-level load of about:srcdoc has none, and its origin is opaque.
+    if url.as_str() == "about:srcdoc" &&
+        let Some(source_origin) = source_origin
+    {
         return source_origin;
     }
 
@@ -443,6 +444,13 @@ pub(crate) fn navigate(
     // setting up the LoadData, so reuse the flags from that instead.
     // <https://github.com/whatwg/html/issues/13334>
     source_snapshot_params.sandboxing_flags = load_data.creation_sandboxing_flag_set;
+    // The new page of a window that a page opened has the window's flags, not those of the page
+    // that sends it there: with `allow-popups-to-escape-sandbox` the window has none of them,
+    // and without it the window has them all already.
+    // <https://html.spec.whatwg.org/multipage/#determining-the-creation-sandboxing-flags>
+    if window.window_proxy().is_created_by_web_content() {
+        load_data.creation_sandboxing_flag_set = document.creation_sandboxing_flag_set();
+    }
     load_data.has_transient_activation = source_snapshot_params.has_transient_activation;
 
     // Step 3. Let initiatorOriginSnapshot be sourceDocument's origin.
