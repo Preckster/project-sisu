@@ -7,7 +7,7 @@
 //! Every handle that another process holds, for the tests that compare those of a content
 //! process with a written list (issues #944 and #945).
 //!
-//! The three questions of `ntdll.dll` that are asked here are not in Windows' documented
+//! The four questions of `ntdll.dll` that are asked here are not in Windows' documented
 //! interface, so they are looked up by name. They are for this test only.
 
 use std::ffi::{CStr, c_void};
@@ -25,11 +25,25 @@ const THE_HANDLES_OF_A_PROCESS: u32 = 51;
 const THE_NAME_OF_AN_OBJECT: u32 = 1;
 const EVERY_TYPE_OF_OBJECT: u32 = 3;
 
+/// `FilePipeLocalInformation`, whose answer of ten words holds the state of the pipe and which
+/// end of it was asked: `FILE_PIPE_CLOSING_STATE` is that of an end whose other end is closed,
+/// and `FILE_PIPE_CLIENT_END` that of the end that was opened.
+const WHAT_A_PIPE_IS: u32 = 24;
+const CLOSING: u32 = 4;
+const CLIENT_END: u32 = 0;
+
+/// The name that a [`Held`] has here if Windows gives none because it is the opened end of a
+/// pipe whose other end is closed. Nothing can be reached through it, and it cannot be
+/// connected again.
+const A_DEAD_PIPE: &str = "(a pipe whose other end is closed)";
+
 /// The answer "the buffer is too short" (`STATUS_INFO_LENGTH_MISMATCH`).
 const TOO_SHORT: i32 = 0xC000_0004_u32 as i32;
 
 type QueryProcess = unsafe extern "system" fn(RawHandle, u32, *mut c_void, u32, *mut u32) -> i32;
 type QueryObject = unsafe extern "system" fn(RawHandle, u32, *mut c_void, u32, *mut u32) -> i32;
+type QueryFile =
+    unsafe extern "system" fn(RawHandle, *mut [usize; 2], *mut c_void, u32, u32) -> i32;
 
 /// One handle of the other process.
 pub struct Held {
@@ -160,7 +174,7 @@ fn types(query: QueryObject) -> io::Result<Vec<(u32, String)>> {
 /// The name of the object of `handle`, a handle of this process. A question about a file can
 /// wait for ever for a read of the file that somebody else is waiting on, so it is asked on a
 /// thread of its own, which is left behind if it does not answer.
-fn name_of(handle: OwnedHandle, query: QueryObject) -> String {
+fn name_of(handle: OwnedHandle, query: QueryObject, query_file: QueryFile) -> String {
     let (sender, answer) = mpsc::channel();
     thread::spawn(move || {
         let answered = ask(|buffer, size, needed| {
@@ -180,6 +194,7 @@ fn name_of(handle: OwnedHandle, query: QueryObject) -> String {
             // SAFETY: the answer begins with a `UNICODE_STRING`.
             #[allow(unsafe_code)]
             Ok(buffer) => unsafe { (*buffer.as_ptr().cast::<Text>()).read() },
+            Err(_) if is_a_dead_pipe(handle.as_raw_handle(), query_file) => A_DEAD_PIPE.to_owned(),
             Err(_) => "(cannot be asked)".to_owned(),
         };
         let _ = sender.send(name);
@@ -187,6 +202,25 @@ fn name_of(handle: OwnedHandle, query: QueryObject) -> String {
     answer
         .recv_timeout(Duration::from_secs(2))
         .unwrap_or_else(|_| "(no answer)".to_owned())
+}
+
+/// Whether `handle` is the opened end of a pipe whose other end is closed. The question fails
+/// for a handle of anything that is no pipe.
+fn is_a_dead_pipe(handle: RawHandle, query_file: QueryFile) -> bool {
+    let mut status_block = [0usize; 2];
+    let mut pipe = [0u32; 10];
+    // SAFETY: the two buffers are writable and of the sizes that this question asks for.
+    #[allow(unsafe_code)]
+    let status = unsafe {
+        query_file(
+            handle,
+            &mut status_block,
+            pipe.as_mut_ptr().cast(),
+            mem::size_of_val(&pipe) as u32,
+            WHAT_A_PIPE_IS,
+        )
+    };
+    status >= 0 && pipe[8] == CLOSING && pipe[9] == CLIENT_END
 }
 
 /// A handle of this process to the object of the handle `value` of `process`, if it can be
@@ -234,9 +268,9 @@ pub fn held_by_compared_with(
 }
 
 fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Vec<Held>> {
-    // SAFETY: the two functions have these signatures.
+    // SAFETY: the three functions have these signatures.
     #[allow(unsafe_code)]
-    let (query_process, query_object) = unsafe {
+    let (query_process, query_object, query_file) = unsafe {
         (
             mem::transmute::<unsafe extern "system" fn() -> isize, QueryProcess>(of_a_library(
                 "ntdll.dll\0",
@@ -245,6 +279,10 @@ fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Ve
             mem::transmute::<unsafe extern "system" fn() -> isize, QueryObject>(of_a_library(
                 "ntdll.dll\0",
                 c"NtQueryObject",
+            )),
+            mem::transmute::<unsafe extern "system" fn() -> isize, QueryFile>(of_a_library(
+                "ntdll.dll\0",
+                c"NtQueryInformationFile",
             )),
         )
     };
@@ -313,7 +351,7 @@ fn held(process: RawHandle, pid: u32, first: Option<RawHandle>) -> io::Result<Ve
                     "of another process".to_owned()
                 }
             } else {
-                name_of(copy, query_object)
+                name_of(copy, query_object, query_file)
             }
         } else {
             "(cannot be copied)".to_owned()

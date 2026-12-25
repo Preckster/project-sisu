@@ -34,14 +34,14 @@ use crate::load::{LoadOptions, Run, collect_page, collect_page_when, load_page, 
 #[cfg(target_os = "linux")]
 use crate::server::Hit;
 use crate::server::{Server, THIRD_SITE};
+#[cfg(windows)]
+use crate::shell::handles_held;
 #[cfg(target_os = "linux")]
 use crate::shell::take_refusals;
 use crate::shell::{
     Shell, end_content_processes, find_servoshell, give_back_broker_refusals,
     running_content_processes, take_broker_passes, take_broker_refusals,
 };
-#[cfg(windows)]
-use crate::shell::handles_held;
 use crate::webdriver::Client;
 #[cfg(windows)]
 use crate::windows_handle_list::not_on_the_list;
@@ -2356,6 +2356,8 @@ const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
     // Memory with no name, which the engine shares to pass large data.
     ("Section", ""),
     ("WaitCompletionPacket", "(cannot be copied)"),
+    // What is left of a channel of the engine whose receiving end is gone.
+    ("File", "(a pipe whose other end is closed)"),
 ];
 
 /// What such a process may hold that is an object of servoshell too, besides the directories
@@ -2364,6 +2366,8 @@ const MORE_OF_SERVOSHELLS_CONTENT_PROCESS: &[(&str, &str)] = &[
 const MORE_SHARED_WITH_SERVOSHELL: &[(&str, &str)] = &[
     // The engine's channels: an end that sends is copied from one process to the other.
     ("File", r"\Device\NamedPipe\rust-ipc-*"),
+    // Such a copy when the receiving end is closed: Windows gives no name for it then.
+    ("File", "(a pipe whose other end is closed)"),
     ("Section", ""),
 ];
 
