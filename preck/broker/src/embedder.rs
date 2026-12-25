@@ -723,8 +723,9 @@ pub fn check(record: &ProcessRecord, message: &EmbedderMsg) -> Result<Timing, Re
         },
         // Check 27: the first process starts these, not a content process. The load status of a
         // tab is the constellation's to say; a page tells it with `TopLevelHeadParsed` and
-        // `LoadFinished`.
+        // `LoadFinished`. Which document is the tab's page is the constellation's to say too.
         EmbedderMsg::NotifyLoadStatusChanged(..) |
+        EmbedderMsg::NotifyNewDocument(..) |
         EmbedderMsg::OnDevtoolsStarted(..) |
         EmbedderMsg::ClipboardReadRefused(..) |
         EmbedderMsg::RequestDevtoolsConnection(_) |

@@ -10027,6 +10027,11 @@ where
         webview.active_top_level_pipeline_id = Some(new_pipeline_id);
         webview.active_top_level_pipeline_epoch = new_epoch;
 
+        // Apart from the load status, which can be the same for the new document as for the one
+        // before: the embedder hears of each document of the tab here, and once.
+        self.embedder_proxy
+            .send(EmbedderMsg::NotifyNewDocument(webview_id, new_pipeline_id));
+
         // The first process hears of the change before the script thread does: the page that
         // is the web view's now may set its title and icon and send the updates of
         // its accessibility tree (with this epoch); the one that was may not
