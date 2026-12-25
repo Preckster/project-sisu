@@ -19,6 +19,11 @@ use crate::drawing::Drawer;
 const SCROLL: Duration = Duration::from_secs(10);
 /// How often the wheel changes its direction, so that a short page still moves.
 const TURN: Duration = Duration::from_secs(2);
+/// A step of the wheel that no picture of the page has answered at a turn, this long after the
+/// last picture: the page stood still at its end. Well above what one slow picture takes.
+const STOOD_STILL: Duration = Duration::from_millis(500);
+/// How many rows the program's own page has: enough for [`TURN`] at 400 steps a second.
+const ROWS: u32 = 700;
 /// The rest after the page has loaded, and between the parts.
 const SETTLE: Duration = Duration::from_millis(500);
 /// How long the page may take to load before the run goes on without it.
@@ -75,6 +80,8 @@ enum Stage {
     },
     Scrolling {
         since: Duration,
+        /// Which way the last step of the wheel went.
+        down: bool,
     },
     /// Opening and closing: `done` actions so far, the last at `asked`.
     Rounds {
@@ -120,7 +127,10 @@ impl Script {
                 }
                 record.begin(before, now);
                 if before == Part::Scroll {
-                    self.stage = Stage::Scrolling { since: now };
+                    self.stage = Stage::Scrolling {
+                        since: now,
+                        down: true,
+                    };
                 } else {
                     self.stage = Stage::Rounds {
                         part: before,
@@ -131,9 +141,13 @@ impl Script {
                 }
                 self.tick(now, loaded, record)
             },
-            Stage::Scrolling { since } => {
+            Stage::Scrolling {
+                since,
+                down: before,
+            } => {
                 let gone = now.saturating_sub(since);
                 if gone >= SCROLL {
+                    record.turn(now);
                     record.end(now);
                     self.stage = Stage::Rest {
                         before: Part::Tab,
@@ -141,10 +155,13 @@ impl Script {
                     };
                     return None;
                 }
+                let down = (gone.as_millis() / TURN.as_millis()).is_multiple_of(2);
+                if down != before {
+                    record.turn(now);
+                    self.stage = Stage::Scrolling { since, down };
+                }
                 record.input(now);
-                Some(Do::Wheel {
-                    down: (gone.as_millis() / TURN.as_millis()).is_multiple_of(2),
-                })
+                Some(Do::Wheel { down })
             },
             Stage::Rounds {
                 part,
@@ -194,6 +211,8 @@ impl Script {
 struct Seen {
     began: Duration,
     ended: Duration,
+    /// Whether the page stood still at its end before a turn of the wheel.
+    stood_still: bool,
     /// Inputs that no picture has shown yet, and whether the next picture will.
     waiting: Vec<(Duration, bool)>,
     /// When each picture was drawn.
@@ -240,6 +259,20 @@ impl Recorder {
         let at_once = self.now_in != Some(Part::Scroll);
         if let Some(seen) = self.seen() {
             seen.waiting.push((at, at_once));
+        }
+    }
+
+    /// The wheel turns round, or stops. A step that no picture of the page has answered moved
+    /// nothing, or came too late to be seen: it is not timed against what comes after.
+    fn turn(&mut self, now: Duration) {
+        if let Some(seen) = self.seen() {
+            let last = seen.pictures.last().copied().unwrap_or(seen.began);
+            if seen.waiting.iter().any(|(_, shown)| !shown) &&
+                now.saturating_sub(last) >= STOOD_STILL
+            {
+                seen.stood_still = true;
+            }
+            seen.waiting.retain(|(_, shown)| *shown);
         }
     }
 
@@ -474,6 +507,15 @@ pub fn report(facts: &Facts, record: &Recorder) -> String {
             let _ = writeln!(out, "the page did not move under the wheel");
         },
     }
+    // Without any picture it is said above that the page did not move.
+    let scrolled = &record.parts[Part::Scroll as usize];
+    if scrolled.stood_still && !scrolled.pictures.is_empty() {
+        let _ = writeln!(
+            out,
+            "the page stood still at its end for a while: the pictures a second are too low, \
+             and the times between two pictures too long"
+        );
+    }
     let _ = writeln!(out, "=== to here ===");
     out
 }
@@ -488,7 +530,7 @@ pub fn page() -> String {
          span{width:120px;height:80px;border-radius:12px;flex:none}\
          p{margin:0;line-height:1.5}</style>",
     );
-    for row in 0..300u32 {
+    for row in 0..ROWS {
         let _ = write!(
             page,
             "<div><span style=\"background:hsl({},70%,55%)\"></span><p>Row {row}. A browser \
@@ -692,6 +734,42 @@ mod tests {
         assert_eq!(record.parts[1].answers.len(), 40);
     }
 
+    /// A page that ends some steps of the wheel after each turn: the steps after that are not
+    /// timed against the first picture after the next turn, and the report says so.
+    #[test]
+    fn a_step_at_the_end_of_the_page_is_not_timed() {
+        let scroll = |steps: u64| {
+            let mut script = Script::default();
+            let mut record = Recorder::default();
+            let mut given = 0;
+            let mut way = true;
+            for step in 0..2000u64 {
+                let now = ms(step * 10);
+                if let Some(Do::Wheel { down }) = script.tick(now, true, &mut record) {
+                    given = if down == way { given + 1 } else { 1 };
+                    way = down;
+                    if given <= steps {
+                        record.page(ms(1), ms(1));
+                        record.picture(now + ms(1));
+                    }
+                }
+            }
+            record
+        };
+
+        // Half a second of movement, then the page stands until the turn.
+        let record = scroll(50);
+        assert_eq!(record.parts[0].answers, [ms(1); 250]);
+        assert!(report(&Facts::default(), &record).contains("stood still at its end"));
+
+        // It moves to the turn, or stops just before it, as a slow window seems to.
+        for steps in [200, 180] {
+            let record = scroll(steps);
+            assert_eq!(record.parts[0].answers.iter().max(), Some(&ms(1)));
+            assert!(!report(&Facts::default(), &record).contains("stood still"));
+        }
+    }
+
     #[test]
     fn a_page_that_never_loads_does_not_stop_the_run() {
         let (done, _) = run(1_000_000);
@@ -725,18 +803,25 @@ mod tests {
             window: (1100, 800),
             page: (1100, 730),
             refresh: Some(144),
+            window_drawer: Some(Drawer::Card),
             ..Facts::default()
         };
         let text = report(&facts, &Recorder::default());
+        assert!(text.contains("the window is drawn by: wgpu"), "{text}");
         assert!(text.contains("the page is drawn by: the processor (llvmpipe"));
         assert!(text.contains("window: 1100x800 pixels, the page in it 1100x730"));
         assert!(text.contains("screen: 144 pictures a second"));
         let facts = Facts {
             renderer: Some("NVIDIA GeForce RTX 3060".to_string()),
+            window_drawer: Some(Drawer::Processor),
             ..Facts::default()
         };
         let text = report(&facts, &Recorder::default());
         assert!(text.contains("drawn by: the graphics card (NVIDIA GeForce RTX 3060)"));
         assert!(text.contains("refresh rate not known"));
+        assert!(
+            text.contains("the window is drawn by: the processor"),
+            "{text}"
+        );
     }
 }

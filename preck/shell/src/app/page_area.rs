@@ -5,8 +5,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Where things stand below the toolbar's line. A page of the web goes to the edges of the window
-//! (issue #827). The window's own pages, the line under the toolbar, the find bar and what hangs
-//! over the page keep their room from the edges. The ring of the page is drawn over it.
+//! (issue #827), and so do the line under the toolbar and the find bar (issue #552). The window's
+//! own pages and what hangs over the page keep their room from the edges. The ring of the page is
+//! drawn over it.
 
 use iced::widget::{Column, Space, Stack, column, container};
 use iced::{Element, Fill, Padding};
@@ -19,15 +20,9 @@ use crate::tab::Content;
 /// the page area.
 pub(super) const PAGE_INSET: f32 = look::GAP + look::RING_WIDTH + look::RING_GAP;
 
-/// That room. Under the line or the find bar (`rows`) there is less of it above, because the
-/// rows have their own room below them.
-pub(super) fn inset(rows: bool) -> Padding {
-    let all = Padding::new(PAGE_INSET);
-    if rows {
-        all.top(look::RING_WIDTH + look::RING_GAP)
-    } else {
-        all
-    }
+/// That room, on all four sides.
+pub(super) fn inset() -> Padding {
+    Padding::new(PAGE_INSET)
 }
 
 /// The room that what fills the page area keeps: none for a page of the web, which goes to the
@@ -38,6 +33,17 @@ pub(super) fn room(content: Content, ours: bool, inset: Padding) -> Padding {
     } else {
         inset
     }
+}
+
+/// How far in from the page area's inset what hangs from the site button begins, so that its
+/// left edge is under the button (rules SP1 and PQ5): at the address field's left edge, and
+/// further left where a panel of this `width` would not fit in the window.
+pub(super) fn under_the_button(window_width: f32, width: f32) -> f32 {
+    let edge = PAGE_INSET + look::GAP;
+    look::ADDRESS_FIELD_LEFT
+        .min(window_width - edge - width)
+        .max(edge) -
+        PAGE_INSET
 }
 
 /// What hangs over the page (a panel, a card, a message), in from the edges by `inset`.
@@ -80,11 +86,7 @@ pub(super) fn below<'a, Message: 'a>(
     rows: Vec<impl Into<Element<'a, Message>>>,
     page: Element<'a, Message>,
 ) -> Column<'a, Message> {
-    let room = if rows.is_empty() { 0.0 } else { look::GAP };
-    let rows = Column::with_children(rows.into_iter().map(Into::into))
-        .spacing(look::GAP)
-        .padding(room)
-        .width(Fill);
+    let rows = Column::with_children(rows.into_iter().map(Into::into)).width(Fill);
     column![rows, page].width(Fill).height(Fill)
 }
 
@@ -325,9 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn under_a_row_the_page_begins_after_the_rows_own_room() {
+    fn under_a_row_the_page_begins_right_after_it() {
         let size = Size::new(1000.0, 500.0);
-        let top = 30.0 + 2.0 * look::GAP;
+        let top = 30.0;
         assert_eq!(
             moved(web(true, false), size, Point::new(0.0, top - 0.5)),
             None
@@ -338,13 +340,12 @@ mod tests {
         );
     }
 
-    /// The window's own pages and the panels are where they were: 10 from the edges below the
-    /// toolbar, and below a row the row's room and 4.
+    /// The window's own pages and the panels are 10 from the edges, below the toolbar and below
+    /// a row.
     #[test]
     fn the_windows_own_things_keep_their_room() {
-        assert_eq!(inset(false), Padding::new(10.0));
-        assert_eq!(inset(true), Padding::new(10.0).top(4.0));
-        let mut own: Element<'_, ()> = hung(Space::new().width(Fill).height(Fill), inset(false));
+        assert_eq!(inset(), Padding::new(10.0));
+        let mut own: Element<'_, ()> = hung(Space::new().width(Fill).height(Fill), inset());
         let renderer = crate::drawing::processor_renderer(Font::DEFAULT, Pixels(16.0));
         let mut tree = Tree::new(&own);
         let limits = layout::Limits::new(Size::ZERO, Size::new(600.0, 500.0));
@@ -355,9 +356,23 @@ mod tests {
         );
     }
 
+    /// The site panel and the question begin at the address field, and further left only where
+    /// their right edge would leave the window.
+    #[test]
+    fn what_hangs_from_the_site_button_is_under_it() {
+        for width in [look::SITE_PANEL_WIDTH, look::QUESTION_WIDTH] {
+            let left = |window| PAGE_INSET + under_the_button(window, width);
+            assert_eq!(left(1000.0), 126.0);
+            assert_eq!(left(600.0), 126.0);
+            assert_eq!(left(400.0), 16.0);
+        }
+        // Between the two, the right edge stays where the window ends.
+        assert_eq!(PAGE_INSET + under_the_button(560.0, 440.0), 104.0);
+    }
+
     #[test]
     fn only_a_page_of_the_web_has_no_room_round_it() {
-        let inset = inset(false);
+        let inset = inset();
         assert_eq!(room(Content::Web, false, inset), Padding::ZERO);
         assert_eq!(room(Content::Web, true, inset), inset);
         assert_eq!(room(Content::Settings, false, inset), inset);

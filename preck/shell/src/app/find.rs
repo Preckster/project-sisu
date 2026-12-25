@@ -219,6 +219,13 @@ fn find_bar<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     let shape = find_shape(window_width);
+    // Iced does not apply a greatest width to what fills a row, so where the row has the room
+    // the field is given its width. Below that it takes what is left.
+    let field_width = if window_width < look::FIND_FIELD_FULL_FROM {
+        Fill
+    } else {
+        iced::Length::Fixed(FIELD_WIDTH)
+    };
     let field = field_ring(
         paint,
         text_input(strings::find::PLACEHOLDER, &facts.query)
@@ -229,8 +236,7 @@ fn find_bar<'a>(
             .style(paint.field()),
         focus == Focus::Find,
     )
-    .width(Fill)
-    .max_width(FIELD_WIDTH);
+    .width(field_width);
     let count = text(facts.count.clone())
         .size(look::TEXT)
         .width(match shape {
@@ -258,18 +264,24 @@ fn find_bar<'a>(
             )
         }
     });
-    let items = row![field, count].spacing(look::GAP).align_y(iced::Center);
+    let items = row![field, count]
+        .spacing(look::BAR_GAP)
+        .align_y(iced::Center);
     // Iced keeps the field's keyboard and cursor by its place in the tree, so the field is at
     // the same place in every shape: in the first row of a column.
     let items = if shape == FindShape::TwoRows {
-        column![items, row(buttons).spacing(look::GAP)]
+        column![items, row(buttons).spacing(look::BAR_GAP)]
     } else {
         column![items.extend(buttons)]
     };
     container(items.spacing(look::GAP))
-        .padding(look::PANEL_PADDING)
+        .padding(iced::Padding {
+            top: look::BAR_BLOCK,
+            right: look::BAR_LEFT,
+            bottom: look::BAR_BLOCK,
+            left: look::BAR_LEFT,
+        })
         .width(Fill)
-        .style(paint.panel())
         .id(widget::Id::new(BAR_ID))
         .into()
 }

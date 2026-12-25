@@ -1415,7 +1415,7 @@ impl ParserContext {
         cx: &mut JSContext,
         meta_result: Result<FetchMetadata, NetworkError>,
     ) {
-        let (metadata, mut error) = match meta_result {
+        let (mut metadata, mut error) = match meta_result {
             Ok(meta) => (Some(meta.into()), None),
             Err(error) => (
                 // Check variant without moving
@@ -1438,6 +1438,16 @@ impl ParserContext {
                 Some(error),
             ),
         };
+        // A blob without a type answers with an empty `Content-Type`. As a document it stays plain
+        // text, as in Chromium: sniffing it could run what a page meant to be data as HTML in the
+        // page's own origin. Browsers differ here (whatwg/html issue 10827). It is said in the
+        // metadata, from which both the document and its parser take the type.
+        if self.url.scheme() == "blob" &&
+            let Some(metadata) = metadata.as_mut() &&
+            metadata.content_type.is_none()
+        {
+            metadata.set_content_type(Some(&mime::TEXT_PLAIN));
+        }
         let content_type: Option<Mime> = metadata
             .clone()
             .and_then(|meta| meta.content_type)
@@ -1638,7 +1648,8 @@ impl ParserContext {
                 NetworkError::PartialResponseToNonRangeRequestError |
                 NetworkError::ProtocolHandlerSubstitutionError |
                 NetworkError::DecompressionError |
-                NetworkError::HandshakeCutOff => {
+                NetworkError::HandshakeCutOff |
+                NetworkError::BrokenOff => {
                     let page = resources::read_string(Resource::NetErrorHTML);
                     page.replace("${reason}", &format!("{:?}", error))
                 },
@@ -1716,7 +1727,8 @@ impl ParserContext {
         let mut realm = enter_auto_realm(cx, &*document);
         let cx = &mut realm;
 
-        if status.is_ok() {
+        // A page that broke off stays as far as it came, with its timing.
+        if matches!(status, Ok(()) | Err(NetworkError::BrokenOff)) {
             // Step 15 of https://html.spec.whatwg.org/multipage/#initialise-the-document-object
 
             // Step 15.1. Let fullTimingInfo be the result of extracting the full timing info

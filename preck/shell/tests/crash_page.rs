@@ -45,7 +45,12 @@ fn answer(mut stream: TcpStream) {
             break;
         }
     }
-    let body = format!("<!doctype html><title>{title}</title><p>page {title}</p>");
+    // The script in the head shows that scripts run: after a reload of the crash page too
+    // (issue #1030).
+    let body = format!(
+        "<!doctype html><title>no script</title><script>document.title = '{title}'</script>\
+         <p>page {title}</p>"
+    );
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
@@ -101,14 +106,29 @@ fn content_processes(parent_id: u32) -> Vec<u32> {
         .collect()
 }
 
+/// Ends the content process `pid`. It may have ended by itself since it was listed: a process
+/// with no page left does so.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn end(pid: u32) {
-    let pid = pid.to_string();
+    let number = pid.to_string();
     let status = if cfg!(target_os = "windows") {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+        Command::new("taskkill")
+            .args(["/F", "/PID", &number])
+            .status()
     } else {
-        Command::new("kill").args(["-KILL", &pid]).status()
+        Command::new("kill").args(["-KILL", &number]).status()
     };
-    assert!(status.expect("a program that ends a process").success());
+    if status.expect("a program that ends a process").success() {
+        return;
+    }
+    let started = Instant::now();
+    while content_processes(std::process::id()).contains(&pid) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the content process {pid} could not be ended"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn until(engine: &Engine, what: &str, done: impl Fn(&Engine) -> bool) {
@@ -204,14 +224,74 @@ fn a_tab_whose_content_process_ends_shows_that_it_crashed_and_the_other_goes_on(
     until(&engine, "the tab is told of the second crash", |engine| {
         engine.page().crashed.is_some()
     });
-    // The engine reports the crash before the page for a crashed tab is there, and drops an
-    // address that is asked for in between.
     until(&engine, "the page for a crashed tab again", shown);
     engine.load(address("fourth"));
     assert!(engine.page().crashed.is_none(), "{:?}", engine.page());
     until(&engine, "another page after a crash", |engine| {
         loaded(engine, 0, "fourth")
     });
+
+    // An empty page is not fetched, but the page for its crash is.
+    engine.load(Url::parse("about:blank").unwrap());
+    until(&engine, "an empty page", |engine| text(engine).is_empty());
+    for pid in content_processes(own) {
+        end(pid);
+    }
+    until(&engine, "the tab is told of the third crash", |engine| {
+        engine.page().crashed.is_some()
+    });
+    until(&engine, "the page for a crashed empty page", shown);
+
+    // Issue #1155: what is asked for right after the crash, before the page for a crashed tab
+    // is there, is done too.
+    // Only the process of the page shown may be ended. The loss of any other that holds a page
+    // of the tab, one in the history or one on its way out, is reported for the tab a second
+    // time, perhaps after the next address has been asked for. So a new tab takes over, which
+    // has no page for a crashed tab in its history, and each time the processes that pages
+    // have left are waited for.
+    let alone = engine.open_tab(address("alone"));
+    engine.select_tab(alone);
+    until(&engine, "a tab of its own", |engine| {
+        loaded(engine, alone, "alone")
+    });
+    assert!(engine.close_tab(1, 0));
+    assert!(engine.close_tab(0, 0));
+    let crash = |engine: &Engine| {
+        until(engine, "one content process", |_| {
+            content_processes(own).len() == 1
+        });
+        for pid in content_processes(own) {
+            end(pid);
+        }
+        until(engine, "the tab is told of a crash", |engine| {
+            engine.page().crashed.is_some()
+        });
+    };
+    let show = |engine: &Engine, title: &str| {
+        until(engine, title, |engine| {
+            loaded(engine, 0, title) && text(engine) == format!("page {title}")
+        });
+    };
+    for round in 0..50 {
+        let title = format!("address{round}");
+        crash(&engine);
+        engine.load(address(&title));
+        show(&engine, &title);
+    }
+    crash(&engine);
+    engine.reload();
+    show(&engine, "address49");
+    crash(&engine);
+    engine.go_back();
+    show(&engine, "address48");
+    engine.go_forward();
+    show(&engine, "address49");
+    // The page that was lost is in the history behind the address that took its place.
+    crash(&engine);
+    engine.load(address("after"));
+    show(&engine, "after");
+    engine.go_back();
+    show(&engine, "address49");
 }
 
 /// `preck-shell --multiprocess` runs its pages in content processes, each of them the program

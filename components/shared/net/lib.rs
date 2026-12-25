@@ -634,12 +634,13 @@ impl ResourceThreads {
         &self,
         parent: Uuid,
         rel_pos: RelativePos,
+        type_string: String,
         origin: ImmutableOrigin,
         time_profiler: ProfilerChan,
     ) -> Option<Uuid> {
         let (sender, receiver) = profile_generic_channel::channel(time_profiler).unwrap();
         let _ = self.core_thread.send(CoreResourceMsg::ToFileManager(
-            FileManagerThreadMsg::AddSlicedURLEntry(parent, rel_pos, sender, origin),
+            FileManagerThreadMsg::AddSlicedURLEntry(parent, rel_pos, type_string, sender, origin),
         ));
         receiver.recv().ok()?.ok()
     }
@@ -1465,6 +1466,9 @@ pub enum NetworkError {
     DecompressionError,
     /// The connection was reset or closed during the TLS handshake, on two tries.
     HandshakeCutOff,
+    /// The connection or the stream ended before the body did: before its announced length, its
+    /// last chunk or the end of its HTTP/2 stream. What arrived before is not the whole answer.
+    BrokenOff,
 }
 
 impl fmt::Debug for NetworkError {
@@ -1516,6 +1520,7 @@ impl fmt::Debug for NetworkError {
             NetworkError::HandshakeCutOff => {
                 write!(f, "Connection cut off while encryption was being set up")
             },
+            NetworkError::BrokenOff => write!(f, "The answer broke off"),
         }
     }
 }

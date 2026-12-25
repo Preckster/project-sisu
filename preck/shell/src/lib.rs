@@ -91,6 +91,7 @@
 pub mod access;
 pub mod address;
 pub mod appearance;
+pub mod autoscroll;
 pub mod blocked_days;
 pub mod bookmarks;
 pub mod broken;
@@ -104,6 +105,7 @@ pub mod cli;
 pub mod closed_tabs;
 pub mod commands;
 pub mod counter;
+pub mod data_folder;
 pub mod download;
 pub mod download_list;
 pub mod download_page;
@@ -115,6 +117,9 @@ pub mod find;
 pub mod focus;
 #[cfg(all(test, feature = "window"))]
 mod focus_ring_tests;
+pub mod group_menu;
+#[cfg(feature = "window")]
+pub mod group_menu_view;
 pub mod group_row;
 pub mod history;
 pub mod icons;
