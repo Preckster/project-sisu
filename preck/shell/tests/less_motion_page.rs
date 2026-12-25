@@ -172,4 +172,18 @@ fn every_page_and_frame_is_told_of_less_motion_only_while_the_setting_is_on() {
         "true true false 20px 4",
         "the first tab, turned on behind",
     );
+
+    // What the system asks (issue #1222): a smooth scroll is there at once. Without it, script
+    // still has the place where the page was, as the page is only on its way.
+    engine.set_less_motion(false);
+    let smooth = "(document.body.style.height = '5000px', scrollTo(0, 0), \
+                  scrollTo({ top: 100, behavior: 'smooth' }), String(scrollY))";
+    engine.set_system_less_motion(true);
+    assert_eq!(
+        read(&engine, smooth),
+        "100",
+        "the system asks for less motion"
+    );
+    engine.set_system_less_motion(false);
+    assert_eq!(read(&engine, smooth), "0", "the system asks for nothing");
 }

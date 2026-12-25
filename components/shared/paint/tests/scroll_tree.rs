@@ -284,3 +284,26 @@ fn test_scroll_target_counts_what_is_pending_and_moves_nothing() {
         Some((parent, down(60.0)))
     );
 }
+
+#[test]
+fn test_reachable_offset_is_clamped_and_moves_nothing() {
+    let mut scroll_tree = ScrollTree::default();
+    let (_, parent) = add_mock_scroll_node(&mut scroll_tree);
+    let (child_id, child) = add_mock_scroll_node(&mut scroll_tree);
+    let down = |y| LayoutVector2D::new(0.0, y);
+
+    // Each node can go 100 down. What one cannot reach is not passed on.
+    assert_eq!(
+        scroll_tree.reachable_offset(child, down(60.0), ScrollType::Script),
+        Some((down(0.0), down(60.0)))
+    );
+    assert_eq!(
+        scroll_tree.reachable_offset(child, down(160.0), ScrollType::Script),
+        Some((down(0.0), down(100.0)))
+    );
+    assert_eq!(
+        scroll_tree.reachable_offset(parent, down(-5.0), ScrollType::Script),
+        Some((down(0.0), down(0.0)))
+    );
+    assert_eq!(scroll_tree.get_node(child_id).offset(), Some(down(0.0)));
+}
