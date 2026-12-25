@@ -24,6 +24,7 @@ use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
 
 pub mod display_list;
 pub mod rendering_context;
+pub mod scene_work;
 pub mod viewport_description;
 
 use std::sync::{Arc, Mutex};
@@ -282,7 +283,7 @@ impl CrossProcessPaintApi {
         waker: Box<dyn EventLoopWaker>,
         group: RouterGroup,
         mut rule: R,
-    ) -> Self
+    ) -> Result<Self, SendError>
     where
         R: FnMut(Result<PaintMessage, SendError>) -> Option<PaintMessage> + Send + 'static,
     {
@@ -297,9 +298,13 @@ impl CrossProcessPaintApi {
                 }
                 waker.wake();
             },
-        )
-        .expect("Failed to create callback");
-        CrossProcessPaintApi(callback)
+        )?;
+        Ok(CrossProcessPaintApi(callback))
+    }
+
+    /// An api that leads nowhere: see [`GenericCallback::dead`].
+    pub fn dead() -> Self {
+        CrossProcessPaintApi(GenericCallback::dead())
     }
 
     /// Create a new [`CrossProcessPaintApi`] struct that does not have a listener on the other
@@ -904,24 +909,13 @@ pub enum ImageUpdate {
 }
 
 impl ImageUpdate {
-    /// The same update without shared memory: see [`GenericSharedMemory::to_heap`].
-    pub fn into_heap(self) -> Self {
-        let heap = |data| match data {
-            SerializableImageData::Raw(memory) => SerializableImageData::Raw(memory.to_heap()),
-            external => external,
-        };
+    /// The shared memory that the update carries, if it carries any.
+    pub fn memory_mut(&mut self) -> Option<&mut GenericSharedMemory> {
         match self {
-            Self::AddImage(key, descriptor, data, is_animated) => {
-                Self::AddImage(key, descriptor, heap(data), is_animated)
-            },
-            Self::UpdateImage(key, descriptor, data, epoch) => {
-                Self::UpdateImage(key, descriptor, heap(data), epoch)
-            },
-            Self::AddImages(mut bundle) => {
-                bundle.bytes = bundle.bytes.to_heap();
-                Self::AddImages(bundle)
-            },
-            other => other,
+            Self::AddImage(_, _, SerializableImageData::Raw(memory), _) |
+            Self::UpdateImage(_, _, SerializableImageData::Raw(memory), _) => Some(memory),
+            Self::AddImages(bundle) => Some(&mut bundle.bytes),
+            _ => None,
         }
     }
 }

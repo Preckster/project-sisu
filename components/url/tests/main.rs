@@ -89,3 +89,22 @@ fn test_file_urls_are_potentially_trustworthy() {
 
     assert!(url.origin().is_potentially_trustworthy())
 }
+
+#[test]
+fn test_which_addresses_a_document_can_be_rewritten_to() {
+    let can = |from: &str, to: &str| {
+        ServoUrl::parse(from)
+            .unwrap()
+            .can_be_rewritten_to(&ServoUrl::parse(to).unwrap())
+    };
+    assert!(can("https://a.test/one", "https://a.test/two?q#f"));
+    assert!(!can("https://a.test/", "https://b.test/"));
+    assert!(!can("https://a.test/", "http://a.test/"));
+    assert!(!can("https://a.test/", "https://a.test:8443/"));
+    assert!(!can("https://a.test/", "https://user@a.test/"));
+    assert!(can("file:///one?a", "file:///one?b"));
+    assert!(!can("file:///one", "file:///two"));
+    assert!(can("about:blank", "about:blank#f"));
+    assert!(!can("about:blank", "about:srcdoc"));
+    assert!(!can("data:text/plain,a?q", "data:text/plain,a?r"));
+}

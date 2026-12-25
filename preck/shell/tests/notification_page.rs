@@ -151,7 +151,7 @@ impl Window {
             .engine
             .take_seen()
             .iter()
-            .any(|seen| matches!(seen, Seen::NewDocument));
+            .any(|seen| matches!(seen, Seen::NewDocument(_)));
         let asks = self.engine.take_permission_asks();
         for incoming in self.engine.take_notifications() {
             self.received.push(incoming.clone());
@@ -166,6 +166,8 @@ impl Window {
             new_document,
             asks,
         );
+        // What the window does with its pictures: they show the question, if one is open.
+        self.permissions.seen(self.permissions.showing());
         self.permissions.keep(&mut self.loaded);
     }
 

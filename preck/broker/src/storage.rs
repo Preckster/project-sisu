@@ -432,7 +432,8 @@ pub fn client_storage_rule(
 /// router thread that all processes share. The handle reaches that one cache and no other, but no
 /// process gets one while the Cache API is off: the page's `caches` follows the same preference
 /// (`CacheStorage.webidl`), so a page that is not taken over never asks. Before the preference is
-/// switched on, the handle needs a gate of its own.
+/// switched on, the handle needs a gate of its own. The cache thread makes
+/// each handle in the group of the router of the process that asked for it (`writer`).
 fn cache_api_is_on(message: &'static str) -> Result<(), Refused> {
     if servo_config::pref!(dom_serviceworker_enabled) {
         return Ok(());
@@ -474,7 +475,14 @@ pub fn cache_storage_rule(
     message: CacheStorageThreadMessage,
 ) -> Option<CacheStorageThreadMessage> {
     match check_cache_storage(record, &message) {
-        Ok(()) => Some(message),
+        Ok(()) => {
+            let mut message = message;
+            // The cache thread makes the handle in the answer in this group (#1450).
+            if let CacheStorageThreadMessage::OpenCache { writer, .. } = &mut message {
+                *writer = record.unreadable_report();
+            }
+            Some(message)
+        },
         Err(refused) => {
             record.refuse(CACHE_STORAGE, refused.message, refused.reason);
             None

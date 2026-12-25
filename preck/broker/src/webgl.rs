@@ -47,7 +47,7 @@ use webxr_api::Error as WebXRError;
 
 use crate::Refused;
 use crate::canvas::{image_key_held, image_key_refused};
-use crate::gate::gate_direct_inner;
+use crate::gate::{failed, gate_direct_inner};
 use crate::gpu::{MOST_WEBGL_AREA, MOST_WEBGL_PIXELS, interpose};
 use crate::images::ForCanvas;
 use crate::record::ProcessRecord;
@@ -90,7 +90,9 @@ fn painter_held(
     Err(Refused::new(
         message,
         format!("it named {painter}, a window that it holds no page of"),
-    ))
+    )
+    // A service worker draws for the window of the page that registered it (check 50).
+    .asked_by_a_page_if(record.service_worker_outlived_painter(painter)))
 }
 
 /// The pixels of a drawing buffer of `width` by `height`, within what a process may ask for.
@@ -562,7 +564,7 @@ pub fn admit(record: &Arc<ProcessRecord>, target: &WebGLPipeline) -> WebGLPipeli
         Some(Box::new(|record, message| check(record, message).is_ok())),
         None,
     )
-    .expect("the content process's own gate");
+    .unwrap_or_else(|why| failed(record, why));
     record.set_webgl_gate(gate.clone());
     WebGLPipeline(WebGLChan(gate))
 }

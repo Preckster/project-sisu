@@ -31,7 +31,7 @@ use servo::profile_traits::mem::MemoryReportResult;
 use servo::{
     CreateNewWebViewRequest, Cursor, EmbedderControl, InputEvent, InputEventResult,
     InputMethodType, JSValue, Key, KeyState, KeyboardEvent, LoadStatus, MouseButton,
-    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, NavigationRequest, PrefValue,
+    MouseLeftViewportEvent, MouseMoveEvent, NamedKey, NavigationRequest, PipelineId, PrefValue,
     RenderingContext, Scroll, SimpleDialog, Theme, TraversalId, WebView, WebViewBuilder,
     WebViewDelegate, WebViewPoint, WebViewVector,
 };
@@ -2513,8 +2513,45 @@ fn test_stop_drops_a_traversal_asked_for_as_it_arrives() {
     server.close();
 }
 
-// `test_stop_as_the_headers_arrive_leaves_no_load_going` is out until it is mended: it failed
-// now and then on Linux (issue 1539).
+/// The next page has taken the tab and none of its body has come when Stop is pressed. Stopping
+/// it ends its parser, which puts a body in. That is not reported.
+#[test]
+fn test_stop_as_the_headers_arrive_leaves_no_load_going() {
+    let servo_test = ServoTest::new();
+    let server = HeldServer::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(server.url("/a"))
+        .build();
+    answer_page(&servo_test, &server, "/a", 1);
+    wait_for_page(&servo_test, &webview, &server.url("/a"));
+
+    let next = server.url("/next");
+    delegate.load_statuses.borrow_mut().clear();
+    webview.load(next.clone());
+    server.wait_for_requests(&servo_test, "/next", 1);
+    server.answer_headers("/next", 100_000);
+    spin_for(&servo_test, "the next page to take the tab", || {
+        webview.url().as_ref() == Some(&next)
+    });
+    let statuses = delegate.load_statuses.take();
+    assert!(
+        !statuses.contains(&LoadStatus::HeadParsed),
+        "a body before Stop: {statuses:?}"
+    );
+    webview.stop();
+    delegate.load_statuses.borrow_mut().clear();
+
+    spin_a_while(&servo_test);
+    // No start of a load and no body, not even for a short time.
+    let statuses = delegate.load_statuses.borrow();
+    assert!(
+        !statuses.contains(&LoadStatus::Started) && !statuses.contains(&LoadStatus::HeadParsed),
+        "reported after Stop: {statuses:?}"
+    );
+    assert_eq!(webview.url(), Some(next));
+}
 
 /// The page that follows a stopped one is reported as started, although the stopped one never got
 /// further than that.
@@ -4562,40 +4599,127 @@ fn test_a_kept_page_says_its_own_load_status_when_it_is_shown_again() {
     server.close();
 }
 
-/// A reload right after Forward: what the kept page repeats of its load may arrive after the
-/// reload was asked for, and must not end it (issue #1245).
+/// Keeps each load status that the embedder is told.
+#[derive(Default)]
+struct LoadStatusesSaid(RefCell<Vec<LoadStatus>>);
+
+impl WebViewDelegate for LoadStatusesSaid {
+    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
+        self.0.borrow_mut().push(status);
+    }
+}
+
+/// A reload right after Forward: what is said of the load of the kept page arrives after the
+/// reload was asked for, and must not end it (issues #1245 and #1404). Forward is from a page
+/// that still loads, or the kept page would have nothing new to say.
 #[test]
 fn test_a_reload_right_after_forward_is_not_ended_by_the_kept_page() {
     let servo_test = ServoTest::new();
     let slow = HeldServer::new();
     let (server, url, _) = page_server();
     let first = url.join("/a").unwrap();
-    let webview = web_view_showing(&servo_test, &first);
-    webview.load(slow.url("/b"));
-    answer_page(&servo_test, &slow, "/b", 1);
-    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    let kept = slow.url("/c");
+    let said = Rc::new(LoadStatusesSaid::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(said.clone())
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+    webview.load(kept.clone());
+    answer_page(&servo_test, &slow, "/c", 1);
+    wait_for_page(&servo_test, &webview, &kept);
     webview.go_back(1);
     wait_for_page(&servo_test, &webview, &first);
-
-    webview.go_forward(1);
-    spin_for(&servo_test, "the address of the kept page", || {
-        webview.url() == Some(slow.url("/b"))
+    // An address that takes the place of the page before, so that Forward stays.
+    run_script(
+        &servo_test,
+        &webview,
+        &format!("location.replace('{}')", slow.url("/b")),
+    );
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", first_part().len() + LAST_PART.len());
+    slow.send_part("/b", &first_part());
+    spin_for(&servo_test, "the head of the held page", || {
+        webview.url() == Some(slow.url("/b")) && webview.load_status() == LoadStatus::HeadParsed
     });
+
+    // Both are asked for before the engine can answer the first.
+    said.0.borrow_mut().clear();
+    webview.go_forward(1);
     webview.reload();
-    slow.wait_for_requests(&servo_test, "/b", 2);
+    slow.wait_for_requests(&servo_test, "/c", 2);
     spin_a_while(&servo_test);
+    assert_eq!(*said.0.borrow(), []);
     assert_eq!(webview.load_status(), LoadStatus::Started);
+    answer_page(&servo_test, &slow, "/c", 2);
+    wait_for_page(&servo_test, &webview, &kept);
     server.close();
 }
 
-/// Notes each load status that the embedder is told.
-#[derive(Default)]
-struct StatusesTold(RefCell<Vec<LoadStatus>>);
+/// The body of a page comes when the page has been left: it says nothing of the tab (issue
+/// #1404).
+#[test]
+fn test_a_page_that_was_left_says_nothing_of_its_load() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let webview = web_view_showing(&servo_test, &first);
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", first_part().len() + LAST_PART.len());
+    spin_for(&servo_test, "the address of the held page", || {
+        webview.url() == Some(slow.url("/b"))
+    });
+    go_back_to(&servo_test, &webview, &first);
 
-impl WebViewDelegate for StatusesTold {
-    fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
-        self.0.borrow_mut().push(status);
-    }
+    slow.send_part("/b", &first_part());
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+
+    // The body had come: the page says so when it is shown again.
+    webview.go_forward(1);
+    spin_for(&servo_test, "the page that still loads", || {
+        webview.url() == Some(slow.url("/b")) && webview.load_status() == LoadStatus::HeadParsed
+    });
+    server.close();
+}
+
+/// The tab's page finishes loading while Back in one of its frames waits for the server: the tab
+/// is complete, not stopped (issue #1404).
+#[test]
+fn test_a_page_that_loads_during_back_in_a_frame_is_complete() {
+    let servo_test = servo_test_without_kept_documents();
+    let slow = HeldServer::new();
+    let webview = web_view_loading(&servo_test, slow.url("/top"));
+    slow.wait_for_requests(&servo_test, "/top", 1);
+    slow.answer(
+        "/top",
+        "<!DOCTYPE html><body><script>onload = () => document.title = 'loaded'</script>\
+         <iframe src='/f1'></iframe><img src='/picture'>",
+    );
+    answer_page(&servo_test, &slow, "/f1", 1);
+    slow.wait_for_requests(&servo_test, "/picture", 1);
+    spin_a_while(&servo_test);
+    run_script_while_loading(&webview, "document.querySelector('iframe').src = '/f2'");
+    answer_page(&servo_test, &slow, "/f2", 1);
+    spin_for(&servo_test, "the frame's entry", || webview.can_go_back());
+    spin_a_while(&servo_test);
+
+    webview.go_back(1);
+    slow.wait_for_requests(&servo_test, "/f1", 2);
+    slow.answer("/picture", "not a picture");
+    spin_for(&servo_test, "the load event", || {
+        webview.page_title().as_deref() == Some("loaded")
+    });
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::HeadParsed);
+
+    answer_page(&servo_test, &slow, "/f1", 2);
+    spin_for(&servo_test, "the end of the load", || {
+        webview.load_status() != LoadStatus::HeadParsed
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
 }
 
 /// Forward to a page that was stopped, and at once Reload: what the kept page says of its load
@@ -4607,7 +4731,7 @@ fn test_forward_and_then_reload_do_not_tell_of_the_kept_page() {
     let slow = HeldServer::new();
     let (server, url, _) = page_server();
     let first = url.join("/a").unwrap();
-    let told = Rc::new(StatusesTold::default());
+    let told = Rc::new(LoadStatusesSaid::default());
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .delegate(told.clone())
         .url(first.clone())
@@ -5815,4 +5939,171 @@ fn test_the_web_font_loads_of_a_shared_worker_end_with_it() {
 #[test]
 fn test_the_picture_follows_the_page_zoom() {
     common::assert_the_picture_follows_the_page_zoom(&ServoTest::new());
+}
+
+/// A reload is a new document, though the load status need not say "started" for it, and so
+/// is a page from the history that is shown again (issue #1306).
+#[test]
+fn test_a_reload_is_announced_as_one_new_document() {
+    let servo_test = ServoTest::new();
+    let (server, url, _) = page_server();
+    let first = url.join("/a").unwrap();
+    let second = url.join("/c").unwrap();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(first.clone())
+        .build();
+    wait_for_page(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 1);
+
+    webview.reload();
+    spin_for(&servo_test, "the reloaded page", || {
+        delegate.new_documents.get() == 2
+    });
+    wait_for_page(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 2);
+
+    webview.load(second.clone());
+    wait_for_page(&servo_test, &webview, &second);
+    webview.go_back(1);
+    wait_for_page(&servo_test, &webview, &first);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 4);
+    server.close();
+}
+
+/// The tab goes on before the body of its page has come: the load status never left "started",
+/// and there are two documents (issue #1306).
+#[test]
+fn test_two_documents_of_one_host_in_a_row_are_both_announced() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(slow.url("/a"))
+        .build();
+    let start = format!(
+        "<!DOCTYPE html><html><head><title>held</title></head>{}",
+        "<!-- held -->".repeat(200)
+    );
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    slow.answer_headers("/a", start.len() + 100);
+    slow.send_part("/a", &start);
+    spin_for(&servo_test, "the title of the held page", || {
+        webview.page_title().as_deref() == Some("held")
+    });
+    // Not by a script of the page: its navigation ends the parser, which makes a body.
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 1);
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    answer_page(&servo_test, &slow, "/b", 1);
+    wait_for_page(&servo_test, &webview, &slow.url("/b"));
+    spin_a_while(&servo_test);
+    assert_eq!(delegate.new_documents.get(), 2);
+}
+
+/// What the embedder is told, in the order that it is told it.
+#[derive(Default)]
+struct Told(RefCell<Vec<String>>, RefCell<Vec<Option<PipelineId>>>);
+
+impl WebViewDelegate for Told {
+    fn notify_new_document(&self, _webview: WebView, document: PipelineId) {
+        self.0.borrow_mut().push("new document".to_owned());
+        self.1.borrow_mut().push(Some(document));
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: servo::WebResourceLoad) {
+        self.0
+            .borrow_mut()
+            .push(load.request().url.path().to_owned());
+        self.1.borrow_mut().push(load.request().pipeline_id);
+    }
+}
+
+/// A new document is announced before what it asks for, also when the embedder comes to hear of
+/// both at once: else what is counted for it is thrown away as the old document's (issue #1306).
+#[test]
+fn test_a_new_document_is_announced_before_its_requests() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let told = Rc::new(Told::default());
+    let _webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(told.clone())
+        .url(slow.url("/a"))
+        .build();
+    let images: String = (0..8).map(|i| format!("<img src='/{i}'>")).collect();
+    slow.wait_for_requests(&servo_test, "/a", 1);
+    told.0.borrow_mut().clear();
+    told.1.borrow_mut().clear();
+    slow.answer("/a", &format!("<!DOCTYPE html>{images}"));
+    // Nothing is heard meanwhile, so that all of it waits.
+    std::thread::sleep(Duration::from_secs(3));
+    spin_for(&servo_test, "a request of the page", || {
+        told.0.borrow().iter().any(|what| what == "/0")
+    });
+    assert_eq!(
+        told.0.borrow().first().map(String::as_str),
+        Some("new document")
+    );
+    // The request names the document that was announced, which is how the embedder can tell
+    // its requests from those of the document before.
+    let named = told.1.borrow();
+    assert!(named[0].is_some());
+    assert!(
+        named.iter().all(|document| *document == named[0]),
+        "{named:?}"
+    );
+}
+
+/// A page's script that puts a new body into its document.
+const NEW_BODY: &str = "document.documentElement.appendChild(document.createElement('body'))";
+
+/// A new body in a page that has loaded starts no load (issue #1306).
+#[test]
+fn test_a_new_body_does_not_make_a_loaded_page_load_again() {
+    let servo_test = ServoTest::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+
+    run_script(&servo_test, &webview, NEW_BODY);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Complete);
+    server.close();
+}
+
+/// Nor in a page that was stopped before its body came (issue #1306).
+#[test]
+fn test_a_new_body_does_not_make_a_stopped_page_load_again() {
+    let servo_test = ServoTest::new();
+    let slow = HeldServer::new();
+    let (server, url, _) = page_server();
+    let webview = web_view_showing(&servo_test, &url.join("/a").unwrap());
+    let start = format!(
+        "<!DOCTYPE html><html><head><title>held</title></head>{}",
+        "<!-- held -->".repeat(200)
+    );
+    webview.load(slow.url("/b"));
+    slow.wait_for_requests(&servo_test, "/b", 1);
+    slow.answer_headers("/b", start.len() + 100);
+    slow.send_part("/b", &start);
+    spin_for(&servo_test, "the title of the held page", || {
+        webview.page_title().as_deref() == Some("held")
+    });
+    assert_eq!(webview.load_status(), LoadStatus::Started);
+
+    webview.stop();
+    // The engine has ended the load too, not only the tab.
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    run_script(&servo_test, &webview, NEW_BODY);
+    spin_a_while(&servo_test);
+    assert_eq!(webview.load_status(), LoadStatus::Stopped);
+    server.close();
 }

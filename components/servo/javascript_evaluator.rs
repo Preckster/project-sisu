@@ -55,10 +55,9 @@ impl JavaScriptEvaluator {
         evaluation_id: JavaScriptEvaluationId,
         result: Result<JSValue, JavaScriptEvaluationError>,
     ) {
-        (self
-            .pending_evaluations
-            .remove(&evaluation_id)
-            .expect("Received request to finish unknown JavaScript evaluation.")
-            .callback)(result)
+        match self.pending_evaluations.remove(&evaluation_id) {
+            Some(evaluation) => (evaluation.callback)(result),
+            None => log::warn!("No script waits for the answer of {evaluation_id:?}"),
+        }
     }
 }

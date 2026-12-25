@@ -6,7 +6,14 @@
 
 # Tests of `preck-js`
 
-What the rows of the table [Tests of each crate](../../checks.md#tests-of-each-crate) say more about.
+The `cargo test` steps of this crate in the two build workflows, one row for each command, in alphabetical order of the command. The rules of these tables: [Tests of each crate](../../checks.md#tests-of-each-crate).
+
+| Command | Runs on | What it is |
+| --- | --- | --- |
+| `cargo test -p preck-js --no-default-features --features boa` | Linux | The check that nothing in a content process maps executable memory ([below](../build/linux.md#no-new-machine-code)). It exists on Linux only, because on Windows it would only skip, so the Windows job does not run it. The job runs it with `--nocapture`, and the row for `cargo test -p preck-js -p preck-js-check --no-default-features --features boa` runs it too, without `--nocapture`; this one is the run that prints the kernel and every check in the log. |
+| `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa` | Linux | JavaScript engine tests, issue #39, with the stand-in on Boa (`design/boa-swap/stand-in-slice-1.md`): the same test source as the row for `cargo test -p preck-js-check -p preck-dom-check`, built and run once with SpiderMonkey and once with the stand-in on Boa. More [below](#cargo-test--p-preck-js--p-preck-js-check--p-preck-dom-check---no-default-features---features-boa). |
+| `cargo test -p preck-js -p preck-js-check -p preck-dom-check -p preck-dom-trial --no-default-features --features boa,gc-stress` | Linux | The tests of the row above and the trial's checks, collecting at every allocation. More [below](#cargo-test--p-preck-js--p-preck-js-check--p-preck-dom-check--p-preck-dom-trial---no-default-features---features-boagc-stress). |
+| `cargo test -p preck-js-check -p preck-dom-check` | Linux | JavaScript engine tests, issue #39, and the model of the DOM structs, issue #142, with SpiderMonkey: the same test source as the row for `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`. Both builds must pass. The packages and features of both commands are repeated in `preck/dom-check/tests/compile_fail.rs` (`OUTER`); change them together. The doc tests of `preck-js-check` (`borrow_rules`, issue 19) run in it as well. `./mach test-unit` covers none of them. They run on Linux only for now; the Windows job does not build Boa. |
 
 ## `cargo test -p preck-js -p preck-js-check -p preck-dom-check --no-default-features --features boa`
 

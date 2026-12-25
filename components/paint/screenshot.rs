@@ -289,10 +289,13 @@ impl ScreenshotTaker {
                 if let Err(error) = renderer.rendering_context.make_current() {
                     error!("Failed to make the rendering context current: {error:?}");
                 }
-                let result = renderer
-                    .rendering_context
-                    .read_to_image(rect)
-                    .ok_or(ScreenshotCaptureError::CouldNotReadImage);
+                let image = renderer.rendering_context.read_to_image(rect);
+                // What was read from a lost device is no picture of the page.
+                let result = if renderer.rendering_context.is_device_lost() {
+                    Err(ScreenshotCaptureError::DrawingStopped)
+                } else {
+                    image.ok_or(ScreenshotCaptureError::CouldNotReadImage)
+                };
                 self.pending_callbacks
                     .borrow_mut()
                     .push(Box::new(move || callback(result)));

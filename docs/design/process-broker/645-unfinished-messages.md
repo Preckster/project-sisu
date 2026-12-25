@@ -21,15 +21,7 @@ On Linux and Windows our fork of `ipc-channel` (topic `unfinished-message`, deci
 
 **For debugging.** `PRECK_IPC_STALL_SECS` in the environment of the first process changes the 30 seconds; `0` means no limit. A content process that is stopped in a debugger in the middle of a send loses that message after the limit.
 
-**Whose a message is.** Each content process is a group of its own (`ProcessRecord::router_group`), on the three channels that such a process writes and the router reads:
-
-| Channel | Where the group is set |
-| --- | --- |
-| Painting's channel of the process | `paint::gate`, `CrossProcessPaintApi::new_checked` |
-| A request body's chunks | `http_loader.rs`, from the number that `resource::rule` writes into the request (#835, `UnreadableReport`); for the body of a form that is its writer's |
-| A WebSocket's actions | `websocket_loader.rs`, from the same number |
-
-Every other route shares the default group. That includes the developer tools' channel, which content processes write: it is one channel for all of them, so it holds at most one unfinished message at a time, and while it does, the developer tools hear no process. Without the process split every route is in the default group.
+**Whose a message is.** Each content process is a group of its own (`ProcessRecord::router_group`), on every channel that such a process writes and the router reads: [the page on the groups of the router](1450-groups-of-the-router.md) lists them. What has no group shares the default group. Without the process split every route is in the default group.
 
 **What this does not do.**
 

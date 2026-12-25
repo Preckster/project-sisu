@@ -27,14 +27,17 @@ split and the lockdown are off by default; the figures are for deciding when tha
 - **The lockdown follows**, when its hardening is done. The hang of site 22 (below) is a fault of its own (#1268)
   and holds up neither default, unless its cause turns out to be the lockdown.
 
-**Not measured yet:** the web platform tests in the three modes, which issue #942 asks for as well.
+- **The web platform tests show no fault that speaks against the split or the lockdown as such.** 66,879 of 67,193
+  tests ended the same in the three modes at once. What the split loses for certain is mostly what the first process
+  refuses on purpose, or belongs to features that are switched off. Seven points are left to look at
+  ([below](#web-platform-tests)); the first three should be settled before the split becomes the default.
 
 ## How it was measured
 
 A release build of `servoshell` without GStreamer, as a published build is, of `dev` at `97fa5edbe2`,
 without a window (`--headless`) and with software rendering. The scripts are in
 [`process-split/`](process-split/): `job.sh` builds and runs, `measure.py` measures, `tables.py` makes the
-tables. `wpt.sh` is for the web platform tests and has not been run yet.
+tables. `wpt.sh` runs the web platform tests; they ran later, on `dev` at `d1d98b00e3`.
 
 The modes take turns inside each round and a different one begins each time, so that a slow moment of the
 machine does not fall on one mode only. Each figure is the median of the rounds.
@@ -181,18 +184,23 @@ more frequent. As the tenth tab of the memory measurement the same site loaded i
 on both systems. The cause is looked for in #1268, with `process-split/hang.py`. The script's own web server has
 no part in it: target sites are loaded from the network.
 
-**Three sites opened with much less content in some visits:**
+**Four sites opened with another page in some visits, three of them with much less content:**
 
 | Visits with the short page | Linux, one process | Split | Split with lockdown | Windows, one process | Split | Split with lockdown |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Site 14: 72 letters and no pictures, otherwise 721 to 814 and 8 | 2 of 2 | 2 of 2 | 2 of 2 | 0 of 2 | 1 of 2 | **2 of 2** |
 | Site 18: 15 letters and no pictures, otherwise about 2800 and 8 | 0 of 2 | 1 of 2 | 1 of 2 | 1 of 2 | 2 of 2 | 0 of 2 |
 | Site 35: no letters, otherwise 146 | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 | 1 of 2 |
+| Site 35 again, ten visits in each mode (`site.sh`) | | | | 5 of 10 | 8 of 10 | 8 of 9 |
 
-Sites 14 and 18 gave the short page in one process too, so it needs neither the split nor the lockdown. Site 35
-gave it once, with the lockdown on Windows. Why the sites do this is not known, and two visits are too few to say
-that a mode makes it more frequent, or that it does not. Site 26 also gave a much shorter page on Linux (497
-letters in the second round, 9522 to 9834 in the first), but in all three modes alike, so it speaks against none.
+Each of the three gave its second page in one process too, so it needs neither the split nor the lockdown. Why the
+sites do this is not known, and the visits are too few to say that a mode makes it more frequent, or that it does
+not. **Site 35 has two whole pages, and the one without letters is the larger:** 165 or 184 elements and four style
+sheets, against 73 and one. It is not a page that failed to load. The tenth visit with the lockdown has no result:
+the script could not read the memory of one of the processes (`OpenProcess`, access denied).
+
+The fourth is site 26: on Linux 497 letters in the second round and 9522 to 9834 in the first, on Windows 497 in
+every visit. In each round all three modes were alike, so it speaks against none.
 
 **Memory of a single site.** With the split it is between x 1.04 and x 1.40 of one process on Linux, and between
 x 1.01 and x 1.31 on Windows, without three sites there:
@@ -201,15 +209,95 @@ x 1.01 and x 1.31 on Windows, without three sites there:
 - Site 14 (x 0.90) compares different pages: one of the two visits with the split got the short one. It does not
   show that the split saves memory. The same holds for sites 14 (x 0.80) and 35 (x 0.74) with the lockdown, and
   the figures of site 18 mix both of its pages too.
+- Site 35, page by page, in the ten visits on Windows: its larger page took 209 MiB in one process (median of 5),
+  235 with the split (x 1.12, 8 visits) and 236 with the lockdown (x 1.13, 8 visits). The smaller one took 453
+  (5 visits), 477 (x 1.05, 2 visits) and 525 (x 1.16, a single visit).
 - Site 22 (x 1.21 to x 1.40) compares hung visits: both in one process and one of the two with the split.
 
 **Refused by the broker.** In 4 of the 288 visits with content processes a message was refused because the
-process did not hold the origin or address that it named: one visit to site 12 and three to site 22. One honest
-case follows from the code: `document.open()` gives a frame at `about:blank` the address of the page that wrote
-it, the first process is not told, and it then refuses the frame's `history.replaceState()`. Whether that is what
-these sites did is not known. `process-split/refusals.py` tried it (run 51622870398, Linux): the case was refused, and one
-site had the same kind of refusal in 4 of 10 visits. [#1410](../design/process-broker/1410-document-open.md) mends it:
-with it, nothing was refused in the case or in ten visits to site 22 (run 51699659964, Linux).
+process did not hold the origin or address that it named: one visit to site 12 and three to site 22.
+
+**One honest page was refused, and is not any more.** `document.open()` gives a frame at `about:blank` the address
+of the page that wrote it, the first process was not told, and it then refused the frame's `history.replaceState()`.
+`process-split/refusals.py` showed this on Linux with the split (run 51622870398); in one process nothing was
+refused. It also visited both sites ten times more: site 22 had a refusal of the same message in four visits, site 12
+in none. [#1410](../design/process-broker/1410-document-open.md) mends it: with it, nothing was refused in the case
+or in ten visits to site 22 (run 51699659964, Linux).
+
+## Web platform tests
+
+`wpt.sh` on Linux, in a release build without GStreamer, of `dev` at `d1d98b00e3` (25 December 2026): every test once
+in each mode, and those that did not end the same a second time. The tests of sound and video are left out. The run
+turns on features that our browser keeps off (WebXR, service workers), as Servo's settings for these tests do.
+
+| First run | One process | Split | Split with lockdown |
+| --- | ---: | ---: | ---: |
+| Tests | 67,193 | 67,193 | 67,193 |
+| Subtests passed | 2,096,720 | 2,095,928 | 2,095,925 |
+| Tests that ended with TIMEOUT | 1,363 | 1,417 | 1,421 |
+| Tests that ended with CRASH | 29 | 28 | 28 |
+| Tests that did not run (SKIP, by Servo's settings) | 2,095 | 2,095 | 2,095 |
+
+**314 tests differed** (0.5 %). All six results of each are in
+[`wpt-differing.tsv`](process-split/results/wpt-differing.tsv). After the second run:
+
+| | Tests | Of these WebXR |
+| --- | ---: | ---: |
+| The three modes agreed the second time | 89 | 0 |
+| Better with the split, the same in both runs and with the lockdown | 44 | 24 |
+| **Worse with the split, the same in both runs and with the lockdown** | **133** | 68 |
+| The split and the lockdown differ from each other, the same in both runs | 7 | 0 |
+| Results that changed between the two runs | 41 | 0 |
+
+**The lockdown adds almost nothing to what the split does.** Four tests gave the same result in both runs of
+each mode and were worse with the lockdown than in both other modes: two of IndexedDB, one of a service worker's update
+and one picture of a flex box. For one of them, `parallel-cursors-upgrade.any.worker`, the log names the cause: the
+bound of point 1 below, which the split meets without the lockdown too. For the other three, two runs are too few to
+say that the lockdown is the cause.
+
+**The 133 that are worse:**
+
+| Tests | What | Cause |
+| ---: | --- | --- |
+| 68 | WebXR | Off in our browser. The first process refuses a session that no person asked for. |
+| 34 | Service workers | Off in our browser. They time out. For the cookie store the log says why: the worker's process registers a cookie listener with a number that the first process does not take for its own. For `parallel-cursors-upgrade` it is the bound of point 1 below. For the others the cause is not known. |
+| 22 | Answers of other sites | Check 12 of [the broker](../design/process-broker.md) (opaque response blocking), on purpose. Eight set a cookie with a `no-cors` request first, whose answer is refused. Scripts with a general type are #949. For the two of `prefetch` the cause is inferred from the subtests. |
+| 4 | WebGL | One is slow and does not hang ([known](../design/process-split/wpt-multiprocess/multiprocess-only/webgl.md)). Three ask for more pixels than one process may have (134,217,728), with a very large canvas or with many. For two of these three that is read from the code, not from the log. |
+| 5 | Others | Below. |
+
+20 of the 44 that are better have nothing to do with WebXR. 15 of them test what check 12 does, which one process does
+not have. **Two of the 44 are better only in how the test ended, and pass fewer subtests.**
+`known-mime-type.sub.any.html` ends with OK and not with ERROR, but passes 25 of 39 subtests and not 29: check 12 also
+blocks valid scripts that are served as JSON. The WebXR test `ar_hittest_subscription_states_regular` ends with OK and
+not with TIMEOUT, but passes none of its 6 subtests and not 4.
+
+**Two of the 41 whose results changed are worse all the same.** The WebGL tests `occlusion-query` and
+`sync-webgl-specific` timed out in all four runs with content processes and in neither without; only the number of
+subtests changed. They are slow and do not hang
+([known](../design/process-split/wpt-multiprocess/multiprocess-only/webgl.md)).
+
+**Left to look at.** None is known to break a site that we aim at:
+
+1. **IndexedDB: a process with more than 768 requests under way has the next ones refused** (`MOST_ANSWER_CHANNELS`, of
+   which one gate may have three quarters). The log says `the indexed-db gate already has 768 senders`, and the test
+   then waits until its time is over. It depends on how fast the first process answers.
+   `parallel-cursors-upgrade`, which opens 2,000 cursors at once, met it in a service worker in all four runs with
+   content processes, and in a worker in both with the lockdown. `idbdatabase_createObjectStore`, which makes 1,000
+   object stores, met it once in a shared worker with the split and once in an ordinary page with the lockdown.
+2. **A single answer of more than 32 MiB is dropped** (`MOST_UNSENT_BYTES`). `fecomponenttransfer-tablevalues-crash`
+   has an SVG attribute of 32 MB. It passed in 2 s in one process; with the split the log says that the answer was
+   dropped, and the runner gave up after 22 s. On 18 December it still passed with the split. That a large `data:`
+   address meets the same limit is likely and has not been tried (#1617).
+3. **`window-open-popup`:** after Back in a window that the page opened, reading its `location` is a SecurityError,
+   though both are of the same site (#1618).
+4. **A style sheet of another site with a wrong type gives `load` and not `error`** (four tests). Check 12 empties the
+   answer and takes its type away, and an empty sheet without a type counts as loaded. No content gets through.
+5. **`before-after-pseudo-element-scrolling`:** the picture differs from the expected one, in all four runs with
+   content processes and in neither without.
+6. **`css-images` (fetch metadata):** 20 of 100 subtests pass in one process, and 0 or 1 with the split. The test asks
+   for each picture right after its frame's `load`. The results changed a little, so it is not among the 133.
+7. **Two that depend on the moment:** `activeelement-after-focusing-different-site-iframe-contentwindow`, where the
+   focus reaches a frame of another site later, and `intersection-observer/v2/animated-opacity`. Causes not looked for.
 
 ## What the figures do not say
 

@@ -14,6 +14,7 @@
 use crate::access::State;
 use crate::download_page::Screen as Downloads;
 use crate::find::Facts as FindFacts;
+use crate::group_menu::GroupMenu;
 use crate::menu::Menu;
 use crate::notification::Shown as Notification;
 use crate::panel::Panel;
@@ -35,6 +36,7 @@ pub enum Surface {
     Find(FindFacts),
     Sidebar(Sidebar),
     Notification(Notification),
+    GroupMenu(GroupMenu),
 }
 
 impl Surface {
@@ -45,16 +47,18 @@ impl Surface {
             Surface::TabMenu(_) => 2,
             Surface::Panel(_) => 3,
             Surface::Suggestions(_) => 4,
-            Surface::Question(_) => 5,
+            Surface::Question(_) => QUESTION,
             Surface::Downloads(_) => 6,
             Surface::Find(_) => FIND,
             Surface::Sidebar(_) => SIDEBAR,
             Surface::Notification(_) => 9,
+            Surface::GroupMenu(_) => 10,
         }
     }
 }
 
-/// The number of the find bar and that of the sidebar (see [`Surface::kind`]).
+/// The numbers of a question, of the find bar and of the sidebar (see [`Surface::kind`]).
+pub const QUESTION: u64 = 5;
 pub const FIND: u64 = 7;
 pub const SIDEBAR: u64 = 8;
 
@@ -74,6 +78,7 @@ pub fn up(state: &State, suggestions: Option<&Suggestions>) -> Vec<Surface> {
     let mut up = Vec::new();
     up.extend(state.menu.clone().map(Surface::Menu));
     up.extend(state.tab_menu.clone().map(Surface::TabMenu));
+    up.extend(state.group_menu.clone().map(Surface::GroupMenu));
     up.extend(state.panel.clone().map(Surface::Panel));
     up.extend(suggestions.cloned().map(Surface::Suggestions));
     up.extend(state.question.clone().map(Surface::Question));
@@ -108,8 +113,9 @@ pub struct Surfaces {
     tab: Option<TabId>,
     /// Every tab that has been shown: one of these that is shown again is as it was left.
     seen: Vec<TabId>,
-    /// The kinds that are sliding in: the find bar and the sidebar, which also appear when a
-    /// person only goes to a tab that has them, and then are just there.
+    /// The kinds that are still coming: the find bar, the sidebar and a question, which also
+    /// appear when a person only goes to a tab that has them, and then are just there. A
+    /// question can change its place in a low window too, and then does not come again.
     slid: Vec<u64>,
 }
 
@@ -122,7 +128,7 @@ impl Surfaces {
         let back = self.tab != Some(tab) && self.seen.contains(&tab);
         let first = self.tab.is_none();
         let same = self.tab == Some(tab);
-        for kind in [FIND, SIDEBAR] {
+        for kind in [QUESTION, FIND, SIDEBAR] {
             let was = self.up.iter().find(|surface| surface.kind() == kind);
             let is = now.iter().find(|surface| surface.kind() == kind);
             match (was, is) {
@@ -176,7 +182,7 @@ impl Surfaces {
         self.slid.retain(|slid| *slid != kind);
     }
 
-    /// Whether the thing of this kind slides in ([`FIND`], [`SIDEBAR`]).
+    /// Whether the thing of this kind is still coming ([`QUESTION`], [`FIND`], [`SIDEBAR`]).
     pub fn slides(&self, kind: u64) -> bool {
         self.slid.contains(&kind)
     }
@@ -303,6 +309,45 @@ mod tests {
         assert_eq!(kinds(&surfaces), [SIDEBAR]);
         surfaces.note(Vec::new(), 1, true, Side::Rows);
         assert!(surfaces.gone().is_empty());
+    }
+
+    #[test]
+    fn a_question_comes_once_and_not_again_when_it_has_come() {
+        let question = || {
+            Surface::Question(Question::new(
+                &[crate::permission::Kind::Location],
+                "example.org",
+                true,
+                None,
+            ))
+        };
+        let mut surfaces = Surfaces::default();
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![question()], 1, true, Side::Column);
+        assert!(surfaces.slides(QUESTION), "it comes");
+        surfaces.came(QUESTION);
+        // Something else comes over the rows, and the question changes its place.
+        surfaces.note(vec![question(), find("a")], 1, true, Side::Column);
+        assert!(!surfaces.slides(QUESTION), "it is just there");
+    }
+
+    #[test]
+    fn a_question_is_just_there_on_the_tab_that_is_gone_back_to() {
+        let question = || {
+            Surface::Question(Question::new(
+                &[crate::permission::Kind::Location],
+                "example.org",
+                true,
+                None,
+            ))
+        };
+        let mut surfaces = Surfaces::default();
+        surfaces.note(Vec::new(), 1, true, Side::Column);
+        surfaces.note(vec![question()], 1, true, Side::Column);
+        surfaces.came(QUESTION);
+        surfaces.note(Vec::new(), 2, true, Side::Column);
+        surfaces.note(vec![question()], 1, true, Side::Column);
+        assert!(!surfaces.slides(QUESTION), "it is just there");
     }
 
     #[test]

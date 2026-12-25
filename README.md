@@ -168,7 +168,7 @@ Everything in this table is on `dev`, and each row links to where it is document
 | Start content processes under a test lockdown (`--sandbox`): on Linux they cannot open a file, make a socket or start a program; on Windows they can also open no other process and no key of the registry, and cannot call into the window system. It is a test tool and not a security boundary, and nobody has audited either | [docs/headless.md, With the test lockdown](docs/headless.md#with-the-test-lockdown) |
 | Test the headless program, its content processes and its isolation with one command that a script can rely on | [docs/headless.md, The smoke test](docs/headless.md#the-smoke-test) |
 | Test the window with its own check, which uses it as a person would and can take a picture, in a virtual display if there is no screen | [docs/shell.md, The self-check](docs/shell.md#the-self-check-and-the-screenshot) |
-| Have every pull request checked for style, dependencies and their licences, sign-off, lints, and a build with tests on Linux and on Windows | [docs/checks.md](docs/checks.md#the-six-checks) |
+| Have every pull request checked for style, dependencies and their licences, sign-off, lints, and a build with tests on Linux and on Windows | [docs/checks.md](docs/checks.md#the-checks) |
 
 ## What is planned
 
