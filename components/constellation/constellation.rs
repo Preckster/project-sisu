@@ -8745,7 +8745,9 @@ where
         // leaves it there (`PendingLoadChanged` tells of the wait). Said before the new
         // address is, so that this is not taken for loaded (issue #1112).
         if change.browsing_context_id == BrowsingContextId::from(webview_id) {
-            self.set_embedder_load_status(webview_id, LoadStatus::Started);
+            // The start of the page shown for a crash may not end a reload either (issue #1538).
+            let is_crash_page = self.is_crash_page(pipeline_id);
+            self.send_embedder_load_status(webview_id, LoadStatus::Started, is_crash_page);
         }
 
         self.change_session_history(change);

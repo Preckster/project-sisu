@@ -25,6 +25,7 @@ use crate::{CONTENT_PROCESS_LIST_VARIABLE, content_processes, kill, spin_for_at_
 tests![
     test_reload_after_crash_page_has_said_its_load,
     test_reload_while_crash_page_loads,
+    test_reload_when_crash_page_is_parsed,
 ];
 
 /// A server on the loopback address with one page. While `hold` is set it does not answer.
@@ -73,6 +74,8 @@ impl Server {
 #[derive(Default)]
 struct Tab {
     crashed: Cell<bool>,
+    /// How many pages were asked for: the engine asks the embedder, for its crash page too.
+    pages_asked: Cell<usize>,
     status: Cell<Option<LoadStatus>>,
     /// Reload as soon as the page shown for the crash says this.
     reload_at: Cell<Option<LoadStatus>>,
@@ -84,6 +87,12 @@ struct Tab {
 impl WebViewDelegate for Tab {
     fn notify_new_frame_ready(&self, webview: WebView) {
         webview.paint();
+    }
+
+    fn load_web_resource(&self, _webview: WebView, load: servo::WebResourceLoad) {
+        if load.request().is_for_main_frame {
+            self.pages_asked.set(self.pages_asked.get() + 1);
+        }
     }
 
     fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {
@@ -161,7 +170,10 @@ fn held_back_then_answered(
 /// What the page shown for the crash said is still on its way when the reload is asked for.
 fn test_reload_after_crash_page_has_said_its_load() {
     let (servo_test, server, webview, tab) = crash(None);
-    // The engine goes on without the embedder, which is not spun: the page for the crash loads.
+    // The page for the crash waits until the embedder has seen its request. Then the engine
+    // goes on without the embedder, which is not spun: that page loads.
+    let asked = tab.clone();
+    servo_test.spin(move || asked.pages_asked.get() < 2);
     std::thread::sleep(Duration::from_secs(3));
     tab.reloaded.set(true);
     webview.reload();
@@ -171,6 +183,15 @@ fn test_reload_after_crash_page_has_said_its_load() {
 /// The reload reaches the engine while the page shown for the crash is still loading.
 fn test_reload_while_crash_page_loads() {
     let (servo_test, server, webview, tab) = crash(Some(LoadStatus::Started));
+    let asked = tab.clone();
+    servo_test.spin(move || !asked.reloaded.get());
+    held_back_then_answered(&servo_test, &server, &webview, &tab);
+}
+
+/// The reload is asked for when the page shown for the crash is parsed. The engine then says
+/// that the reload starts, so only it can keep back what that page still says.
+fn test_reload_when_crash_page_is_parsed() {
+    let (servo_test, server, webview, tab) = crash(Some(LoadStatus::HeadParsed));
     let asked = tab.clone();
     servo_test.spin(move || !asked.reloaded.get());
     held_back_then_answered(&servo_test, &server, &webview, &tab);
