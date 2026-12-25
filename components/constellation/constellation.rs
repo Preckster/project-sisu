@@ -6910,10 +6910,6 @@ where
         if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
             pipeline.history_state_id = history_state_id;
             pipeline.set_url(url.clone());
-            // Told where it is, the document is not held any more.
-            if let Some(webview) = self.webviews.get_mut(&pipeline.webview_id) {
-                webview.not_put_back.remove(&pipeline_id);
-            }
         }
         let msg = ScriptThreadMessage::UpdateHistoryState(pipeline_id, history_state_id, url);
         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
