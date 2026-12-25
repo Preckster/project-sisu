@@ -24,11 +24,18 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use ipc_channel::ipc::{self, IpcSender};
+use net_traits::blob_url_store::UrlWithBlobClaim;
+use net_traits::request::{
+    BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestMode,
+};
+use net_traits::{CoreResourceMsg, FetchChannels};
 use preck_broker::storage::cache_storage_rule;
-use preck_broker::{ProcessRecord, admit_callback, admit_relay};
+use preck_broker::{ProcessRecord, admit_callback, admit_relay, resource};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
+use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_config::opts::{self, Opts};
+use servo_constellation_traits::LoadData;
 // The list of public suffixes is read through the resource reader, as in the engine.
 use servo_default_resources as _;
 use servo_url::ServoUrl;
@@ -223,6 +230,50 @@ fn handle_in(
     }
 }
 
+/// A navigation with a body that another process wrote names that process for what cannot be read.
+/// With the mark that keeps the answer for the Cache API it names the asking process, in whose
+/// group of the router the answer's handles then are. The preference has to be on, or the gate
+/// takes the mark off.
+fn the_mark_for_the_cache_api_names_the_asking_process() {
+    let page = ServoUrl::parse("http://www.own.example/page.html").expect("an address");
+    for marked in [false, true] {
+        let asking = ProcessRecord::quiet("asks");
+        let writer = ProcessRecord::quiet("wrote the body");
+        asking.hold_url(&page);
+        asking.hold_pipeline(TEST_PIPELINE_ID, TEST_WEBVIEW_ID, &page);
+
+        let (stream, _) = ipc::channel().expect("a channel");
+        let mut body = RequestBody::new(stream, BodySource::Object, None);
+        body.set_unreadable_report(writer.unreadable_report());
+        let mut load = LoadData::new_for_new_unrelated_webview(page.clone());
+        load.data = Some(body);
+        asking.name_navigation(TEST_PIPELINE_ID, &load);
+
+        let mut builder = RequestBuilder::new(
+            Some(TEST_WEBVIEW_ID),
+            UrlWithBlobClaim::for_url(page.clone()).expect("not a blob address"),
+            Referrer::NoReferrer,
+        )
+        .origin(page.origin())
+        .mode(RequestMode::Navigate)
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .redirect_mode(RedirectMode::Manual);
+        builder.retain_response_for_cache = marked;
+        let message = CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch);
+        let Some(CoreResourceMsg::Fetch(passed, _)) = resource::rule(&asking, message) else {
+            panic!("the navigation passes: {:?}", asking.refusals());
+        };
+        assert_eq!(passed.retain_response_for_cache, marked);
+
+        passed.unreadable_report.tell("not a message");
+        assert_eq!(
+            (asking.refused(), writer.refused()),
+            if marked { (1, 0) } else { (0, 1) },
+            "marked: {marked}"
+        );
+    }
+}
+
 #[test]
 fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     several_processes();
@@ -230,6 +281,7 @@ fn what_one_process_leaves_unfinished_holds_up_no_other_process() {
     let mut preferences = servo_config::prefs::get().clone();
     preferences.dom_serviceworker_enabled = true;
     servo_config::prefs::set(preferences);
+    the_mark_for_the_cache_api_names_the_asking_process();
     let honest = ProcessRecord::quiet("honest");
     let hostile = ProcessRecord::quiet("leaves messages unfinished");
 
