@@ -17,8 +17,9 @@ for all of them, in `gate.rs`:
 * **A gate owes at most 256 such answers.** It reads no further until the process takes them.
 * **With no descriptor left in the process's share**, the message is answered all the same: its
   sender is the one of the message in hand, which the budget's reserve allows for, and the gate
-  reads no further until that answer is written. Nothing is dropped, and each gate holds at most one
-  sender more than the budget says.
+  reads no further until that answer is written. No answer is dropped for want of a descriptor, and
+  each gate holds at most one sender more than the budget says. An answer is still dropped, as any
+  is, when the queue of unsent answers is over its bounds in bytes.
 
 The storage thread answers an index operation with an error too when the database is gone
 (`AsyncSchemaOperation::notify_error`).
