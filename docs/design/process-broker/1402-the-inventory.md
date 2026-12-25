@@ -11,7 +11,7 @@ Part of [The first process checks what a content process asks for](../process-br
 | Row | State | What is missing | Issue |
 | --- | --- | --- | --- |
 | F17 | Open | A redirect to another site does not start the page in that site's process (`LoadUrl`, `Fetch`) | #941 |
-| F20 | Open | An identifier that is not a page is not compared with what the sender made: message ports, their routers, broadcast routers, workers, evaluations | #1600 |
+| F20 | Open | An identifier that is not a page is not compared with what the sender made: message ports, their routers, broadcast routers, workers | #1600 |
 | F25 | Open | A blob is checked by its origin: a process may name any blob of an origin that it holds | #1601 |
 | F27 | Open | A worker's manager has no namespace on its record, so the numbers of its history states and cookie listeners are not held to one | #512 |
 | F28 | Open | An "allow" is noted for a window and not for the site that asked, and taking it back is not told to the first process | #513 |
