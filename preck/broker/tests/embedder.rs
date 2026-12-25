@@ -88,12 +88,17 @@ fn check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_pr
     record.hold_pipeline(closed_there, left_webview, &own);
     let long_ago = Instant::now() - RELEASED_GRACE * 2;
     record.leave_tab_at(left_page, long_ago);
+    // A frame of the same site, whose number the process made, in a window of its own (#1425).
+    let frame_webview = WebViewId::new(PainterId::from(IdNamespace(3)));
+    let (own_frame, never_a_page) = (PipelineId::new(), PipelineId::new());
+    record.hold_pipeline_as(own_frame, frame_webview, &own, true, true);
     // The page closed in a window that shows another page of the process, in one that has no other,
-    // and in the one that was left.
+    // in the one that was left, and in the frame's, which has no other.
     let closed = [
         (world.webview, world.frame),
         (world.second_webview, world.second_page),
         (left_webview, closed_there),
+        (frame_webview, own_frame),
     ];
     for (_, page) in closed {
         record.release_pipeline_at(page, long_ago);
@@ -128,6 +133,9 @@ fn check_50_a_page_that_has_closed_and_still_asks_the_window_does_not_end_its_pr
         for asked in named(webview, given_away) {
             assert!(counts(&asked), "{asked:?} of another process's page");
         }
+    }
+    for asked in named(frame_webview, never_a_page) {
+        assert!(counts(&asked), "{asked:?} of a number that was never a page");
     }
 
     let refused = |page| {
