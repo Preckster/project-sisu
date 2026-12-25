@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use iced_wgpu::graphics::Viewport;
 use iced_wgpu::wgpu::hal::api::Dx12;
@@ -431,6 +431,8 @@ fn handle(owned: &OwnedHandle) -> HANDLE {
 /// The window's side of one [`Ring`]: Direct3D 12.
 struct Opened {
     number: u64,
+    /// The engine's side: gone when its window has closed or has new textures.
+    ring: Weak<Ring>,
     textures: Vec<wgpu::BindGroup>,
     written: ID3D12Fence,
     released: ID3D12Fence,
@@ -441,7 +443,8 @@ struct Opened {
 pub struct Pipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    opened: Option<Opened>,
+    /// One for each window's textures: the windows share this.
+    opened: Vec<Opened>,
 }
 
 const SHADER: &str = r"
@@ -517,13 +520,13 @@ impl primitive::Pipeline for Pipeline {
         Pipeline {
             pipeline,
             layout,
-            opened: None,
+            opened: Vec::new(),
         }
     }
 }
 
 impl Pipeline {
-    fn open(&self, device: &wgpu::Device, ring: &Ring) -> Result<Opened, String> {
+    fn open(&self, device: &wgpu::Device, ring: &Arc<Ring>) -> Result<Opened, String> {
         let failed = |what, error: windows_d3d::core::Error| format!("{what}: {error}");
         // SAFETY: the guard is only used for a reference of our own, and is gone before `wgpu`
         // is called again.
@@ -596,10 +599,15 @@ impl Pipeline {
         };
         Ok(Opened {
             number: ring.number,
+            ring: Arc::downgrade(ring),
             textures,
             written: fence(&ring.written)?,
             released: fence(&ring.released)?,
         })
+    }
+
+    fn of(&self, number: u64) -> Option<&Opened> {
+        self.opened.iter().find(|opened| opened.number == number)
     }
 
     /// Goes over to the newest picture, with the lock: what `wgpu` submits after this waits for
@@ -609,20 +617,17 @@ impl Pipeline {
         let Some(ring) = picture.state().ring.clone() else {
             return Ok(());
         };
-        if self
-            .opened
-            .as_ref()
-            .is_none_or(|old| old.number != ring.number)
-        {
+        self.opened.retain(|old| old.ring.strong_count() > 0);
+        if self.of(ring.number).is_none() {
             let opened = self.open(device, &ring)?;
             // A device that was lost may have taken with it a value that the engine waits for.
             let released = picture.state().slots.released();
             // SAFETY: a fence that we opened.
             unsafe { opened.released.Signal(released) }
                 .map_err(|error| failed("the window's fence cannot be set", error))?;
-            self.opened = Some(opened);
+            self.opened.push(opened);
         }
-        let opened = self.opened.as_ref().expect("just made");
+        let opened = self.of(ring.number).expect("just made");
         let Some(taken) = picture.state().slots.take() else {
             return Ok(());
         };
@@ -682,8 +687,8 @@ impl primitive::Primitive for Drawing {
             let number = state.ring.as_ref().map(|ring| ring.number);
             state.slots.shown().zip(number)
         };
-        if let (Some((slot, number)), Some(opened)) = (shown, &pipeline.opened) &&
-            opened.number == number
+        if let Some((slot, number)) = shown &&
+            let Some(opened) = pipeline.of(number)
         {
             pass.set_pipeline(&pipeline.pipeline);
             pass.set_bind_group(0, &opened.textures[slot], &[]);

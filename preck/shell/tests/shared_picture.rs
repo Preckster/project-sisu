@@ -233,6 +233,21 @@ fn the_window_draws_what_the_engine_drew() {
         assert_eq!(window.draw(&picture, large), copy, "shade {shade}");
     }
 
+    // A second window: an engine context, sender and picture of its own, drawn by the same
+    // pipeline. Each keeps its picture.
+    let second_context = SoftwareRenderingContext::new(small).expect("a second context");
+    let second = Picture::new(|| {});
+    let mut second_sender = Sender::default();
+    let second_copy = send(&second_context, &mut second_sender, &second, 145);
+    assert_eq!(window.draw(&second, small), second_copy);
+    context.make_current().expect("the first context");
+    let copy = send(&context, &mut sender, &picture, 146);
+    assert_eq!(window.draw(&picture, large), copy);
+    assert_eq!(window.draw(&second, small), second_copy);
+    // It closes; the first goes on.
+    drop((second, second_sender, second_context));
+    context.make_current().expect("the first context");
+
     // A new window device, as after a lost one: it opens the textures again.
     let mut window = Window::new();
     let copy = send(&context, &mut sender, &picture, 150);

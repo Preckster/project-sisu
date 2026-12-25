@@ -94,6 +94,11 @@ pub trait RenderingContext {
     fn is_device_lost(&self) -> bool {
         false
     }
+    /// Leaves this thread with no context current, so that what would delete the objects of a
+    /// context that cannot be made current does nothing, and takes no other context's.
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        Err(Error::UnsupportedOnThisPlatform)
+    }
     /// Replaces the device, the context and the surface by new ones of the same size. What was
     /// taken from the context before ([`Self::gleam_gl_api`], textures) is of no use then.
     fn renew(&self) -> Result<(), Error> {
@@ -118,10 +123,20 @@ struct SurfmanRenderingContext {
     device_lost: Cell<bool>,
 }
 
+/// Call this before surfman destroys a surface of `context`: it deletes the framebuffer in
+/// whatever context is current, and another context gives out the same names, so a renewed one
+/// would lose its own. Leaves `context` current, or none if it cannot be.
+fn make_current_to_destroy(device: &Device, context: &Context) {
+    if device.make_context_current(context).is_err() {
+        let _ = device.make_no_context_current();
+    }
+}
+
 impl Drop for SurfmanRenderingContext {
     fn drop(&mut self) {
         let device = &mut self.device.borrow_mut();
         let context = &mut self.context.borrow_mut();
+        make_current_to_destroy(device, context);
         let _ = device.destroy_context(context);
     }
 }
@@ -250,7 +265,19 @@ impl SurfmanRenderingContext {
         let framebuffer_id = self
             .framebuffer()
             .map_or(0, |framebuffer| framebuffer.0.into());
-        Framebuffer::read_framebuffer_to_image(&self.gleam_gl, framebuffer_id, source_rectangle)
+        let (image, lost) = Framebuffer::read_framebuffer_to_image(
+            &self.gleam_gl,
+            framebuffer_id,
+            source_rectangle,
+        );
+        if lost {
+            self.device_lost.set(true);
+        }
+        image
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.device.borrow().make_no_context_current()
     }
 
     fn make_current(&self) -> Result<(), Error> {
@@ -567,6 +594,8 @@ impl Drop for DrawnWith {
     fn drop(&mut self) {
         let device = &mut self.surfman_rendering_info.device.borrow_mut();
         let context = &mut self.surfman_rendering_info.context.borrow_mut();
+        // The swap chain destroys the surface that is bound to the context.
+        make_current_to_destroy(device, context);
         let _ = self.swap_chain.destroy(device, context);
     }
 }
@@ -662,6 +691,13 @@ impl RenderingContext for SoftwareRenderingContext {
 
     fn is_device_lost(&self) -> bool {
         self.drawn.borrow().surfman_rendering_info.device_lost.get()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.drawn
+            .borrow()
+            .surfman_rendering_info
+            .make_no_context_current()
     }
 
     /// The same kind of device again. On Windows the processor is taken if the card cannot be
@@ -886,6 +922,14 @@ impl RenderingContext for WindowRenderingContext {
     fn adapter(&self) -> Option<Adapter> {
         self.surfman_context.adapter()
     }
+
+    fn is_device_lost(&self) -> bool {
+        self.surfman_context.device_lost.get()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.surfman_context.make_no_context_current()
+    }
 }
 
 struct Framebuffer {
@@ -979,7 +1023,7 @@ impl Framebuffer {
         }
     }
 
-    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> (Option<RgbaImage>, bool) {
         Self::read_framebuffer_to_image(&self.gl, self.framebuffer_id, source_rectangle)
     }
 
@@ -987,7 +1031,7 @@ impl Framebuffer {
         gl: &Rc<dyn Gl>,
         framebuffer_id: u32,
         source_rectangle: DeviceIntRect,
-    ) -> Option<RgbaImage> {
+    ) -> (Option<RgbaImage>, bool) {
         gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer_id);
 
         // For some reason, OSMesa fails to render on the 3rd
@@ -1020,11 +1064,13 @@ impl Framebuffer {
             top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
         }
 
-        RgbaImage::from_raw(
+        let image = RgbaImage::from_raw(
             source_rectangle.width() as u32,
             source_rectangle.height() as u32,
             pixels,
-        )
+        );
+        // `GL_CONTEXT_LOST`: reading it has cleared it, so the caller has to note it.
+        (image, gl_error == 0x0507)
     }
 }
 
@@ -1194,7 +1240,11 @@ impl RenderingContext for OffscreenRenderingContext {
     }
 
     fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
-        self.framebuffer.borrow().read_to_image(source_rectangle)
+        let (image, lost) = self.framebuffer.borrow().read_to_image(source_rectangle);
+        if lost {
+            self.parent_context.surfman_context.device_lost.set(true);
+        }
+        image
     }
 
     fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
@@ -1203,6 +1253,14 @@ impl RenderingContext for OffscreenRenderingContext {
 
     fn adapter(&self) -> Option<Adapter> {
         self.parent_context.adapter()
+    }
+
+    fn is_device_lost(&self) -> bool {
+        self.parent_context.is_device_lost()
+    }
+
+    fn make_no_context_current(&self) -> Result<(), Error> {
+        self.parent_context.make_no_context_current()
     }
 }
 
@@ -1298,6 +1356,7 @@ mod test {
             let rect = Box2D::from_origin_and_size(Point2D::zero(), Size2D::new(SIZE, SIZE));
             let img = framebuffer
                 .read_to_image(rect.to_i32())
+                .0
                 .expect("Should have been able to read back image.");
             assert_eq!(img.width(), SIZE);
             assert_eq!(img.height(), SIZE);
@@ -1330,6 +1389,8 @@ mod test {
         let gl = context.gleam_gl_api();
         gl.clear_color(red, 0.0, 0.0, 1.0);
         gl.clear(gl::COLOR_BUFFER_BIT);
+        // A framebuffer that the context has lost can still give the right picture.
+        assert_eq!(gl.get_error(), gl::NO_ERROR);
         let image = context
             .read_to_image(DeviceIntRect::from_size(Size2D::new(4, 4)))
             .expect("a picture");

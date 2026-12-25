@@ -48,7 +48,9 @@ use net_traits::request::{
     InsecureRequestsPolicy, Origin as RequestOrigin, Referrer, RequestBuilder, RequestClient,
     UpgradeInsecureNavigations,
 };
-use net_traits::{CoreResourceMsg, CoreResourceThread, ReferrerPolicy, ResourceThreads};
+use net_traits::{
+    CoreResourceMsg, CoreResourceThread, ReferrerPolicy, ResourceThreads, keep_alive_bytes_of_page,
+};
 use profile_traits::{
     generic_callback as profile_generic_callback, generic_channel as profile_generic_channel,
     mem as profile_mem, time as profile_time,
@@ -2489,12 +2491,16 @@ impl GlobalScope {
             .is_some_and(|window| !window.is_top_level())
     }
 
-    /// Obtain the size of in flight keep alive records from the resource thread.
-    /// If we can't communicate with the thread, we return u64::MAX to ensure
+    /// The bytes of the bodies of this global's `keepalive` requests that have not ended, for
+    /// `sendBeacon`. The fetch thread knows those that still wait for a turn (issue #1684); the
+    /// resource thread may hold one a moment longer than the fetch thread does. A request is in
+    /// both, so the larger of the two counts it once.
+    /// If we can't communicate with a thread, we return u64::MAX to ensure
     /// the limit is higher than what is allowed. This ensures that whenever
     /// we want to initiate a keep alive request and the thread doesn't communicate,
     /// we block additional keep alive requests.
     pub(crate) fn total_size_of_in_flight_keep_alive_records(&self) -> u64 {
+        let asked_for = keep_alive_bytes_of_page(self.pipeline_id());
         let (sender, receiver) = generic_channel::channel().unwrap();
         if self
             .core_resource_thread()
@@ -2506,7 +2512,7 @@ impl GlobalScope {
         {
             return u64::MAX;
         }
-        receiver.recv().unwrap_or(u64::MAX)
+        asked_for.max(receiver.recv().unwrap_or(u64::MAX))
     }
 
     /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
