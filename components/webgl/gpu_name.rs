@@ -217,7 +217,12 @@ mod tests {
         );
         assert_names(
             name("NVIDIA", "NVIDIA Graphics"),
-            &[("nouveau", "NV137"), ("Mesa", "NVE4")],
+            &[
+                ("nouveau", "NV137"),
+                ("Mesa", "NVE4"),
+                // Only the vendor names the maker.
+                ("NVIDIA Corporation", "Tesla T4/PCIe/SSE2"),
+            ],
         );
     }
 
@@ -243,6 +248,8 @@ mod tests {
                     "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11-10.0.19041.1)",
                 ),
                 ("Apple Inc.", "Apple Software Renderer"),
+                ("Mesa Project", "Software Rasterizer"),
+                ("Microsoft Corporation", "GDI Generic"),
             ],
         );
     }
