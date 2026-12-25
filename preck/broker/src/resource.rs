@@ -37,7 +37,7 @@ use servo_url::{ImmutableOrigin, ServoUrl};
 use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, DESCRIPTORS_OF_A_SENDER, MOST_WEBSOCKETS};
 use crate::gate::gate_answering_notify;
 use crate::orb::OpaqueResponseBlocking;
-use crate::record::{ProcessRecord, navigation_key};
+use crate::record::{LiveRequest, ProcessRecord, navigation_key};
 use crate::{Refused, files};
 
 /// The channel's name in the log.
@@ -480,6 +480,27 @@ fn requests_of_the_process(
             ),
         )),
     }
+}
+
+/// **Check 19, a new request has a new number** (issue #1519). `Cancel` names a request by the
+/// number that the process made for it, so a `Fetch` or `FetchRedirect` may not have a number
+/// that a request of this process has or had ([`ProcessRecord::made_request`]). The engine makes a
+/// new one for each request that it sends, also for each redirect that it follows.
+fn request_number_is_new(
+    record: &ProcessRecord,
+    message: &'static str,
+    id: RequestId,
+) -> Result<(), Refused> {
+    if !record.made_request(&id) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        message,
+        format!(
+            "it made a request with the number {}, which a request of its own has or had",
+            id.0
+        ),
+    ))
 }
 
 /// **Check 19, the pages of the process.** The network adds up the keep-alive bytes that the
@@ -1159,11 +1180,13 @@ fn check_using(
         // origin must be one the process holds, and a navigation must be to one of its pages.
         // The navigation is checked last: it uses up the name that it was given for.
         CoreResourceMsg::Fetch(builder, channels) => {
+            request_number_is_new(record, "Fetch", builder.id)?;
             request_rules(record, "Fetch", builder, channels)?;
             a_navigation_has_the_headers_of_its_load(record, "Fetch", builder)?;
             navigation_to_a_named_address(record, "Fetch", builder, using)
         },
         CoreResourceMsg::FetchRedirect(builder, answer, _) => {
+            request_number_is_new(record, "FetchRedirect", builder.id)?;
             request_rules(record, "FetchRedirect", builder, &FetchChannels::Prefetch)?;
             a_navigation_has_the_headers_of_its_load(record, "FetchRedirect", builder)?;
             redirect_that_the_network_answered(record, "FetchRedirect", builder, answer, using)
@@ -1266,17 +1289,20 @@ fn check_using(
 }
 
 /// Whether the process had the right to send `message`, which was read after its record was
-/// closed ([`crate::gate::Late`]): [`check`]. The number of a request that it had the right to
-/// make is noted, so that the `Cancel` that follows it is not counted either.
+/// closed ([`crate::gate::Late`]): [`check`].
 pub(crate) fn late(record: &ProcessRecord, message: &mut CoreResourceMsg) -> bool {
-    let honest = check(record, message).is_ok();
-    if honest &&
-        let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
-            message
+    check(record, message).is_ok()
+}
+
+/// The number of a late request that the process had the right to make is noted, so that the
+/// `Cancel` that follows it is not counted either. (A request that goes on to [`rule`] is noted
+/// there: its number must be new when `rule` looks.)
+fn note_late(record: &ProcessRecord, message: &CoreResourceMsg) {
+    if let CoreResourceMsg::Fetch(builder, _) | CoreResourceMsg::FetchRedirect(builder, ..) =
+        message
     {
         record.note_request(builder.id);
     }
-    honest
 }
 
 /// Whether `message`, which [`check`] allows, may be passed on now that `record` may be closed.
@@ -1319,15 +1345,18 @@ pub(crate) fn late_keeping_alive(
             return false;
         }
         let CoreResourceMsg::Fetch(builder, FetchChannels::ResponseMsg(_)) = message else {
+            note_late(&record, message);
             return true;
         };
         let Ok(descriptors) = record.answers().hold_descriptors(DESCRIPTORS_OF_A_SENDER) else {
+            note_late(&record, message);
             return true;
         };
         // A callback of the first process: the network never waits for the process.
         let Ok(nobody) = GenericCallback::new(move |_| {
             let _held = &descriptors;
         }) else {
+            note_late(&record, message);
             return true;
         };
         let id = builder.id;
@@ -1437,6 +1466,7 @@ fn watching(
     record: &Arc<ProcessRecord>,
     target: GenericCallback<FetchResponseMsg>,
     mut watching: Watching,
+    live: LiveRequest,
 ) -> Result<GenericCallback<FetchResponseMsg>, SendError> {
     let record = Arc::clone(record);
     // The callback is a channel of the first process: two descriptors more for this request, as
@@ -1446,7 +1476,7 @@ fn watching(
         .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)
         .map_err(SendError::SerializationError)?;
     GenericCallback::new(move |received: Result<FetchResponseMsg, SendError>| {
-        let _held = &descriptors;
+        let _held = (&descriptors, &live);
         let Ok(response) = received else {
             return;
         };
@@ -1467,14 +1497,17 @@ fn watching(
 /// Where the network answers a prefetch: a callback of the first process that drops what it is
 /// given, and holds the prefetch's place and descriptors as long as the network holds it. `None`
 /// drops the prefetch, which is only a hint, so this is not recorded as a refusal.
-fn prefetching(record: &ProcessRecord) -> Option<GenericCallback<FetchResponseMsg>> {
+fn prefetching(
+    record: &ProcessRecord,
+    live: LiveRequest,
+) -> Option<GenericCallback<FetchResponseMsg>> {
     let slot = record.answers().prefetch_slot()?;
     let descriptors = record
         .answers()
         .hold_descriptors(DESCRIPTORS_OF_A_SENDER)
         .ok()?;
     GenericCallback::new(move |_| {
-        let _held = (&slot, &descriptors);
+        let _held = (&slot, &descriptors, &live);
     })
     .ok()
 }
@@ -1484,6 +1517,7 @@ fn prefetching(record: &ProcessRecord) -> Option<GenericCallback<FetchResponseMs
 fn websocket(
     record: &ProcessRecord,
     target: ProfileCallback<WebSocketNetworkEvent>,
+    live: LiveRequest,
 ) -> Result<ProfileCallback<WebSocketNetworkEvent>, String> {
     let slot = record
         .answers()
@@ -1494,7 +1528,7 @@ fn websocket(
         .answers()
         .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL + 1)?;
     ProfileCallback::new(move |event: Result<WebSocketNetworkEvent, SendError>| {
-        let _held = (&slot, &descriptors);
+        let _held = (&slot, &descriptors, &live);
         if let Ok(event) = event {
             let _ = target.send(event);
         }
@@ -1566,7 +1600,12 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
                     FetchChannels::ResponseMsg(callback),
                 ));
             };
-            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+            match watching(
+                record,
+                callback.clone(),
+                Watching::Navigation(pipeline),
+                record.live_request(builder.id, builder.keep_alive),
+            ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
                     FetchChannels::ResponseMsg(callback),
@@ -1583,7 +1622,12 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
             let Some(pipeline) = builder.pipeline_id else {
                 return Some(CoreResourceMsg::FetchRedirect(builder, answer, callback));
             };
-            match watching(record, callback.clone(), Watching::Navigation(pipeline)) {
+            match watching(
+                record,
+                callback.clone(),
+                Watching::Navigation(pipeline),
+                record.live_request(builder.id, builder.keep_alive),
+            ) {
                 Ok(callback) => Some(CoreResourceMsg::FetchRedirect(builder, answer, callback)),
                 Err(error) => unwatched(
                     record,
@@ -1599,6 +1643,7 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
                 record,
                 callback.clone(),
                 Watching::Opaque(Box::new(blocking)),
+                record.live_request(builder.id, builder.keep_alive),
             ) {
                 Ok(callback) => Some(CoreResourceMsg::Fetch(
                     builder,
@@ -1615,7 +1660,8 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
         // A prefetch carries no sender, so nothing has counted it. The network is given one of
         // the first process's, which throws the answer away and holds what the request costs.
         CoreResourceMsg::Fetch(builder, FetchChannels::Prefetch) => {
-            let callback = prefetching(record)?;
+            let live = record.live_request(builder.id, builder.keep_alive);
+            let callback = prefetching(record, live)?;
             Some(CoreResourceMsg::Fetch(
                 builder.purpose(RequestPurpose::ReadingAhead),
                 FetchChannels::ResponseMsg(callback),
@@ -1627,7 +1673,11 @@ fn watch(record: &Arc<ProcessRecord>, message: CoreResourceMsg) -> Option<CoreRe
                 event_sender,
                 action_receiver,
             },
-        ) => match websocket(record, event_sender.clone()) {
+        ) => match websocket(
+            record,
+            event_sender.clone(),
+            record.live_request(builder.id, builder.keep_alive),
+        ) {
             Ok(event_sender) => Some(CoreResourceMsg::Fetch(
                 builder,
                 FetchChannels::WebSocket {
