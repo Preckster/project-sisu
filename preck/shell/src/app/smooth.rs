@@ -189,6 +189,7 @@ impl App {
             refresh: timing.rate.map(|rate| rate.round() as u32),
             by_the_screen: timing.by_the_screen,
             window_drawer: crate::drawing::said(),
+            window_adapter: crate::drawing::adapter(),
         };
         print!("{}", smooth::report(&facts, &run.record));
         // The program's own page must move; a person's page may be too short to.

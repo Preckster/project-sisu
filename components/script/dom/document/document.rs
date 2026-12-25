@@ -2398,7 +2398,7 @@ impl Document {
         // Step 6.2. Set document's latest entry to entry.
         // TODO
         // Step 6.3. Restore the history object state given document and entry.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4. If documentIsNew is false, then:
         // TODO
         // Step 6.4.1. Assert: navigationType is not null.
@@ -2408,7 +2408,7 @@ impl Document {
         // Step 6.4.3. Fire an event named popstate at document's relevant global object, using PopStateEvent,
         // with the state attribute initialized to document's history object's state and hasUAVisualTransition
         // initialized to true if a visual transition, to display a cached rendered state of the latest entry, was done by the user agent.
-        // TODO
+        // The caller did this (`activate_fragment_entry`).
         // Step 6.4.4. Restore persisted state given entry.
         // TODO
 

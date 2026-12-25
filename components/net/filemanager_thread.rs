@@ -114,11 +114,12 @@ impl FileManager {
         &self,
         sender: GenericCallback<FileManagerResult<ReadFileProgress>>,
         id: Uuid,
+        rel_pos: RelativePos,
         origin: ImmutableOrigin,
     ) {
         let store = self.store.clone();
         spawn_task(async move {
-            if let Err(e) = store.try_read_file(&sender, id, origin).await {
+            if let Err(e) = store.try_read_file(&sender, id, rel_pos, origin).await {
                 let _ = sender.send(Err(FileManagerThreadError::BlobURLStoreError(e)));
             }
         });
@@ -184,8 +185,8 @@ impl FileManager {
                     }
                 });
             },
-            FileManagerThreadMsg::ReadFile(sender, id, origin) => {
-                self.read_file(sender, id, origin);
+            FileManagerThreadMsg::ReadFile(sender, id, rel_pos, origin) => {
+                self.read_file(sender, id, rel_pos, origin);
             },
             FileManagerThreadMsg::PromoteMemory(id, blob_buf, set_valid, origin) => {
                 self.promote_memory(id, blob_buf, set_valid, origin);
@@ -669,11 +670,14 @@ impl FileManagerStore {
         &self,
         sender: &GenericCallback<FileManagerResult<ReadFileProgress>>,
         id: Uuid,
+        rel_pos: RelativePos,
         origin_in: ImmutableOrigin,
     ) -> Result<(), BlobURLStoreError> {
         let blob = self.resolve(&id, &FileTokenCheck::NotRequired, &origin_in)?;
-        let start = blob.range.start;
-        let len = (blob.range.end - start) as usize;
+        // The part that is asked for, counted within the blob.
+        let part = rel_pos.to_abs_range((blob.range.end - blob.range.start) as usize);
+        let start = blob.range.start + part.start as u64;
+        let len = part.len();
         match blob.source {
             FileImpl::Memory(buf) => {
                 let buf = BlobBuf {
