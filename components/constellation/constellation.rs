@@ -2010,7 +2010,8 @@ where
                     cuts_ties,
                 );
                 if dropped {
-                    self.finish_webview_navigation_if_idle(webview_id, true /* aborted */);
+                    // Should the load have started nothing, the page shown keeps its status.
+                    self.finish_webview_traversal_if_idle(webview_id);
                 }
             },
             // Create a new top level browsing context. Will use response_chan to return
