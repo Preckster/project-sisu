@@ -14,7 +14,9 @@ pub mod bookmarks;
 pub mod broken;
 pub mod downloads;
 pub mod find;
+pub mod first_run;
 pub mod history;
+pub mod legal;
 pub mod location;
 pub mod menu;
 pub mod permission;
@@ -23,6 +25,9 @@ pub mod sidebar;
 
 /// The name of the application, as the window title and nothing else shows it.
 pub const APP_NAME: &str = "Preck";
+
+/// Why the screen stays on, as a Linux desktop may show it next to the application's name.
+pub const KEEPS_SCREEN_ON: &str = "A page keeps the screen on";
 
 /// The title of the window: the title of the page, then the application's name.
 pub fn window_title(page_title: Option<&str>) -> String {

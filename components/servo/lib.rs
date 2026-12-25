@@ -59,6 +59,7 @@ mod responders;
 mod servo;
 mod servo_delegate;
 mod site_data_manager;
+mod unbuilt_gates;
 mod user_content_manager;
 mod webview;
 mod webview_delegate;
@@ -73,6 +74,7 @@ pub use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 pub use media::{
     GlApi as MediaGlApi, GlContext as MediaGlContext, NativeDisplay as MediaNativeDisplay,
 };
+pub use net::door::{SystemProxy, system_proxy};
 pub use net::download::{Download, DownloadEvent, DownloadHead};
 pub use net::image_cache::should_panic_hook_suppress_termination;
 pub use net_traits::CookieSource;
@@ -92,7 +94,7 @@ pub use profile_traits;
 // See <https://github.com/servo/servo/issues/40950>.
 pub use resources;
 pub use servo_base::generic_channel::GenericSender;
-pub use servo_base::id::{CursorId, WebViewId};
+pub use servo_base::id::{CursorId, PipelineId, WebViewId};
 pub use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption, Opts, OutputOptions};
 pub use servo_config::prefs::{PrefValue, Preferences, UserAgentPlatform};
 pub use servo_config::{opts, pref, prefs};

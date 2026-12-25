@@ -71,13 +71,14 @@ ONLY_NAMED = (
     ("etc/ci/licence_pages.py", "README.md"),
 )
 
-# The checks that read documents and run in the Style check, which always runs, and this file.
+# The checks that read documents and run in the Style or the Dependencies check, which always run, and this file.
 RUN_BY_STYLE = (
     ".github/workflows/style.yml",
     "etc/ci/builds_needed.py",
     "etc/ci/check_accessibility_claims.py",
     "etc/ci/check_checks_doc.py",
     "etc/ci/check_licence_headers.py",
+    "etc/ci/check_native_code.py",
     "etc/ci/check_repository_address.py",
 )
 

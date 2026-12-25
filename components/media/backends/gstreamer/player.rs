@@ -806,7 +806,7 @@ impl GStreamerPlayer {
         let weak_inner = Arc::downgrade(inner);
         let observer = self.observer.clone();
         signal_adapter.connect_media_info_updated(move |_, info| {
-            let Ok(metadata) = metadata_from_media_info(info) else {
+            let Ok(mut metadata) = metadata_from_media_info(info) else {
                 return;
             };
 
@@ -814,6 +814,17 @@ impl GStreamerPlayer {
                 return;
             };
             let mut inner = inner_clone.lock().unwrap();
+
+            // GstPlay posts the first media information before it has asked the pipeline for
+            // the duration. A media element that reaches HAVE_METADATA without a duration has
+            // nothing seekable, and drops a seek that a page makes on `loadedmetadata`.
+            if metadata.duration.is_none() {
+                metadata.duration = inner
+                    .player
+                    .pipeline()
+                    .query_duration::<gstreamer::ClockTime>()
+                    .map(time::Duration::from);
+            }
 
             if inner.last_metadata.as_ref() == Some(&metadata) {
                 return;

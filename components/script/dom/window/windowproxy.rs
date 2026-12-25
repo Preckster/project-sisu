@@ -122,7 +122,10 @@ use crate::dom::node::node::NodeTraits;
 use crate::dom::window::Window;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::event_loop::script_window_proxies::ScriptWindowProxies;
-use crate::navigation::{SourceSnapshotParams, navigate, snapshot_source_snapshot_params};
+use crate::navigation::{
+    SourceSnapshotParams, may_open, navigate, refuse_the_file, snapshot_source_snapshot_params,
+    stated_sandboxing_flags,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum WindowOpenType {
@@ -554,7 +557,7 @@ impl WindowProxy {
             None,
             HashSet::new(),
             false,
-            sandboxing_flag_set,
+            stated_sandboxing_flags(sandboxing_flag_set),
         );
         load_data.is_initial_about_blank = true;
         let load_info = AuxiliaryWebViewCreationRequest {
@@ -701,20 +704,27 @@ impl WindowProxy {
                     sender_pipeline_id,
                     opener_id,
                 ) {
-                    Some(opener_top_id) => {
-                        let global_to_clone_from = GlobalScope::from_current_realm(cx);
-                        let creator =
-                            CreatorBrowsingContextInfo::from(parent_browsing_context, None);
-                        WindowProxy::new_dissimilar_origin(
-                            cx,
-                            &global_to_clone_from,
-                            opener_id,
-                            opener_top_id,
-                            None,
-                            None,
-                            creator,
-                        )
-                    },
+                    Some(opener_top_id) => self
+                        .script_window_proxies
+                        .find_opener_proxy(opener_id)
+                        .filter(|proxy| proxy.webview_id() == opener_top_id)
+                        .unwrap_or_else(|| {
+                            let global_to_clone_from = GlobalScope::from_current_realm(cx);
+                            let creator =
+                                CreatorBrowsingContextInfo::from(parent_browsing_context, None);
+                            let proxy = WindowProxy::new_dissimilar_origin(
+                                cx,
+                                &global_to_clone_from,
+                                opener_id,
+                                opener_top_id,
+                                None,
+                                None,
+                                creator,
+                            );
+                            self.script_window_proxies
+                                .insert_opener_proxy(cx, opener_id, &proxy);
+                            proxy
+                        }),
                     None => return retval.set(NullValue()),
                 }
             },
@@ -801,6 +811,14 @@ impl WindowProxy {
         let Some(source_browsing_context) = source_document.browsing_context() else {
             return Ok(None);
         };
+
+        // Before a target is chosen: a refusal opens no tab.
+        if let Some(url) = &url_record &&
+            !may_open(url, &source_document)
+        {
+            refuse_the_file(cx, source_document.window(), url);
+            return Ok(None);
+        }
 
         let (chosen, window_type) = match self.choose_a_navigable(
             cx,
@@ -2380,13 +2398,6 @@ impl WindowOrDissimilarOriginWindow {
         }
     }
 
-    fn global_scope(&self) -> DomRoot<GlobalScope> {
-        match self {
-            WindowOrDissimilarOriginWindow::Window(window) => window.global(),
-            WindowOrDissimilarOriginWindow::DissimilarOriginWindow(window) => window.global(),
-        }
-    }
-
     fn window_proxy(&self) -> DomRoot<WindowProxy> {
         match self {
             WindowOrDissimilarOriginWindow::Window(window) => window.window_proxy(),
@@ -2423,7 +2434,9 @@ impl WindowOrDissimilarOriginWindow {
         } else {
             let parent_browsing_context_id = window_proxy.browsing_context_id();
             let (result_sender, result_receiver) = generic_channel::channel().unwrap();
-            let _ = self.global_scope().script_to_constellation_chan().send(
+            // Sent as the page that asks, as in `DissimilarOriginWindow::Length`.
+            let incumbent = GlobalScope::incumbent()?;
+            let _ = incumbent.script_to_constellation_chan().send(
                 ScriptToConstellationMessage::GetChildBrowsingContextId(
                     parent_browsing_context_id,
                     index as usize,

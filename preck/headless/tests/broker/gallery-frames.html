@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>Galleries of other sites</title>
+<!-- The smoke test's check that heavy frames of other sites load at once (issue #532). The
+     addresses of the frames are in the fragment; each is `gallery.html` on a loopback address of
+     its own, so a site and a process of its own. The test reads the text. -->
+<pre id="state">frames: waiting</pre>
+<script>
+  var says = [];
+  var frames = location.hash.slice(1).split(",");
+  window.addEventListener("message", function (event) {
+    var index = frames.findIndex(function (address) { return address.startsWith(event.origin + "/"); });
+    if (index < 0) {
+      return;
+    }
+    says[index] = "frame " + (index + 1) + ": " + event.data;
+    document.getElementById("state").textContent = says.filter(Boolean).join("\n");
+  });
+  frames.forEach(function (address) {
+    var frame = document.createElement("iframe");
+    frame.src = address;
+    document.body.appendChild(frame);
+  });
+</script>

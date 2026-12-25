@@ -174,8 +174,17 @@ Medians for one letter, in ms, as WebDriver sees them, on a shared build machine
 A second series with more timing lines (six rounds, with shared memory) gave 109 and 140, and 12.5 and 15.2
 processor seconds for typing the 29 letters.
 
-**The split does not come within 20 ms of one process with this.** For each list, the content process still copies
-it into shared memory (about 6 ms), and the first process copies it out again, because the sender could still
+On Windows (a GitHub runner, release build without link-time optimisation, six rounds) the split is within 20 ms
+of one process with shared memory, by little, and single rounds differ from 4 to 26 ms. "Before" is the same
+source with only the items sent through the channel again. The median of all letters, in ms:
+
+| | One process | Split |
+| --- | ---: | ---: |
+| Before | 183 | 229 |
+| With shared memory | 190 | 209 |
+
+**On Linux the split does not come within 20 ms of one process with this.** For each list, the content process
+still copies it into shared memory (about 6 ms), and the first process copies it out again, because the sender could still
 write into it, and checks it (13 ms from the start of waiting for the items until they are read, which includes
 some of the sender's copy, and 2 ms for the check). With about 4.4 lists for a letter, that cannot reach the
 limit while the whole list is sent each time. It would take sending only what changed, or fewer lists for a
@@ -231,7 +240,9 @@ x 1.01 and x 1.31 on Windows, without three sites there:
 process did not hold the origin or address that it named: one visit to site 12 and three to site 22. One honest
 case follows from the code: `document.open()` gives a frame at `about:blank` the address of the page that wrote
 it, the first process is not told, and it then refuses the frame's `history.replaceState()`. Whether that is what
-these sites did is not known; `process-split/refusals.py` tries it, and has not run yet.
+these sites did is not known. `process-split/refusals.py` tried it (run 51622870398, Linux): the case was refused, and one
+site had the same kind of refusal in 4 of 10 visits. [#1410](../design/process-broker/1410-document-open.md) mends it:
+with it, nothing was refused in the case or in ten visits to site 22 (run 51699659964, Linux).
 
 ## What the figures do not say
 

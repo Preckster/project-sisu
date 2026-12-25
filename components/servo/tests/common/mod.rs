@@ -14,8 +14,8 @@ use paint_api::rendering_context::{RenderingContext, SoftwareRenderingContext};
 use servo::{
     ClipboardDelegate, ConsoleLogLevel, DeviceIntRect, EmbedderControl, InputEvent, InputEventId,
     InputEventResult, JSValue, JavaScriptEvaluationError, LoadStatus, MouseButton,
-    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, Preferences, Servo, ServoBuilder,
-    SimpleDialog, StringRequest, WebView, WebViewBuilder, WebViewDelegate,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, PipelineId, Preferences, Servo,
+    ServoBuilder, SimpleDialog, StringRequest, WebView, WebViewBuilder, WebViewDelegate,
 };
 use webrender_api::units::DevicePoint;
 
@@ -114,6 +114,8 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) new_frame_ready: Cell<bool>,
     pub(crate) new_frames: Cell<usize>,
     pub(crate) load_status_changed: Cell<bool>,
+    /// Every load status reported, in order.
+    pub(crate) load_statuses: RefCell<Vec<LoadStatus>>,
     pub(crate) controls_shown: RefCell<Vec<EmbedderControl>>,
     pub(crate) active_dialog: RefCell<Option<SimpleDialog>>,
     pub(crate) number_of_controls_shown: Cell<usize>,
@@ -122,8 +124,12 @@ pub(crate) struct WebViewDelegateImpl {
     pub(crate) console_messages: RefCell<Vec<(ConsoleLogLevel, String)>>,
     pub(crate) fullscreen: Cell<bool>,
     pub(crate) crashes: Cell<usize>,
+    pub(crate) new_documents: Cell<usize>,
     pub(crate) input_event_result: RefCell<Option<InputEventResult>>,
     pub(crate) input_events_handled: Cell<usize>,
+    /// The addresses that a navigation was asked for.
+    pub(crate) navigations: RefCell<Vec<url::Url>>,
+    pub(crate) deny_navigations: Cell<bool>,
     pub(crate) middle_presses: Cell<usize>,
     /// The press that the last of those named.
     pub(crate) middle_press: Cell<Option<InputEventId>>,
@@ -139,6 +145,7 @@ impl WebViewDelegateImpl {
         self.new_frame_ready.set(false);
         self.new_frames.set(0);
         self.load_status_changed.set(false);
+        self.load_statuses.borrow_mut().clear();
         self.controls_shown.borrow_mut().clear();
         *self.active_dialog.borrow_mut() = None;
         self.number_of_controls_shown.set(0);
@@ -147,8 +154,11 @@ impl WebViewDelegateImpl {
         self.console_messages.borrow_mut().clear();
         self.fullscreen.set(false);
         self.crashes.set(0);
+        self.new_documents.set(0);
         *self.input_event_result.borrow_mut() = None;
         self.input_events_handled.set(0);
+        self.navigations.borrow_mut().clear();
+        self.deny_navigations.set(false);
         self.middle_presses.set(0);
         self.middle_press.set(None);
         self.middle_links.borrow_mut().clear();
@@ -174,12 +184,27 @@ impl WebViewDelegateImpl {
 }
 
 impl WebViewDelegate for WebViewDelegateImpl {
+    fn request_navigation(&self, _webview: WebView, request: servo::NavigationRequest) {
+        self.navigations.borrow_mut().push(request.url.clone());
+        if self.deny_navigations.get() {
+            request.deny();
+        } else {
+            request.allow();
+        }
+    }
+
     fn notify_unused_middle_press(&self, _webview: WebView, press: InputEventId) {
         self.middle_press.set(Some(press));
         self.middle_presses.set(self.middle_presses.get() + 1);
     }
 
-    fn notify_middle_clicked_link(&self, _webview: WebView, url: url::Url, document_url: url::Url) {
+    fn notify_middle_clicked_link(
+        &self,
+        _webview: WebView,
+        url: url::Url,
+        document_url: url::Url,
+        _link: servo::LinkLoad,
+    ) {
         self.middle_links.borrow_mut().push((url, document_url));
     }
 
@@ -197,10 +222,15 @@ impl WebViewDelegate for WebViewDelegateImpl {
         webview.paint();
     }
 
+    fn notify_new_document(&self, _webview: WebView, _document: PipelineId) {
+        self.new_documents.set(self.new_documents.get() + 1);
+    }
+
     fn notify_load_status_changed(&self, _webview: WebView, status: LoadStatus) {
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.load_status_changed.set(true);
         }
+        self.load_statuses.borrow_mut().push(status);
     }
 
     fn show_embedder_control(&self, _: WebView, embedder_control: EmbedderControl) {

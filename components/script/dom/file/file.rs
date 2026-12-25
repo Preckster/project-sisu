@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use dom_struct::dom_struct;
@@ -16,7 +16,6 @@ use script_bindings::serializable::Serializable;
 use script_bindings::structuredclone::StructuredData;
 use servo_base::id::{FileId, FileIndex};
 use servo_constellation_traits::{BlobImpl, SerializableFile};
-use time::{Duration, OffsetDateTime};
 
 use crate::dom::bindings::codegen::Bindings::FileBinding;
 use crate::dom::bindings::codegen::Bindings::FileBinding::FileMethods;
@@ -29,11 +28,23 @@ use crate::dom::blob::{Blob, normalize_type_string, process_blob_parts};
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::window::Window;
 
+/// `time` in milliseconds since the Unix epoch, negative before it.
+fn milliseconds_since_epoch(time: SystemTime) -> i64 {
+    let milliseconds =
+        |duration: std::time::Duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => milliseconds(after),
+        Err(before) => -milliseconds(before.duration()),
+    }
+}
+
 #[dom_struct]
 pub(crate) struct File {
     blob: Blob,
     name: TracedDOMString,
-    modified: SystemTime,
+    /// Milliseconds since the Unix epoch. It is kept as the number that a page gave, which can be
+    /// further from the epoch than any date of the system.
+    modified: i64,
     // Only set when a directory is selected.
     // 1. webdriver send keys to <input>.
     // 2. When dom_testing_html_input_element_select_files_enabled,
@@ -46,14 +57,14 @@ impl File {
     fn new_inherited(
         blob_impl: &BlobImpl,
         name: DOMString,
-        modified: Option<SystemTime>,
+        modified: Option<i64>,
         webkit_relative_path: USVString,
     ) -> File {
         File {
             blob: Blob::new_inherited(blob_impl),
             name: name.traced(),
             // https://w3c.github.io/FileAPI/#dfn-lastModified
-            modified: modified.unwrap_or_else(SystemTime::now),
+            modified: modified.unwrap_or_else(|| milliseconds_since_epoch(SystemTime::now())),
             webkit_relative_path,
         }
     }
@@ -63,7 +74,7 @@ impl File {
         global: &GlobalScope,
         blob_impl: BlobImpl,
         name: DOMString,
-        modified: Option<SystemTime>,
+        modified: Option<i64>,
     ) -> DomRoot<File> {
         Self::new_with_proto(
             cx,
@@ -82,7 +93,7 @@ impl File {
         proto: Option<HandleObject>,
         blob_impl: BlobImpl,
         name: DOMString,
-        modified: Option<SystemTime>,
+        modified: Option<i64>,
         webkit_relative_path: USVString,
     ) -> DomRoot<File> {
         let file = reflect_weak_referenceable_dom_object_with_proto(
@@ -124,7 +135,7 @@ impl File {
                 normalize_type_string(&selected.type_string.to_string()),
             ),
             name,
-            Some(selected.modified),
+            Some(milliseconds_since_epoch(selected.modified)),
             USVString::from(selected.relative_path.unwrap_or_default()),
         )
     }
@@ -141,7 +152,7 @@ impl File {
         self.blob.type_string()
     }
 
-    pub(crate) fn get_modified(&self) -> SystemTime {
+    pub(crate) fn get_modified(&self) -> i64 {
         self.modified
     }
 
@@ -171,14 +182,13 @@ impl Serializable<crate::DomTypeHolder> for File {
         owner: &GlobalScope,
         serialized: SerializableFile,
     ) -> Result<DomRoot<Self>, ()> {
-        let modified = OffsetDateTime::UNIX_EPOCH + Duration::milliseconds(serialized.modified);
         Ok(File::new_with_proto(
             cx,
             owner,
             None,
             serialized.blob_impl,
             serialized.name.into(),
-            Some(modified.into()),
+            Some(serialized.modified),
             USVString::from(serialized.webkit_relative_path),
         ))
     }
@@ -211,11 +221,6 @@ impl FileMethods<crate::DomTypeHolder> for File {
             };
 
         let blobPropertyBag = &filePropertyBag.parent;
-        let modified = filePropertyBag
-            .lastModified
-            .map(|modified| OffsetDateTime::UNIX_EPOCH + Duration::milliseconds(modified))
-            .map(Into::into);
-
         let type_string = normalize_type_string(&blobPropertyBag.type_.str());
         Ok(File::new_with_proto(
             cx,
@@ -223,7 +228,7 @@ impl FileMethods<crate::DomTypeHolder> for File {
             proto,
             BlobImpl::new_from_bytes(Bytes::from_owner(bytes), type_string),
             filename,
-            modified,
+            filePropertyBag.lastModified,
             USVString::default(),
         ))
     }
@@ -240,9 +245,6 @@ impl FileMethods<crate::DomTypeHolder> for File {
 
     /// <https://w3c.github.io/FileAPI/#dfn-lastModified>
     fn LastModified(&self) -> i64 {
-        // This is first converted to a `time::OffsetDateTime` because it might be from before the
-        // Unix epoch in which case we will need to return a negative duration to script.
-        (OffsetDateTime::from(self.modified) - OffsetDateTime::UNIX_EPOCH).whole_milliseconds()
-            as i64
+        self.modified
     }
 }

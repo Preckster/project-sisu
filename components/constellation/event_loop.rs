@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use background_hang_monitor_api::{BackgroundHangMonitorControlMsg, HangAlert};
+use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use embedder_traits::ScriptToEmbedderChan;
 #[cfg(feature = "multiprocess")]
 use embedder_traits::resources::ResourceBytes;
@@ -89,7 +90,10 @@ impl EventLoop {
         is_private: bool,
     ) -> Result<Rc<Self>, SendError> {
         let (script_chan, script_port) =
-            servo_base::generic_channel::channel().expect("Pipeline script chan");
+            servo_base::generic_channel::channel().ok_or_else(|| {
+                error!("No channel for the pipeline's script could be made");
+                SendError::Disconnected
+            })?;
 
         let embedder_chan = constellation.embedder_proxy.sender.clone();
         let eventloop_waker = constellation.embedder_proxy.event_loop_waker.clone();
@@ -242,6 +246,7 @@ impl EventLoop {
 
         let initial_script_state = InitialScriptState {
             id: event_loop_id,
+            is_private,
             script_to_constellation_sender,
             script_to_embedder_sender,
             namespace_request_sender,
@@ -270,12 +275,20 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
+            let record = process_record.clone();
             Self::spawn_in_process(
                 constellation,
                 initial_script_state,
                 is_private,
                 process_record,
-            )?
+            )
+            // Whatever failed: the record holds its own gates, and only closing it ends them
+            // and gives their descriptors back (#744).
+            .inspect_err(|_| {
+                if let Some(record) = &record {
+                    record.close();
+                }
+            })?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
@@ -334,44 +347,54 @@ impl EventLoop {
         let script_chan = initial_script_state.constellation_to_script_sender.clone();
         let id = initial_script_state.id;
 
+        let no_channel = || {
+            error!("No channel for the content process could be made");
+            SendError::Disconnected
+        };
         let (background_hand_monitor_sender, backgrond_hand_monitor_receiver) =
-            servo_base::generic_channel::channel().expect("Sampler chan");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
         let (lifeline_sender, lifeline_receiver) =
-            servo_base::generic_channel::channel().expect("Failed to create lifeline channel");
+            servo_base::generic_channel::channel().ok_or_else(no_channel)?;
 
         // In a statement of its own: the lock of the preferences must not be held while the
         // process is started.
         let prefs = Box::new(prefs::get().for_content_process());
 
-        let process = crate::sandboxing::spawn_multiprocess(
-            crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
-                initial_script_state,
-                constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
-                bhm_to_constellation_sender: match &process_record {
-                    Some(record) => preck_broker::admit_hang_monitor(
+        let content = crate::UnprivilegedContent::ScriptEventLoop(NewScriptEventLoopProcessInfo {
+            initial_script_state,
+            constellation_to_bhm_receiver: backgrond_hand_monitor_receiver,
+            bhm_to_constellation_sender: match &process_record {
+                Some(record) => preck_broker::admit_hang_monitor(
+                    record,
+                    constellation.background_hang_monitor_sender.clone(),
+                ),
+                None => constellation.background_hang_monitor_sender.clone(),
+            },
+            lifeline_sender,
+            opts: opts::get().for_content_process(),
+            prefs,
+            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
+            // Only a process that a gate watches can be given a media process (check 19).
+            media: constellation
+                .media_process
+                .as_ref()
+                .zip(process_record.as_ref())
+                .map(|(setup, record)| MediaProcessInfo {
+                    requests: preck_broker::admit_media_process(
                         record,
-                        constellation.background_hang_monitor_sender.clone(),
+                        constellation.media_ipc_sender.clone(),
                     ),
-                    None => constellation.background_hang_monitor_sender.clone(),
-                },
-                lifeline_sender,
-                opts: opts::get().for_content_process(),
-                prefs,
-                broken_image_icon_data: constellation.broken_image_icon_data.clone(),
-                // Only a process that a gate watches can be given a media process (check 19).
-                media: constellation
-                    .media_process
-                    .as_ref()
-                    .zip(process_record.as_ref())
-                    .map(|(setup, record)| MediaProcessInfo {
-                        requests: preck_broker::admit_media_process(
-                            record,
-                            constellation.media_ipc_sender.clone(),
-                        ),
-                        types: setup.types.clone(),
-                    }),
-            }),
-        )?;
+                    types: setup.types.clone(),
+                }),
+        });
+        // The last of its gates is made: with one of them missing it is not started (#744).
+        if let Some(record) = &process_record &&
+            let Some(why) = record.start_failure()
+        {
+            error!("No content process is started: {why}");
+            return Err(SendError::Disconnected);
+        }
+        let process = crate::sandboxing::spawn_multiprocess(content)?;
         // The process may speak for its own system memory reporter, by the number that the system
         // gave it, and no other (check 31). Its gate waits for this, so the process may send at
         // once.
@@ -519,6 +542,24 @@ impl EventLoop {
         }
         #[cfg(not(feature = "multiprocess"))]
         let _ = (parent, page);
+    }
+
+    /// The constellation makes the page `page` with `load`, in a frame of `maker` or as a window
+    /// that `maker` opened. A blank one may take `maker`'s address by `document.open()`
+    /// (docs/design/process-broker.md, check 15). Before the pipeline is sent.
+    pub(crate) fn note_blank_page(
+        &self,
+        page: PipelineId,
+        maker: PipelineId,
+        load: &LoadData,
+        sandboxing: SandboxingFlagSet,
+    ) {
+        #[cfg(feature = "multiprocess")]
+        if let Some(record) = &self.process_record {
+            record.note_blank_page(page, maker, load, sandboxing);
+        }
+        #[cfg(not(feature = "multiprocess"))]
+        let _ = (page, maker, load, sandboxing);
     }
 
     /// The constellation makes a page with the number `page`: an earlier one with that number may

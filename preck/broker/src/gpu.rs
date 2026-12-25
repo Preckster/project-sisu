@@ -30,6 +30,7 @@ use servo_canvas_traits::webgl::WebGLMsg;
 use webrender_api::ImageKey;
 
 use crate::Refused;
+use crate::budget::{DESCRIPTORS_OF_A_CHANNEL, HeldDescriptors};
 use crate::images::{ForCanvas, Images};
 use crate::record::ProcessRecord;
 
@@ -195,6 +196,13 @@ impl ProcessRecord {
         !gpu.closed && gpu.images.holds(key)
     }
 
+    /// Whether the first process gave the process `key`, whatever became of its image: the
+    /// process's display lists may name it (#1421). The lock is taken for this one question, as
+    /// for the text ([`ProcessRecord::may_draw_with`]).
+    pub(crate) fn knows_image_key(&self, key: ImageKey) -> bool {
+        self.gpu().images.knows(key)
+    }
+
     /// Whether a canvas or a WebGL context of the process may be given `key`.
     pub(crate) fn image_key_for_canvas(&self, key: ImageKey) -> ForCanvas {
         self.gpu().image_key_for_canvas(key)
@@ -230,6 +238,11 @@ impl ProcessRecord {
         let mut gpu = self.gpu();
         let plan = gpu.images.plan(painter, updates)?;
         Ok(gpu.images.commit(plan))
+    }
+
+    /// The images that `updates` add do not reach painting (#744).
+    pub(crate) fn lose_images(&self, updates: &[ImageUpdate]) {
+        self.gpu().images.lose(updates);
     }
 
     /// Those of `keys` whose next picture painting may wait for (check 18).
@@ -337,16 +350,20 @@ impl ProcessRecord {
         gpu.canvases.drain().map(|(id, _)| id).collect()
     }
 
-    /// The gate to the canvas thread, made with `make` the first time.
+    /// The gate to the canvas thread, made with `make` the first time. `None` if the process is
+    /// gone or `make` could not.
     pub(crate) fn canvas_gate(
         &self,
-        make: impl FnOnce() -> GenericSender<CanvasMsg>,
+        make: impl FnOnce() -> Option<GenericSender<CanvasMsg>>,
     ) -> Option<GenericSender<CanvasMsg>> {
         let mut gpu = self.gpu();
         if gpu.closed {
             return None;
         }
-        Some(gpu.canvas_gate.get_or_insert_with(make).clone())
+        if gpu.canvas_gate.is_none() {
+            gpu.canvas_gate = make();
+        }
+        gpu.canvas_gate.clone()
     }
 
     // -----------------------------------------------------------------------------------------
@@ -459,15 +476,22 @@ impl ProcessRecord {
 /// until it ends, whichever way it ends.
 pub(crate) struct PendingReply {
     record: Arc<ProcessRecord>,
+    /// Those of the channel that the answer comes back on, in the budget until then.
+    _descriptors: HeldDescriptors,
 }
 
 impl PendingReply {
     /// Count one more thread that waits for an answer, if the process may have one, or say why
     /// not.
     pub(crate) fn begin(record: &Arc<ProcessRecord>) -> Result<PendingReply, String> {
+        // The channel that the answer comes back on is the first process's (#532).
+        let descriptors = record
+            .answers()
+            .hold_descriptors(DESCRIPTORS_OF_A_CHANNEL)?;
         record.begin_reply()?;
         Ok(PendingReply {
             record: Arc::clone(record),
+            _descriptors: descriptors,
         })
     }
 }
@@ -499,17 +523,18 @@ where
     T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
     F: FnOnce(&Arc<ProcessRecord>, T) -> Option<T> + Send + 'static,
 {
-    record.begin_reply().map_err(|reason| {
+    let pending = PendingReply::begin(record).map_err(|reason| {
         Refused::asked_by_a_page(
             message,
             format!("it asked for something more, and {reason}"),
         )
     })?;
-    let pending = PendingReply {
-        record: Arc::clone(record),
+    let Some((sender, receiver)) = generic_channel::channel::<T>() else {
+        return Err(Refused::asked_by_a_page(
+            message,
+            "the first process could not make a channel for the answer".to_owned(),
+        ));
     };
-    let (sender, receiver) =
-        generic_channel::channel::<T>().expect("a channel for an answer to a content process");
     let record = Arc::clone(record);
     let spawned = thread::Builder::new()
         .name("Gate:reply".to_owned())

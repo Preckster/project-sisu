@@ -54,7 +54,7 @@ use servo_constellation_traits::{
     ScriptToConstellationSender, ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData,
     TargetSnapshotParams, WindowSizeType,
 };
-use servo_url::{ImmutableOrigin, OriginSnapshot, ServoUrl};
+use servo_url::{ImmutableOrigin, ServoUrl};
 use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageType;
 use strum::IntoStaticStr;
@@ -159,6 +159,9 @@ pub enum UpdatePipelineIdReason {
     /// The pipeline id is being updated due to a history traversal that had to load the
     /// document again. The `<iframe>` gets a `load` event when that load finishes.
     Reload,
+    /// The load that the `<iframe>` was asked to make a number for is not made. The pipeline
+    /// id is that of the page the frame has.
+    NotLoaded,
 }
 
 /// The document that is left or closed, of which a frame is told.
@@ -216,8 +219,17 @@ pub enum ScriptThreadMessage {
     UnloadDocument(PipelineId),
     /// Notifies the script that the page around the frame with this pipeline is left or closed.
     HidePage(PipelineId, LeftPage),
+    /// Notifies the script that the browser has closed this tab. It comes before anything else
+    /// that the pages of the tab are told about that.
+    CloseTab(WebViewId),
+    /// Notifies the script to fire `beforeunload` at the document with this pipeline, and at
+    /// no other. Nothing waits for it.
+    FireBeforeUnload(PipelineId),
     /// Notifies the script that a pipeline should be closed.
     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
+    /// The person sent a tab to another site: what this thread holds of the tab's browsing
+    /// contexts is of no use from now on. The handles say `closed`, and no name finds them.
+    SeverBrowsingContext(WebViewId),
     /// Notifies the script that the whole thread should be closed.
     ExitScriptThread,
     /// Sends a DOM event.
@@ -228,16 +240,6 @@ pub enum ScriptThreadMessage {
     RefreshCursor(PipelineId),
     /// Requests that the script thread immediately send the constellation the title of a pipeline.
     GetTitle(PipelineId),
-    /// Retrieve the origin of a document for a pipeline, in case a child needs to retrieve the
-    /// origin of a parent in a different script thread.
-    GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
-    /// Retrieve the origin and internal ancestor origin objects list of a
-    /// `Document` for a given `PipelineId`, in case a child needs to retrieve
-    /// the origin of a parent in a different event loop.
-    GetDocumentOriginDetails(
-        PipelineId,
-        GenericSender<Option<(OriginSnapshot, Vec<ImmutableOrigin>)>>,
-    ),
     /// Notifies script thread of a change to one of its document's activity
     SetDocumentActivity(PipelineId, DocumentActivity),
     /// Set whether to use less resources by running timers at a heavily limited rate.
@@ -365,7 +367,7 @@ pub enum ScriptThreadMessage {
     /// by canvas to perform uploads while the display list is being built.
     NoLongerWaitingOnAsychronousImageUpdates(PipelineId),
     /// Forward a keyboard scroll operation from an `<iframe>` to a parent pipeline.
-    ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+    ForwardKeyboardScroll(PipelineId, KeyboardScroll, bool),
     /// Request readiness for a screenshot from the given pipeline. The pipeline will
     /// respond when it is ready to take the screenshot or will not be able to take it
     /// in the future.
@@ -565,6 +567,8 @@ pub struct InitialScriptState {
     pub user_contents_for_manager_id: FxHashMap<UserContentManagerId, UserContents>,
     /// Whether or not the embedder has indicated that networking is online.
     pub online: bool,
+    /// Whether the event loop's pages are those of private web views.
+    pub is_private: bool,
 }
 
 /// Errors from executing a paint worklet

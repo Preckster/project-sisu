@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Preck.Dev
+
+     This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
+<meta charset="utf-8">
+<title>Circles of use elements that pass other styles on, and use elements in what they refer to</title>
+<link rel="match" href="page-css-squares-ref.html">
+<style>
+  body { margin: 0; }
+  svg { display: block; float: left; width: 40px; height: 40px; margin: 5px; fill: #00aa00; }
+  .sprite { position: absolute; width: 0; height: 0; margin: 0; }
+  .red { fill: red; }
+</style>
+<!-- Whatever a use element that closes a circle passes on, it shows nothing. -->
+<svg class="sprite">
+  <symbol id="itself" viewBox="0 0 10 10"><rect width="10" height="10"/><use class="red" href="#itself"/></symbol>
+  <symbol id="one" viewBox="0 0 10 10"><rect width="10" height="10"/><use href="#two"/></symbol>
+  <symbol id="two" viewBox="0 0 10 10"><use class="red" href="#one"/></symbol>
+  <symbol id="group-inside" viewBox="0 0 10 10"><g id="group"><rect width="10" height="10"/><use class="red" href="#group"/></g></symbol>
+</svg>
+
+<svg viewBox="0 0 10 10"><use href="#itself"/></svg>
+<svg viewBox="0 0 10 10"><use href="#one"/></svg>
+<!-- This use element is in the group that it refers to, but no use element led to the group. -->
+<svg viewBox="0 0 10 10"><use href="#group-inside"/></svg>
+<svg viewBox="0 0 10 10"><g id="own-group"><rect width="10" height="10"/><use class="red" href="#own-group"/></g></svg>
+<svg id="own-svg" viewBox="0 0 10 10"><rect width="10" height="10"/><use class="red" href="#own-svg"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>
