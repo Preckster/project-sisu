@@ -58,6 +58,9 @@ struct Seen {
     frame_file_requests: AtomicUsize,
 }
 
+/// The first line of each request that the server has read, for the message of a failure.
+static REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn serve(listener: TcpListener, seen: Arc<Seen>) {
     for stream in listener.incoming().flatten() {
         let seen = seen.clone();
@@ -71,6 +74,10 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
     }
+    REQUESTS
+        .lock()
+        .expect("the list")
+        .push(request_line.trim_end().to_owned());
     let path = request_line
         .split_whitespace()
         .nth(1)
@@ -229,6 +236,7 @@ fn pump(
     mut done: impl FnMut(&Manager) -> bool,
 ) {
     let started = Instant::now();
+    let changes_before = engine.page().changes;
     while started.elapsed() < Duration::from_secs(90) {
         engine.spin();
         for offered in engine.take_downloads() {
@@ -245,7 +253,23 @@ fn pump(
         .all()
         .map(|row| (row.name.clone(), row.state.clone(), row.received))
         .collect();
-    panic!("timed out: {what}; rows: {rows:?}");
+    // What became of a request that brought no row (issue #1508): whether the window's side gave
+    // it to the engine, whether the server read it, and what the tab says of itself.
+    let page = engine.page();
+    panic!(
+        "timed out: {what}; rows: {rows:?}; the engine was given: {:?}; the server read: {:?}; \
+         the tab: url {:?}, title {:?}, loaded {}, loading {}, loads {}, changes \
+         {changes_before} then {}, crashed {:?}",
+        engine.requested(),
+        REQUESTS.lock().expect("the list"),
+        page.url,
+        page.title,
+        page.loaded,
+        engine.is_loading(),
+        page.loads,
+        page.changes,
+        page.crashed,
+    );
 }
 
 fn row<'a>(manager: &'a Manager, name: &str) -> Option<&'a preck_shell::download::Entry> {
