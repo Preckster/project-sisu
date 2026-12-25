@@ -1403,8 +1403,6 @@ impl ParserContext {
 
         document.set_current_parser(None, SetParserReason::AboutBlankComplete);
         document.finish_load(LoadType::PageSource(self.url.clone()), cx);
-
-        document.notify_embedder_of_load_completion();
     }
 
     /// Implements parts of
@@ -1648,7 +1646,8 @@ impl ParserContext {
                 NetworkError::PartialResponseToNonRangeRequestError |
                 NetworkError::ProtocolHandlerSubstitutionError |
                 NetworkError::DecompressionError |
-                NetworkError::HandshakeCutOff => {
+                NetworkError::HandshakeCutOff |
+                NetworkError::BrokenOff => {
                     let page = resources::read_string(Resource::NetErrorHTML);
                     page.replace("${reason}", &format!("{:?}", error))
                 },
@@ -1726,7 +1725,8 @@ impl ParserContext {
         let mut realm = enter_auto_realm(cx, &*document);
         let cx = &mut realm;
 
-        if status.is_ok() {
+        // A page that broke off stays as far as it came, with its timing.
+        if matches!(status, Ok(()) | Err(NetworkError::BrokenOff)) {
             // Step 15 of https://html.spec.whatwg.org/multipage/#initialise-the-document-object
 
             // Step 15.1. Let fullTimingInfo be the result of extracting the full timing info
