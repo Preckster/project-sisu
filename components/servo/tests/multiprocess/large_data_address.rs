@@ -35,7 +35,7 @@ fn test_a_large_data_address_reaches_its_page() {
         .delegate(delegate)
         .url(Url::parse(PAGE).expect("A valid address"))
         .build();
-    // A debug build takes a while over an address of this length.
+    // A debug build takes a while over an address of this length, on Windows more than a minute.
     let wanted = Ok(JSValue::String("got 34603008".into()));
     let start = Instant::now();
     loop {
@@ -44,7 +44,7 @@ fn test_a_large_data_address_reaches_its_page() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(90),
+            start.elapsed() < Duration::from_secs(210),
             "the answer did not reach the page: {title:?}"
         );
         let step = Instant::now();

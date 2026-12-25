@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use content_security_policy::Destination;
-use http::Method;
+use http::{HeaderMap, Method, header};
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request as HyperRequest, Response as HyperResponse};
+use ipc_channel::ipc;
 use net::async_runtime::spawn_task;
 use net::connector::CACertificates;
 use net::protocols::ProtocolRegistry;
@@ -25,15 +26,19 @@ use net::test_util::{Server, make_body, make_frame_body, make_server};
 use net_traits::CoreResourceMsg::{self, Fetch};
 use net_traits::blob_url_store::{BlobBuf, BlobResolver, UrlWithBlobClaim};
 use net_traits::filemanager_thread::{FileManagerThreadMsg, GetTokenForFileReply, RelativePos};
-use net_traits::request::{BackpressureMode, Referrer, RequestBuilder};
+use net_traits::request::{
+    BackpressureMode, BodySource, RedirectMode, Referrer, RequestBody, RequestBuilder, RequestId,
+    RequestMode,
+};
+use net_traits::response::ResponseInit;
 use net_traits::{
     BlobTokenRefreshRequest, CookieSource, CoreResourceThread, FetchChannels, FetchResponseMsg,
-    ResourceThreads,
+    NetworkError, ResourceThreads,
 };
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan;
 use servo_base::generic_channel::{self, GenericCallback};
-use servo_base::id::TEST_PIPELINE_ID;
+use servo_base::id::{Index, PipelineId, PipelineNamespaceId, TEST_PIPELINE_ID};
 use servo_config::prefs::Preferences;
 use servo_url::ServoUrl;
 use tempfile::TempDir;
@@ -660,9 +665,206 @@ fn make_silent_server(answer: &'static str) -> (ServoUrl, Receiver<()>, Receiver
     (url, arrived, closed)
 }
 
+/// A server that answers a request for `/answer` and says nothing to any other. The receiver
+/// gets a message for each request that is not answered.
+fn make_server_of_many_requests() -> (ServoUrl, Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = ServoUrl::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (arrived_sender, arrived) = channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let arrived = arrived_sender.clone();
+            thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                let Ok(read @ 1..) = stream.read(&mut buffer) else {
+                    return;
+                };
+                if buffer[..read].starts_with(b"POST /answer ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = arrived.send(());
+                }
+                while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
+            });
+        }
+    });
+    (url, arrived)
+}
+
+/// Sends a `keepalive` request of [`TEST_PIPELINE_ID`] with a body of `length` bytes to `path`.
+/// With `redirected`, it is a navigation that follows a redirect to there, as `FetchRedirect`
+/// sends it. The receiver gets the result when the request ends.
+fn send_keepalive(
+    thread: &CoreResourceThread,
+    url: &ServoUrl,
+    path: &str,
+    id: RequestId,
+    length: usize,
+    redirected: bool,
+) -> Receiver<Result<(), NetworkError>> {
+    // A body that came with the request: it needs no writer.
+    let (writer, _) = ipc::channel().unwrap();
+    let body = RequestBody::new(writer, BodySource::Object, Some(length));
+    body.keep(&vec![b'x'; length]);
+    let target = url.join(path).unwrap();
+    let first = if redirected {
+        url.join("/from").unwrap()
+    } else {
+        target.clone()
+    };
+    let mut request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::new(first.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .method(Method::POST)
+    .body(Some(body))
+    .origin(url.origin())
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .policy_container(Default::default());
+    request.id = id;
+    request.keep_alive = true;
+    let (sender, ended) = channel();
+    let callback = GenericCallback::new(move |response| {
+        if let Ok(FetchResponseMsg::ProcessResponseEOF(_, result, _)) = response {
+            let _ = sender.send(result);
+        }
+    })
+    .unwrap();
+    let message = if redirected {
+        let request = request
+            .destination(Destination::Document)
+            .mode(RequestMode::Navigate)
+            .redirect_mode(RedirectMode::Manual);
+        // The redirect is followed by the `Location` header, not by `location_url`.
+        let mut headers = HeaderMap::new();
+        headers.insert(header::LOCATION, target.as_str().parse().unwrap());
+        let answer = ResponseInit {
+            url: first,
+            headers,
+            status_code: 307,
+            referrer: None,
+            location_url: Some(Ok(target)),
+        };
+        CoreResourceMsg::FetchRedirect(request, answer, callback)
+    } else {
+        Fetch(request, FetchChannels::ResponseMsg(callback))
+    };
+    thread.send(message).unwrap();
+    ended
+}
+
+/// The number of a request is the page's process's to write. Requests that have the same one
+/// are each added up (the standard's 64 KiB, step 8.10 of HTTP-network-or-cache fetch).
+#[test]
+fn keepalive_requests_with_the_same_number_are_each_added_up() {
+    const LIMIT: usize = 64 * 1024;
+    let (url, arrived) = make_server_of_many_requests();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let (memory_sender, _memory_receiver) = generic_channel::channel().unwrap();
+    let directory = TempDir::new().unwrap();
+    let (thread, _private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(time_sender)),
+        MemProfilerChan(memory_sender),
+        create_generic_embedder_proxy(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::default()),
+    );
+    let send = |path: &str, id: RequestId, length: usize| {
+        send_keepalive(&thread, &url, path, id, length, false)
+    };
+    let wait = Duration::from_secs(10);
+    let too_many = |ended: Receiver<Result<(), NetworkError>>, what: &str| {
+        let result = ended.recv_timeout(wait).expect(what);
+        assert!(
+            matches!(result, Err(NetworkError::TooManyInFlightKeepAliveRequests)),
+            "{what}: {result:?}"
+        );
+    };
+    let one = RequestId::default();
+
+    // Up to the limit, under one number.
+    let _first = send("/waits", one, LIMIT / 2);
+    arrived.recv_timeout(wait).unwrap();
+    let _second = send("/waits", one, LIMIT / 2);
+    arrived.recv_timeout(wait).expect("at the limit");
+    too_many(send("/waits", one, 1), "one byte over, the same number");
+    too_many(
+        send("/waits", RequestId::default(), 1),
+        "one byte over, another number",
+    );
+
+    // One that ends takes only its own bytes with it.
+    let ended = send("/answer", one, 0);
+    assert!(ended.recv_timeout(wait).unwrap().is_ok());
+    // Its record goes after its answer.
+    thread::sleep(Duration::from_secs(1));
+    too_many(
+        send("/waits", RequestId::default(), 1),
+        "after another with the same number ended",
+    );
+}
+
+/// A request that follows a redirect that the page's process was told of is added up like any
+/// other while it is under way, also when it is not a subresource request.
+#[test]
+fn a_followed_redirect_of_a_keepalive_request_is_added_up() {
+    const LIMIT: usize = 64 * 1024;
+    let (url, arrived) = make_server_of_many_requests();
+    let (time_sender, _time_receiver) = generic_channel::channel().unwrap();
+    let (memory_sender, _memory_receiver) = generic_channel::channel().unwrap();
+    let directory = TempDir::new().unwrap();
+    let (thread, _private_thread) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(time_sender)),
+        MemProfilerChan(memory_sender),
+        create_generic_embedder_proxy(),
+        directory.path().to_owned(),
+        directory.path().to_owned(),
+        CACertificates::Default,
+        false, /* ignore_certificate_errors */
+        Arc::new(ProtocolRegistry::default()),
+    );
+    let send = |path: &str, length: usize, redirected: bool| {
+        send_keepalive(
+            &thread,
+            &url,
+            path,
+            RequestId::default(),
+            length,
+            redirected,
+        )
+    };
+    let wait = Duration::from_secs(10);
+
+    // One that ends leaves nothing behind.
+    let ended = send("/answer", LIMIT, true);
+    assert!(ended.recv_timeout(wait).unwrap().is_ok());
+    // Its record goes after its answer.
+    thread::sleep(Duration::from_secs(1));
+
+    let _waits = send("/waits", LIMIT, true);
+    arrived.recv_timeout(wait).expect("at the limit");
+    let result = send("/waits", 1, false)
+        .recv_timeout(wait)
+        .expect("one byte over");
+    assert!(
+        matches!(result, Err(NetworkError::TooManyInFlightKeepAliveRequests)),
+        "{result:?}"
+    );
+}
+
 /// What a `keepalive` request does when its page goes, with a time limit of one second.
-/// `gone_first` is for a request that reaches the network after the news of its page.
-fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
+/// `gone_first` is for a request that reaches the network after the news of its page, and
+/// `others_after` pages go between that news and the request.
+fn check_keepalive_time_limit(answer: &'static str, gone_first: bool, others_after: u32) {
     servo_config::prefs::set(Preferences {
         network_keepalive_time_after_page_ms: 1000,
         ..Default::default()
@@ -699,6 +901,15 @@ fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
     if gone_first {
         page_goes();
     }
+    for index in 1..=others_after {
+        let other = PipelineId {
+            namespace_id: PipelineNamespaceId(77),
+            index: Index::new(index).unwrap(),
+        };
+        resource_thread
+            .send(CoreResourceMsg::ForgetPreloadsOfPage(other))
+            .unwrap();
+    }
     // The test reads the answers only at the end. A callback that waited for it (`new_blocking`
     // does, from the second answer on) would hold up the thread that closes the connection.
     let (response_sender, responses) = channel();
@@ -729,15 +940,25 @@ fn check_keepalive_time_limit(answer: &'static str, gone_first: bool) {
 
 #[test]
 fn keepalive_request_waiting_for_its_answer_has_a_time_limit_without_its_page() {
-    check_keepalive_time_limit("", false);
+    check_keepalive_time_limit("", false, 0);
 }
 
 #[test]
 fn keepalive_request_waiting_for_the_rest_of_the_body_has_a_time_limit_without_its_page() {
-    check_keepalive_time_limit("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nstart", false);
+    check_keepalive_time_limit(
+        "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nstart",
+        false,
+        0,
+    );
 }
 
 #[test]
 fn keepalive_request_that_arrives_after_its_page_has_gone_has_a_time_limit() {
-    check_keepalive_time_limit("", true);
+    check_keepalive_time_limit("", true, 0);
+}
+
+#[test]
+fn keepalive_request_of_a_page_that_went_before_many_others_has_a_time_limit() {
+    // More pages than the network used to remember.
+    check_keepalive_time_limit("", true, 1025);
 }

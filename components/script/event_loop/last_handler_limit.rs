@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use log::warn;
 
+#[cfg(not(feature = "spidermonkey"))]
+use crate::event_loop::script_thread::ScriptThread;
 use crate::runtime::script_runtime::ThreadSafeJSContext;
 
 /// How often a script that still runs after the time is interrupted again: one interrupt ends
@@ -46,6 +48,9 @@ impl<'a> LastHandlerLimit<'a> {
         current: &'a Cell<Option<Instant>>,
     ) -> LastHandlerLimit<'a> {
         current.set(Some(end));
+        // On Boa an interrupt would empty the microtask queue, the other pages' share of it too.
+        #[cfg(not(feature = "spidermonkey"))]
+        js::jobs::interrupt_ends_only_what_runs_while(Some(ScriptThread::last_handlers_are_over));
         let (disarm, disarmed) = channel::<()>();
         let interrupted = context.clone();
         let watchdog = thread::Builder::new()
@@ -84,10 +89,15 @@ impl Drop for LastHandlerLimit<'_> {
         // Only now: an interrupt may arrive until the watchdog is gone.
         self.current.set(None);
         // On Boa the request stays until it is taken, and would end every later script of the
-        // thread. One of the hang monitor, which ends the whole thread, is kept.
+        // thread. One of the hang monitor, which ends the whole thread, is kept (or made again,
+        // if the job queue took it).
         #[cfg(not(feature = "spidermonkey"))]
-        if self.context.take_interrupt_request() && self.closing.load(Ordering::SeqCst) {
-            self.context.request_interrupt_callback();
+        {
+            js::jobs::interrupt_ends_only_what_runs_while(None);
+            self.context.take_interrupt_request();
+            if self.closing.load(Ordering::SeqCst) {
+                self.context.request_interrupt_callback();
+            }
         }
     }
 }

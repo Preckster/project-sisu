@@ -365,6 +365,10 @@ pub const Q_BYPASS_ALL_BODY: &str = "They will be reached through the proxy agai
 /// What a person loses on Windows while a proxy is set (rules EG6 and XP14).
 pub const PROXY_CERTIFICATES: &str = "While a proxy is set, a certificate that was revoked is not noticed, and a site whose server leaves out its intermediate certificate does not load. A root certificate that a workplace installed still works.";
 
+/// Under "The system's proxy settings" where a proxy can be used for one kind of address only, as
+/// where only `http_proxy` is set.
+pub const SYSTEM_ONLY: &str = "Your system's proxy {server} can be used only for {only} addresses. Nothing is sent to {other} addresses, so those pages will not load.";
+
 /// The list of engines is empty until the owner decides which engine the browser starts with.
 pub const ENGINE_NONE: &str = "No search engine is chosen yet.";
 /// The file of the settings is there and could not be read (follow-up 18 of the specification).

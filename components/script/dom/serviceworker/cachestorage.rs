@@ -302,6 +302,7 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
                 callback,
                 proxy: proxy_map,
                 origin,
+                writer: Default::default(),
             })
             .is_err()
         {
