@@ -41,8 +41,9 @@ pub(super) struct Program {
     pub(super) site: Rc<SiteState>,
     pub(super) blocked_days: Rc<RefCell<BlockedDays>>,
     pub(super) blocker_failed: Option<Arc<AtomicBool>>,
-    /// How many windows there are.
+    /// How many windows there are, and how many of them are private.
     windows: Rc<Cell<usize>>,
+    private_windows: Rc<Cell<usize>>,
 }
 
 impl Program {
@@ -96,16 +97,33 @@ impl Program {
             ))),
             blocker_failed,
             windows: Rc::default(),
+            private_windows: Rc::default(),
         };
         (program, hook)
     }
 
-    pub(super) fn open_window(&self) {
+    pub(super) fn open_window(&self, kind: WindowKind) {
         self.windows.set(self.windows.get() + 1);
+        if kind.is_private() {
+            self.private_windows.set(self.private_windows.get() + 1);
+        }
+    }
+
+    pub(super) fn private_windows(&self) -> usize {
+        self.private_windows.get()
+    }
+
+    /// Whether a window of this kind that goes now is the last private one.
+    pub(super) fn is_last_private(&self, kind: WindowKind) -> bool {
+        kind.is_private() && self.private_windows.get() <= 1
     }
 
     /// A window is gone. Answers whether it was the last.
-    pub(super) fn close_window(&self) -> bool {
+    pub(super) fn close_window(&self, kind: WindowKind) -> bool {
+        if kind.is_private() {
+            self.private_windows
+                .set(self.private_windows.get().saturating_sub(1));
+        }
         self.windows.set(self.windows.get().saturating_sub(1));
         self.windows.get() == 0
     }

@@ -26,6 +26,7 @@ use super::{
 };
 use crate::settings::profile::{Answer as Line, Context, Lists, Profile, TakenBackNote};
 use crate::settings::window::Loaded;
+use crate::window_kind::WindowKind;
 
 /// The first tab that the window has, which has this number (`tab.rs`: the number of the first tab
 /// of a window is 0).
@@ -48,6 +49,14 @@ fn no_day() -> Date {
 pub struct Answers {
     kept: Kept,
     others: Rc<RefCell<Vec<Line>>>,
+}
+
+impl Answers {
+    /// The last private window was closed: what was answered in private windows goes (rule
+    /// PA9).
+    pub fn forget_private(&self) {
+        self.kept.forget_private();
+    }
 }
 
 /// The permission questions of the window. Every call that does not name a tab is about the tab
@@ -75,6 +84,8 @@ pub struct Permissions {
     others: Rc<RefCell<Vec<Line>>>,
     /// The minute in which the day was last looked at.
     minute: u64,
+    /// The pages are a private window's (rule PA9).
+    private: bool,
 }
 
 impl Permissions {
@@ -103,6 +114,24 @@ impl Permissions {
             parked: BTreeMap::new(),
             others: Default::default(),
             minute: 0,
+            private: false,
+        }
+    }
+
+    /// Says what kind of window this is, before it shows its first page: a private window's
+    /// answers are kept apart, in memory only (rule PA9).
+    pub fn set_window(&mut self, window: WindowKind) {
+        self.private = window.is_private();
+        let page = self.page_at("about:blank");
+        self.world.set_page(self.tab, page);
+    }
+
+    /// The page at `address`, as this kind of window has it.
+    fn page_at(&self, address: &str) -> Page {
+        if self.private {
+            Page::at(address).in_private_window()
+        } else {
+            Page::at(address)
         }
     }
 
@@ -119,7 +148,8 @@ impl Permissions {
 
     /// A tab is opened behind the one in front, showing no page of the web yet.
     pub fn open_tab(&mut self, id: TabId) {
-        self.world.open_tab(id, Page::at("about:blank"), false);
+        let page = self.page_at("about:blank");
+        self.world.open_tab(id, page, false);
         self.parked.insert(id, (None, None));
     }
 
@@ -421,7 +451,7 @@ impl Permissions {
             return None;
         }
         self.address = address.map(str::to_owned);
-        let page = Page::at(address.unwrap_or("about:blank"));
+        let page = self.page_at(address.unwrap_or("about:blank"));
         let host_was = self.world.page_host(self.tab);
         self.now();
         self.world.set_page(self.tab, page);

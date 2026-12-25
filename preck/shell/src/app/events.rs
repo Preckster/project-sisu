@@ -25,6 +25,9 @@ impl App {
         subscriptions.push(event::listen_with(page_ime_of));
         subscriptions.push(event::listen_with(ctrl_of));
         subscriptions.push(window::open_events().map(Message::Opened));
+        // Heard only for a window that does not close by itself (`exit_on_close_request`), as a
+        // private one must not: it may have to ask first (rule PV5).
+        subscriptions.push(window::close_requests().map(|_| Message::CloseRequested));
         // The button may be let go anywhere: the drag of a tab ends where it is. This is listened
         // for at all times, not only while a tab is held: a subscription that is added when the
         // press arrives comes too late for a release that follows within a few thousandths of a

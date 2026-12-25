@@ -125,6 +125,9 @@ mod notices;
 mod page_area;
 mod page_input;
 mod permissions;
+mod private;
+#[cfg(test)]
+mod private_tests;
 mod program;
 mod pump;
 #[cfg(test)]
@@ -150,6 +153,7 @@ use self::program::Program;
 use self::tabs::follow_pointer;
 use self::view::{command_button, field_ring};
 use crate::title_bar::WindowButton;
+use crate::window_kind::WindowKind;
 use crate::{frame, screen, title_bar_view};
 
 /// How long the self-check may take before it counts as failed.
@@ -479,6 +483,10 @@ enum Message {
     /// A click outside the panel, which closes it and does nothing else (section 9.3).
     ClosePanel,
     /// A key was pressed that may be a shortcut.
+    /// The system asks for the window to be closed.
+    CloseRequested,
+    /// An answer of the question before closing (`app/private.rs`).
+    CloseQuestion(crate::close_question::Stop),
     Key(Shortcut),
     /// A key was pressed or released: the page has it if the keyboard is on the page and the key
     /// is not the window's (issue #331).
@@ -685,6 +693,10 @@ struct Parked {
 /// `program`, and the fields that hold the same are handles to it.
 struct App {
     program: Program,
+    /// An ordinary window or a private one (`docs/design/ux/windows.md`, section 3).
+    kind: WindowKind,
+    /// The question before closing, while it is open, and which answer has the keyboard.
+    close_question: Option<crate::close_question::Stop>,
     options: Options,
     engine: Option<Engine>,
     /// Why there is no engine, if there is none.
@@ -1060,6 +1072,9 @@ impl App {
     /// Does what a message asks, and notes whether the keyboard or the pointer is leading, which
     /// says whether the ring is drawn (issue #730).
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if let Some(task) = self.close_question_takes(&message) {
+            return task;
+        }
         if self.autoscroll_takes_key(&message) {
             return Task::none();
         }
@@ -1264,6 +1279,8 @@ impl App {
                 self.tabs_said = None;
                 self.key(shortcut)
             },
+            Message::CloseRequested => self.request_close(),
+            Message::CloseQuestion(answer) => self.answer_close_question(answer),
             Message::PageKey(event) => {
                 self.page_key(&event);
                 Task::none()
@@ -1593,8 +1610,12 @@ impl Drop for App {
             page.take_draft();
             self.loaded.borrow_mut().keep(&page.profile);
         }
+        // Nothing of a private session is left once its last window is gone (rule PV4).
+        if self.program.is_last_private(self.kind) {
+            self.forget_private_session();
+        }
         // The downloads are the program's: they go on while another window is open.
-        if self.program.close_window() {
+        if self.program.close_window(self.kind) {
             self.downloads.borrow_mut().stop_all();
         }
         // The value at the close counts, so that a change during the run works.

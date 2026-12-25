@@ -49,6 +49,7 @@ use accesskit::{
 };
 
 use crate::bookmarks::describe::{Item as BookmarkItem, Kind as BookmarkKind};
+use crate::close_question;
 use crate::commands::Command;
 use crate::download_page::{Bar as DownloadBar, Screen as DownloadScreen, Stop as DownloadStop};
 use crate::field::{self, Caret};
@@ -247,6 +248,20 @@ pub const DOWNLOADS_BUTTON: NodeId = NodeId(18);
 /// The menu button, the last of the toolbar (rule MN1 of `docs/design/ux/menu.md`); the open
 /// menu, its line about an update and its zoom row. Its controls are `MENU_STOP + a number of
 /// their own` ([`menu_stop_node`]).
+/// The question before closing, and its two answers.
+pub const CLOSE_QUESTION: NodeId = NodeId(39);
+pub const CLOSE_KEEP: NodeId = NodeId(42);
+pub const CLOSE_CANCEL: NodeId = NodeId(43);
+
+/// The answer of the question before closing that this node is.
+pub fn close_answer_of(node: NodeId) -> Option<close_question::Stop> {
+    match node {
+        CLOSE_KEEP => Some(close_question::Stop::Keep),
+        CLOSE_CANCEL => Some(close_question::Stop::Cancel),
+        _ => None,
+    }
+}
+
 pub const MENU_BUTTON: NodeId = NodeId(33);
 pub const MENU: NodeId = NodeId(34);
 pub const MENU_LINE: NodeId = NodeId(35);
@@ -726,6 +741,9 @@ pub struct State {
     pub tab_menu: Option<crate::tab_menu::TabMenu>,
     /// The menu of a group of tabs, while it is open.
     pub group_menu: Option<crate::group_menu::GroupMenu>,
+    /// The question before the last private window closes on a download, while it is open, and
+    /// which answer has the keyboard (rule PV5 of `docs/design/ux/windows.md`).
+    pub close_question: Option<close_question::Stop>,
 }
 
 impl State {
@@ -868,6 +886,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     }
     if state.notification.is_some() {
         window_children.push(NOTIFICATION);
+    }
+    if state.close_question.is_some() {
+        window_children.push(CLOSE_QUESTION);
     }
     window.set_children(window_children);
     let mut nodes = vec![(WINDOW, window)];
@@ -1176,6 +1197,9 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
     notice_nodes(state, layout, &mut nodes);
     find_nodes(state, layout, &mut nodes);
     report_nodes(state, layout, &mut nodes);
+    if state.close_question.is_some() {
+        close_question_nodes(&mut nodes);
+    }
 
     TreeUpdate {
         nodes,
@@ -1190,6 +1214,25 @@ pub fn build(state: &State, layout: &Layout) -> TreeUpdate {
         // When the page has it and the page's tree has been sent, it is on the graft, which
         // is how a reader finds it on the node of the page that has it.
         focus: keyboard_node(state),
+    }
+}
+
+/// The question before closing: a modal dialog with its sentence as its name, and two buttons.
+fn close_question_nodes(nodes: &mut Vec<(NodeId, Node)>) {
+    let mut question = Node::new(Role::AlertDialog);
+    question.set_label(strings_downloads::PRIVATE_STILL_GOING);
+    question.set_modal();
+    question.set_children(vec![CLOSE_KEEP, CLOSE_CANCEL]);
+    nodes.push((CLOSE_QUESTION, question));
+    for (id, name) in [
+        (CLOSE_KEEP, strings_downloads::PRIVATE_KEEP),
+        (CLOSE_CANCEL, strings_downloads::PRIVATE_CANCEL),
+    ] {
+        let mut button = Node::new(Role::Button);
+        button.set_label(name);
+        button.add_action(AccessAction::Click);
+        button.add_action(AccessAction::Focus);
+        nodes.push((id, button));
     }
 }
 
@@ -1232,6 +1275,12 @@ fn title_bar_nodes(nodes: &mut Vec<(NodeId, Node)>, maximised: bool, layout: &La
 /// it and the page's tree is there to hold it, the node the page's tree hangs from, so that a
 /// reader finds the keyboard on the element of the page that has it.
 fn keyboard_node(state: &State) -> NodeId {
+    // The question holds the keyboard until it is answered.
+    match state.close_question {
+        Some(close_question::Stop::Keep) => return CLOSE_KEEP,
+        Some(close_question::Stop::Cancel) => return CLOSE_CANCEL,
+        None => {},
+    }
     let focus = state.focus.settled(state);
     // On the settings page the keyboard is on the item that has it, which a reader finds by name.
     if focus == Focus::Page &&

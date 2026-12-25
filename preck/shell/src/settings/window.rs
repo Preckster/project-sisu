@@ -31,11 +31,11 @@ use super::proxy;
 use super::store::Store;
 use super::tree::Build;
 use crate::address::parse_address;
-use crate::broken::memory::WindowKind;
 use crate::commands::Command;
 use crate::look::Scheme;
 use crate::strings::settings as words;
 use crate::tab::saved::SavedTabs;
+use crate::window_kind::WindowKind;
 
 /// The things of the page that this browser carries out today.
 pub const SHOWN: &[&str] = &[

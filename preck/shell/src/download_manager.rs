@@ -14,15 +14,16 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::download::{
     Action, Entry, Head, State, default_folder, file_name, part_path, unique_path,
 };
-use crate::download_list::List;
+use crate::download_list::{List, PRIVATE_IDS};
 use crate::download_transfer::{Job, Outcome, Transfer};
-use crate::engine::{Engine, Offered, Source};
+use crate::engine::{Engine, Offered, PrivateSession, Source};
 use crate::strings::downloads as words;
+use crate::window_kind::WindowKind;
 
 /// Called, on any thread, when a transfer has something to tell the window.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -31,7 +32,13 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 const FOLDER_GONE: &str = words::WHY_FOLDER_GONE;
 
 pub struct Manager {
+    /// The rows of ordinary windows, which the profile keeps.
     pub list: List,
+    /// The rows of private windows (rule PV2 of `docs/design/ux/windows.md`).
+    private: List,
+    /// The private session that each private row began in: it is asked for again with that
+    /// session's cookies, and with no other (rule PV5).
+    sessions: HashMap<u64, PrivateSession>,
     folder: PathBuf,
     ask: bool,
     transfers: HashMap<u64, Transfer>,
@@ -42,7 +49,7 @@ pub struct Manager {
     changed: bool,
     /// What the window said last for a screen reader (rule DL13's announcements): the rows that
     /// ended since the last [`Manager::take_said`].
-    said: Vec<String>,
+    said: Vec<(WindowKind, String)>,
 }
 
 impl Manager {
@@ -54,6 +61,8 @@ impl Manager {
                 Some(folder) => List::open(folder),
                 None => List::in_memory(),
             },
+            private: List::private(),
+            sessions: HashMap::new(),
             folder: folder.unwrap_or_else(default_folder),
             ask,
             transfers: HashMap::new(),
@@ -62,6 +71,83 @@ impl Manager {
             changed: false,
             said: Vec::new(),
         }
+    }
+
+    /// The rows that a window of this kind shows: never those of the other kind.
+    pub fn list_of(&self, kind: WindowKind) -> &List {
+        match kind {
+            WindowKind::Ordinary => &self.list,
+            WindowKind::Private => &self.private,
+        }
+    }
+
+    pub fn list_of_mut(&mut self, kind: WindowKind) -> &mut List {
+        match kind {
+            WindowKind::Ordinary => &mut self.list,
+            WindowKind::Private => &mut self.private,
+        }
+    }
+
+    /// The kind of window that the row `id` is of.
+    fn kind_of(id: u64) -> WindowKind {
+        if id >= PRIVATE_IDS {
+            WindowKind::Private
+        } else {
+            WindowKind::Ordinary
+        }
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Entry> {
+        self.list_of(Self::kind_of(id)).get(id)
+    }
+
+    fn get_mut(&mut self, id: u64) -> Option<&mut Entry> {
+        self.list_of_mut(Self::kind_of(id)).get_mut(id)
+    }
+
+    /// Whether a private download is going (rule PV5).
+    pub fn has_private_running(&self) -> bool {
+        self.private.running() > 0
+    }
+
+    /// The last private window was closed (rules PV4 and PV5): what is still arriving is
+    /// cancelled, what was not finished leaves no `.part` file, and the rows go. A finished
+    /// file stays (rule PV6).
+    pub fn end_private(&mut self) {
+        let mine: Vec<u64> = self
+            .transfers
+            .keys()
+            .copied()
+            .filter(|id| *id >= PRIVATE_IDS)
+            .collect();
+        let stopping: Vec<Transfer> = mine
+            .iter()
+            .filter_map(|id| self.transfers.remove(id))
+            .collect();
+        for transfer in &stopping {
+            transfer.stop();
+        }
+        // The threads let go of their files within a moment.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline &&
+            stopping
+                .iter()
+                .any(|transfer| transfer.progress().outcome.is_none())
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for entry in self.private.all() {
+            // A finished or cancelled row holds its name no more: a file of that name may be
+            // another row's by now.
+            if !matches!(entry.state, State::Finished | State::Cancelled) {
+                let _ = std::fs::remove_file(entry.part_path());
+            }
+        }
+        self.private = List::private();
+        self.sessions.clear();
+        self.began.retain(|id, _| *id < PRIVATE_IDS);
+        self.said.retain(|(kind, _)| !kind.is_private());
+        self.changed = true;
     }
 
     /// The folder that the next download goes to (rule DL2).
@@ -84,6 +170,11 @@ impl Manager {
     pub fn accept(&mut self, offered: Offered) -> u64 {
         let head = offered.head.clone();
         let id = self.add_row(
+            if offered.private.is_some() {
+                WindowKind::Private
+            } else {
+                WindowKind::Ordinary
+            },
             &head,
             if self.ask {
                 State::Waiting
@@ -91,6 +182,9 @@ impl Manager {
                 State::Running
             },
         );
+        if let Some(session) = offered.private {
+            self.sessions.insert(id, session);
+        }
         if self.ask {
             // Nothing is fetched while it waits (rule DL3): the transfer is stopped by dropping
             // the file, and asked for again after "Save".
@@ -108,6 +202,7 @@ impl Manager {
     fn held_names(&self, folder: &str, except: Option<u64>) -> Vec<String> {
         self.list
             .all()
+            .chain(self.private.all())
             .filter(|row| {
                 Some(row.id) != except &&
                     row.folder == folder &&
@@ -117,7 +212,7 @@ impl Manager {
             .collect()
     }
 
-    fn add_row(&mut self, head: &Head, state: State) -> u64 {
+    fn add_row(&mut self, kind: WindowKind, head: &Head, state: State) -> u64 {
         let name = file_name(head.disposition.as_deref(), &head.url);
         let mut entry = Entry::new(head, &self.folder, name, state);
         match std::fs::create_dir_all(&self.folder) {
@@ -132,25 +227,29 @@ impl Manager {
         }
         self.changed = true;
         let started = entry.name.clone();
-        let id = self.list.add(entry);
-        if self.list.get(id).is_some_and(|entry| entry.is_running()) {
-            self.said
-                .push(words::fill(words::SAID_STARTED, &[("name", &started)]));
+        let id = self.list_of_mut(kind).add(entry);
+        if self.get(id).is_some_and(|entry| entry.is_running()) {
+            self.said.push((
+                kind,
+                words::fill(words::SAID_STARTED, &[("name", &started)]),
+            ));
         }
         self.list.save();
         id
     }
 
     fn job_for(&self, id: u64, start_at: u64, expect_answer: bool, partial: bool) -> Job {
-        let entry = self
-            .list
-            .get(id)
-            .expect("the row of a download that starts");
+        let entry = self.get(id).expect("the row of a download that starts");
         Job {
             part: entry.part_path(),
             path: entry.path(),
             start_at,
-            address: entry.url.clone(),
+            // The mark of a private file names no address (rule PV6).
+            address: if id >= PRIVATE_IDS {
+                String::new()
+            } else {
+                entry.url.clone()
+            },
             expect_answer,
             partial,
             total: entry.total,
@@ -161,9 +260,9 @@ impl Manager {
         let wake = self.wake.clone();
         let transfer = Transfer::spawn(job, source, move || wake());
         self.transfers.insert(id, transfer);
-        let from = self.list.get(id).map_or(0, |entry| entry.received);
+        let from = self.get(id).map_or(0, |entry| entry.received);
         self.began.insert(id, (Instant::now(), from));
-        if let Some(entry) = self.list.get_mut(id) {
+        if let Some(entry) = self.get_mut(id) {
             entry.state = State::Running;
         }
         self.changed = true;
@@ -172,7 +271,7 @@ impl Manager {
     /// Does what a button of a row says (rule DL8). A press on a row that is gone, or on a button
     /// that the row's state does not have, does nothing.
     pub fn press(&mut self, engine: &Engine, id: u64, action: Action) {
-        let Some(entry) = self.list.get(id).cloned() else {
+        let Some(entry) = self.get(id).cloned() else {
             return;
         };
         if action != Action::Remove && !entry.actions().contains(&action) {
@@ -195,7 +294,7 @@ impl Manager {
                 // Again from the start: what the earlier try left is taken away first, so that
                 // the name is the same.
                 let _ = std::fs::remove_file(entry.part_path());
-                if let Some(row) = self.list.get_mut(id) {
+                if let Some(row) = self.get_mut(id) {
                     row.received = 0;
                 }
                 // A cancelled row does not hold its name: another file may have it by now.
@@ -215,7 +314,7 @@ impl Manager {
                     let _ = std::fs::remove_file(entry.part_path());
                 }
                 self.set_state(id, State::Cancelled);
-                if let Some(row) = self.list.get_mut(id) {
+                if let Some(row) = self.get_mut(id) {
                     row.received = 0;
                 }
             },
@@ -226,7 +325,8 @@ impl Manager {
                     transfer.stop();
                     let _ = std::fs::remove_file(entry.part_path());
                 }
-                self.list.remove(id);
+                self.list_of_mut(Self::kind_of(id)).remove(id);
+                self.sessions.remove(&id);
                 self.changed = true;
             },
         }
@@ -235,7 +335,7 @@ impl Manager {
 
     /// About how many seconds the running download `id` still takes.
     pub fn seconds_left(&self, id: u64) -> Option<u64> {
-        let entry = self.list.get(id).filter(|entry| entry.is_running())?;
+        let entry = self.get(id).filter(|entry| entry.is_running())?;
         let (at, from) = self.began.get(&id)?;
         seconds_left(
             at.elapsed().as_secs_f64(),
@@ -252,9 +352,9 @@ impl Manager {
         }
     }
 
-    /// "Clear the list" (rule DL13).
-    pub fn clear(&mut self) {
-        self.list.clear();
+    /// "Clear the list" (rule DL13), which clears what the window shows.
+    pub fn clear(&mut self, kind: WindowKind) {
+        self.list_of_mut(kind).clear();
         self.changed = true;
         self.list.save();
     }
@@ -262,7 +362,9 @@ impl Manager {
     /// Clears the rows that started in the time the form chose (rule CL2 of
     /// `docs/design/ux/history.md`); the files stay, and so does a download that is running.
     pub fn clear_since(&mut self, since: Option<u64>) {
-        if self.list.clear_since(since) > 0 {
+        // Clearing browsing data clears both kinds alike (rule PV6).
+        let private = self.private.clear_since(since);
+        if self.list.clear_since(since) + private > 0 {
             self.changed = true;
         }
         self.list.save();
@@ -277,13 +379,16 @@ impl Manager {
     }
 
     fn rename(&mut self, id: u64, path: &Path) {
-        if let (Some(entry), Some(name)) = (self.list.get_mut(id), path.file_name()) {
+        let Some(name) = path.file_name() else {
+            return;
+        };
+        if let Some(entry) = self.get_mut(id) {
             entry.name = name.to_string_lossy().into_owned();
         }
     }
 
     fn set_state(&mut self, id: u64, state: State) {
-        if let Some(entry) = self.list.get_mut(id) {
+        if let Some(entry) = self.get_mut(id) {
             entry.state = state;
         }
         self.changed = true;
@@ -291,9 +396,15 @@ impl Manager {
 
     /// Asks for the file (again), from `from` on, and starts writing it.
     fn fetch(&mut self, engine: &Engine, id: u64, from: u64) {
-        let Some(entry) = self.list.get(id).cloned() else {
+        let Some(entry) = self.get(id).cloned() else {
             return;
         };
+        let session = self.sessions.get(&id).copied();
+        if id >= PRIVATE_IDS && session.is_none() {
+            // Never with the cookies of an ordinary window.
+            self.set_state(id, State::Failed(words::WHY_CUT.to_string()));
+            return;
+        }
         let range = (from > 0).then_some(from);
         let ask_url = if entry.ask_url.is_empty() {
             &entry.url
@@ -309,9 +420,10 @@ impl Manager {
             } else {
                 None
             },
+            session,
         ) {
             Ok(source) => {
-                if let Some(row) = self.list.get_mut(id) {
+                if let Some(row) = self.get_mut(id) {
                     row.received = from;
                 }
                 let job = self.job_for(id, from, true, from > 0);
@@ -338,7 +450,11 @@ impl Manager {
         let mut ended = Vec::new();
         for (id, transfer) in &self.transfers {
             let progress = transfer.progress();
-            if let Some(entry) = self.list.get_mut(*id) &&
+            let list = match Self::kind_of(*id) {
+                WindowKind::Ordinary => &mut self.list,
+                WindowKind::Private => &mut self.private,
+            };
+            if let Some(entry) = list.get_mut(*id) &&
                 entry.received != progress.received
             {
                 entry.received = progress.received;
@@ -350,7 +466,12 @@ impl Manager {
         }
         for (id, outcome, received, moved_to) in ended {
             self.transfers.remove(&id);
-            let Some(entry) = self.list.get_mut(id) else {
+            let kind = Self::kind_of(id);
+            let list = match kind {
+                WindowKind::Ordinary => &mut self.list,
+                WindowKind::Private => &mut self.private,
+            };
+            let Some(entry) = list.get_mut(id) else {
                 continue;
             };
             entry.received = received;
@@ -364,12 +485,12 @@ impl Manager {
                     entry.state = State::Finished;
                     entry.total = Some(received);
                     self.said
-                        .push(words::fill(words::SAID_FINISHED, &[("name", &name)]));
+                        .push((kind, words::fill(words::SAID_FINISHED, &[("name", &name)])));
                 },
                 (Outcome::Failed(why), State::Running) => {
                     entry.state = State::Failed(why);
                     self.said
-                        .push(words::fill(words::SAID_FAILED, &[("name", &name)]));
+                        .push((kind, words::fill(words::SAID_FAILED, &[("name", &name)])));
                 },
                 // Stopped on purpose: the row already says what the person asked for. A part
                 // file that was cancelled is taken away now that the thread has let go of it.
@@ -386,8 +507,12 @@ impl Manager {
     }
 
     /// The announcements for a screen reader that were made since the last call.
-    pub fn take_said(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.said)
+    pub fn take_said(&mut self, kind: WindowKind) -> Vec<String> {
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.said)
+            .into_iter()
+            .partition(|(of, _)| *of == kind);
+        self.said = others;
+        mine.into_iter().map(|(_, said)| said).collect()
     }
 
     /// Whether a transfer is going (the window must keep turning).

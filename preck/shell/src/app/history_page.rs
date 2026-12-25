@@ -169,7 +169,8 @@ impl App {
     /// The page that a tab finished loading, or the title it set later, goes to the list (rule
     /// HI1). Nothing is added while the setting is off (rule HI3).
     pub(super) fn note_visits(&mut self, visited: Vec<Visited>) {
-        if visited.is_empty() {
+        // Nothing of a private window goes to the history (rule PV2).
+        if visited.is_empty() || self.kind.is_private() {
             return;
         }
         let now = history::now();

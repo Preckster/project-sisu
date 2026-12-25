@@ -17,7 +17,10 @@ impl App {
     /// The button and, while it is open, the panel: what the window shows of downloads in its
     /// toolbar (rule DL5). None before the first download of the window.
     pub(super) fn downloads_bar(&self) -> Option<DownloadBar> {
-        let mut bar = DownloadBar::of(&self.downloads.borrow().list, self.downloads_open)?;
+        let mut bar = DownloadBar::of(
+            self.downloads.borrow().list_of(self.kind),
+            self.downloads_open,
+        )?;
         if let Some(panel) = bar.panel.as_mut() {
             panel.menu = self.downloads_menu;
         }
@@ -28,11 +31,8 @@ impl App {
     pub(super) fn downloads_screen(&self) -> Option<DownloadScreen> {
         (self.tabs.active().content == Content::Downloads).then(|| {
             let zone = jiff::tz::TimeZone::system();
-            let mut screen = DownloadScreen::page(&self.downloads.borrow().list).arranged(
-                &self.downloads_search,
-                &zone,
-                history::now(),
-            );
+            let mut screen = DownloadScreen::page(self.downloads.borrow().list_of(self.kind))
+                .arranged(&self.downloads_search, &zone, history::now());
             // While the panel is open the menu is the panel's.
             screen.menu = self.downloads_menu.filter(|_| !self.downloads_open);
             screen.time_left(|id| self.downloads.borrow().seconds_left(id));
@@ -104,7 +104,7 @@ impl App {
         // The menu of a row that has gone is not open.
         self.downloads_menu = self
             .downloads_menu
-            .filter(|id| self.downloads.borrow().list.get(*id).is_some());
+            .filter(|id| self.downloads.borrow().get(*id).is_some());
         let page = page.zip(self.downloads_screen());
         let panel = panel.zip(self.downloads_bar().and_then(|bar| bar.panel));
         let follow = |focus: &mut Focus| match (*focus, &page, &panel) {
@@ -172,7 +172,7 @@ impl App {
         });
         // The announcements for a screen reader are the line at the foot of the page, which the
         // tree reads as the status.
-        if let Some(said) = self.downloads.borrow_mut().take_said().pop() {
+        if let Some(said) = self.downloads.borrow_mut().take_said(self.kind).pop() {
             self.downloads_said = Some(said);
         }
     }
@@ -231,7 +231,7 @@ impl App {
             },
             DownloadPress::Clear => {
                 self.downloads_menu = None;
-                self.downloads.borrow_mut().clear();
+                self.downloads.borrow_mut().clear(self.kind);
             },
             DownloadPress::Row(id, action) => {
                 self.downloads_menu = None;
@@ -331,7 +331,7 @@ impl App {
         ] {
             let _ = std::fs::remove_file(folder.join(name));
         }
-        self.downloads.borrow_mut().clear();
+        self.downloads.borrow_mut().clear(self.kind);
         let server = check_downloads::serve()
             .map_err(|error| format!("the server of the test could not start: {error}"))?;
         self.script = Some(Script::downloads(
@@ -360,7 +360,7 @@ impl App {
             rows: self
                 .downloads
                 .borrow()
-                .list
+                .list_of(self.kind)
                 .all()
                 .map(|row| check_downloads::RowFact {
                     name: row.name.clone(),

@@ -81,6 +81,7 @@ impl App {
             menu: self.open_menu_data(),
             tab_menu: self.tab_menu_data(),
             group_menu: self.group_menu_data(),
+            close_question: self.close_question,
             menu_dot: self
                 .menu
                 .update
@@ -366,6 +367,19 @@ impl App {
     /// Does what an assistive tool asked for: pressing a button, putting the keyboard on a
     /// control, and, in the address field, putting in a new text or moving the caret.
     pub(super) fn access_action(&mut self, request: ActionRequest) -> Task<Message> {
+        // While the question before closing is open, only its two answers take anything.
+        if self.close_question.is_some() {
+            let answer = access::close_answer_of(request.target_node)
+                .filter(|_| request.target_tree == TreeId::ROOT);
+            return match (request.action, answer) {
+                (AccessAction::Click, Some(answer)) => self.answer_close_question(answer),
+                (AccessAction::Focus, Some(answer)) => {
+                    self.close_question = Some(answer);
+                    Task::none()
+                },
+                _ => Task::none(),
+            };
+        }
         if request.target_tree != TreeId::ROOT {
             return self.page_action(request);
         }

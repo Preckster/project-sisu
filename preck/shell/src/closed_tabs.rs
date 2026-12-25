@@ -19,7 +19,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::switch::WindowKind;
+use crate::window_kind::WindowKind;
 
 /// How many closed tabs are remembered: the last ones.
 pub const KEPT: usize = 32;

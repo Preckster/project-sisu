@@ -393,7 +393,7 @@ impl App {
         // A proxy server that was typed is taken before its page can go.
         self.take_settings_draft();
         if self.tabs.len() < 2 {
-            return exit();
+            return self.request_close();
         }
         let Some(gone) = self.tabs.get(index).map(|tab| tab.id) else {
             return Task::none();
@@ -636,9 +636,12 @@ impl App {
                     parked.notice.document_started(tab.content != Content::Web);
                     parked.new_document = true;
                 }
-                self.blocked_days
-                    .borrow_mut()
-                    .see(&seen, blocked_days::today());
+                // A private window adds nothing to the count (rule PV2).
+                if !self.kind.is_private() {
+                    self.blocked_days
+                        .borrow_mut()
+                        .see(&seen, blocked_days::today());
+                }
                 parked.site.see(seen);
             }
             for address in refused {
@@ -696,6 +699,10 @@ impl App {
     /// Opens the tabs that were open last time round the one that the window started with,
     /// which stays the one that is shown, and makes their groups again.
     pub(super) fn restore_tabs(&mut self) {
+        // The tabs of last time are ordinary ones (rule WN8).
+        if self.kind.is_private() {
+            return;
+        }
         let restarted = self.loaded.borrow().take_tabs_after_restart();
         if let Some(saved) = restarted {
             self.restore_unloaded(saved);
@@ -749,16 +756,17 @@ impl App {
     /// nothing of them is kept. Once the engine draws no more they are kept for the next start
     /// whatever the setting says (issue #1032).
     pub(super) fn remember_tabs(&mut self) {
+        // Nothing of a private window is ever in the file (rules WN8 and PV2).
+        if self.kind.is_private() {
+            return;
+        }
         let tabs = SavedTabs::of(&self.tabs);
         if self.engine.as_ref().is_some_and(Engine::drawing_stopped) &&
             self.after_restart
                 .as_ref()
                 .is_none_or(|(kept, _)| *kept != tabs)
         {
-            let come_back = self
-                .loaded
-                .borrow()
-                .keep_for_restart(&tabs, crate::notice::WINDOW);
+            let come_back = self.loaded.borrow().keep_for_restart(&tabs, self.kind);
             self.after_restart = Some((tabs.clone(), come_back));
         }
         if tabs != self.remembered {

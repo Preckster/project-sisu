@@ -29,6 +29,7 @@ use accesskit::{ActionRequest, TreeId, TreeUpdate};
 use dpi::PhysicalSize;
 use euclid::Scale;
 use preck_blocker::hook::Hook;
+pub use servo::PrivateSession;
 use servo::{
     ClipboardDelegate, ClipboardReader, DefaultClipboardDelegate, DeviceIntRect, DeviceIntSize,
     DevicePoint, DeviceVector2D, Download, DownloadEvent, DownloadFetch, EmbedderControl,
@@ -56,7 +57,7 @@ use crate::settings::proxy;
 use crate::site_icon::SiteIcon;
 use crate::site_state::Seen;
 use crate::stats::FrameTiming;
-use crate::switch::WindowKind;
+use crate::window_kind::WindowKind;
 use crate::{keep_awake, limit};
 
 mod clear;
@@ -1008,13 +1009,16 @@ pub struct Offered {
     /// The place of the tab whose navigation it was (the places of the views and of the tabs
     /// are the same).
     pub view: usize,
+    /// The private session of the page, if it is a private one.
+    pub private: Option<PrivateSession>,
     download: Download,
 }
 
 impl Offered {
-    fn from_engine(view: usize, download: Download) -> Offered {
+    fn from_engine(view: usize, download: Download, private: Option<PrivateSession>) -> Offered {
         Offered {
             head: head_of(&download.head),
+            private,
             view,
             download,
         }
@@ -1035,6 +1039,8 @@ impl Offered {
 struct View {
     webview: WebView,
     shared: Rc<Shared>,
+    /// A page of the private session.
+    private: bool,
 }
 
 impl View {
@@ -1112,6 +1118,10 @@ pub struct Engine {
     servo: Servo,
     context: Rc<SoftwareRenderingContext>,
     blocker: Option<Hook>,
+    /// The blocker as private pages have it: with what was chosen in private windows.
+    private_blocker: Option<Hook>,
+    /// The kind of the pages that are made from now on.
+    kind: WindowKind,
     /// The pages of the tabs that have been closed, for the blocker.
     closed: Rc<RefCell<ClosedTabs<WebViewId>>>,
     /// Whether the engine draws no more: the window says that it has to be started again.
@@ -1383,7 +1393,9 @@ impl Engine {
             active: 0,
             servo,
             context,
+            private_blocker: blocker.clone(),
             blocker,
+            kind: WindowKind::Ordinary,
             closed,
             drawing_stopped,
             scale: Cell::new(scale),
@@ -1435,7 +1447,15 @@ impl Engine {
         let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale.get()))
-            .delegate(Rc::new(Delegate(shared.clone(), self.blocker.clone())))
+            .private(self.kind.is_private())
+            .delegate(Rc::new(Delegate(
+                shared.clone(),
+                if self.kind.is_private() {
+                    self.private_blocker.clone()
+                } else {
+                    self.blocker.clone()
+                },
+            )))
             .clipboard_delegate(Rc::new(ClipboardGate(shared.clone())))
             // Positions come from the window's own place and from nowhere else (issue #372,
             // LO3): the engine's own source is never reached.
@@ -1452,7 +1472,36 @@ impl Engine {
         }
         // A page that is not shown is not in what the engine paints.
         webview.hide();
-        View { webview, shared }
+        View {
+            webview,
+            shared,
+            private: self.kind.is_private(),
+        }
+    }
+
+    /// The blocker of private pages: it lets go what was turned off in a private window.
+    pub fn set_private_blocker(&mut self, blocker: Option<Hook>) {
+        self.private_blocker = blocker;
+    }
+
+    /// The kind of the pages that are opened from now on: a private page has the cookies,
+    /// storage and cache of the private session (`docs/design/ux/windows.md`, PV2).
+    pub fn set_window_kind(&mut self, kind: WindowKind) {
+        self.kind = kind;
+    }
+
+    /// For a window that is private from its start, before it opens another tab: the page that
+    /// the engine started with is made again as a private one.
+    pub fn make_private(&mut self) {
+        self.kind = WindowKind::Private;
+        let url = self.views[0].shared.requested.borrow().first().cloned();
+        let url = url.and_then(|url| Url::parse(&url).ok());
+        let Some(url) = url else {
+            return;
+        };
+        let first = self.make_view(url, None);
+        first.webview.show();
+        self.views[0] = first;
     }
 
     /// The page that is shown.
@@ -1502,12 +1551,16 @@ impl Engine {
         let was_shown = index == self.active;
         // The page is dropped, which closes it: what it asked and nobody answered is refused.
         let view = self.views.remove(index);
-        // What it sent may still be on the way. There are no private windows yet.
+        // What it sent may still be on the way.
         if let Some(url) = view.webview.url() {
             self.closed.borrow_mut().remember(
                 view.webview.id(),
                 url.to_string(),
-                WindowKind::Ordinary,
+                if view.private {
+                    WindowKind::Private
+                } else {
+                    WindowKind::Ordinary
+                },
                 Instant::now(),
             );
         }
@@ -1647,11 +1700,15 @@ impl Engine {
             .iter()
             .enumerate()
             .flat_map(|(place, view)| {
+                // Taken while the private page is there, so that it is this page's session.
+                let private = view
+                    .private
+                    .then(|| self.servo.network_manager().private_session());
                 view.shared
                     .downloads
                     .take()
                     .into_iter()
-                    .map(move |download| Offered::from_engine(place, download))
+                    .map(move |download| Offered::from_engine(place, download, private))
             })
             .collect()
     }
@@ -1665,13 +1722,13 @@ impl Engine {
         referrer: Option<&str>,
         from_byte: Option<u64>,
         validator: Option<&str>,
+        private: Option<PrivateSession>,
     ) -> Result<Source, String> {
         let url = Url::parse(url).map_err(|error| error.to_string())?;
         let referrer = referrer.and_then(|referrer| Url::parse(referrer).ok());
         let file = self.servo.network_manager().fetch_download(DownloadFetch {
             url,
-            // The window has no private pages yet (issue #554).
-            private_session: None,
+            private_session: private,
             referrer,
             from_byte,
             validator: validator.map(str::to_owned),
