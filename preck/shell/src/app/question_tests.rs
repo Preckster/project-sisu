@@ -623,18 +623,30 @@ fn picture(laid: &mut Laid<'_>, now: Instant) -> Vec<u64> {
         .collect()
 }
 
-/// Rule PQ10 and issue #1557: the half second starts with the first picture that shows the
-/// question. A window that stalls before that picture does not shorten it.
-#[test]
-fn the_half_second_counts_from_the_picture_that_shows_the_question() {
+/// A window in front of a web page, with a question that no picture has shown yet, and the rules'
+/// clock held.
+fn an_app_that_asks(less_motion: bool) -> App {
     let mut app = an_app();
+    // Not the system's choice: a machine may have its animations off.
+    app.less_motion = less_motion;
+    app.restyle();
     // A site's question is drawn over a page of the web only.
     app.tabs.active_mut().content = Content::Web;
     app.permissions.show(Some("https://example.org/"));
     app.permissions.hold_clock();
     app.permissions.click_on_page();
+    // The window has seen the tab before the question comes.
+    let _ = app.update(Message::Input);
     let _ = app.permissions.request(Feature::Notifications);
     let _ = app.update(Message::Input);
+    app
+}
+
+/// Rule PQ10 and issue #1557: the half second starts with the first picture that shows the
+/// question. A window that stalls before that picture does not shorten it.
+#[test]
+fn the_half_second_counts_from_the_picture_that_shows_the_question() {
+    let mut app = an_app_that_asks(false);
     // The picture is held for a long time.
     app.permissions.release_clock(4 * GUARD_MS);
     app.permissions.hold_clock();
@@ -672,6 +684,17 @@ fn the_half_second_counts_from_the_picture_that_shows_the_question() {
     app.permissions.release_clock(GUARD_MS);
     let _ = app.answer_question(Answer::Once);
     assert!(app.permissions.question().is_none());
+}
+
+/// With less motion the question does not come into view over time: its first picture shows it.
+#[test]
+fn with_less_motion_the_first_picture_shows_the_question() {
+    let app = an_app_that_asks(true);
+    let mut laid = Laid::new(app.view(), Size::new(1000.0, 800.0));
+    laid.places().of(question_view::QUESTION_ID);
+    let now = Instant::now();
+    assert_eq!(picture(&mut laid, now), NOTHING);
+    assert_eq!(picture(&mut laid, now), [app.permissions.showing()]);
 }
 
 /// Up and Down scroll the question while the keyboard is in it, and only then.
