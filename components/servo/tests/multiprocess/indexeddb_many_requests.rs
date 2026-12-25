@@ -23,7 +23,9 @@ use crate::spin_for_at_most;
 tests![test_indexeddb_many_requests_at_once];
 
 const PAGE: &str = r#"<!DOCTYPE html><script>
-const MANY = 2000;
+// Well over what the first process holds for one content process, and no more: the debug
+// builds of CI are slow with many transactions.
+const MANY = 1000;
 
 function open() {
     return new Promise((resolve, reject) => {
