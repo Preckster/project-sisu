@@ -681,9 +681,11 @@ pub struct RequestBuilder {
     /// Servo internal: who is told that a message of one of the request's own channels could not
     /// be read (issue #835).
     pub unreadable_report: UnreadableReport,
+    pub retain_response_for_cache: bool,
 }
 
 impl RequestBuilder {
+    /// <https://fetch.spec.whatwg.org/#concept-request>
     pub fn new(
         webview_id: Option<WebViewId>,
         url: UrlWithBlobClaim,
@@ -728,6 +730,7 @@ impl RequestBuilder {
             backpressure_mode: BackpressureMode::Disabled,
             purpose: RequestPurpose::Normal,
             unreadable_report: UnreadableReport::default(),
+            retain_response_for_cache: false,
         }
     }
 
