@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) Preck.Dev
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+<meta charset="utf-8">
+<title>What an element without its player still has</title>
+<style>
+  .post { height: 150vh; }
+</style>
+<p id="out">waiting</p>
+<div id="stage"></div>
+<script src="media-reclaim.js"></script>
+<script>
+  // Issue #797. A video that nobody started gives its player back once it shows its picture, and
+  // an element that ended is at its end, wherever the player last said it was.
+  async function unstarted(source) {
+    step = "nobody started it, then its address is given up";
+    var given = URL.createObjectURL(await (await fetch(source)).blob());
+    var idle = [];
+    place(document.createElement("span"));
+    for (var i = 0; i < VIDEOS; i++) {
+      var element = place(video(given));
+      idle.push(element);
+    }
+    await until("each shows its picture", function () {
+      return idle.every(function (v) { return v.readyState >= 2; });
+    });
+    await sleep(500);
+    URL.revokeObjectURL(given);
+    // Had one of them kept its player, it could not be taken now, and the last of these would
+    // be refused.
+    await fill(source, VIDEOS);
+    clear();
+  }
+
+  // The file says that it is half a second longer than what it holds.
+  async function longerThanItsData(source) {
+    step = "a video that ends before its length";
+    var bytes = new Uint8Array(await (await fetch(source)).arrayBuffer());
+    var at = bytes.findIndex(function (b, i) {
+      return b === 0x44 && bytes[i + 1] === 0x89 && bytes[i + 2] === 0x88;
+    });
+    expect("the length is found in the file", at >= 0, true);
+    new DataView(bytes.buffer).setFloat64(at + 3, 2500);
+    var longer = URL.createObjectURL(new Blob([bytes], { type: "video/webm" }));
+    var element = place(video(longer));
+    var end = next(element, "ended");
+    await element.play();
+    await end;
+    await sleep(300);
+    expect("its length", element.duration, 2.5);
+    expect("its position at the end", element.currentTime, element.duration);
+    expect("ended", element.ended, true);
+    clear();
+  }
+
+  run("media reclaim kept", [unstarted, longerThanItsData]);
+</script>
