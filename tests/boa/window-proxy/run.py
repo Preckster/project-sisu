@@ -23,11 +23,20 @@ from pathlib import Path
 
 # The page, the tag of its lines, how many of them say PASS and what servoshell is given for it.
 PAGES = [
+<<<<<<< HEAD
     ("index.html", "W625", 84, []),
     ("named.html", "W632", 42, []),
     ("prototypes.html", "W1011", 18, []),
     ("caches.html", "W1040", 7, []),
     ("settings.html", "W854", 27, ["--pref", "dom_testbinding_enabled=true"]),
+=======
+    ("index.html", "W625", 81),
+    ("named.html", "W632", 34),
+    ("prototypes.html", "W1011", 18),
+    ("caches.html", "W1040", 7),
+    ("incumbent.html", "W1449", 4),
+    ("rejections.html", "W1449", 1),
+>>>>>>> 9a03a15b707 (Boa: a rejected promise is filed with the global that was current, not the promise's (#1449))
 ]
 TIMEOUT = 240
 

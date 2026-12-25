@@ -353,16 +353,21 @@ pub struct Rejection {
     pub reason: String,
 }
 
+/// What the rejection hook keeps for the host: what happened, the promise, and the global object of the realm
+/// that was current. A promise of Boa does not say its realm, and when the host reads this no realm may be
+/// entered (issue #1449).
+type Tracked = (Operation, JsObject, JsObject);
+
 /// Host hooks: the one that the unhandled rejections reach, which writes down what it was told, and the one that
 /// makes the global object of a realm that is made for a DOM object (`MaybeUnreflectedDom::reflect_as_global`).
 /// The other hooks are Boa's defaults.
 #[derive(Default)]
 pub struct Hooks {
     log: RefCell<Vec<Rejection>>,
-    /// The promises that the hook was told about, with what it was told, if the host asked for them
-    /// ([`track_promises`]); `None` keeps nothing. Held by the collector's handles outside its heap, which roots
-    /// them until the host takes them.
-    tracked: RefCell<Option<Vec<(Operation, JsObject)>>>,
+    /// The promises that the hook was told about, with what it was told and the global of the realm it was told
+    /// in, if the host asked for them ([`track_promises`]); `None` keeps nothing. Held by the collector's handles
+    /// outside its heap, which roots them until the host takes them.
+    tracked: RefCell<Option<Vec<Tracked>>>,
     /// The files of the classic scripts with muted errors that were compiled on this thread.
     muted: RefCell<HashSet<String>>,
     /// An empty script that stands for the last muted one: what code belongs to that is made from a string while no
@@ -551,7 +556,7 @@ impl HostHooks for Hooks {
             return;
         }
         if let Some(tracked) = self.tracked.borrow_mut().as_mut() {
-            tracked.push((operation, promise));
+            tracked.push((operation, promise, context.global_object()));
         }
     }
 }
@@ -670,7 +675,7 @@ pub(crate) fn track_promises(cx: &mut JSContext) {
 ///
 /// # Panics
 /// If the context is not a [`Runtime`](super::rust::Runtime)'s.
-pub(crate) fn take_tracked_promises(cx: &mut JSContext) -> Vec<(Operation, JsObject)> {
+pub(crate) fn take_tracked_promises(cx: &mut JSContext) -> Vec<Tracked> {
     runtime_jobs(cx)
         .hooks
         .tracked
@@ -683,10 +688,11 @@ pub(crate) fn take_tracked_promises(cx: &mut JSContext) -> Vec<(Operation, JsObj
 /// Tells the hook's record that a promise that was rejected got a handler by another way than the engine's
 /// (`SetAnyPromiseIsHandled`), if the host asked for the promises: SpiderMonkey tells its tracker as well.
 pub(crate) fn record_handled(ctx: &mut Context, promise: &JsObject) {
+    let global = ctx.global_object();
     if let Some(hooks) = ctx.get_data::<RuntimeJobs>().map(|jobs| jobs.hooks.clone()) &&
         let Some(tracked) = hooks.tracked.borrow_mut().as_mut()
     {
-        tracked.push((Operation::Handle, promise.clone()));
+        tracked.push((Operation::Handle, promise.clone(), global));
     }
 }
 
