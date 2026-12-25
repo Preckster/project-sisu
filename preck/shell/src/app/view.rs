@@ -413,9 +413,18 @@ impl App {
             },
             // The page of downloads, drawn by the window. The engine is asked for nothing.
             Content::Downloads => match &state.downloads_page {
-                Some(screen) => {
-                    download_view::page(paint, screen, stop, Message::DownloadsPagePressed, rows)
-                },
+                Some(screen) => download_view::page(
+                    paint,
+                    screen,
+                    stop,
+                    Message::DownloadsPagePressed,
+                    rows,
+                    download_view::Around {
+                        narrow,
+                        scale: self.pixel_scale(),
+                        close: Message::DownloadsMenuClose,
+                    },
+                ),
                 None => Space::new().into(),
             },
         };
