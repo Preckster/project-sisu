@@ -555,7 +555,14 @@ impl WebViewDelegate for Delegate {
         self.0.seen.borrow_mut().push(Seen::NewDocument);
         // What the old document was told of the place goes with it (rule LQ3).
         self.0.location.new_document(&webview);
+        // The status and the readings were the old document's too. A reload says nothing of
+        // its start, and a kept page that is shown again may say nothing at all: take the
+        // engine's status now, and read the page again if it is an engine's page (rule HI1).
+        self.0.status.set(Some(webview.load_status()));
+        self.0.failure_read_at.set(None);
+        self.0.failure_read_done.set(None);
         self.0.changed();
+        read_failure(&self.0, &webview);
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {

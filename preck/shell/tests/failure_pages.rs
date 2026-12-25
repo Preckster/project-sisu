@@ -21,6 +21,8 @@
 //!    was shown (the server never read a request);
 //!    4a and 4b are the same from a server that resets connections during the handshake, once
 //!    and always (issue #506);
+//!    4c to 4e are a reload of a failed page, and Back to one from a failed page and from a
+//!    page that loaded (issue #1306);
 //! 5. the plain page again: the failure is gone;
 //! 6. a page with two links: one to a `mailto:` address, which is refused, so that the tab stays
 //!    where it is and the window can say so, and one to a page of the same server, which loads.
@@ -395,6 +397,40 @@ fn what_the_window_learns_of_a_load_that_failed_and_of_an_address_it_cannot_open
         failure::kind_from_words(&failure.reason, "https"),
         Kind::Handshake
     );
+
+    // 4c. A reload of a failed page: at no turn until it is read again does the window take
+    // the engine's page for a page that has loaded.
+    let first = format!("http://127.0.0.1:{closed}/");
+    let loads = fails(&engine, &first, LoadFailureKind::Error).loads;
+    engine.reload();
+    until(&engine, "the failed page, reloaded", |page| {
+        assert!(
+            !page.loaded || page.failure.is_some() || page.reading_failure,
+            "the engine's page was taken for a page: {page:?}"
+        );
+        page.loads > loads && page.failure.is_some()
+    });
+
+    // 4d. Back from one failed page to another, which has the same title and load status.
+    let second = "http://nohost.invalid/";
+    fails(&engine, second, LoadFailureKind::Error);
+    engine.go_back();
+    until(&engine, "back to the first failed page", |page| {
+        page.failure
+            .as_ref()
+            .is_some_and(|failure| failure.address == first)
+    });
+
+    // 4e. Back from a page that loaded to a failed one.
+    fails(&engine, second, LoadFailureKind::Error);
+    engine.load(Url::parse(&plain).unwrap());
+    shows(&engine, "a page after a failed one", "a plain page", &plain);
+    engine.go_back();
+    until(&engine, "back to the failed page", |page| {
+        page.failure
+            .as_ref()
+            .is_some_and(|failure| failure.address == second)
+    });
 
     // 5. The plain page again: the failure is gone, as soon as the load starts and after it.
     engine.load(Url::parse(&plain).unwrap());
