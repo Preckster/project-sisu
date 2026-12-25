@@ -216,7 +216,8 @@ use crate::session_history::{
     LoadAskedBy, NeedsToReload, SessionHistoryChange, SessionHistoryDiff, TiesCut,
 };
 use crate::sharedworker::{
-    SharedWorkerManagerHost, SharedWorkerRecord, SharedWorkerUnprivilegedContent,
+    SharedWorkerManagerHandle, SharedWorkerManagerHost, SharedWorkerRecord,
+    SharedWorkerUnprivilegedContent,
 };
 use crate::tab_pages::{Place, Standing, a_page_made_in_belongs_to_its_tab, belongs_to_its_tab};
 use crate::ties::goes_to_another_site;
@@ -550,10 +551,7 @@ pub struct Constellation<STF, SWF> {
     sw_managers: HashMap<ServiceWorkerManagerKey, GenericSender<ServiceWorkerMsg>>,
 
     /// <https://html.spec.whatwg.org/multipage/#shared-worker-manager>
-    shared_worker_managers: HashMap<
-        (ImmutableOrigin, bool),
-        (ScriptEventLoopId, GenericSender<SharedWorkerManagerMessage>),
-    >,
+    shared_worker_managers: HashMap<(ImmutableOrigin, bool), SharedWorkerManagerHandle>,
     shared_worker_manager_hosts: HashMap<ScriptEventLoopId, SharedWorkerManagerHost>,
     /// The channels that the first process gave each shared worker manager's process, with what
     /// it knows of the process (docs/design/process-broker.md, section 5.9). Empty unless the
@@ -1058,6 +1056,7 @@ where
             self.finish_completed_session_history_traversal_requests();
             self.report_pending_loads();
             self.update_shared_worker_lifetimes();
+            self.end_unneeded_shared_worker_managers();
             self.clean_up_finished_script_event_loops();
             self.retire_ended_private_sessions();
         }
@@ -1588,7 +1587,7 @@ where
             Request::SharedWorkerManagerExited(manager_id) => {
                 if let Some(host) = self.shared_worker_manager_hosts.remove(&manager_id) {
                     self.shared_worker_managers
-                        .retain(|_, (id, _)| *id != manager_id);
+                        .retain(|_, manager| manager.id != manager_id);
                     self.forget_shared_worker_channels();
                     match host {
                         SharedWorkerManagerHost::Thread(handle) => {
@@ -1791,10 +1790,10 @@ where
                     });
                 // For sharedworkers, that is to send a message to the manager for that particular origin,
                 // which then sends the message to each worker.
-                if let Some((_, manager)) = self
+                if let Some(manager) = self
                     .shared_worker_managers
                     .get(&(origin.clone(), is_private)) &&
-                    let Err(error) = manager.send(
+                    let Err(error) = manager.sender.send(
                         SharedWorkerManagerMessage::ServiceWorkerUpdateFound(registration_id),
                     )
                 {
@@ -2933,10 +2932,23 @@ where
                 self.online,
             ));
             self.shared_worker_manager_hosts.insert(manager_id, host);
-            self.shared_worker_managers
-                .insert(key.clone(), (manager_id, sender));
+            self.shared_worker_managers.insert(
+                key.clone(),
+                SharedWorkerManagerHandle {
+                    id: manager_id,
+                    sender,
+                    owners: HashSet::new(),
+                    stays: false,
+                },
+            );
         }
-        let (_, manager) = &self.shared_worker_managers[&key];
+        let manager = self
+            .shared_worker_managers
+            .get_mut(&key)
+            .expect("The manager was there or has just been made");
+        manager.owners.insert(pipeline_id);
+        manager.stays |= request.creation.options.extended_lifetime;
+        let manager = &manager.sender;
         let failure_reply = request.reply.clone();
         let port_id = *request.port.message_port_id();
         let blob_transfer = request.creation.url.transfer_guard();
@@ -3133,19 +3145,60 @@ where
         (resource_threads.clone(), None)
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#permissible-worker>
+    /// "the user agent has a navigable whose active document is not completely loaded"
+    fn has_loading_document(&self) -> bool {
+        self.browsing_contexts.values().any(|context| {
+            self.pipelines
+                .get(&context.pipeline_id)
+                .is_some_and(|pipeline| !pipeline.completely_loaded)
+        })
+    }
+
+    /// End each shared worker manager whose last page is closed: without this its process, or
+    /// its thread, ran until the browser ended (issue #1210). Only the constellation sends a
+    /// manager connections, so none can be on its way to one that is ended here; the next page
+    /// that asks gets a new manager.
+    ///
+    /// While a page is loading the manager is left, so that the page after a reload can connect
+    /// to the worker that the page before it had. One that was asked for a worker with
+    /// `extendedLifetime` is left too: its worker goes on without a page.
+    fn end_unneeded_shared_worker_managers(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        let unneeded: Vec<_> = self
+            .shared_worker_managers
+            .iter()
+            .filter(|(_, manager)| {
+                !manager.stays &&
+                    !manager
+                        .owners
+                        .iter()
+                        .any(|id| self.pipelines.contains_key(id))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if unneeded.is_empty() || self.has_loading_document() {
+            return;
+        }
+        for key in unneeded {
+            if let Some(manager) = self.shared_worker_managers.remove(&key) &&
+                let Err(error) = manager.sender.send(SharedWorkerManagerMessage::Exit)
+            {
+                warn!("Failed to stop SharedWorker manager: {error}");
+            }
+        }
+        self.forget_shared_worker_channels();
+    }
+
     fn shared_worker_owner_state(&self) -> SharedWorkerManagerMessage {
         let fully_active = self
             .pipelines
             .keys()
             .map(|id| (*id, self.get_activity(*id) == DocumentActivity::FullyActive))
             .collect();
-        // <https://html.spec.whatwg.org/multipage/#permissible-worker>
-        // "the user agent has a navigable whose active document is not completely loaded"
-        let has_loading_document = self.browsing_contexts.values().any(|context| {
-            self.pipelines
-                .get(&context.pipeline_id)
-                .is_some_and(|pipeline| !pipeline.completely_loaded)
-        });
+        let has_loading_document = self.has_loading_document();
         SharedWorkerManagerMessage::UpdateOwners {
             fully_active,
             has_loading_document,
@@ -3168,11 +3221,14 @@ where
         {
             return;
         }
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) = manager.send(SharedWorkerManagerMessage::UpdateOwners {
-                fully_active: fully_active.clone(),
-                has_loading_document,
-            }) {
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager
+                .sender
+                .send(SharedWorkerManagerMessage::UpdateOwners {
+                    fully_active: fully_active.clone(),
+                    has_loading_document,
+                })
+            {
                 warn!("Failed to update SharedWorker owners: {error}");
             }
         }
@@ -3818,8 +3874,8 @@ where
         // A page cannot hold the browser open: see `run`.
         self.quit_deadline = Some(Instant::now() + QUIT_WAIT);
 
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager.sender.send(SharedWorkerManagerMessage::Exit) {
                 warn!("Failed to stop SharedWorker manager: {error}");
             }
         }
@@ -4160,8 +4216,11 @@ where
         // Also here: a page that is being closed may still have asked for a lock.
         self.release_screen_wake_lock(pipeline_id);
         self.release_pipeline_from_shared_worker_managers(pipeline_id);
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) = manager.send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id)) {
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager
+                .sender
+                .send(SharedWorkerManagerMessage::RemoveOwner(pipeline_id))
+            {
                 warn!("Failed to remove SharedWorker owner: {error}");
             }
         }
@@ -4831,8 +4890,10 @@ where
 
         // Workers.
         self.shared_worker_managers
-            .retain(|(_, is_private), (_, manager)| {
-                if *is_private && let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
+            .retain(|(_, is_private), manager| {
+                if *is_private &&
+                    let Err(error) = manager.sender.send(SharedWorkerManagerMessage::Exit)
+                {
                     warn!("Failed to stop SharedWorker manager: {error}");
                 }
                 !*is_private
@@ -9623,9 +9684,10 @@ where
             return;
         }
 
-        for (_, manager) in self.shared_worker_managers.values() {
-            if let Err(error) =
-                manager.send(SharedWorkerManagerMessage::SetNetworkOnlineState(online))
+        for manager in self.shared_worker_managers.values() {
+            if let Err(error) = manager
+                .sender
+                .send(SharedWorkerManagerMessage::SetNetworkOnlineState(online))
             {
                 warn!("Failed to update SharedWorker network state: {error}");
             }
