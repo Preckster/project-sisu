@@ -41,6 +41,7 @@ mod multiprocess {
     pub(crate) mod bitmaprenderer;
     pub(crate) mod blob_slices;
     pub(crate) mod blob_slices_collected;
+    pub(crate) mod bluetooth_channel;
     pub(crate) mod broken_off_answers;
     pub(crate) mod cancelled_frame_load;
     pub(crate) mod ends_with_last_page;
