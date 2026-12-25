@@ -430,6 +430,13 @@ impl HTMLIFrameElement {
         );
     }
 
+    /// Whether this element has sent a load of its own that is not shown yet. The hold on
+    /// `load` alone does not say so: the page that is shown may still be loading.
+    fn own_load_is_on_its_way(&self) -> bool {
+        self.load_blocker.borrow().is_some() &&
+            self.pending_pipeline_id.get() != self.pipeline_id.get()
+    }
+
     /// The load that was asked for is not made, and the frame has the page `current`.
     fn asked_load_is_not_made(&self, cx: &mut JSContext, current: PipelineId) -> bool {
         if self.asked_pipeline_id.take().is_none() {
@@ -438,13 +445,19 @@ impl HTMLIFrameElement {
         }
         let known = self.pipeline_id.get() == Some(current) ||
             self.pending_pipeline_id.get() == Some(current);
+        // Asked before `pipeline_id` changes.
+        let own_load = self.own_load_is_on_its_way();
         self.pipeline_id.set(Some(current));
+        if !own_load {
+            // Or the page before would pass for a load on its way at the next question.
+            self.pending_pipeline_id.set(Some(current));
+        }
         if self.held_load.take() == Some(current) {
             // It has loaded, and it stays.
             self.reloaded_pipeline_id.set(Some(current));
             self.load_finished(cx, current, false, false);
             LoadBlocker::terminate(cx, &self.asked_load_blocker);
-        } else if known || self.load_blocker.borrow().is_some() {
+        } else if known || own_load {
             // Nothing more to wait for, or a load of this element's own holds `load` already.
             LoadBlocker::terminate(cx, &self.asked_load_blocker);
         } else {
@@ -996,7 +1009,7 @@ impl HTMLIFrameElement {
         if self.asked_pipeline_id.get().is_some() {
             // A load of this element's own is on its way, and another page has ended: the hold
             // on `load` is that of the page to come.
-            if self.load_blocker.borrow().is_some() &&
+            if self.own_load_is_on_its_way() &&
                 Some(loaded_pipeline) != self.pending_pipeline_id.get() &&
                 Some(loaded_pipeline) != self.reloaded_pipeline_id.get()
             {

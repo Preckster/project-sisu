@@ -47,6 +47,8 @@ tests![
     test_a_204_lets_the_page_load_in_several_processes,
     test_a_204_leaves_the_next_load_the_frame_asked_for_in_one_process,
     test_a_204_leaves_the_next_load_the_frame_asked_for_in_several_processes,
+    test_an_unheard_page_ends_the_hold_of_the_page_before_in_one_process,
+    test_an_unheard_page_ends_the_hold_of_the_page_before_in_several_processes,
 ];
 
 /// The page around the frame. It writes down the `load` events of its frame and its own, and
@@ -85,6 +87,14 @@ addEventListener('load', () => {
 });
 </script>"#;
 
+/// A first page of the frame that asks for two others, one after the other, while its own
+/// image keeps it loading.
+const STILL_LOADING: &str = r#"<!DOCTYPE html><title>frame</title><img src='/long-image'><script>
+parent.postMessage('go', '*');
+location.href = '/a';
+setTimeout(() => location.href = '/b', 500);
+</script>"#;
+
 /// Answers a message of the page around it.
 const SIBLING: &str = "<script>onmessage = () => parent.postMessage('pong', '*')</script>";
 
@@ -94,6 +104,8 @@ type Asked = Arc<Mutex<Vec<String>>>;
 const RELOAD: &str = "location.reload()";
 /// Not a script: the frame's first page is `RELOADS_IN_ITS_LOAD`.
 const IN_ITS_LOAD: &str = "in-its-load";
+/// Not a script: the frame's first page is `STILL_LOADING`.
+const WHILE_LOADING: &str = "while-loading";
 
 fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (Server, Url, Asked) {
     let asked = Asked::default();
@@ -112,6 +124,15 @@ fn server(on_go: &'static str, then: &'static str, wait: u32, image: bool) -> (S
                     .replace("ON_GO", on_go)
                     .replace("IMAGE", if image { "<img src='/image'>" } else { "" }),
                 "/frame" if before == 0 && then == IN_ITS_LOAD => RELOADS_IN_ITS_LOAD.to_owned(),
+                "/frame" if before == 0 && then == WHILE_LOADING => STILL_LOADING.to_owned(),
+                "/a" => {
+                    thread::sleep(Duration::from_millis(1500));
+                    "<!DOCTYPE html><title>a</title>".to_owned()
+                },
+                "/long-image" => {
+                    thread::sleep(Duration::from_secs(10));
+                    String::new()
+                },
                 // Answered with no document.
                 "/nothing" => {
                     thread::sleep(Duration::from_millis(1500));
@@ -396,9 +417,14 @@ fn test_the_old_page_that_ends_late_leaves_the_new_src(multiprocess: bool) {
     let (_server, page, asked) = server(on_go, IN_ITS_LOAD, 0, false);
     let (webview, _navigations) = open(&servo_test, page);
 
-    spin_for_at_most(&servo_test, Duration::from_secs(7), || {
+    let late = spin_for_at_most(&servo_test, Duration::from_secs(7), || {
         times(&asked, "/new") == 0
     });
+    assert!(!late, "{:?}", asked.lock().unwrap());
+    // The new page is not answered yet, and the old one has ended: nothing has loaded.
+    spin_for_at_most(&servo_test, Duration::from_secs(1), || true);
+    assert_eq!(log(&servo_test, &webview), "");
+
     assert!(comes_true(
         &servo_test,
         &webview,
@@ -438,6 +464,31 @@ fn test_a_204_leaves_the_next_load_the_frame_asked_for(multiprocess: bool) {
         "log.length === 3 && log.includes('window')"
     ));
     assert_eq!(log(&servo_test, &webview), "first first window");
+}
+
+/// Issue #1322: the frame's first page, still loading, asks for a second and then a third
+/// while the page around it is busy. The second is shown and the third is never loaded: the
+/// `<iframe>` gets the second's `load`, and the page around it its own.
+fn test_an_unheard_page_ends_the_hold_of_the_page_before(multiprocess: bool) {
+    let servo_test = browser(multiprocess);
+    // Busy from before the third page is asked for until after the second is shown.
+    let on_go = "setTimeout(() => busy(2500), 300);";
+    let (_server, page, asked) = server(on_go, WHILE_LOADING, 0, false);
+    let (webview, _navigations) = open(&servo_test, page);
+
+    assert!(comes_true(&servo_test, &webview, "log.includes('window')"));
+    spin_for_at_most(&servo_test, Duration::from_millis(500), || true);
+    assert_eq!(log(&servo_test, &webview), "first window");
+    assert_eq!(times(&asked, "/a"), 1);
+    assert_eq!(times(&asked, "/b"), 0);
+}
+
+fn test_an_unheard_page_ends_the_hold_of_the_page_before_in_one_process() {
+    test_an_unheard_page_ends_the_hold_of_the_page_before(false);
+}
+
+fn test_an_unheard_page_ends_the_hold_of_the_page_before_in_several_processes() {
+    test_an_unheard_page_ends_the_hold_of_the_page_before(true);
 }
 
 fn test_the_old_page_that_ends_late_leaves_the_new_src_in_one_process() {
