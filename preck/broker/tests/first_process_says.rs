@@ -433,7 +433,10 @@ fn redirect(builder: RequestBuilder) -> CoreResourceMsg {
         builder,
         ResponseInit {
             url: url(OWN),
-            headers: HeaderMap::new(),
+            headers: HeaderMap::from_iter([(
+                http::header::LOCATION,
+                http::HeaderValue::from_str(url(NEXT).as_str()).expect("a header"),
+            )]),
             status_code: 302,
             referrer: None,
             location_url: Some(Ok(url(NEXT))),

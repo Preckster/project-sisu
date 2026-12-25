@@ -551,8 +551,9 @@ pub enum EmbedderMsg {
     /// of the link, and what the link's load says of that document.
     MiddleClickedLink(WebViewId, PipelineId, Url, Url, LinkLoad),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
-    /// that there is no favicon, `None` is sent.
-    SetFavicon(WebViewId, Option<Image>),
+    /// that there is no favicon, `None` is sent. A favicon comes with the address of the
+    /// document that it was read for, which the embedder may not have been told of yet.
+    SetFavicon(WebViewId, Option<(Url, Image)>),
     /// Clears the cursors from the embedder registry
     ClearCursors(WebViewId, Vec<CursorId>),
     /// Get the device independent window rectangle.
