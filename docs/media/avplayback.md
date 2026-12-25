@@ -101,7 +101,7 @@ The [GStreamer](https://github.com/servo/media/blob/main/backends/gstreamer/play
 
 ### GStreamer before 1.24.9 on Linux
 
-The player uses the library's `GstPlay`, which builds on `playbin3` by default. With GStreamer older than 1.24.9 (Ubuntu 24.04 ships 1.24.2) `playbin3` can end the process with a memory fault, so `servoshell` sets `GST_PLAY_USE_PLAYBIN3=0` as each of its processes starts, and the players use `playbin` ([issue 1487](https://github.com/preck-dev/project-sisu/issues/1487)). A process that already has the variable keeps its value; with `--multiprocess` a content process or the media process is not given the user's, so it chooses as above. A program that embeds the engine calls `servo::choose_playback_pipeline()` itself, before it makes a thread.
+The player uses the library's `GstPlay`, which builds on `playbin3` by default. With GStreamer older than 1.24.9 (Ubuntu 24.04 ships 1.24.2) `playbin3` can end the process with a memory fault, so `servoshell`, `preck-shell` (built with GStreamer) and the engine's multiprocess tests set `GST_PLAY_USE_PLAYBIN3=0` as each of their processes starts, and the players use `playbin` ([issue 1487](https://github.com/preck-dev/project-sisu/issues/1487)). A process that already has the variable keeps its value; with `--multiprocess` a content process or the media process is not given the user's, so it chooses as above. A program that embeds the engine calls `servo::choose_playback_pipeline()` itself, before it makes a thread.
 
 ### Hardware acceleration
 TODO

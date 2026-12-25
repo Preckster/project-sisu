@@ -234,6 +234,13 @@ fn tests() -> Vec<(&'static str, fn())> {
 }
 
 fn main() {
+    // As the browser does it, for the tests that play media and for their content processes.
+    #[cfg(all(feature = "media-gstreamer", target_os = "linux"))]
+    // SAFETY: this is the start of the process, before anything makes a thread.
+    unsafe {
+        servo::choose_playback_pipeline()
+    };
+
     let mut token = None;
     let mut take_next = false;
     for arg in std::env::args() {
