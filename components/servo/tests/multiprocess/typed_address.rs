@@ -436,11 +436,8 @@ enum Part {
 
 /// Run `part`. `content_processes` counts the content processes started so far.
 fn test(part: Part, multiprocess: bool, content_processes: impl Fn() -> usize) {
-    let history = matches!(
-        part,
-        Part::DiscardedBeforeTheCut | Part::NoticeBeforeTheCut
-    )
-    .then_some(1);
+    let history =
+        matches!(part, Part::DiscardedBeforeTheCut | Part::NoticeBeforeTheCut).then_some(1);
     let browser = Browser::new(multiprocess, history);
     match part {
         Part::KeepsAndCuts => keeps_and_cuts(&browser),
