@@ -439,7 +439,9 @@ fn a_smooth_scroll_ends_where_it_arrives() {
 fn a_box_that_is_put_past_every_number_is_at_its_end_and_is_heard_after() {
     let page = Page::open();
     let top = format!("{INNER_BOX}.scrollTop");
-    page.run(&format!("{INNER_BOX}.scrollTo({{ top: 10, behavior: 'smooth' }}); 0"));
+    page.run(&format!(
+        "{INNER_BOX}.scrollTo({{ top: 10, behavior: 'smooth' }}); 0"
+    ));
     page.assert_at(&top, 10.);
     page.run(&format!("{INNER_BOX}.scrollTop = Number.MAX_VALUE; 0"));
     page.assert_at(&top, 50.);
