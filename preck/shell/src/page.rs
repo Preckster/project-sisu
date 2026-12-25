@@ -7,11 +7,11 @@
 //! What the window knows about the page. It is plain data, so that the self-check can be tested
 //! without an engine.
 
-/// What the engine reports about the page, at one moment.
 /// [`PageState::crashed`] of a page that got no content process because this system cannot lock
 /// one down.
 pub const NO_LOCKDOWN: &str = "this system offers neither a user namespace nor Landlock";
 
+/// What the engine reports about the page, at one moment.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PageState {
     pub url: Option<String>,

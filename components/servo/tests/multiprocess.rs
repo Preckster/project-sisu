@@ -56,14 +56,17 @@ mod multiprocess {
     pub(crate) mod no_cors_body;
     pub(crate) mod no_cors_delete;
     pub(crate) mod notify_crashed;
+    pub(crate) mod opened_documents;
     pub(crate) mod page_zoom;
     pub(crate) mod preference_observer;
     pub(crate) mod process_end;
     pub(crate) mod quit_handlers;
     pub(crate) mod sandboxing_flags;
     pub(crate) mod shown_in_tab;
+    pub(crate) mod stalled_uploads;
     pub(crate) mod text_of_its_own;
     pub(crate) mod typed_address;
+    pub(crate) mod unopenable_link;
     pub(crate) mod web_fonts;
     pub(crate) mod webrtc_proxy;
 }
