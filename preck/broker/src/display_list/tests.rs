@@ -938,6 +938,9 @@ fn check_18_the_clips_around_an_embedded_page_are_counted() {
     assert_eq!(depth.embedded[0].1.clips, 3 + 3 + 1);
     // The stacking context, the page, the shadow, the item and its copy.
     assert_eq!(depth.walks, 5);
+    // The clips around the stacking context, the page and the item. Then those around the shadow,
+    // and the copy in it.
+    assert_eq!(depth.work, (3 + 7 + 3) + (3 + 32 + 3));
 }
 
 /// Nested spatial nodes, clip chains and stacking contexts, each as deep as may be, or deeper.

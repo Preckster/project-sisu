@@ -1384,8 +1384,8 @@ impl Painter {
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
         for page in left_out {
             warn!(
-                "The display list of {page:?} is too deep or too large for the place that it is \
-                 embedded in"
+                "The display list of {page:?} is too deep or too large for its place, or too \
+                 large for the window"
             );
             transaction.remove_pipeline(page);
         }

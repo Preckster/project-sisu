@@ -378,6 +378,7 @@ impl DisplayListBuilder<'_> {
         builder.paint_info.depth = DisplayListDepth {
             embedded: std::mem::take(&mut builder.embedded),
             walks: builder.scene_work.walks(),
+            work: builder.scene_work.total(),
             ..Default::default()
         };
 

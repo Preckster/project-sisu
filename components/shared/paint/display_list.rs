@@ -75,6 +75,9 @@ pub struct DisplayListDepth {
     /// How often WebRender goes through the clips around the page:
     /// [`SceneWork::walks`](crate::scene_work::SceneWork::walks).
     pub walks: usize,
+    /// The work of building the list by itself:
+    /// [`SceneWork::total`](crate::scene_work::SceneWork::total).
+    pub work: usize,
 }
 
 impl DisplayListDepth {
@@ -86,6 +89,11 @@ impl DisplayListDepth {
     /// Whether that is more than WebRender may have.
     pub fn is_too_large_in(&self, around: Nesting) -> bool {
         self.work_in(around) > MOST_SCENE_WORK
+    }
+
+    /// All the work of the list in this place. The pages that it embeds are not in it.
+    pub fn whole_work_in(&self, around: Nesting) -> usize {
+        self.work.saturating_add(self.work_in(around))
     }
 }
 
@@ -1194,9 +1202,9 @@ pub struct PaintDisplayListInfo {
     /// key and original color value so that the painter can animate the caret.
     pub caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
 
-    /// What layout counted for painting: only the clips and [`DisplayListDepth::walks`]. Of use
-    /// only if layout is in the same process. Otherwise painting takes what the first process
-    /// counted itself.
+    /// What layout counted for painting: only the clips, [`DisplayListDepth::walks`] and
+    /// [`DisplayListDepth::work`]. Of use only if layout is in the same process. Otherwise painting
+    /// takes what the first process counted itself.
     pub depth: DisplayListDepth,
 }
 

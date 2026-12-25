@@ -782,6 +782,7 @@ impl<'a> Reader<'a> {
             },
             embedded: self.embedded,
             walks: self.work.walks(),
+            work: self.work.total(),
         })
     }
 }

@@ -16,6 +16,11 @@
 /// about a glyph or a clip that is copied.
 pub const MOST_SCENE_WORK: usize = 8_000_000;
 
+/// The most work for all the pages of a window together, since WebRender builds them as one scene.
+/// It is what the gate lets one list have (see [`SceneWork::is_too_much`]), so that a page never
+/// goes over it alone.
+pub const MOST_WINDOW_WORK: usize = 3 * MOST_SCENE_WORK;
+
 /// The most shadows that one piece of text is drawn with.
 pub const MOST_SHADOWS_TOGETHER: usize = 1024;
 
@@ -207,6 +212,11 @@ impl SceneWork {
     /// The work for the clips, and that for the shadows.
     pub fn figures(&self) -> (usize, usize) {
         (self.clip_work, self.shadow_work)
+    }
+
+    /// All the work of the list, wherever its page is.
+    pub fn total(&self) -> usize {
+        self.clip_work.saturating_add(self.shadow_work)
     }
 
     /// How often WebRender goes through the clips around the whole page, if it is embedded.

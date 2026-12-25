@@ -1159,6 +1159,8 @@ fn check_18_painting_is_told_how_deep_a_list_goes() {
         embedded: vec![(frame.into(), around)],
         // The stacking contexts and the page.
         walks: 4,
+        // The frame's clip.
+        work: 1,
     };
     assert_eq!(display_list_depth, expected);
 }
